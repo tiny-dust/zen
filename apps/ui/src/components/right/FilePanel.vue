@@ -13,7 +13,7 @@ import {
   toPosixPath,
   toWorkspaceRelativePath,
 } from "@/components/files/file-ref";
-import ResizeHandle from "@/components/layout/ResizeHandle.vue";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import FileRenameDialog from "@/components/right/FileRenameDialog.vue";
 import FileTreeNode from "@/components/right/FileTreeNode.vue";
 import FileViewer from "@/components/right/FileViewer.vue";
@@ -63,19 +63,13 @@ const viewerRef = ref<InstanceType<typeof FileViewer> | null>(null);
 const viewerDirty = ref(false);
 const viewerSaving = ref(false);
 
-/** 树/预览分割比例（%），拖拽手柄调整；预览列保底约 1/3 */
+/** 树/预览分割比例（%）：由 Resizable 的 min/max 负责钳制，这里只跟随 */
 const splitPct = ref(42);
 const SPLIT_MIN = 18;
 const SPLIT_MAX = 66;
-const containerEl = ref<HTMLElement | null>(null);
 
-function onSplitDrag(delta: number) {
-  const total = containerEl.value?.clientWidth ?? 0;
-  if (!total) {
-    return;
-  }
-  const next = splitPct.value + (delta / total) * 100;
-  splitPct.value = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, next));
+function onSplitResize(size: number) {
+  splitPct.value = size;
 }
 
 const treeRoot = computed(() =>
@@ -436,11 +430,16 @@ async function confirmDelete() {
 </script>
 
 <template>
-  <div ref="containerEl" class="flex min-h-0 flex-1 gap-0.5">
-    <div
-      class="flex min-w-[140px] flex-none flex-col gap-1.5"
-      :style="{ width: `${splitPct}%` }"
+  <ResizablePanelGroup direction="horizontal" class="min-h-0 flex-1">
+    <ResizablePanel
+      :order="1"
+      :default-size="splitPct"
+      :min-size="SPLIT_MIN"
+      :max-size="SPLIT_MAX"
+      class="min-w-[140px] overflow-hidden"
+      @resize="onSplitResize"
     >
+      <div class="flex min-h-0 flex-col gap-1.5 pr-1">
       <div class="flex flex-none items-center gap-1">
         <span
           class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]"
@@ -501,11 +500,13 @@ async function confirmDelete() {
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
-    </div>
+      </div>
+    </ResizablePanel>
 
-    <ResizeHandle line orientation="vertical" @drag="onSplitDrag" />
+    <ResizableHandle />
 
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+    <ResizablePanel :order="2" class="min-w-0 overflow-hidden">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col pl-1">
       <div v-if="selected" class="flex flex-none items-center gap-1 pb-1">
         <FileLabel
           :path="selected"
@@ -548,17 +549,18 @@ async function confirmDelete() {
           {{ t("panels.dirLabel", { path: selected }) }}
         </p>
       </div>
-      <FileViewer
-        v-else
-        :key="`viewer-${treeRoot}-${selected}`"
-        ref="viewerRef"
-        :path="selected"
-        :root="treeRoot"
-        :line="selectedLine"
-        @dirty-change="onViewerDirty"
-        @saved="onViewerDirty(false)"
-      />
-    </div>
+        <FileViewer
+          v-else
+          :key="`viewer-${treeRoot}-${selected}`"
+          ref="viewerRef"
+          :path="selected"
+          :root="treeRoot"
+          :line="selectedLine"
+          @dirty-change="onViewerDirty"
+          @saved="onViewerDirty(false)"
+        />
+      </div>
+    </ResizablePanel>
 
     <FileRenameDialog
       :open="!!renameTarget"
@@ -584,5 +586,5 @@ async function confirmDelete() {
       @update:open="(open) => !open && (deleteTarget = null)"
       @confirm="confirmDelete"
     />
-  </div>
+  </ResizablePanelGroup>
 </template>

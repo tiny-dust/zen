@@ -9,7 +9,7 @@ import GitCommitsSection from "@/components/right/GitCommitsSection.vue";
 import GitStashesSection from "@/components/right/GitStashesSection.vue";
 import DiffView from "@/components/right/DiffView.vue";
 import FileLabel from "@/components/files/FileLabel.vue";
-import ResizeHandle from "@/components/layout/ResizeHandle.vue";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -62,14 +62,13 @@ function toggleSection(id: SectionId) {
   openSections.value = next;
 }
 
-/** 左栏宽度（px），拖拽手柄调整 */
-const sidebarWidth = ref(230);
+/** 左栏宽度（px）：由 Resizable 的 min/max 钳制，这里只跟随 */
+const sidebarWidth = ref(260);
 const SIDEBAR_MIN = 240;
 const SIDEBAR_MAX = 420;
 
-function onSidebarDrag(delta: number) {
-  const next = sidebarWidth.value + delta;
-  sidebarWidth.value = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, next));
+function onSidebarResize(size: number) {
+  sidebarWidth.value = size;
 }
 
 onMounted(() => {
@@ -175,12 +174,18 @@ async function generateMessage() {
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-1">
     <GitRepositoryPicker v-if="showRepositoryPicker" class="flex-none px-1" />
-    <div class="flex min-h-0 flex-1 gap-0.5">
+    <ResizablePanelGroup direction="horizontal" class="min-h-0 flex-1">
       <!-- 左侧：变更 / 分支 / 贮藏 分区栏 -->
-      <aside
-        class="flex min-h-0 flex-none flex-col gap-1 overflow-hidden"
-        :style="{ width: `${sidebarWidth}px` }"
+      <ResizablePanel
+        :order="1"
+        size-unit="px"
+        :default-size="sidebarWidth"
+        :min-size="SIDEBAR_MIN"
+        :max-size="SIDEBAR_MAX"
+        class="overflow-hidden"
+        @resize="onSidebarResize"
       >
+        <aside class="flex min-h-0 flex-col gap-1 pr-1">
         <!-- 提交框：只提交已暂存内容；暂存区为空时禁用并提示先暂存 -->
         <section class="flex flex-none flex-col gap-1">
           <Textarea
@@ -241,12 +246,14 @@ async function generateMessage() {
         <GitChangesSection :open="openSections.has('changes')" @toggle="toggleSection('changes')" />
         <GitBranchesSection :open="openSections.has('branches')" @toggle="toggleSection('branches')" />
         <GitStashesSection :open="openSections.has('stashes')" @toggle="toggleSection('stashes')" />
-      </aside>
+        </aside>
+      </ResizablePanel>
 
-      <ResizeHandle line orientation="vertical" @drag="onSidebarDrag" />
+      <ResizableHandle />
 
       <!-- 右侧：图谱固定 tab + 文件 diff 多 tab -->
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
+      <ResizablePanel :order="2" class="min-w-0 overflow-hidden">
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-1 pl-1">
         <div class="flex min-w-0 flex-none items-center gap-0.5 overflow-x-auto" role="tablist" @keydown="onTabKeydown">
           <!-- 图谱 tab：固定，不可关闭 -->
           <Button
@@ -326,8 +333,9 @@ async function generateMessage() {
               {{ t("panels.noDiffContent") }}
             </p>
           </template>
+          </div>
         </div>
-      </div>
-    </div>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   </div>
 </template>

@@ -71,7 +71,11 @@ watch(
 </script>
 
 <template>
-  <aside class="flex h-full min-w-0 flex-col overflow-hidden" :aria-label="t('panels.panelAria')">
+  <!--
+    w-full 不能省：面板宽度由外层分栏给定，aside 若按内容宽度排，
+    轨迹面板这类「子项全可收缩」的内容会把整栏压到 0 宽，看起来就是一片空白
+  -->
+  <aside class="flex h-full w-full min-w-0 flex-col overflow-hidden" :aria-label="t('panels.panelAria')">
     <div
       class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-1 pb-2"
       role="tabpanel"

@@ -56,6 +56,35 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
+describe("createChatEventGateway usage", () => {
+  it("辅助请求的用量只进会话累计，不覆盖上次请求的上下文占用与气泡用量", () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    gateway.handleStreamEvent({
+      type: "usage",
+      sessionId: "s1",
+      inputTokens: 300,
+      outputTokens: 20,
+      cachedInputTokens: 100,
+    });
+    gateway.handleStreamEvent({
+      type: "usage",
+      sessionId: "s1",
+      source: "summary",
+      inputTokens: 9000,
+      outputTokens: 500,
+    });
+
+    expect(ctx.lastInputTokens.value).toBe(300);
+    expect(ctx.lastOutputTokens.value).toBe(20);
+    expect(ctx.lastCachedInputTokens.value).toBe(100);
+    expect(ctx.sessionTotalTokens.value).toBe(9820);
+    expect(ctx.messages.value.at(-1)?.meta).toMatchObject({
+      run: { usage: { inputTokens: 300, outputTokens: 20 } },
+    });
+  });
+});
+
 describe("createChatEventGateway plan_draft", () => {
   it("预生成计划独立成气泡，同 id 不重复插入", () => {
     const ctx = contextOf();

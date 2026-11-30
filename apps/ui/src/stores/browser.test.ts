@@ -106,3 +106,23 @@ describe("browser takeScreenshot", () => {
     expect(browser.busy).toBe(false);
   });
 });
+
+describe("browser 画中画回到面板后恢复 bounds", () => {
+  it("状态从悬浮/后台变回面板内时重新推一次 bounds（悬浮窗按钮不走 store action）", async () => {
+    const store = useBrowserStore();
+    let pushes = 0;
+    store.setBoundsPusher(async () => {
+      pushes += 1;
+    });
+
+    // 主进程推「已进入悬浮」：此时面板不再接管视图
+    store.status = { ...store.status, state: "running", pip: true, pipHidden: false };
+    await Promise.resolve();
+    expect(pushes).toBe(0);
+
+    // 悬浮窗里的「返回面板」只改状态并广播：渲染层必须自己把视图拉回来
+    store.status = { ...store.status, pip: false, pipHidden: false };
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pushes).toBe(1);
+  });
+});

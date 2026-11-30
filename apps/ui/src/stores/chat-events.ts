@@ -624,6 +624,12 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         };
         const inputTokens = raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens ?? null;
         const outputTokens = raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens ?? null;
+        if (event.source) {
+          // 辅助请求（摘要/修复）：只计入会话累计。它的输入量不是当前上下文占用，
+          // 覆盖「上次请求」会让刚压缩完的会话反而显示占用很高
+          ctx.sessionTotalTokens.value += Math.max(0, inputTokens ?? 0) + Math.max(0, outputTokens ?? 0);
+          break;
+        }
         if (inputTokens != null && inputTokens > 0) {
           ctx.lastInputTokens.value = inputTokens;
         }

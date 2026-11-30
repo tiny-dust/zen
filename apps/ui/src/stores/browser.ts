@@ -880,6 +880,20 @@ export const useBrowserStore = defineStore("browser", () => {
     void syncBoundsHost();
   });
 
+  /**
+   * 画中画结束（悬浮窗「返回面板」、或悬浮窗关闭后再回面板）不一定经过本 store 的 action：
+   * 主进程只改状态并广播。状态一旦回到「面板内」，就要让面板重新推一次 bounds，
+   * 否则 wantVisible 一直是 false，视图停在隐藏态、面板再也拿不回来。
+   */
+  watch(
+    () => [status.value.pip, status.value.pipHidden] as const,
+    ([pip, pipHidden], prev) => {
+      if (!pip && !pipHidden && (prev?.[0] || prev?.[1])) {
+        void syncBoundsHost();
+      }
+    },
+  );
+
   watch(
     () => status.value.url,
     (url) => {
