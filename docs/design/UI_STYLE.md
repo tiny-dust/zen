@@ -211,6 +211,18 @@ Zen 对齐 **Xiaomi MiMo Desktop** 的视觉语言：极致克制的单色调 + 
   - 用量账本：说明与行摘要 13px、标签 12px，数字保持 tabular-nums。
   - 素材库：预览/缩略图圆角走 `--radius-xs`；删除按钮从「外层 button 内的 span」改为独立 `button`，键盘可聚焦、二次确认期间常显（原实现键盘不可达）。
   - 运行态复验（构建产物）：控制台零报错，轨道 52px，深色 `#13161b` / `#7887f5`，`--radius-sm: 8px`，导航入口无重复。
+- 2026-11-27（运行轨迹点开是空白）：
+  - 旧布局里右栏宽度由内容决定（`aside` 是行向 flex 的 `flex-basis:auto` 子项），而轨迹面板的子项全是可收缩的（`min-w-0` / `flex-1`），整栏被压到 **0px**，看起来就是一片空白——实测 `trace-wb` 宽 0、`main-pane` 宽 2。切换到 Resizable 像素面板后宽度由分栏给定，问题消失（实测 503px、KPI 显示 31 轮 / 229 思考 / 316 工具）。
+  - 顺手给 `RightPanel` 的 `aside` 加 `w-full`：即便外层将来又变成内容宽度，面板也不会被内容挤成 0。
+
+- 2026-11-27（分栏统一到 shadcn Resizable + 浏览器视图铺满 + 画中画可恢复）：
+  - **方向反了**：右栏手柄带 `invert` 又做了一次 `rightWidth - delta`，双重取反 → 往左拖反而变窄。改为 shadcn-vue `ResizablePanelGroup/Panel/Handle`（reka Splitter，`size-unit="px"`），方向由组件按 handle 顺序决定，不再手写 ±delta。五处分割线全部换掉（主布局左/右/底部、文件树/预览、Git 侧栏），自绘的 `layout/ResizeHandle.vue` 连同测试一并删除。
+  - **拖动闪烁的真相**：拖动中每帧写 store → App 重渲染 → reka 的约束 watcher 重跑 → 分组按 `default-size` 重新初始化，宽度在「拖动值 / 默认值」间来回跳（实测 280 → 260 → 300 → 260）。现在拖动只记草稿（普通变量，不触发渲染），松手或停手 140ms 后提交一次；`default-size` 与 min/max 改为「种子」，只在面板挂载/收起展开/窗口缩放时更新。
+  - **浏览器只占一条窄区**：右栏外层是 `flex`，`aside` 是 `flex-basis:auto` 的子项，按内容宽度 491 排在 690 宽的面板里 —— WebContentsView 按这个矩形铺，于是右边留白。改用 Resizable 的列向面板后子项拉伸铺满，实测宿主 rect 与原生视图 bounds 完全一致（600×779）。
+  - **画中画点完回不来**：悬浮窗「返回面板」只走主进程 IPC，渲染层 store 的 `pip` 变 false 但没人再推 bounds，`wantVisible` 一直是 false。新增状态 watcher：`pip/pipHidden → 面板内` 时补推一次 bounds，并把这条路径写成单测。
+  - **附带**：终端收起时不再把 0 高度写进 store（否则展开回不到原高度）；收起/展开后等 DOM 更新再重新播种。
+  - **已知偏差**：reka 的 px↔% 换算在带手柄的三栏里约有 2–9% 的折算误差，store 记录值会比实际渲染值小一些，边界拖动时中央区可能比 `CENTER_MIN`(420) 少约 30px。
+
 - 2026-11-27（消息流 / 子 Agent / 输入区层级重做）：
   - **消息流**：助手页脚把「终态语义（完成/失败/取消 + 步数 + 用量）」与「时间/复制/重试/分叉」合成一行（24px），不再上下堆两行；用户气泡图片统一 96px 方块 `object-cover`，悬浮描边，与输入框缩略图同一语言。
   - **子 Agent 面板**：任务从「右对齐用户气泡」改为左对齐**任务卡**（Target + 「任务」标签 + 正文），与 Agent 自己的输出同侧；头部收成 `header`（名字 / 状态 / 计时 / 重试 / 并发）并加分隔线，切换条并入头部；结果从灰底通知改为**成功色终端卡**（Check + 「结果」标签），错误保留危险底色 + CircleAlert；问询仍是右对齐气泡。分段 kind 增加 `task`，不再与 `ask` 混用。
