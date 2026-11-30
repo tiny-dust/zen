@@ -9,9 +9,34 @@ import type { McpServerConfig } from "@zen/shared";
  * - streamable：POST JSON/SSE 响应、mcp-session-id 会话头、HTTP 错误包装
  * - legacy SSE：GET 流等 endpoint 事件（相对路径解析）、请求 POST 上报、响应走 SSE
  * - connect 校验 / shutdown 中止并拒绝挂起请求
+ * - 单请求取消：中止该请求自己的 POST 并补发通知，不连带拒绝其他挂起请求
  */
 
-type FetchInit = { method?: string; headers?: Record<string, string>; body?: unknown };
+type FetchInit = {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  signal?: AbortSignal;
+};
+
+/** 模拟真实 fetch：挂起直到 signal 中止，然后以 AbortError 拒绝 */
+function hangUntilAborted(signal: AbortSignal | undefined): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    signal?.addEventListener("abort", () => {
+      reject(new DOMException("This operation was aborted", "AbortError"));
+    });
+  });
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+type RpcBody = { id?: number; method?: string; params?: { name?: string; requestId?: number } };
 
 function jsonRes(body: unknown, headers: Record<string, string> = {}, status = 200) {
   return {
@@ -200,6 +225,199 @@ describe("McpHttpClient streamable", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toContain("MCP client 关闭");
     expect(client.isConnected).toBe(false);
+  });
+});
+
+describe("McpHttpClient 单请求取消", () => {
+  it("streamable：取消 A 中止它的 POST 并补发通知；B 正常完成；连接不记为出错", async () => {
+    const bodies: RpcBody[] = [];
+    const signals = new Map<string, AbortSignal | undefined>();
+    const releaseB = deferred<void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: FetchInit) => {
+        const parsed = JSON.parse(String(init.body)) as RpcBody;
+        bodies.push(parsed);
+        if (parsed.method === "initialize") {
+          return echoId(init.body, {});
+        }
+        if (parsed.method === "notifications/initialized") {
+          return textRes("", {}, 202);
+        }
+        if (parsed.method === "notifications/cancelled") {
+          // 服务端不认识取消通知：这条失败也不能波及 B
+          return textRes("unknown notification", {}, 400);
+        }
+        signals.set(parsed.params?.name ?? "", init.signal);
+        if (parsed.params?.name === "a") {
+          return hangUntilAborted(init.signal);
+        }
+        await releaseB.promise;
+        return echoId(init.body, { content: [{ type: "text", text: "b 结果" }] });
+      }),
+    );
+
+    const client = new McpHttpClient(config());
+    await client.connect();
+    const abort = new AbortController();
+    const a = client.callTool("a", {}, abort.signal);
+    const b = client.callTool("b", {});
+    await vi.waitFor(() => expect(signals.size).toBe(2));
+
+    abort.abort();
+    await expect(a).resolves.toEqual({ ok: false, text: "", error: "MCP tools/call 已取消" });
+    expect(signals.get("a")?.aborted).toBe(true);
+    expect(signals.get("b")).toBeUndefined();
+
+    const requestA = bodies.find((body) => body.params?.name === "a");
+    await vi.waitFor(() =>
+      expect(bodies.find((body) => body.method === "notifications/cancelled")?.params).toMatchObject({
+        requestId: requestA?.id,
+      }),
+    );
+    // 让 A 的 AbortError 与通知的 400 都走完各自的 catch，再放行 B
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseB.resolve();
+
+    await expect(b).resolves.toMatchObject({ ok: true, text: "b 结果" });
+    expect(client.error).toBeNull();
+    expect(client.isConnected).toBe(true);
+  });
+
+  it("streamable：响应体是 SSE 流时取消，读流抛错不连带拒绝 B", async () => {
+    const releaseB = deferred<void>();
+    let streamOpened = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: FetchInit) => {
+        const parsed = JSON.parse(String(init.body)) as RpcBody;
+        if (parsed.method === "initialize") {
+          return echoId(init.body, {});
+        }
+        if (parsed.method?.startsWith("notifications/")) {
+          return textRes("", {}, 202);
+        }
+        if (parsed.params?.name === "a") {
+          streamOpened = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "text/event-stream" }),
+            // 真实 fetch 在 signal 中止后让响应体读取抛 AbortError
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                init.signal?.addEventListener("abort", () => {
+                  controller.error(new DOMException("This operation was aborted", "AbortError"));
+                });
+              },
+            }),
+          } as unknown as Response;
+        }
+        await releaseB.promise;
+        return echoId(init.body, { content: [{ type: "text", text: "b 结果" }] });
+      }),
+    );
+
+    const client = new McpHttpClient(config());
+    await client.connect();
+    const abort = new AbortController();
+    const a = client.callTool("a", {}, abort.signal);
+    const b = client.callTool("b", {});
+    await vi.waitFor(() => expect(streamOpened).toBe(true));
+
+    abort.abort();
+    await expect(a).resolves.toMatchObject({ ok: false, error: "MCP tools/call 已取消" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseB.resolve();
+
+    await expect(b).resolves.toMatchObject({ ok: true, text: "b 结果" });
+    expect(client.error).toBeNull();
+  });
+
+  it("不传 signal 时 POST 失败仍拒绝全部挂起请求并记录 error（原行为不变）", async () => {
+    const releaseB = deferred<void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: FetchInit) => {
+        const parsed = JSON.parse(String(init.body)) as RpcBody;
+        if (parsed.params?.name === "a") {
+          throw new Error("net down");
+        }
+        await releaseB.promise;
+        return echoId(init.body, {});
+      }),
+    );
+
+    const client = new McpHttpClient(config());
+    const b = client.callTool("b", {});
+    const a = client.callTool("a", {});
+    await expect(a).resolves.toMatchObject({ ok: false, error: "MCP tools/call: net down" });
+    await expect(b).resolves.toMatchObject({ ok: false, error: "MCP tools/call: net down" });
+    expect(client.error).toBe("net down");
+    releaseB.resolve();
+  });
+
+  it("legacy SSE：取消 A 发通知到上报地址；长连接 GET 不被中止，B 的响应仍从它回来", async () => {
+    const encoder = new TextEncoder();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    let getSignal: AbortSignal | undefined;
+    const posted: RpcBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: FetchInit) => {
+        if (!init.method) {
+          getSignal = init.signal;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "text/event-stream" }),
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream = controller;
+                controller.enqueue(encoder.encode("event: endpoint\ndata: /message\n\n"));
+              },
+            }),
+          } as unknown as Response;
+        }
+        const parsed = JSON.parse(String(init.body)) as RpcBody;
+        posted.push(parsed);
+        if (parsed.method === "initialize") {
+          stream.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: {} })}\n\n`),
+          );
+        }
+        return textRes("", {}, 202);
+      }),
+    );
+
+    const client = new McpHttpClient(config({ transport: "sse", url: "http://mcp.test/sse" }));
+    await client.connect();
+    const abort = new AbortController();
+    const a = client.callTool("a", {}, abort.signal);
+    const b = client.callTool("b", {});
+    await vi.waitFor(() => expect(posted.filter((body) => body.method === "tools/call")).toHaveLength(2));
+    const requestA = posted.find((body) => body.params?.name === "a");
+    const requestB = posted.find((body) => body.params?.name === "b");
+
+    abort.abort();
+    await expect(a).resolves.toMatchObject({ ok: false, error: "MCP tools/call 已取消" });
+    await vi.waitFor(() =>
+      expect(posted.find((body) => body.method === "notifications/cancelled")?.params).toMatchObject({
+        requestId: requestA?.id,
+      }),
+    );
+    expect(getSignal?.aborted).toBe(false);
+
+    // A 的迟到响应被丢弃；B 的响应正常分发
+    const frame = (id: number | undefined, text: string): Uint8Array =>
+      encoder.encode(
+        `data: ${JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } })}\n\n`,
+      );
+    stream.enqueue(frame(requestA?.id, "a 迟到"));
+    stream.enqueue(frame(requestB?.id, "b 结果"));
+    await expect(b).resolves.toMatchObject({ ok: true, text: "b 结果" });
+    expect(client.error).toBeNull();
+    client.shutdown();
   });
 });
 

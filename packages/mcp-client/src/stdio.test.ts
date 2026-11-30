@@ -13,6 +13,7 @@ import type { McpServerConfig } from "@zen/shared";
  * - connect：spawn 命令/参数/env、行分隔 JSON-RPC 写入 stdin
  * - 入站：跨块行缓冲、坏行忽略、结果按 id 分发
  * - stderr 只留诊断缓存；进程退出拒绝挂起请求；shutdown 杀进程
+ * - 单请求取消：向 stdin 写 notifications/cancelled，其他请求不受影响
  */
 
 const { spawnMock, statMock, readdirMock } = vi.hoisted(() => ({
@@ -305,6 +306,46 @@ describe("McpStdioClient", () => {
       result: { content: [{ type: "text", text: "pong" }] },
     });
     await expect(called).resolves.toEqual({ ok: true, text: "pong", error: undefined });
+  });
+
+  it("取消 A：stdin 写出取消通知（带 A 的 id）；B 正常完成；A 的迟到响应被丢弃", async () => {
+    const child = fakeChild();
+    spawnMock.mockReturnValue(child);
+    const client = new McpStdioClient(config());
+    const connecting = client.connect();
+    await Promise.resolve();
+    reply(child, { jsonrpc: "2.0", id: 1, result: {} });
+    await connecting;
+
+    const abort = new AbortController();
+    const a = client.callTool("slow", {}, abort.signal);
+    const b = client.callTool("ping", {});
+    const calls = written(child).filter((msg) => msg.method === "tools/call");
+    expect(calls).toHaveLength(2);
+
+    abort.abort();
+    await expect(a).resolves.toEqual({ ok: false, text: "", error: "MCP tools/call 已取消" });
+    expect(written(child).at(-1)).toEqual({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: calls[0]?.id, reason: "Request cancelled by client" },
+    });
+
+    reply(child, { jsonrpc: "2.0", id: calls[0]?.id, result: { content: [{ type: "text", text: "late" }] } });
+    reply(child, { jsonrpc: "2.0", id: calls[1]?.id, result: { content: [{ type: "text", text: "pong" }] } });
+    await expect(b).resolves.toMatchObject({ ok: true, text: "pong" });
+    expect(client.isConnected).toBe(true);
+  });
+
+  it("握手不传取消信号：connect 期间不会写出取消通知", async () => {
+    const child = fakeChild();
+    spawnMock.mockReturnValue(child);
+    const client = new McpStdioClient(config());
+    const connecting = client.connect();
+    await Promise.resolve();
+    reply(child, { jsonrpc: "2.0", id: 1, result: {} });
+    await connecting;
+    expect(written(child).map((msg) => msg.method)).toEqual(["initialize", "notifications/initialized"]);
   });
 
   it("stderr 只缓存诊断；进程退出拒绝挂起请求并断开", async () => {

@@ -182,7 +182,8 @@ export class McpStdioClient extends McpBaseClient {
     this.connected = false;
   }
 
-  protected sendRaw(payload: string): void {
+  // stdio 没有按请求可中止的通道，取消只靠 base 发出的 notifications/cancelled
+  protected sendRaw(payload: string, _signal?: AbortSignal): void {
     if (!this.process?.stdin) {
       throw new Error(`MCP server ${this.config.name} 未运行`);
     }

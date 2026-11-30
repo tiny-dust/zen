@@ -9,6 +9,7 @@ import type { JsonRpcMessage } from "./base";
  * JSON-RPC 底座与 SSE 分帧：
  * - request：id 分配、结果/错误分发、超时、sendRaw 抛错、rejectAllPending
  * - listTools / callTool 的结果映射与错误包装
+ * - 单请求取消：只结束被取消的那一个、发 notifications/cancelled、迟到响应丢弃
  * - consumeSseStream：跨块分帧、多行 data、CRLF、注释心跳、跨块多字节字符
  */
 
@@ -51,8 +52,8 @@ class TestClient extends McpBaseClient {
     this.handleResponse(message);
   }
 
-  requestRaw(method: string, params: unknown): Promise<unknown> {
-    return this.request(method, params);
+  requestRaw(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.request(method, params, signal);
   }
 
   notifyRaw(method: string, params: unknown): void {
@@ -147,6 +148,141 @@ describe("McpBaseClient 请求/响应", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("McpBaseClient 单请求取消", () => {
+  it("取消 A：A 立即 reject 并发取消通知；B 正常完成；A 的迟到响应被丢弃", async () => {
+    const client = new TestClient(config());
+    const abort = new AbortController();
+    const a = client.requestRaw("tools/call", { name: "a" }, abort.signal);
+    const b = client.requestRaw("tools/call", { name: "b" });
+    const settledA = expect(a).rejects.toThrow("MCP tools/call 已取消");
+
+    abort.abort();
+    await settledA;
+
+    expect(client.sent).toHaveLength(3);
+    expect(JSON.parse(client.sent[2]!)).toEqual({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 1, reason: "Request cancelled by client" },
+    });
+
+    // A 的迟到响应：挂起记录已删，不报错也不影响 B
+    client.feed({ jsonrpc: "2.0", id: 1, result: { late: true } });
+    client.feed({ jsonrpc: "2.0", id: 2, result: { ok: true } });
+    await expect(b).resolves.toEqual({ ok: true });
+  });
+
+  it("取消时清掉该请求的超时定时器，其他请求的定时器保留", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new TestClient(config());
+      const abort = new AbortController();
+      const a = client.requestRaw("tools/call", {}, abort.signal);
+      const b = client.requestRaw("tools/list", {});
+      const settledA = expect(a).rejects.toThrow("已取消");
+      expect(vi.getTimerCount()).toBe(2);
+
+      abort.abort();
+      await settledA;
+      expect(vi.getTimerCount()).toBe(1);
+
+      const settledB = expect(b).rejects.toThrow("MCP tools/list 超时（30s）");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settledB;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("进入时信号已中止：直接 reject，不发包也不发取消通知", async () => {
+    const client = new TestClient(config());
+    await expect(
+      client.requestRaw("tools/call", {}, AbortSignal.abort()),
+    ).rejects.toThrow("MCP tools/call 已取消");
+    expect(client.sent).toEqual([]);
+  });
+
+  it("initialize 被中止只在本地结束，不发取消通知", async () => {
+    const client = new TestClient(config());
+    const abort = new AbortController();
+    const pending = client.requestRaw("initialize", {}, abort.signal);
+    const settled = expect(pending).rejects.toThrow("MCP initialize 已取消");
+    abort.abort();
+    await settled;
+    expect(client.sent).toHaveLength(1);
+    expect(JSON.parse(client.sent[0]!)).toMatchObject({ method: "initialize" });
+  });
+
+  it("请求正常结束、超时或发包失败后移除监听：之后再中止不发取消通知", async () => {
+    const client = new TestClient(config());
+    const done = new AbortController();
+    const finished = client.requestRaw("tools/list", {}, done.signal);
+    client.feed({ jsonrpc: "2.0", id: 1, result: {} });
+    await finished;
+    done.abort();
+    expect(client.sent).toHaveLength(1);
+
+    vi.useFakeTimers();
+    try {
+      const late = new AbortController();
+      const timedOut = client.requestRaw("tools/list", {}, late.signal);
+      const settled = expect(timedOut).rejects.toThrow("超时（30s）");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settled;
+      late.abort();
+      expect(client.sent).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    class BrokenClient extends TestClient {
+      attempts = 0;
+      protected override sendRaw(): void {
+        this.attempts += 1;
+        throw new Error("pipe broken");
+      }
+    }
+    const broken = new BrokenClient(config());
+    const failed = new AbortController();
+    await expect(broken.requestRaw("tools/list", {}, failed.signal)).rejects.toThrow("pipe broken");
+    failed.abort();
+    expect(broken.attempts).toBe(1);
+  });
+
+  it("取消通知发不出去时不抛错，被取消的请求照常以已取消结束", async () => {
+    class HalfBrokenClient extends TestClient {
+      protected override sendRaw(payload: string): void {
+        if (payload.includes("notifications/cancelled")) {
+          throw new Error("pipe broken");
+        }
+        super.sendRaw(payload);
+      }
+    }
+    const client = new HalfBrokenClient(config());
+    const abort = new AbortController();
+    const pending = client.requestRaw("tools/call", {}, abort.signal);
+    const settled = expect(pending).rejects.toThrow("已取消");
+    expect(() => abort.abort()).not.toThrow();
+    await settled;
+  });
+
+  it("callTool 取消时沿用 ok=false 约定，error 写明已取消", async () => {
+    const client = new TestClient(config());
+    const abort = new AbortController();
+    const pending = client.callTool("send", {}, abort.signal);
+    abort.abort();
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      text: "",
+      error: "MCP tools/call 已取消",
+    });
+    expect(JSON.parse(client.sent[1]!)).toMatchObject({
+      method: "notifications/cancelled",
+      params: { requestId: 1 },
+    });
   });
 });
 

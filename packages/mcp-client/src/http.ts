@@ -90,12 +90,21 @@ export class McpHttpClient extends McpBaseClient {
     this.connected = false;
   }
 
-  protected sendRaw(payload: string): void {
-    void this.postMessage(payload).catch((error: unknown) => {
+  protected sendRaw(payload: string, signal?: AbortSignal): void {
+    void this.postMessage(payload, signal).catch((error: unknown) => {
+      // 本请求自己被取消导致的中止不是连接故障：不能连带拒绝其他挂起请求，也不记为连接出错
+      if (signal?.aborted) {
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.lastError = message;
       this.rejectAllPending(message);
     });
+  }
+
+  /** 取消通知的 POST 失败只吞掉：走 sendRaw 会因这条通知失败而拒绝全部挂起请求 */
+  protected override notifyCancelled(requestId: number): void {
+    void this.postMessage(this.cancelledPayload(requestId)).catch(() => undefined);
   }
 
   // ---------- 旧版协议：GET SSE 流等待 endpoint 事件 ----------
@@ -177,16 +186,16 @@ export class McpHttpClient extends McpBaseClient {
 
   // ---------- 出站 ----------
 
-  private async postMessage(payload: string): Promise<void> {
+  private async postMessage(payload: string, signal?: AbortSignal): Promise<void> {
     if (this.config.transport === "sse") {
-      await this.postLegacy(payload);
+      await this.postLegacy(payload, signal);
     } else {
-      await this.postStreamable(payload);
+      await this.postStreamable(payload, signal);
     }
   }
 
   /** 旧版协议：POST 到 endpoint 事件给出的地址，响应统一走 SSE 通道 */
-  private async postLegacy(payload: string): Promise<void> {
+  private async postLegacy(payload: string, signal?: AbortSignal): Promise<void> {
     if (!this.postUrl) {
       throw new Error("MCP SSE 上报地址未就绪");
     }
@@ -194,6 +203,7 @@ export class McpHttpClient extends McpBaseClient {
       method: "POST",
       headers: { ...this.config.headers, "Content-Type": "application/json" },
       body: payload,
+      signal,
     });
     if (!response.ok) {
       this.markAuthRequired(response);
@@ -210,7 +220,7 @@ export class McpHttpClient extends McpBaseClient {
   }
 
   /** 新版协议：POST 到服务地址，响应为 JSON 或 SSE 流；记录会话 id */
-  private async postStreamable(payload: string): Promise<void> {
+  private async postStreamable(payload: string, signal?: AbortSignal): Promise<void> {
     const headers: Record<string, string> = {
       ...this.config.headers,
       "Content-Type": "application/json",
@@ -219,7 +229,7 @@ export class McpHttpClient extends McpBaseClient {
     if (this.sessionId) {
       headers["MCP-Session-Id"] = this.sessionId;
     }
-    const response = await fetch(this.config.url!, { method: "POST", headers, body: payload });
+    const response = await fetch(this.config.url!, { method: "POST", headers, body: payload, signal });
     if (!response.ok) {
       this.markAuthRequired(response);
       const text = await response.text().catch(() => "");

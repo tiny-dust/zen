@@ -33,7 +33,8 @@ export interface McpClient {
   readonly requiresAuth: boolean;
   connect(): Promise<void>;
   listTools(): Promise<McpToolInfo[]>;
-  callTool(toolName: string, args: unknown): Promise<McpCallResult>;
+  /** signal 中止时只取消这一次调用：结束等待并通知服务端，同一连接上的其他请求不受影响 */
+  callTool(toolName: string, args: unknown, signal?: AbortSignal): Promise<McpCallResult>;
   shutdown(): void;
 }
 
@@ -98,7 +99,8 @@ export abstract class McpBaseClient implements McpClient {
   abstract connect(): Promise<void>;
   abstract shutdown(): void;
 
-  protected abstract sendRaw(payload: string): void;
+  /** signal 只属于这一条消息对应的请求；传输层可用它中止自己的网络请求 */
+  protected abstract sendRaw(payload: string, signal?: AbortSignal): void;
 
   /** 入站 JSON-RPC 消息（响应按 id 分发；服务端通知当前忽略） */
   protected handleResponse(message: JsonRpcMessage): void {
@@ -115,30 +117,66 @@ export abstract class McpBaseClient implements McpClient {
     }
   }
 
-  protected request(method: string, params: unknown): Promise<unknown> {
+  protected request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error(`MCP ${method} 已取消`));
+        return;
+      }
       const id = this.nextId;
       this.nextId += 1;
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        // 删掉挂起记录后，迟到的响应在 handleResponse 里查不到 id，自然被丢弃
+        this.pending.delete(id);
+        reject(new Error(`MCP ${method} 已取消`));
+        // 规范：initialize 请求不得取消，只在本地结束等待
+        if (method !== "initialize") {
+          this.notifyCancelled(id);
+        }
+      };
       const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
         this.pending.delete(id);
         reject(new Error(`MCP ${method} 超时（30s）`));
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(id, (message) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         if (message.error) {
           reject(new Error(`MCP ${method}: ${message.error.message}`));
         } else {
           resolve(message.result);
         }
       });
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        this.sendRaw(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        this.sendRaw(JSON.stringify({ jsonrpc: "2.0", id, method, params }), signal);
       } catch (error) {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         this.pending.delete(id);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+  }
+
+  /** 取消通知的序列化报文（notifications/cancelled） */
+  protected cancelledPayload(requestId: number): string {
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId, reason: "Request cancelled by client" },
+    });
+  }
+
+  /** 取消通知尽力而为：发不出去不能影响同一连接上的其他请求 */
+  protected notifyCancelled(requestId: number): void {
+    try {
+      this.sendRaw(this.cancelledPayload(requestId));
+    } catch {
+      // 传输已不可用（如进程已退出），无人可通知
+    }
   }
 
   protected notify(method: string, params: unknown): void {
@@ -168,12 +206,12 @@ export abstract class McpBaseClient implements McpClient {
     }));
   }
 
-  async callTool(toolName: string, args: unknown): Promise<McpCallResult> {
+  async callTool(toolName: string, args: unknown, signal?: AbortSignal): Promise<McpCallResult> {
     try {
       const result = (await this.request("tools/call", {
         name: toolName,
         arguments: args ?? {},
-      })) as {
+      }, signal)) as {
         content?: Array<{
           type: string;
           text?: string;
