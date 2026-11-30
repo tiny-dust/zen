@@ -155,6 +155,11 @@ export type AgentStreamEvent =
       outputTokens: number;
       /** 缓存命中的输入 tokens（Anthropic cacheRead / OpenAI cached）：供应商不支持时缺省 */
       cachedInputTokens?: number;
+      /**
+       * 辅助请求来源（上下文摘要 / 工具入参修复）；缺省表示主对话的一步。
+       * 带来源的用量只计入累计与账本，不代表当前上下文占用，不得覆盖「上次请求」类显示。
+       */
+      source?: "summary" | "repair";
     }
   /**
    * 两阶段管线：进入某个阶段（plan 规划 / act 执行）。

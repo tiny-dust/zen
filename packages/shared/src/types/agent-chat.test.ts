@@ -215,6 +215,22 @@ describe("meta 编解码与落库判定", () => {
 });
 
 describe("applyStreamToMessage", () => {
+  it("辅助请求（摘要/修复）的 usage 不覆盖本条回复的用量", () => {
+    const msg = message();
+    applyStreamToMessage(msg, { type: "usage", sessionId: "s", inputTokens: 3, outputTokens: 4 }, 15);
+    applyStreamToMessage(
+      msg,
+      { type: "usage", sessionId: "s", source: "summary", inputTokens: 9000, outputTokens: 500 },
+      16,
+    );
+    applyStreamToMessage(
+      msg,
+      { type: "usage", sessionId: "s", source: "repair", inputTokens: 70, outputTokens: 8 },
+      17,
+    );
+    expect(getMessageRun(msg)?.usage).toEqual({ inputTokens: 3, outputTokens: 4 });
+  });
+
   it("正文/思考累积到 content/reasoning，step/usage/状态写入 run", () => {
     const msg = message();
     applyStreamToMessage(msg, { type: "delta", sessionId: "s", text: "你好" }, 10);

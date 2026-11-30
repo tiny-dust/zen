@@ -10,7 +10,7 @@ export interface UsageTotals {
   outputTokens: number;
   cachedInputTokens: number;
   totalTokens: number;
-  /** 计入的 finish-step 次数（不是请求数：一次请求可多步） */
+  /** 计入的用量上报次数：主对话每个 finish-step 一次（一次请求可多步），摘要/修复请求各一次 */
   events: number;
 }
 

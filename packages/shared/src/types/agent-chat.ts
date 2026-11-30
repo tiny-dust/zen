@@ -232,7 +232,10 @@ export function applyStreamToMessage(message: ChatMessage, event: AgentStreamEve
     run.step = event.step;
     run.startedAt ??= now;
   } else if (event.type === "usage") {
-    run.usage = { inputTokens: event.inputTokens, outputTokens: event.outputTokens };
+    // 辅助请求（摘要/修复）的用量不是本条回复的用量，不覆盖
+    if (!event.source) {
+      run.usage = { inputTokens: event.inputTokens, outputTokens: event.outputTokens };
+    }
   } else if (event.type === "error") {
     // 错误优先：后续 done 不得降级为 stop
     run.reason = "error";
