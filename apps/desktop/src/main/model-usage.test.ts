@@ -138,6 +138,27 @@ describe("usage ledger", () => {
     }, day(40), "", "s3");
   }
 
+  it("辅助请求按来源记入明细，主对话仍记 api；聚合照常累加", () => {
+    recordProviderUsage("codex", "gpt-a", {
+      type: "usage", sessionId: "s1", inputTokens: 100, outputTokens: 20,
+    }, day(0), "", "s1");
+    recordProviderUsage("codex", "gpt-a", {
+      type: "usage", sessionId: "s1", source: "summary", inputTokens: 900, outputTokens: 40,
+    }, day(0) + 1000, "", "s1");
+    recordProviderUsage("codex", "gpt-a", {
+      type: "usage", sessionId: "s1", source: "repair", inputTokens: 12, outputTokens: 5,
+    }, day(0) + 2000, "", "s1");
+
+    expect(db.prepare("SELECT source FROM usage_events ORDER BY id").all()).toEqual([
+      { source: "api" },
+      { source: "summary" },
+      { source: "repair" },
+    ]);
+    expect(getProviderUsage("codex", day(0) + 3000).total).toMatchObject({
+      inputTokens: 1012, outputTokens: 65, usageEvents: 3,
+    });
+  });
+
   it("明细与聚合各记一次，不重复计数", () => {
     seed();
     const ledger = queryUsageLedger({}, day(0));

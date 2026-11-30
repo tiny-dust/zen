@@ -225,7 +225,13 @@ export async function callMcpTool(
   serverName: string,
   toolName: string,
   args: unknown,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; text: string; error?: string; html?: string }> {
+  // 文案与 mcp-client 的取消错误一致，让人一眼看出是取消而不是超时
+  const cancelled = { ok: false, text: "", error: "MCP tools/call 已取消" };
+  if (signal?.aborted) {
+    return cancelled;
+  }
   const { servers } = await readMcpConfig();
   const config = servers.find((item) => item.enabled && item.name === serverName);
   if (!config) {
@@ -239,7 +245,11 @@ export async function callMcpTool(
   if (!client.isConnected) {
     await client.connect();
   }
-  return client.callTool(toolName, args);
+  // 握手本身不打断；握手期间被取消就不再发 tools/call
+  if (signal?.aborted) {
+    return cancelled;
+  }
+  return client.callTool(toolName, args, signal);
 }
 
 export function shutdownMcp(): void {

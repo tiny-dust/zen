@@ -104,8 +104,13 @@ export function recordProviderUsage(
       INSERT INTO usage_events
         (ts, local_day, provider_id, account_key, model_id, session_id, source,
          input_tokens, output_tokens, cached_input_tokens)
-      VALUES (?, ?, ?, ?, ?, ?, 'api', ?, ?, ?)
-    `).run(at, day, providerId, accountKey, modelId, sessionId, inputTokens, outputTokens, cachedInputTokens);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      at, day, providerId, accountKey, modelId, sessionId,
+      // 主对话的一步记为 api；摘要/修复这类辅助请求记各自的来源，便于在明细里区分开销
+      usage.source ?? "api",
+      inputTokens, outputTokens, cachedInputTokens,
+    );
   })();
 }
 

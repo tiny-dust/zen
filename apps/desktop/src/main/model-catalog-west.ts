@@ -1,8 +1,10 @@
-import { caps, EFF_STD, MEDIA, REASON, TOOL, VISION } from "./model-catalog-seed";
+import { caps, EFF_ALL, EFF_STD, MEDIA, REASON, TOOL, VISION } from "./model-catalog-seed";
 
 import type { CatalogSeed } from "./model-catalog-seed";
 
 export const ANTHROPIC_SEEDS: CatalogSeed[] = [
+  // 顺序有意为之：目录没收录的 claude-* 会因前缀打分落到本数组第一条（matchCatalogModel 的既有行为），
+  // 所以第一条保持只列三档的 5.1，避免旧型号被误给 xhigh/max 档
   {
     vendorId: "anthropic",
     vendor: "anthropic",
@@ -16,6 +18,51 @@ export const ANTHROPIC_SEEDS: CatalogSeed[] = [
       contextWindow: 1_000_000,
       maxOutputTokens: 128_000,
       reasoningEfforts: [...EFF_STD],
+    }),
+  },
+  {
+    vendorId: "anthropic",
+    vendor: "anthropic",
+    modelKey: "claude-fable-5-2",
+    id: "claude-fable-5-2",
+    name: "Claude Fable 5.2",
+    capabilities: caps({
+      ...REASON,
+      ...VISION,
+      ...TOOL,
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoningEfforts: [...EFF_ALL],
+    }),
+  },
+  {
+    vendorId: "anthropic",
+    vendor: "anthropic",
+    modelKey: "claude-opus-5-5",
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    capabilities: caps({
+      ...REASON,
+      ...VISION,
+      ...TOOL,
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoningEfforts: [...EFF_ALL],
+    }),
+  },
+  {
+    vendorId: "anthropic",
+    vendor: "anthropic",
+    modelKey: "claude-haiku-5-5",
+    id: "claude-haiku-5-5",
+    name: "Claude Haiku 5.5",
+    capabilities: caps({
+      ...REASON,
+      ...VISION,
+      ...TOOL,
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoningEfforts: [...EFF_ALL],
     }),
   },
   {
@@ -110,9 +157,27 @@ export const GOOGLE_SEEDS: CatalogSeed[] = [
   {
     vendorId: "google",
     vendor: "google",
+    modelKey: "gemini-4-neon",
+    id: "gemini-4-neon",
+    name: "Gemini 4 Neon",
+    capabilities: caps({
+      ...REASON,
+      ...VISION,
+      ...TOOL,
+      ...MEDIA,
+      contextWindow: 1_048_576,
+      // 同步请求的默认上限；long decode 可到 1,048,576，Zen 不走那条路径
+      maxOutputTokens: 65_536,
+      // 官方原生接口另有 xhigh 档；兼容接口是否接受未核实，先只列确定可用的三档
+      reasoningEfforts: [...EFF_STD],
+    }),
+  },
+  {
+    vendorId: "google",
+    vendor: "google",
     modelKey: "gemini-2.5-pro",
     id: "gemini-2.5-pro",
-    name: "Gemini 2.5 Pro",
+    name: "Gemini 2.5 Pro (deprecated)",
     capabilities: caps({
       ...REASON,
       ...VISION,
@@ -128,7 +193,7 @@ export const GOOGLE_SEEDS: CatalogSeed[] = [
     vendor: "google",
     modelKey: "gemini-2.5-flash",
     id: "gemini-2.5-flash",
-    name: "Gemini 2.5 Flash",
+    name: "Gemini 2.5 Flash (deprecated)",
     capabilities: caps({
       ...VISION,
       ...TOOL,

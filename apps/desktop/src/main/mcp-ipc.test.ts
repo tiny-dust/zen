@@ -35,6 +35,10 @@ const state = vi.hoisted(() => {
     clearExceptCalls: [] as string[][],
     runBrowserAuthorization: vi.fn(),
     openExternal: vi.fn(),
+    /** 每次 callTool 收到的参数（含取消信号） */
+    callToolCalls: [] as unknown[][],
+    /** 握手期间触发的钩子：用来模拟「连接过程中用户取消」 */
+    onConnect: null as (() => void) | null,
   };
 });
 
@@ -124,13 +128,17 @@ vi.mock("@zen/mcp-client", () => ({
           fake.authChallenge = challenge;
           throw new Error("Unauthorized (401)");
         }
+        state.onConnect?.();
         fake.connected = true;
       },
       listTools: async () => {
         fake.listToolsCalls += 1;
         return fake.tools;
       },
-      callTool: async () => ({ ok: true, text: "ok" }),
+      callTool: async (...args: unknown[]) => {
+        state.callToolCalls.push(args);
+        return { ok: true, text: "ok" };
+      },
       shutdown: () => {
         fake.shutdownCalls += 1;
         fake.connected = false;
@@ -175,6 +183,8 @@ beforeEach(() => {
   state.authEntries.clear();
   state.tokenLookups.clear();
   state.clearExceptCalls.length = 0;
+  state.callToolCalls.length = 0;
+  state.onConnect = null;
   state.runBrowserAuthorization.mockReset();
   state.openExternal.mockReset();
   registerMcpIpc();
@@ -289,6 +299,42 @@ describe("mcp-ipc 工具桥接与调用", () => {
     state.stored.servers = [baseConfig];
     await expect(callMcpTool("demo", "run", { a: 1 })).resolves.toEqual({ ok: true, text: "ok" });
     expect(state.clients).toHaveLength(1);
+  });
+
+  it("callMcpTool：取消信号透传给 callTool；不传时第三个参数为 undefined", async () => {
+    state.stored.servers = [baseConfig];
+    const abort = new AbortController();
+    await callMcpTool("demo", "run", { a: 1 }, abort.signal);
+    await callMcpTool("demo", "run", { a: 2 });
+    expect(state.callToolCalls).toEqual([
+      ["run", { a: 1 }, abort.signal],
+      ["run", { a: 2 }, undefined],
+    ]);
+  });
+
+  it("callMcpTool：进入时已取消 → 不建连接、不发 tools/call", async () => {
+    state.stored.servers = [baseConfig];
+    await expect(callMcpTool("demo", "run", {}, AbortSignal.abort())).resolves.toEqual({
+      ok: false,
+      text: "",
+      error: "MCP tools/call 已取消",
+    });
+    expect(state.clients).toHaveLength(0);
+    expect(state.callToolCalls).toEqual([]);
+  });
+
+  it("callMcpTool：握手期间取消 → 握手照常完成，但不再发 tools/call", async () => {
+    state.stored.servers = [baseConfig];
+    const abort = new AbortController();
+    state.onConnect = () => abort.abort();
+    await expect(callMcpTool("demo", "run", {}, abort.signal)).resolves.toEqual({
+      ok: false,
+      text: "",
+      error: "MCP tools/call 已取消",
+    });
+    expect(state.clients[0]?.connectCalls).toBe(1);
+    expect(state.clients[0]?.connected).toBe(true);
+    expect(state.callToolCalls).toEqual([]);
   });
 
   it("mcp:scan 透传 workspaceRoot；mcp:set-servers 非数组 → 空数组", async () => {
