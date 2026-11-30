@@ -12,6 +12,7 @@ import {
 import type { LanguageModel, ToolCallRepairFunction, ToolSet } from "ai";
 
 import type { AgentSessionConfig } from "./agent-config";
+import { usageFromPart } from "./agent-parts";
 
 function withVersionSegment(baseUrl: string): string {
   const base = baseUrl.trim().replace(/\/+$/, "");
@@ -200,6 +201,8 @@ function zodSafeParseOf(
 export function buildToolCallRepair(
   model: LanguageModel,
   providerOptions?: Record<string, unknown>,
+  /** 第 3 层真的发了模型请求时回调一次真实用量；前两层零成本，不回调 */
+  onUsage?: (usage: NonNullable<ReturnType<typeof usageFromPart>>) => void,
 ): ToolCallRepairFunction<ToolSet> {
   return async ({ toolCall, tools, inputSchema, error, abortSignal }) => {
     try {
@@ -229,7 +232,7 @@ export function buildToolCallRepair(
       // 3. 模型结构化重写：json_object 模式要求提示词里出现 "JSON" 字样
       const declared = await inputSchema({ toolName: toolCall.toolName });
       const schema = localValidate ? holder : jsonSchema(declared);
-      const { output } = await generateText({
+      const { output, usage } = await generateText({
         model,
         output: Output.object({ schema }),
         providerOptions: providerOptions as never,
@@ -245,6 +248,14 @@ export function buildToolCallRepair(
           `(the same command/path/values the model meant to send). No explanation, JSON only.`,
         ].join("\n"),
       });
+      const repairUsage = usageFromPart({ usage });
+      if (repairUsage) {
+        try {
+          onUsage?.(repairUsage);
+        } catch {
+          // 计量失败不能让已经成功的修复作废
+        }
+      }
       return { ...toolCall, input: JSON.stringify(output) };
     } catch {
       return null;

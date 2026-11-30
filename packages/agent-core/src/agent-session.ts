@@ -402,7 +402,9 @@ export class AgentSession {
       // ChatGPT 方案的 Responses 通道只接受流式请求；修复器内部的 generateText 是非流式。
       repairToolCall: sessionConfig.chatgptPlan
         ? undefined
-        : buildToolCallRepair(model, providerOptions),
+        : buildToolCallRepair(model, providerOptions, (usage) =>
+            emit({ type: "usage", sessionId: config.sessionId, source: "repair", ...usage }),
+          ),
       tools: withToolCacheBreakpoint(
         Object.fromEntries(Object.entries(buildToolSet(config.workspaceRoot, emit, config.sessionId, config, hooks, {
           resourceLock: this.resourceLock,
@@ -828,11 +830,12 @@ export class AgentSession {
     }
     // 支持视觉的模型：附件图片作为原生多模态 part 随用户消息发出
     if (images?.length) {
-      const parts: Array<{ type: "text"; text: string } | { type: "image"; image: string }> = [
-        { type: "text", text: userMessage },
-      ];
+      const parts: Array<
+        { type: "text"; text: string } | { type: "file"; mediaType: string; data: string }
+      > = [{ type: "text", text: userMessage }];
       for (const image of images) {
-        parts.push({ type: "image", image: image.dataUrl });
+        // data 必须是裸 data URL 字符串（SDK 从中解析真实 mime）；包成 { type: "data" } 会被 SDK 拒绝
+        parts.push({ type: "file", mediaType: "image", data: image.dataUrl });
       }
       this.messages.push({ role: "user", content: parts });
     } else {

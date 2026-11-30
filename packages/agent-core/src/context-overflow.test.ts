@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ModelMessage } from "ai";
+import type { AgentStreamEvent } from "@zen/shared";
 
 import {
   clearStaleToolResults,
@@ -42,6 +43,55 @@ describe("summarizeWithModel", () => {
       await rejected;
     } finally {
       controller.abort();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("摘要成功：真实用量以 source=summary 上报一次", async () => {
+    const events: AgentStreamEvent[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: "chatcmpl-summary",
+          object: "chat.completion",
+          created: 0,
+          model: "test-model",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "摘要正文" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 900, completion_tokens: 40, total_tokens: 940 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    try {
+      const summary = await summarizeWithModel(
+        { ...summaryConfig, emit: (event) => events.push(event) },
+        [user("历史")],
+      );
+      expect(summary).toBe("摘要正文");
+      expect(events).toEqual([
+        { type: "usage", sessionId: "summary-cancel", source: "summary", inputTokens: 900, outputTokens: 40 },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("摘要请求失败：不上报用量", async () => {
+    const events: AgentStreamEvent[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error: { message: "bad request" } }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    try {
+      await expect(
+        summarizeWithModel({ ...summaryConfig, emit: (event) => events.push(event) }, [user("历史")]),
+      ).rejects.toBeDefined();
+      expect(events).toEqual([]);
+    } finally {
       fetchSpy.mockRestore();
     }
   });

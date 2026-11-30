@@ -27,4 +27,21 @@ describe("mcp-runtime", () => {
       text: "done",
     });
   });
+
+  it("运行时接口带可选取消信号：四参数实现可注册，信号原样到达", async () => {
+    vi.resetModules();
+    const mod = await import("./mcp-runtime");
+    const callMcpTool = vi.fn(
+      async (_serverName: string, _toolName: string, _args: unknown, signal?: AbortSignal) => ({
+        ok: !signal?.aborted,
+        text: "",
+      }),
+    );
+    mod.registerMcpRuntime(async () => ({ callMcpTool }));
+
+    const runtime = await mod.importMcpRuntime();
+    const signal = AbortSignal.abort();
+    await expect(runtime.callMcpTool("s", "t", {}, signal)).resolves.toEqual({ ok: false, text: "" });
+    expect(callMcpTool).toHaveBeenCalledWith("s", "t", {}, signal);
+  });
 });

@@ -3,6 +3,7 @@ import { generateText } from "ai";
 import type { ModelMessage } from "ai";
 
 import { createLanguageModel } from "./agent-model";
+import { usageFromPart } from "./agent-parts";
 import type { AgentSessionConfig } from "./agent-config";
 
 /**
@@ -63,6 +64,11 @@ export async function summarizeWithModel(
     messages,
     abortSignal: signal,
   });
+  // 摘要请求的真实开销计入用量账本；失败/取消时拿不到 usage，自然不上报
+  const usage = usageFromPart({ usage: result.usage });
+  if (usage) {
+    config.emit({ type: "usage", sessionId: config.sessionId, source: "summary", ...usage });
+  }
   return result.text.trim() || null;
 }
 

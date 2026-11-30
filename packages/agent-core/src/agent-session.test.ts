@@ -1204,6 +1204,11 @@ describe("GPT 系工具调用修复与缺 finish_reason 兜底", () => {
     const session = createSession(events, "sess-repair-input", "repair-tool-input");
     await session.start("建清单");
 
+    // 重写请求的真实开销以 source=repair 上报恰好一次（夹具对该请求返回 10/10）
+    expect(events.filter((event) => event.type === "usage" && event.source)).toEqual([
+      { type: "usage", sessionId: session.sessionId, source: "repair", inputTokens: 10, outputTokens: 10 },
+    ]);
+
     // 确实发起过一次模型结构化重写请求
     expect(requestBodies.some((body) => body.includes("tried to call the tool"))).toBe(true);
     expect(events.filter((event) => event.type === "error")).toEqual([]);

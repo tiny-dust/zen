@@ -1,5 +1,5 @@
 import { InvalidToolInputError, NoSuchToolError, tool } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import {
@@ -316,5 +316,94 @@ describe("buildToolCallRepair", () => {
       error: new NoSuchToolError({ toolName: "totally_unknown" }),
     });
     expect(unknown).toBeNull();
+  });
+
+  // 第 3 层：入参字段名写错，本地清理救不回，走同模型结构化重写
+  const needsModelRewrite = {
+    ...base,
+    toolCall: {
+      type: "tool-call" as const,
+      toolCallId: "c4",
+      toolName: "runTerminal",
+      input: '{"cmd":"ls"}',
+    },
+    error: new InvalidToolInputError({
+      toolName: "runTerminal",
+      toolInput: '{"cmd":"ls"}',
+      cause: new Error("invalid"),
+    }),
+  };
+
+  function mockRewriteResponse() {
+    return vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: "chatcmpl-repair",
+          object: "chat.completion",
+          created: 0,
+          model: "m",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: '{"command":"ls"}' },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+  }
+
+  it("模型重写成功：真实用量回调恰好一次；前两层零成本不回调", async () => {
+    const onUsage = vi.fn();
+    const metered = buildToolCallRepair(createLanguageModel(config()), undefined, onUsage);
+    const fetchSpy = mockRewriteResponse();
+    try {
+      // 第 1 层（工具名归一化）与第 2 层（本地清理）都不发请求
+      await metered({
+        ...base,
+        toolCall: { type: "tool-call", toolCallId: "c1", toolName: "run_terminal", input: "{}" },
+        error: new NoSuchToolError({ toolName: "run_terminal" }),
+      });
+      await metered({
+        ...base,
+        toolCall: {
+          type: "tool-call",
+          toolCallId: "c2",
+          toolName: "runTerminal",
+          input: '```json\n{"command":"ls"}\n```',
+        },
+        error: new InvalidToolInputError({
+          toolName: "runTerminal",
+          toolInput: '```json\n{"command":"ls"}\n```',
+          cause: new Error("invalid"),
+        }),
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(onUsage).not.toHaveBeenCalled();
+
+      const result = await metered(needsModelRewrite);
+      expect(result?.input).toBe('{"command":"ls"}');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(onUsage).toHaveBeenCalledTimes(1);
+      expect(onUsage).toHaveBeenCalledWith({ inputTokens: 12, outputTokens: 5 });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("用量回调抛错不影响已成功的修复", async () => {
+    const throwing = buildToolCallRepair(createLanguageModel(config()), undefined, () => {
+      throw new Error("计量失败");
+    });
+    const fetchSpy = mockRewriteResponse();
+    try {
+      const result = await throwing(needsModelRewrite);
+      expect(result?.input).toBe('{"command":"ls"}');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -770,9 +770,9 @@ export function buildToolSet(
         ? `[MCP ${bridge.serverName}.${bridge.name}] ${bridge.description}`
         : `[MCP ${bridge.serverName}.${bridge.name}] ${bridge.name}`,
       inputSchema: jsonSchema(bridge.inputSchema),
-      execute: async (input: unknown) => {
+      execute: async (input: unknown, { abortSignal }) => {
         const { callMcpTool } = await importMcpRuntime();
-        const result = await callMcpTool(bridge.serverName, bridge.name, input);
+        const result = await callMcpTool(bridge.serverName, bridge.name, input, abortSignal);
         if (!result.ok) {
           throw new Error(result.error ?? "MCP tool failed");
         }
@@ -808,6 +808,7 @@ async function importMcpRuntime(): Promise<{
     serverName: string,
     toolName: string,
     args: unknown,
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; text: string; error?: string; html?: string }>;
 }> {
   const mod = await import("./mcp-runtime");

@@ -4,6 +4,7 @@ let mcpRuntimeLoader: (() => Promise<{
     serverName: string,
     toolName: string,
     args: unknown,
+    signal?: AbortSignal,
   ): Promise<{
     ok: boolean;
     text: string;
@@ -19,6 +20,7 @@ export function registerMcpRuntime(
       serverName: string,
       toolName: string,
       args: unknown,
+      signal?: AbortSignal,
     ): Promise<{
       ok: boolean;
       text: string;

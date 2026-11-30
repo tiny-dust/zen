@@ -572,6 +572,36 @@ describe("browser / mcp 工具桥接", () => {
     await expect(execTool(tools["mcp__lark__bad"], {})).rejects.toThrow("mcp 失败");
   });
 
+  it("MCP 工具把 abortSignal 传给运行时；取消结果按失败抛出", async () => {
+    const seen: Array<AbortSignal | undefined> = [];
+    registerMcpRuntime(async () => ({
+      callMcpTool: async (_serverName, _toolName, _args, signal) => {
+        seen.push(signal);
+        return signal?.aborted
+          ? { ok: false, text: "", error: "MCP tools/call 已取消" }
+          : { ok: true, text: "mcp-done" };
+      },
+    }));
+    const tools = build({
+      mcpTools: [{ serverName: "lark", name: "ok", inputSchema: { type: "object", properties: {} } }],
+    });
+
+    const abort = new AbortController();
+    await expect(
+      execTool(tools["mcp__lark__ok"], {}, { abortSignal: abort.signal }),
+    ).resolves.toBe("mcp-done");
+    expect(seen[0]).toBe(abort.signal);
+
+    abort.abort();
+    await expect(
+      execTool(tools["mcp__lark__ok"], {}, { abortSignal: abort.signal }),
+    ).rejects.toThrow("MCP tools/call 已取消");
+
+    // 不带取消信号的调用方不受影响
+    await expect(execTool(tools["mcp__lark__ok"], {})).resolves.toBe("mcp-done");
+    expect(seen[2]).toBeUndefined();
+  });
+
   it("MCP App 长文本按工具上限截断，短文本和 HTML 保持原样", async () => {
     const html = "<main>app</main>";
     const long = "x".repeat(MAX_TOOL_RESULT_CHARS + 42);
