@@ -1,19 +1,31 @@
 <script setup lang="ts">
 import { IconArrowLeft as ArrowLeft, IconArrowUp as ArrowUp, IconChevronRight as ChevronRight, IconRefresh as RefreshCw, IconWifiOff as WifiOff } from "@tabler/icons-vue";
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, nextTick, onMounted, shallowRef, useTemplateRef, watch } from "vue";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { pairingStore } from "./pairingStore";
-import { useRemote } from "./useRemote";
+import { appUpdate, checkAppUpdate, installAppUpdate, postponeUpdate } from "./appUpdate";
+import { relayOrigin, useRemote } from "./useRemote";
 
 const remote = useRemote(pairingStore);
 const relay = shallowRef(import.meta.env.VITE_ZEN_RELAY_URL?.trim() || "");
 const showRelay = shallowRef(!relay.value);
 const code = shallowRef("");
 const draft = shallowRef("");
+const updateOrigin = computed(() => {
+  if (remote.pairingOrigin.value) return remote.pairingOrigin.value;
+  try {
+    return relay.value ? relayOrigin(relay.value) : null;
+  } catch {
+    return null;
+  }
+});
+
+onMounted(() => void checkAppUpdate(updateOrigin.value));
+watch(updateOrigin, (origin) => void checkAppUpdate(origin));
 
 async function pair() {
   if (await remote.pair(relay.value, code.value)) code.value = "";
@@ -62,6 +74,17 @@ watch(() => remote.messages.value, async () => {
         <RefreshCw />
       </Button>
     </header>
+
+    <div v-if="appUpdate.next.value" class="remote-update" role="alert">
+      <div class="remote-update-text">
+        <strong>有新版本 {{ appUpdate.next.value.versionName }}</strong>
+        <span v-if="appUpdate.busy.value">正在下载 {{ appUpdate.percent.value ?? 0 }}%</span>
+        <span v-else-if="appUpdate.error.value">{{ appUpdate.error.value }}</span>
+        <span v-else>{{ appUpdate.next.value.notes || '更新后可继续使用远程功能。' }}</span>
+      </div>
+      <Button size="sm" :disabled="appUpdate.busy.value" @click="installAppUpdate">更新</Button>
+      <Button variant="ghost" size="sm" :disabled="appUpdate.busy.value" @click="postponeUpdate">以后</Button>
+    </div>
 
     <main class="remote-main">
       <div v-if="remote.error.value" class="remote-error" role="alert">
@@ -159,6 +182,9 @@ watch(() => remote.messages.value, async () => {
 .remote-brand { font-size: 11px; font-weight: 600; letter-spacing: .03em; color: var(--color-mut); }
 .remote-brand-divider { padding: 0 3px; color: var(--color-dim); }
 .remote-title-group h1 { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 650; letter-spacing: -.02em; color: var(--color-txt-strong); }
+.remote-update { display: flex; flex: none; align-items: center; gap: 8px; padding: 9px 18px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); font-size: 12px; }
+.remote-update-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; color: var(--color-mut); }
+.remote-update-text strong { color: var(--color-txt-strong); font-size: 13px; font-weight: 600; }
 .remote-main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .remote-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; background: var(--color-danger-bg); color: var(--color-danger-fg); font-size: 13px; }
 .remote-center { display: flex; flex: 1; flex-direction: column; justify-content: center; align-items: center; padding: 28px; text-align: center; }

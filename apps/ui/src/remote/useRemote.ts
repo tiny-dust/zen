@@ -486,7 +486,7 @@ export function useRemote(store: PairingStore) {
     clearSession();
   });
 
-  return { deviceName, paired, online, loading, busy, error, visibleSessions, workspaces, workspaceId, selected, selectedId,
+  return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, visibleSessions, workspaces, workspaceId, selected, selectedId,
     messages, olderCursor, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
     leaveSession, selectSession, loadOlder, createSession, send };
 }
