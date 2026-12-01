@@ -35,11 +35,6 @@ const CODEX_SCOPE = "openid profile email offline_access api.connectors.read api
 const CODEX_ORIGINATOR = "codex_cli_rs";
 /** Codex 账号模式使用的接口前缀（ChatGPT 后端，而非 api.openai.com） */
 export const CODEX_API_BASE_URL = "https://chatgpt.com/backend-api/codex";
-/**
- * 模型目录按客户端版本下发：0.15x 起逐步放行 gpt-6 系列。
- * 这里声明一个能覆盖当前全部可用模型的版本（与「我们支持最新协议」一致）。
- */
-export const CODEX_CLIENT_VERSION = "0.160.0";
 /** 授权链接生成后 10 分钟内可粘贴回调 */
 const CODEX_PENDING_TTL_MS = 10 * 60_000;
 
@@ -58,6 +53,12 @@ const TERMINAL_REFRESH_ERRORS = new Set([
 ]);
 
 export type ChatGptAuthProfile = "zen" | "codex";
+
+interface ChatGptCredentials {
+  accessToken: string;
+  accountId?: string;
+  profile: ChatGptAuthProfile;
+}
 
 interface StoredTokens {
   /** 授权出自哪个客户端：zen = Zen 自注册，codex = Codex CLI 公共客户端 */
@@ -83,7 +84,7 @@ interface OAuthTokenResponse {
   expires_in?: number;
   scope?: string;
   token_type?: string;
-  error?: string;
+  error?: string | { code?: string };
   error_description?: string;
 }
 
@@ -133,19 +134,19 @@ function readTokensRow(providerId: string): { authMode: string | null; oauthEnc:
   return row ?? { authMode: null, oauthEnc: null };
 }
 
-async function saveTokens(providerId: string, tokens: StoredTokens): Promise<void> {
+async function saveTokens(providerId: string, tokens: StoredTokens, previous: string | null = null): Promise<boolean> {
   const enc = await encryptSecret(JSON.stringify(tokens));
-  getDb()
+  const result = getDb()
     .prepare(
       `UPDATE model_providers
        SET auth_mode = 'chatgpt-oauth', oauth_enc = ?, oauth_updated_at = ?, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND (? IS NULL OR (auth_mode = 'chatgpt-oauth' AND oauth_enc = ?))`,
     )
-    .run(enc, Date.now(), Date.now(), providerId);
+    .run(enc, Date.now(), Date.now(), providerId, previous, previous);
+  return result.changes > 0;
 }
 
-async function loadTokens(providerId: string): Promise<StoredTokens | null> {
-  const row = readTokensRow(providerId);
+async function loadTokens(providerId: string, row = readTokensRow(providerId)): Promise<StoredTokens | null> {
   if (!row?.oauthEnc) {
     return null;
   }
@@ -197,6 +198,7 @@ export async function getChatGptAuthStatus(providerId: string): Promise<ChatGptA
   }
   return {
     loggedIn: true,
+    profile: tokens.profile,
     email: tokens.email,
     accountId: tokens.accountId,
     planType: tokens.planType,
@@ -211,7 +213,7 @@ function tokenEndpointOf(tokens: StoredTokens): { url: string; headers: Record<s
   return tokens.profile === "codex"
     ? {
         url: CODEX_TOKEN_URL,
-        headers: { "content-type": "application/x-www-form-urlencoded", originator: CODEX_ORIGINATOR },
+        headers: { "content-type": "application/json", originator: CODEX_ORIGINATOR },
       }
     : {
         url: OAUTH_TOKEN_URL,
@@ -219,41 +221,41 @@ function tokenEndpointOf(tokens: StoredTokens): { url: string; headers: Record<s
       };
 }
 
-/**
- * 读取比本次请求更新的令牌：refresh_token 是一次性轮换的，
- * 另一条刷新路径先完成时库里的令牌已不同于本次使用的 refresh_token。
- * 此时旧请求的结果（成功或失败）都不能代表当前会话状态。
- */
-async function rotatedSince(providerId: string, used: StoredTokens): Promise<StoredTokens | null> {
-  const latest = await loadTokens(providerId);
-  if (!latest?.accessToken || !latest.refreshToken) return null;
-  return latest.refreshToken === used.refreshToken ? null : latest;
+/** 同一账号已被另一请求续期时复用新令牌。退出或切换账号时结束旧请求。 */
+async function readReplacementTokens(providerId: string, used: StoredTokens): Promise<StoredTokens> {
+  const row = readTokensRow(providerId);
+  const latest = row.authMode === "chatgpt-oauth" ? await loadTokens(providerId, row) : null;
+  if (!latest?.accessToken || !latest.refreshToken || !isAuthorized(latest.profile, latest.scopes) ||
+    latest.profile !== used.profile || latest.subject !== used.subject || latest.accountId !== used.accountId) {
+    throw new Error("ChatGPT 登录状态已变更，请重新发送消息");
+  }
+  return latest;
 }
 
-async function refreshTokens(providerId: string, tokens: StoredTokens): Promise<StoredTokens> {
+async function refreshTokens(providerId: string, tokens: StoredTokens, previous: string): Promise<StoredTokens> {
   const endpoint = tokenEndpointOf(tokens);
-  const body = new URLSearchParams({
+  const params = {
     grant_type: "refresh_token",
     client_id: tokens.clientId,
     refresh_token: tokens.refreshToken,
-  });
-  // 只有 Zen 客户端按 resource 申请公开 API 的账号令牌
-  if (tokens.profile === "zen") body.set("resource", OAUTH_RESOURCE);
+  };
+  const body = tokens.profile === "codex"
+    ? JSON.stringify(params)
+    : new URLSearchParams({ ...params, resource: OAUTH_RESOURCE }).toString();
   const response = await fetch(endpoint.url, {
     method: "POST",
     headers: endpoint.headers,
     signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
-    body: body.toString(),
+    body,
   });
   const data = (await response.json().catch(() => ({}))) as OAuthTokenResponse;
-  if (!response.ok || !data.access_token || !data.refresh_token) {
-    if (data.error && TERMINAL_REFRESH_ERRORS.has(data.error)) {
-      // refresh token 一次性轮换：库里若已换成另一份令牌，说明别的请求已完成刷新，
-      // 本次失败只代表旧令牌被轮换掉，不能据此清空整个登录态。
-      const rotated = await rotatedSince(providerId, tokens);
-      if (rotated) return rotated;
-      // 只在明确确认 refresh token 不可用时清除会话；注册 ID 留给重新登录。
-      await saveTokens(providerId, { ...tokens, accessToken: "", refreshToken: "", idToken: "", expiresAt: 0 });
+  if (!response.ok || !data.access_token || (!data.refresh_token && tokens.profile === "zen")) {
+    const errorCode = typeof data.error === "string" ? data.error : data.error?.code;
+    if (response.status >= 400 && response.status < 500 && errorCode && TERMINAL_REFRESH_ERRORS.has(errorCode)) {
+      const cleared = await saveTokens(
+        providerId, { ...tokens, accessToken: "", refreshToken: "", idToken: "", expiresAt: 0 }, previous,
+      );
+      if (!cleared) return readReplacementTokens(providerId, tokens);
       throw new Error("ChatGPT 登录已失效，请重新登录");
     }
     // 网络、服务端 5xx、畸形响应与 invalid_client 都不证明用户会话失效。
@@ -263,13 +265,10 @@ async function refreshTokens(providerId: string, tokens: StoredTokens): Promise<
   const claims = data.id_token
     ? await verifyChatGptIdToken(data.id_token, tokens.clientId, undefined, tokens.subject)
     : parseIdTokenClaims(tokens.idToken);
-  // 本请求期间另一条刷新路径已轮换出新令牌：旧令牌链的成功结果不能覆盖它。
-  const rotated = await rotatedSince(providerId, tokens);
-  if (rotated) return rotated;
   const next: StoredTokens = {
     ...tokens,
     accessToken: data.access_token,
-    refreshToken: data.refresh_token,
+    refreshToken: data.refresh_token || tokens.refreshToken,
     idToken: data.id_token || tokens.idToken,
     scopes,
     expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
@@ -277,7 +276,7 @@ async function refreshTokens(providerId: string, tokens: StoredTokens): Promise<
     accountId: claims.accountId ?? tokens.accountId,
     planType: claims.planType ?? tokens.planType,
   };
-  await saveTokens(providerId, next);
+  if (!await saveTokens(providerId, next, previous)) return readReplacementTokens(providerId, tokens);
   if (!isAuthorized(tokens.profile, scopes)) {
     throw new Error("ChatGPT 未授权使用账号计划，请重新登录并允许该权限");
   }
@@ -285,29 +284,70 @@ async function refreshTokens(providerId: string, tokens: StoredTokens): Promise<
 }
 
 /**
- * 解析可用凭据：临近过期（或已过期）先刷新。返回 access_token、账号 id 与授权来源；
- * 未登录抛错（调用方决定提示登录）。
+ * 解析可用凭据。临近到期或当前令牌被服务器拒绝时尝试续期。
  */
 export async function resolveChatGptCredentials(
   providerId: string,
-): Promise<{ accessToken: string; accountId?: string; profile: ChatGptAuthProfile }> {
+  rejected?: ChatGptCredentials,
+): Promise<ChatGptCredentials> {
   const row = readTokensRow(providerId);
   if (row?.authMode !== "chatgpt-oauth") {
     throw new Error("该供应商未启用 ChatGPT 登录");
   }
-  let tokens = await loadTokens(providerId);
-  if (!tokens?.accessToken || !tokens.refreshToken || !isAuthorized(tokens.profile, tokens.scopes)) {
+  let tokens = await loadTokens(providerId, row);
+  if (!row.oauthEnc || !tokens?.accessToken || !tokens.refreshToken || !isAuthorized(tokens.profile, tokens.scopes)) {
     throw new Error("ChatGPT 未登录，请到设置页完成登录");
   }
-  if (tokens.expiresAt - REFRESH_MARGIN_MS <= Date.now()) {
+  if (rejected && (tokens.profile !== rejected.profile || tokens.accountId !== rejected.accountId ||
+    (!rejected.accountId && tokens.accessToken !== rejected.accessToken))) {
+    throw new Error("ChatGPT 登录账号已变更，请重新发送消息");
+  }
+  if (tokens.expiresAt - REFRESH_MARGIN_MS <= Date.now() || tokens.accessToken === rejected?.accessToken) {
     const existing = inflightRefresh.get(providerId);
     const task =
       existing ??
-      refreshTokens(providerId, tokens).finally(() => inflightRefresh.delete(providerId));
+      refreshTokens(providerId, tokens, row.oauthEnc).finally(() => inflightRefresh.delete(providerId));
     inflightRefresh.set(providerId, task);
-    tokens = await task;
+    const refreshed = await task;
+    if (rejected && (tokens.subject !== refreshed.subject ||
+      rejected.profile !== refreshed.profile || rejected.accountId !== refreshed.accountId)) {
+      throw new Error("ChatGPT 登录账号已变更，请重新发送消息");
+    }
+    tokens = refreshed;
   }
   return { accessToken: tokens.accessToken, accountId: tokens.accountId, profile: tokens.profile };
+}
+
+/** 模型请求被拒绝时使用 OAuth 续期，再重试一次尚未开始的 Responses 请求。 */
+export function createCodexResponseFetch(
+  providerId: string,
+  credentials: ChatGptCredentials,
+  fastMode = false,
+): typeof globalThis.fetch {
+  let current = credentials;
+  return async (input, init) => {
+    // Responses SDK 发送可直接重放的 JSON。只对固定的 Codex 端点使用账号令牌。
+    if (String(input) !== `${CODEX_API_BASE_URL}/responses` || init?.method !== "POST" || typeof init.body !== "string") {
+      return fetch(input, init);
+    }
+    const sent = current;
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${sent.accessToken}`);
+    // Codex 映射 Fast 到 priority；在传输层设置，避免 SDK 按公开 API 的模型列表过滤。
+    const body = fastMode && sent.profile === "codex"
+      ? JSON.stringify({ ...JSON.parse(init.body), service_tier: "priority" })
+      : init.body;
+    const result = await fetch(input, { ...init, headers, body });
+    if (result.status !== 401) return result;
+
+    await result.body?.cancel();
+    init.signal?.throwIfAborted();
+    current = await resolveChatGptCredentials(providerId, sent);
+    init.signal?.throwIfAborted();
+    const retryHeaders = new Headers(headers);
+    retryHeaders.set("Authorization", `Bearer ${current.accessToken}`);
+    return fetch(input, { ...init, headers: retryHeaders, body });
+  };
 }
 
 // ---------- 登录流程（本地回调 + 浏览器授权） ----------
@@ -350,7 +390,8 @@ async function exchangeCode(
   });
   const data = (await response.json().catch(() => ({}))) as OAuthTokenResponse;
   if (!response.ok || !data.access_token || !data.refresh_token || !data.id_token) {
-    const detail = data.error_description || data.error || `HTTP ${response.status}`;
+    const errorCode = typeof data.error === "string" ? data.error : data.error?.code;
+    const detail = data.error_description || errorCode || `HTTP ${response.status}`;
     throw new Error(`授权码换取令牌失败：${detail}`);
   }
   return data;

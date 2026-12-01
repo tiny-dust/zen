@@ -11,7 +11,7 @@ import type {
 
 /**
  * 外部 agent 会话：列表 + 轨迹读取 + 在原厂商会话里续聊。
- * 续聊一律由主进程按固定配方调用本机 CLI，渲染层只能传「会话 id + 文本」。
+ * 续聊由主进程按固定配方调用本机 CLI，渲染层传会话 id、文本与可选的 Codex Fast。
  */
 export const externalSessionsApi = {
   externalSessions: {

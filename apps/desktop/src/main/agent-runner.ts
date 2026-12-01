@@ -10,7 +10,7 @@ import { buildApprovalGate } from "./approval-gate";
 import { getCuaService } from "./abilities/cua";
 import { detectCliRuntimes, startCliRun } from "./cli-runtime";
 import { getBrowserRegistry } from "./browser/service";
-import { getChatGptAuthStatus, resolveChatGptCredentials } from "./chatgpt-auth";
+import { createCodexResponseFetch, getChatGptAuthStatus, resolveChatGptCredentials } from "./chatgpt-auth";
 import { chatGptRequestTarget } from "./model-api";
 import { notifyLarkEvent } from "./lark/ipc";
 import { notifyTaskEvent } from "./tasks/runtime";
@@ -566,6 +566,7 @@ async function runAgentSinglePhase(
     // 其余供应商走静态 API Key
     let apiKey: string;
     let authHeaders: Record<string, string> | undefined;
+    let modelFetch: typeof globalThis.fetch | undefined;
     /** 实际请求端点：Codex 账号走 ChatGPT 后端，Zen 自注册账号走公开 API */
     let runBaseUrl = provider.baseUrl;
     if (isChatGptAuthProvider(provider)) {
@@ -576,6 +577,9 @@ async function runAgentSinglePhase(
       const target = chatGptRequestTarget(credentials);
       runBaseUrl = target.baseUrl;
       authHeaders = Object.keys(target.headers).length ? target.headers : undefined;
+      if (credentials.profile === "codex") {
+        modelFetch = createCodexResponseFetch(provider.id, credentials, request.fastMode === true);
+      }
     } else {
       apiKey = await loadProviderApiKey(provider.id);
       usageAccountKey = "";
@@ -699,6 +703,7 @@ async function runAgentSinglePhase(
       reasoningEffort: request.reasoningEffort,
       reasoning: capabilities.reasoning === true,
       authHeaders,
+      modelFetch,
       permissionMode: agentSettings.permissionMode,
       planReadOnly: runMode === "plan",
       // 会话模式指令追加在基础提示词之后（interactive 不追加，保持现状）；

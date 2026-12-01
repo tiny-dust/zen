@@ -13,10 +13,13 @@ import type {
 import { DEFAULT_BROWSER_SETTINGS } from "@zen/shared";
 
 import { kernelLabels, withTimeout } from "./browser-utils";
+import { httpUrl, matchesNavigationUrl, navigationErrorCode } from "./navigation";
 import { installPasswordCapture } from "./password-capture";
 
 type StatusListener = (status: BrowserStatus) => void;
 type PickListener = (ref: BrowserElementRef) => void;
+type ExplicitLoad = { url: string; finish: () => void; fail: (error: unknown) => void };
+type MainFrameLoad = { url: string; sameDocument: boolean; committed: boolean; request?: ExplicitLoad };
 
 /**
  * 产品内浏览器底层：Electron WebContentsView。
@@ -46,8 +49,10 @@ export class BrowserViewManager {
   protected statusListeners = new Set<StatusListener>();
   protected pickListeners = new Set<PickListener>();
   protected debuggerAttached = false;
-  protected starting: Promise<BrowserStatus> | null = null;
-  protected navigateToken = 0;
+  protected failedNavigationUrl: string | null = null;
+  private mainFrameLoad: MainFrameLoad | null = null;
+  private explicitLoad: ExplicitLoad | null = null;
+  private stoppedInPageUrl: string | null = null;
   /** 系统弹窗（sheet/文件选择）显示期间的压制计数，防止 WebContentsView 盖住弹窗 */
   protected dialogSuppress = 0;
   /** 浏览器设置（UA / 缩放），由 service 层从 ~/.zen/config.json 载入并应用 */
@@ -214,20 +219,14 @@ export class BrowserViewManager {
       this.applyBounds();
       return this.getStatus();
     }
-    if (this.starting) {
-      // 已有启动流程：最多再等 12s，避免无限挂起拖死 open
-      return withTimeout(this.starting, 12_000, "浏览器启动");
-    }
-    this.starting = withTimeout(this.launch(), 12_000, "浏览器启动").finally(() => {
-      this.starting = null;
-    });
-    return this.starting;
+    return this.launch();
   }
 
-  private async launch(): Promise<BrowserStatus> {
-    this.setStatus({ state: "starting", error: undefined, ...kernelLabels() });
+  private launch(): BrowserStatus {
+    this.setStatus({ state: "starting", error: undefined });
     try {
-      const win = this.requireWindow();
+      const pip = this.pipMode === "floating" ? this.pipWindow : null;
+      const win = pip && !pip.isDestroyed() ? pip : this.requireWindow();
       this.teardownView();
 
       if (typeof win.contentView?.addChildView !== "function") {
@@ -253,46 +252,74 @@ export class BrowserViewManager {
       const wc = view.webContents;
       // 应用持久化设置（UA / 缩放）：新视图也要带上，重启后仍生效
       this.applyBrowserSettings(this.settings);
-      wc.setWindowOpenHandler((details) => {
-        void wc.loadURL(details.url).catch(() => undefined);
+      const isCurrent = () => this.view === view && !wc.isDestroyed();
+      wc.setWindowOpenHandler(({ url, disposition, frameName, features, postBody }) => {
+        if (isCurrent() && httpUrl(url) && disposition === "foreground-tab" && !frameName && !features && !postBody) {
+          this.openLinkInView(url);
+        }
         return { action: "deny" };
       });
 
+      wc.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
+        if (!isCurrent() || !isMainFrame) return;
+        const explicit = this.explicitLoad;
+        const request = explicit && matchesNavigationUrl(explicit.url, url) ? explicit : undefined;
+        if (isSameDocument && this.mainFrameLoad && !request) return;
+        if (this.stoppedInPageUrl && matchesNavigationUrl(this.stoppedInPageUrl, url)) this.stoppedInPageUrl = null;
+        this.mainFrameLoad = { url, sameDocument: isSameDocument, committed: false, request };
+      });
+      wc.on("did-redirect-navigation", ({ isMainFrame, url }) => {
+        if (isCurrent() && isMainFrame && this.mainFrameLoad) this.mainFrameLoad.url = url;
+      });
       wc.on("page-title-updated", (event, title) => {
         event.preventDefault();
-        this.setStatus({ title });
+        if (isCurrent() && !this.failedNavigationUrl && wc.getURL() === this.state.url) this.setStatus({ title });
       });
       wc.on("did-navigate", (_event, url) => {
-        this.setStatus({
-          url,
-          canGoBack: wc.canGoBack(),
-          canGoForward: wc.canGoForward(),
-        });
+        const load = this.mainFrameLoad;
+        if (!isCurrent() || !load || load.sameDocument || !matchesNavigationUrl(load.url, url)) return;
+        load.committed = true;
         this.consoleBuffer = [];
+        this.commitPage(wc, url);
       });
-      wc.on("did-navigate-in-page", (_event, url) => {
-        this.setStatus({
-          url,
-          canGoBack: wc.canGoBack(),
-          canGoForward: wc.canGoForward(),
-        });
-      });
-      wc.on("did-finish-load", () => {
-        this.refreshMetaSync(wc);
-      });
-      wc.on("did-frame-finish-load", (_event, isMainFrame) => {
-        if (isMainFrame) this.onMainFrameLoaded(wc);
-      });
-      wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-        if (!isMainFrame || errorCode === -3) {
-          // -3 ERR_ABORTED：重定向/用户取消，不算失败
+      wc.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+        if (!isCurrent() || !isMainFrame || wc.getURL() !== url) return;
+        if (this.stoppedInPageUrl && matchesNavigationUrl(this.stoppedInPageUrl, url)) return;
+        const load = this.mainFrameLoad;
+        if (load?.sameDocument) {
+          if (!matchesNavigationUrl(load.url, url)) return;
+          this.mainFrameLoad = null;
+        } else if (load && !load.committed) {
           return;
         }
-        this.setStatus({
-          error: `${errorDescription || "页面加载失败"}（${errorCode}）${validatedURL || ""}`,
-        });
+        this.commitPage(wc, url);
+        if (load?.sameDocument) load.request?.finish();
+      });
+      wc.on("did-finish-load", () => {
+        // Chromium 的失败文档也触发 finish（甚至可能结算后一次 loadURL），先核对主帧提交。
+        const load = this.mainFrameLoad;
+        if (!isCurrent() || !load?.committed || wc.getURL() !== this.state.url) return;
+        this.mainFrameLoad = null;
+        this.setStatus({ title: wc.getTitle(), ...this.historyState(wc) });
+        load.request?.finish();
+        if (isCurrent()) this.onMainFrameLoaded(wc);
+      });
+      wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        const load = this.mainFrameLoad;
+        // ERR_ABORTED 可能来自被替换的同 URL 请求，不能结算当前加载。
+        if (!isCurrent() || !isMainFrame || errorCode === -3 || !load || !matchesNavigationUrl(load.url, validatedURL)) return;
+        this.mainFrameLoad = null;
+        const message = `${errorDescription || "页面加载失败"}（${errorCode}）${validatedURL}`;
+        if (load.request) {
+          load.request.fail(Object.assign(new Error(message), { code: errorDescription, url: validatedURL }));
+          this.setStatus(this.historyState(wc));
+        } else {
+          this.failedNavigationUrl = validatedURL;
+          this.setStatus({ ...this.historyState(wc), error: message });
+        }
       });
       wc.on("console-message", (_event, level, message, line, sourceId) => {
+        if (!isCurrent()) return;
         const levelName =
           typeof level === "number"
             ? (["verbose", "info", "warning", "error"] as const)[level] || "log"
@@ -305,26 +332,30 @@ export class BrowserViewManager {
           ts: Date.now(),
         });
       });
+      wc.on("render-process-gone", (_event, details) => {
+        if (!isCurrent()) return;
+        const error = new Error(`页面渲染进程已退出（${details.reason}）`);
+        const retryUrl = this.mainFrameLoad?.url || this.state.url;
+        if (retryUrl && retryUrl !== "about:blank") this.failedNavigationUrl = retryUrl;
+        this.teardownView();
+        this.onViewUnavailable(wc, error);
+        this.setStatus({
+          state: "error", error: error.message, pageId: null, visible: false, picking: false,
+          canGoBack: false, canGoForward: false,
+        });
+      });
       wc.on("destroyed", () => {
-        this.view = null;
-        this.debuggerAttached = false;
-        // 页面被销毁时画中画可能仍悬浮着：一并关掉，避免留下空壳窗口
-        if (this.pipWindow && !this.pipWindow.isDestroyed()) {
-          try {
-            this.pipWindow.destroy();
-          } catch {
-            // ignore
-          }
-        }
+        if (this.view !== view) return;
+        this.teardownView();
+        this.onViewUnavailable(wc, new Error("页面已关闭"));
+        // 当前页面被销毁时一起关闭 PiP，避免留下空壳窗口。
+        const pip = this.pipWindow;
         this.pipWindow = null;
         this.pipMode = "off";
+        if (pip && !pip.isDestroyed()) pip.destroy();
         this.setStatus({
-          state: "stopped",
-          pageId: null,
-          visible: false,
-          picking: false,
-          pip: false,
-          pipHidden: false,
+          state: "stopped", pageId: null, visible: false, picking: false, pip: false, pipHidden: false,
+          canGoBack: false, canGoForward: false,
         });
       });
 
@@ -350,42 +381,69 @@ export class BrowserViewManager {
       }
       this.applyBounds();
 
-      // 预热 about:blank，验证 guest 可加载（失败不阻断）
-      try {
-        await withTimeout(wc.loadURL("about:blank"), 3000, "预热 about:blank");
-      } catch (error) {
-        console.warn("[zen-browser] warmup about:blank failed", error);
-      }
-
       return this.getStatus();
     } catch (error) {
+      this.teardownView();
       const message = error instanceof Error ? error.message : "内嵌浏览器启动失败";
-      this.setStatus({ state: "error", error: message });
+      this.setStatus({ state: "error", error: message, pageId: null, visible: false });
       return this.getStatus();
     }
   }
 
-  protected refreshMetaSync(wc: Electron.WebContents): void {
-    try {
-      this.setStatus({
-        url: wc.getURL(),
-        title: wc.getTitle(),
-        pageId: wc.id,
-        canGoBack: wc.canGoBack(),
-        canGoForward: wc.canGoForward(),
-        error: undefined,
+  private historyState({ navigationHistory }: Electron.WebContents) {
+    return { canGoBack: navigationHistory.canGoBack(), canGoForward: navigationHistory.canGoForward() };
+  }
+
+  private commitPage(wc: Electron.WebContents, url: string): void {
+    this.failedNavigationUrl = null;
+    this.setStatus({ url, title: wc.getTitle(), error: undefined, ...this.historyState(wc) });
+  }
+
+  protected loadPage(wc: Electron.WebContents, url: string, signal: AbortSignal): Promise<void> {
+    let explicit: ExplicitLoad | undefined;
+    const abort = () => explicit?.fail(signal.reason);
+    const load = new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      explicit = { url, finish: resolve, fail: reject };
+      this.explicitLoad = explicit;
+      signal.addEventListener("abort", abort, { once: true });
+      void wc.loadURL(url).catch((error: unknown) => {
+        const pending = this.mainFrameLoad;
+        // Electron 可在同文档导航提交前因 did-stop-loading 提前拒绝 loadURL。
+        if (navigationErrorCode(error) === "ERR_FAILED" && pending?.sameDocument && pending.request === explicit) return;
+        reject(error);
       });
-    } catch {
-      // ignore
+    });
+    return load.finally(() => {
+      signal.removeEventListener("abort", abort);
+      if (this.explicitLoad === explicit) this.explicitLoad = null;
+      if (explicit && this.mainFrameLoad?.request === explicit) this.mainFrameLoad = null;
+    });
+  }
+
+  protected stopMainFrameLoad(wc: Electron.WebContents): void {
+    if (this.view?.webContents !== wc || wc.isDestroyed()) return;
+    if (this.mainFrameLoad?.sameDocument) this.stoppedInPageUrl = this.mainFrameLoad.url;
+    this.mainFrameLoad = null;
+    this.explicitLoad = null;
+    try {
+      wc.stop();
+    } catch (error) {
+      console.warn("[zen-browser] could not stop navigation", error);
     }
   }
+
+  protected openLinkInView(_url: string): void {}
+
+  protected onViewUnavailable(_wc: Electron.WebContents, _error: Error): void {}
 
   /** 服务层可在主帧完成加载后执行站点级能力；子帧不会触发。 */
   protected onMainFrameLoaded(_wc: Electron.WebContents): void {}
 
   protected async refreshMeta(): Promise<void> {
     const wc = this.requireWebContents();
-    this.refreshMetaSync(wc);
+    if (this.failedNavigationUrl || wc.getURL() !== this.state.url) return;
+    this.setStatus({ title: wc.getTitle(), ...this.historyState(wc) });
   }
 
   protected pushConsole(entry: BrowserConsoleEntry): void {
@@ -411,34 +469,21 @@ export class BrowserViewManager {
     const view = this.view;
     this.view = null;
     this.debuggerAttached = false;
-    if (!view) {
-      return;
+    this.mainFrameLoad = null;
+    this.explicitLoad = null;
+    this.stoppedInPageUrl = null;
+    if (!view) return;
+    const win = this.pipMode === "floating" ? this.pipWindow : this.hostWindow;
+    try {
+      if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
+    } catch {
+      // 窗口可能已关闭。
     }
     try {
       const wc = view.webContents;
-      if (!wc.isDestroyed()) {
-        if (wc.debugger.isAttached()) {
-          try {
-            wc.debugger.detach();
-          } catch {
-            // ignore
-          }
-        }
-        const closable = wc as Electron.WebContents & { close?: () => void };
-        if (typeof closable.close === "function") {
-          closable.close();
-        }
-      }
+      if (!wc.isDestroyed()) wc.close();
     } catch {
-      // ignore
-    }
-    try {
-      const win = this.hostWindow;
-      if (win && !win.isDestroyed()) {
-        win.contentView.removeChildView(view);
-      }
-    } catch {
-      // ignore
+      // WebContents 可能已销毁。
     }
   }
 }

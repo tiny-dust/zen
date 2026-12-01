@@ -11,7 +11,13 @@ import type {
 } from "@zen/shared";
 
 import { BrowserAutofillApi } from "./browser-autofill";
-import { delay, kernelLabels, withTimeout } from "./browser-utils";
+import { kernelLabels, withTimeout } from "./browser-utils";
+import { watchNavigationDownload } from "./navigation-download";
+import { httpUrl, isLoopbackConnectionFailure, localhostCandidates, navigationErrorCode } from "./navigation";
+
+const NAVIGATION_BUDGET_MS = 15_000;
+const NAVIGATION_CANCELLED = Symbol("navigation cancelled");
+const NAVIGATION_TIMEOUT = new Error(`页面加载超时（${NAVIGATION_BUDGET_MS}ms）`);
 
 export interface BrowserDebugInfo {
   hasView: boolean;
@@ -46,146 +52,145 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
     this.scope = scope;
   }
 
-  /** localhost / IPv6 字面量：本地 dev server 常只监听 ::1 或 127.0.0.1，逐个候选重试 */
-  private localhostCandidates(raw: string): string[] {
-    const target = raw.trim();
-    if (!target) {
-      return [];
-    }
-    let url: URL;
+  private activeNavigation: { controller: AbortController; contents: Electron.WebContents | null } | null = null;
+
+  private async runNavigation<T>(
+    run: (wc: Electron.WebContents, signal: AbortSignal, checkBudget: () => void, remainingMs: () => number) => T | Promise<T>,
+    onFailure: (error: unknown) => T,
+  ): Promise<T> {
+    const deadline = performance.now() + NAVIGATION_BUDGET_MS;
+    this.activeNavigation?.controller.abort(NAVIGATION_CANCELLED);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const navigation: NonNullable<BrowserService["activeNavigation"]> = { controller, contents: null };
+    this.activeNavigation = navigation;
+
+    const interrupt = () => controller.abort(NAVIGATION_TIMEOUT);
+    const timer = setTimeout(interrupt, NAVIGATION_BUDGET_MS);
+    const checkBudget = () => {
+      if (performance.now() >= deadline) interrupt();
+      signal.throwIfAborted();
+    };
+    let rejectOnAbort: (reason: unknown) => void = () => {};
+    const aborted = new Promise<never>((_resolve, reject) => { rejectOnAbort = reject; });
+    const onAbort = () => {
+      rejectOnAbort(signal.reason);
+      if (navigation.contents) this.stopMainFrameLoad(navigation.contents);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    const perform = async () => {
+      const status = await this.ensureRunning();
+      checkBudget();
+      if (status.state !== "running") throw new Error(status.error || "内嵌浏览器未就绪");
+      navigation.contents = this.requireWebContents();
+      return run(navigation.contents, signal, checkBudget, () => deadline - performance.now());
+    };
     try {
-      url = new URL(target);
-    } catch {
-      return [target];
+      const result = await Promise.race([aborted, perform()]);
+      checkBudget();
+      return result;
+    } catch (error) {
+      return onFailure(this.activeNavigation === navigation ? error : NAVIGATION_CANCELLED);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      if (this.activeNavigation === navigation) this.activeNavigation = null;
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return [target];
-    }
-    const host = url.hostname.toLowerCase();
-    const isLocalHost =
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host === "[::1]" ||
-      host === "0.0.0.0";
-    if (!isLocalHost) {
-      return [target];
-    }
-    const port = url.port ? `:${url.port}` : "";
-    const path = `${url.pathname}${url.search}${url.hash}`;
-    const proto = url.protocol;
-    return [
-      target,
-      `${proto}//127.0.0.1${port}${path}`,
-      `${proto}//[::1]${port}${path}`,
-      `${proto}//localhost${port}${path}`,
-    ];
   }
 
-  async open(url: string): Promise<BrowserOpenResult> {
-    const token = ++this.navigateToken;
-    const candidates = this.localhostCandidates(url);
-    try {
-      const status = await this.ensureRunning();
-      if (status.state === "error") {
-        return { ok: false, url, title: "", error: status.error || "内嵌浏览器未就绪" };
-      }
-      const target = url.trim();
-      if (!target) {
-        return { ok: false, url, title: "", error: "地址为空" };
-      }
-      const wc = this.requireWebContents();
-
-      // 可见性一律由渲染层 bounds 推送（setBounds(rect, true)）驱动：无合法 bounds
-      // （面板未开/未同步，如后台工作区的 agent 打开页面）时保持隐藏。
-      // 旧实现在这里用 fallbackBounds 猜测矩形并强制点亮，会把视图亮在错误位置
-      // 盖住其它面板/内容（遮挡 bug 根因之一）。
-      this.applyBounds();
-
-      this.setStatus({ error: undefined });
-      let lastError: Error | null = null;
+  open(url: string): Promise<BrowserOpenResult> {
+    const target = url.trim();
+    const candidates = localhostCandidates(target);
+    const attempted: string[] = [];
+    return this.runNavigation<BrowserOpenResult>(async (wc, signal, checkBudget, remainingMs) => {
+      if (!target) throw new Error("地址为空");
       for (const candidate of candidates) {
+        checkBudget();
+        attempted.push(candidate);
+        const download = httpUrl(candidate) ? watchNavigationDownload(wc, candidate) : undefined;
+        const disposeDownload = () => download?.dispose();
+        signal.addEventListener("abort", disposeDownload, { once: true });
         try {
-          await withTimeout(wc.loadURL(candidate), 15_000, "页面加载");
-          if (token !== this.navigateToken) {
-            return { ok: true, url: wc.getURL() || candidate, title: wc.getTitle() || "" };
-          }
-          this.refreshMetaSync(wc);
-          this.applyBounds();
+          await this.loadPage(wc, candidate, signal);
+          checkBudget();
           return { ok: true, url: this.state.url || candidate, title: this.state.title };
         } catch (error) {
-          lastError = error instanceof Error ? error : new Error(String(error));
-          // ERR_CONNECTION_REFUSED / 超时 → 换下一候选（IPv4/IPv6）
+          checkBudget();
+          const code = navigationErrorCode(error);
+          if (download && (code === "ERR_FAILED" || code === "ERR_ABORTED") &&
+            await download.wait(Math.min(500, Math.max(0, remainingMs())))) {
+            checkBudget();
+            this.failedNavigationUrl = null;
+            this.setStatus({ error: undefined });
+            return { ok: true, download: true, url: candidate, title: "" };
+          }
+          checkBudget();
+          if (attempted.length === candidates.length || !isLoopbackConnectionFailure(error, candidate)) throw error;
+        } finally {
+          signal.removeEventListener("abort", disposeDownload);
+          disposeDownload();
         }
       }
-      throw lastError || new Error("打开页面失败");
-    } catch (error) {
+      throw new Error("打开页面失败");
+    }, (error) => {
+      if (error === NAVIGATION_CANCELLED || navigationErrorCode(error) === "ERR_ABORTED") {
+        return { ok: false, cancelled: true, url, title: "" };
+      }
       const message = error instanceof Error ? error.message : "打开页面失败";
-      const hint =
-        /ERR_|超时|failed|refused|not allowed|无法/i.test(message) && candidates.length > 1
-          ? `${message}（已尝试：${candidates.join(" / ")}）`
-          : message;
+      const hint = attempted.length > 1 ? `${message}（已尝试：${attempted.join(" / ")}）` : message;
+      if (target) this.failedNavigationUrl = target;
       this.setStatus({ error: hint });
       return { ok: false, url, title: "", error: hint };
-    }
+    });
   }
 
-  async goBack(): Promise<BrowserActionResult> {
-    try {
-      await this.ensureRunning();
-      const wc = this.requireWebContents();
-      if (!wc.canGoBack()) {
-        return { ok: false, error: "没有可后退的历史" };
-      }
-      wc.goBack();
-      await delay(150);
-      this.refreshMetaSync(wc);
-      return { ok: true, url: this.state.url, title: this.state.title };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "后退失败" };
-    }
+  protected override openLinkInView(url: string): void {
+    void this.open(url);
   }
 
-  async goForward(): Promise<BrowserActionResult> {
-    try {
-      await this.ensureRunning();
-      const wc = this.requireWebContents();
-      if (!wc.canGoForward()) {
-        return { ok: false, error: "没有可前进的历史" };
-      }
-      wc.goForward();
-      await delay(150);
-      this.refreshMetaSync(wc);
-      return { ok: true, url: this.state.url, title: this.state.title };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "前进失败" };
-    }
+  protected override onViewUnavailable(wc: Electron.WebContents, error: Error): void {
+    if (this.activeNavigation?.contents === wc) this.activeNavigation.controller.abort(error);
   }
 
-  async reload(ignoreCache = false): Promise<BrowserActionResult> {
-    try {
-      await this.ensureRunning();
-      const wc = this.requireWebContents();
-      if (ignoreCache) {
-        wc.reloadIgnoringCache();
-      } else {
-        wc.reload();
-      }
-      await delay(150);
-      this.refreshMetaSync(wc);
-      return { ok: true, url: this.state.url, title: this.state.title };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "刷新失败" };
+  private dispatchNavigation(action: (wc: Electron.WebContents) => void): Promise<BrowserActionResult> {
+    return this.runNavigation<BrowserActionResult>((wc) => {
+      action(wc);
+      return { ok: true };
+    }, (error) => ({ ok: false, error: error instanceof Error ? error.message : undefined }));
+  }
+
+  goBack(): Promise<BrowserActionResult> {
+    return this.dispatchNavigation(({ navigationHistory }) => {
+      if (!navigationHistory.canGoBack()) throw new Error("没有可后退的历史");
+      navigationHistory.goBack();
+    });
+  }
+
+  goForward(): Promise<BrowserActionResult> {
+    return this.dispatchNavigation(({ navigationHistory }) => {
+      if (!navigationHistory.canGoForward()) throw new Error("没有可前进的历史");
+      navigationHistory.goForward();
+    });
+  }
+
+  reload(ignoreCache = false): Promise<BrowserActionResult> {
+    const failedUrl = this.failedNavigationUrl;
+    const wc = this.view?.webContents;
+    if (failedUrl && (!wc || wc.isDestroyed() || wc.getURL() !== failedUrl)) {
+      return this.open(failedUrl);
     }
+    return this.dispatchNavigation((contents) => {
+      if (ignoreCache) contents.reloadIgnoringCache();
+      else contents.reload();
+    });
   }
 
   async openInSystemBrowser(url?: string): Promise<{ ok: boolean; error?: string }> {
-    const target = (url || this.state.url || "").trim();
-    if (!target || target === "about:blank") {
-      return { ok: false, error: "当前没有可打开的地址" };
-    }
+    const target = httpUrl((url || this.state.url).trim());
+    if (!target) return { ok: false, error: "仅支持在系统浏览器中打开 HTTP(S) 地址" };
     try {
-      await shell.openExternal(target);
+      await shell.openExternal(target.href);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "无法打开系统浏览器" };
@@ -250,15 +255,15 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
   }
 
   dispose(): void {
-    void this.stopElementPick();
-    // 主窗口关闭/退出（will-quit → shutdownBrowserService）：画中画悬浮窗一并清理
+    this.activeNavigation?.controller.abort(NAVIGATION_CANCELLED);
+    this.teardownView();
     this.destroyPipWindow();
     this.pipMode = "off";
-    this.teardownView();
     this.wantVisible = false;
-    this.starting = null;
+    this.failedNavigationUrl = null;
     this.setStatus({
       state: "stopped",
+      error: undefined,
       pageId: null,
       url: "",
       title: "",

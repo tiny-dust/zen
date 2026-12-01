@@ -181,7 +181,7 @@ describe("续聊配方", () => {
       "--output-format",
       "text",
     ]);
-    expect(buildResumeArgs("codex", "x-1", "hi")).toEqual(["exec", "resume", "x-1", "hi"]);
+    expect(buildResumeArgs("codex", "x-1", "hi")).toEqual(["exec", "resume", "--", "x-1", "hi"]);
     expect(buildResumeArgs("gemini", "g-1", "hi")).toEqual(["--resume", "g-1", "-p", "hi"]);
     expect(buildResumeArgs("dsh", "d-1", "hi")).toBeNull();
     expect(buildResumeArgs("grok", "k-1", "hi")).toBeNull();
@@ -189,7 +189,7 @@ describe("续聊配方", () => {
 
   it.each([
     ["claude", "c-1", ["--resume", "c-1", "-p", 'hi there "quoted" ; rm -rf /', "--output-format", "text"]],
-    ["codex", "x-1", ["exec", "resume", "x-1", 'hi there "quoted" ; rm -rf /']],
+    ["codex", "x-1", ["exec", "resume", "--", "x-1", 'hi there "quoted" ; rm -rf /']],
     ["gemini", "g-1", ["--resume", "g-1", "-p", 'hi there "quoted" ; rm -rf /']],
   ] as const)("%s 按配方原样传参（不经 shell，消息保持单个参数）", async (client, sessionId, args) => {
     const events: ExternalRunEvent[] = [];
@@ -205,6 +205,45 @@ describe("续聊配方", () => {
     expect(events.at(-1)?.type).toBe("done");
     // 假 CLI 逐行回显收到的 argv：顺序一致、消息没被拆成多段
     expect(deltaText(events).split("\n").filter(Boolean)).toEqual([...args]);
+  });
+});
+
+describe("Codex Fast", () => {
+  it.skipIf(process.platform === "win32")("显式启用才传固定档位覆盖，正文留在参数分隔符后", async () => {
+    const events: ExternalRunEvent[] = [];
+    const message = "--help";
+    const result = await sendExternalMessage(
+      { id: "codex:fast-1", message, codexFast: true },
+      (event) => events.push(event),
+      {
+        capabilities: [capability("codex", join(binDir, "codex"))],
+        findSession: async () => session("codex", "fast-1"),
+      },
+    );
+    expect(result).toHaveProperty("runId");
+    await waitForTerminal(events);
+    expect(events.at(-1)?.type).toBe("done");
+    expect(deltaText(events).trimEnd().split("\n")).toEqual([
+      "-c", "features.fast_mode=true", "-c", 'service_tier="fast"',
+      "exec", "resume", "--", "fast-1", message,
+    ]);
+  });
+
+  it.each([
+    ["codex", "true", "选项无效"],
+    ["claude", true, "仅 Codex"],
+  ] as const)("拒绝无效或不适用的 Fast 请求：%s / %s", async (client, codexFast, error) => {
+    const events: ExternalRunEvent[] = [];
+    const result = await sendExternalMessage(
+      { id: `${client}:x-1`, message: "hi", codexFast },
+      (event) => events.push(event),
+      {
+        capabilities: [capability(client, join(binDir, client))],
+        findSession: async () => session(client, "x-1"),
+      },
+    );
+    expect(result).toHaveProperty("error", expect.stringContaining(error));
+    expect(events).toHaveLength(0);
   });
 });
 

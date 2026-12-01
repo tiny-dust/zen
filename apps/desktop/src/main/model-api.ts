@@ -1,5 +1,6 @@
 import { extractChatText } from "./model-api-transform";
-import { CODEX_API_BASE_URL, CODEX_CLIENT_VERSION, resolveChatGptCredentials } from "./chatgpt-auth";
+import { CODEX_API_BASE_URL, resolveChatGptCredentials } from "./chatgpt-auth";
+import { resolveCodexClientVersion } from "./codex-client-version";
 import type { ChatGptAuthProfile } from "./chatgpt-auth";
 import { inspectModelCapabilities, mergeApiModelCapabilities, parseApiModelCapabilities, resolveModelCapabilities } from "./model-capabilities";
 import {
@@ -134,22 +135,28 @@ function mapOpenAiModels(data: unknown): FetchModelsResult {
 
 /** ChatGPT 方案的账号目录使用 models/slug/visibility，而非公开 API 的 data/id。 */
 export function mapChatGptModels(data: unknown): FetchModelsResult {
-  const payload = data as { models?: Array<Record<string, unknown>> };
-  if (!Array.isArray(payload?.models)) throw new Error("ChatGPT 模型目录格式无效");
-  const models = payload.models
-    .filter((item) => item?.visibility === "list")
-    .map((item) => {
-      const id = firstString(item, ["slug"]);
-      if (!id) return null;
-      const explicit = parseApiModelCapabilities(item);
-      return {
-        id,
-        name: firstString(item, ["display_name"]) || id,
-        // 账号目录未声明视觉时不从模型名称猜测，避免给纯代码模型发送图片。
-        capabilities: { ...mergeApiModelCapabilities(id, item), vision: explicit.vision },
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  if (!data || typeof data !== "object" || !("models" in data) || !Array.isArray(data.models)) {
+    throw new Error("ChatGPT 模型目录格式无效");
+  }
+  const models: FetchModelsResult["models"] = [];
+  for (const raw of data.models) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("ChatGPT 模型目录条目格式无效");
+    }
+    const item = raw as Record<string, unknown>;
+    if (typeof item.visibility !== "string") throw new Error("ChatGPT 模型目录缺少可见性");
+    if (item.visibility !== "list") continue;
+    const id = firstString(item, ["slug"]);
+    // 畸形目录不能当成空目录入库，否则会删除用户已有的账号模型。
+    if (!id) throw new Error("ChatGPT 模型目录缺少模型 ID");
+    const explicit = parseApiModelCapabilities(item);
+    models.push({
+      id,
+      name: firstString(item, ["display_name"]) || id,
+      // 账号目录未声明视觉时不从模型名称猜测，避免给纯代码模型发送图片。
+      capabilities: { ...mergeApiModelCapabilities(id, item), vision: explicit.vision },
+    });
+  }
   return { models, fetchedAt: Date.now() };
 }
 
@@ -214,7 +221,7 @@ export async function fetchModelsFromProvider(provider: ProviderSummary): Promis
     const codex = credentials.profile === "codex";
     // Codex 账号的模型目录挂在 ChatGPT 后端，需要附带客户端版本
     const url = codex
-      ? `${CODEX_API_BASE_URL}/models?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`
+      ? `${CODEX_API_BASE_URL}/models?client_version=${encodeURIComponent(await resolveCodexClientVersion())}`
       : `${CHATGPT_PROVIDER_BASE_URL}/models`;
     const data = await fetchJson(url, {
       method: "GET",

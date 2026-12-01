@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -71,7 +71,7 @@ describe("RemoteBridge", () => {
 
   async function ready() {
     await bridge.start();
-    await bridge.setConfig({ enabled: true, relayUrl: "wss://example.test", deviceName: "My Mac", username: "alice", password: "test-password" });
+    await bridge.setConfig({ enabled: true, relayUrl: "wss://example.test", deviceName: "My Mac" });
     const socket = sockets.at(-1)!;
     socket.open();
     socket.message({ type: "ready" });
@@ -90,22 +90,58 @@ describe("RemoteBridge", () => {
     await expect(bridge.setConfig({ relayUrl: "wss://user:pass@example.test" })).rejects.toThrow("wss://");
   });
 
-  it("ready 前拒绝 RPC，hello 带设备凭据，之后接受配对码", async () => {
+  it("迁移旧配置时只清理废弃账号，不改动设备身份和中继配置", async () => {
+    const file = join(dir, "remote-device.json");
+    const identity = { enabled: true, relayUrl: "wss://example.test", deviceId: "registered", secret: "a".repeat(64), deviceName: "My Mac" };
+    await writeFile(file, JSON.stringify({ ...identity, username: "legacy-user", password: "legacy-test-password" }), { mode: 0o600 });
+    const config = await bridge.start();
+    expect(config).toEqual({ enabled: true, relayUrl: identity.relayUrl, deviceId: identity.deviceId, deviceName: identity.deviceName, status: "connecting" });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(identity);
+    expect(await readdir(dir)).toEqual(["remote-device.json"]);
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+    sockets[0]!.open();
+    expect(sockets[0]!.sent[0]).toEqual({ type: "hello", deviceId: identity.deviceId, secret: identity.secret, name: identity.deviceName });
+    await expect(bridge.setConfig({ password: "legacy-test-password" })).rejects.toThrow("无效的远程设置");
+  });
+
+  it("ready 前拒绝 RPC，hello 仅带设备凭据，之后接受八位配对码", async () => {
     await bridge.start();
-    await bridge.setConfig({ enabled: true, relayUrl: "wss://example.test", deviceName: "My Mac", username: "alice", password: "test-password" });
+    await bridge.setConfig({ enabled: true, relayUrl: "wss://example.test", deviceName: "My Mac" });
     expect(connect).toHaveBeenCalledWith("wss://example.test/ws/device");
     const socket = sockets[0]!;
     socket.open();
-    expect(socket.sent[0]).toMatchObject({ type: "hello", deviceId: bridge.getConfig().deviceId });
-    expect(socket.sent[0]?.secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(socket.sent[0]).toEqual({ type: "hello", deviceId: bridge.getConfig().deviceId, name: "My Mac", secret: expect.stringMatching(/^[0-9a-f]{64}$/) });
     socket.message({ type: "request", id: "early", action: "sessions.list" });
     expect(socket.sent).toHaveLength(1);
     await expect(bridge.requestPairCode()).rejects.toThrow();
     socket.message({ type: "ready" });
     const pending = bridge.requestPairCode();
     expect(socket.sent.at(-1)).toEqual({ type: "pair.request" });
-    socket.message({ type: "pair.code", code: "123456", expiresAt: 1234 });
-    await expect(pending).resolves.toEqual({ code: "123456", expiresAt: 1234 });
+    await expect(bridge.requestPairCode()).rejects.toThrow("进行中");
+    await expect(bridge.revoke()).rejects.toThrow("进行中");
+    const expiresAt = Date.now() + 60_000;
+    socket.message({ type: "pair.code", code: "123456", expiresAt });
+    socket.message({ type: "pair.code", code: "01234567", expiresAt: Date.now() - 1 });
+    socket.message({ type: "pair.code", code: "00123456", expiresAt });
+    await expect(pending).resolves.toEqual({ code: "00123456", expiresAt });
+  });
+
+  it("配对超时后重新连接，旧连接的回包不会满足新请求", async () => {
+    vi.useFakeTimers();
+    const socket = await ready();
+    const timeout = expect(bridge.requestPairCode()).rejects.toThrow("配对请求超时");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await timeout;
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const fresh = sockets[1]!;
+    fresh.open();
+    fresh.message({ type: "ready" });
+    const pending = bridge.requestPairCode();
+    const expiresAt = Date.now() + 60_000;
+    socket.message({ type: "pair.code", code: "11112222", expiresAt });
+    fresh.message({ type: "pair.code", code: "00001111", expiresAt });
+    await expect(pending).resolves.toEqual({ code: "00001111", expiresAt });
   });
 
   it("只处理明确的会话 RPC，快照去敏感字段且限制消息长度", async () => {

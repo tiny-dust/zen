@@ -12,7 +12,7 @@ import type {
   ExternalSessionSummary,
 } from "@zen/shared";
 
-import { resolveOnPath, spawnCliProcess, type CliRun } from "./cli-runtime";
+import { cliExecutionEnv, cliSearchPath, resolveOnPath, spawnCliProcess, type CliRun } from "./cli-runtime";
 import { findExternalSession, isResumableSessionId } from "./external-sessions";
 
 /**
@@ -36,12 +36,16 @@ export function buildResumeArgs(
   client: ExternalAgentClient,
   sessionId: string,
   message: string,
+  codexFast = false,
 ): string[] | null {
   switch (client) {
     case "claude":
       return ["--resume", sessionId, "-p", message, "--output-format", "text"];
-    case "codex":
-      return ["exec", "resume", sessionId, message];
+    case "codex": {
+      // fast_mode 是功能门控，实际档位由 service_tier 选择。
+      const overrides = codexFast ? ["-c", "features.fast_mode=true", "-c", 'service_tier="fast"'] : [];
+      return [...overrides, "exec", "resume", "--", sessionId, message];
+    }
     case "gemini":
       return ["--resume", sessionId, "-p", message];
     default:
@@ -52,7 +56,7 @@ export function buildResumeArgs(
 /** gemini 需要跑一次 --help 看有没有 --resume：失败/超时都按不支持处理，不猜 */
 function geminiSupportsResume(path: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const child = spawn(path, ["--help"], { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(path, ["--help"], { shell: false, env: cliExecutionEnv(path), stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     const append = (chunk: string) => {
       if (output.length < HELP_OUTPUT_LIMIT) {
@@ -121,7 +125,7 @@ let capabilityCache: CapabilityCache | null = null;
 export async function detectExternalCapabilities(
   options: { pathEnv?: string; fresh?: boolean } = {},
 ): Promise<ExternalClientCapability[]> {
-  const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
+  const pathEnv = options.pathEnv ?? cliSearchPath();
   if (!options.fresh && capabilityCache && capabilityCache.pathEnv === pathEnv) {
     if (Date.now() - capabilityCache.at < CAPABILITY_TTL_MS) {
       return capabilityCache.result;
@@ -194,6 +198,11 @@ export async function sendExternalMessage(
     return { error: `消息超过 ${MAX_MESSAGE_LENGTH} 字符上限` };
   }
 
+  const codexFast = record?.["codexFast"];
+  if (codexFast !== undefined && typeof codexFast !== "boolean") {
+    return { error: "Codex Fast 选项无效" };
+  }
+
   const findSession = deps.findSession ?? findExternalSession;
   const session = await findSession(id);
   if (!session) {
@@ -217,7 +226,10 @@ export async function sendExternalMessage(
     return { error: capability.note ?? "该客户端暂不支持用会话 ID 续聊", blocked: "unsupported" };
   }
 
-  const args = buildResumeArgs(session.client, session.sessionId, message);
+  if (codexFast && session.client !== "codex") {
+    return { error: "仅 Codex CLI 支持续聊 Fast" };
+  }
+  const args = buildResumeArgs(session.client, session.sessionId, message, codexFast);
   if (!args) {
     return { error: "该客户端暂不支持用会话 ID 续聊", blocked: "unsupported" };
   }

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import type { AgentStreamEvent, WorkspaceGroup } from "@zen/shared";
@@ -17,16 +17,12 @@ interface DeviceConfig {
   deviceId: string;
   secret: string;
   deviceName: string;
-  username: string;
-  password: string;
 }
 export interface RemoteStatus {
   enabled: boolean;
   relayUrl: string;
   deviceId: string;
   deviceName: string;
-  username: string;
-  hasPassword: boolean;
   status: ConnectionStatus;
   error?: string;
 }
@@ -88,36 +84,39 @@ export class RemoteBridge {
 
   async start(): Promise<RemoteStatus> {
     try {
-      const raw = await readFile(this.deps.file, "utf8");
-      const value: unknown = JSON.parse(raw);
-      if (!value || typeof value !== "object") throw new Error("invalid config");
-      const data = value as Partial<DeviceConfig>;
-      if (typeof data.deviceId !== "string" || !data.deviceId ||
-          typeof data.secret !== "string" || !/^[0-9a-f]{64}$/.test(data.secret) ||
-          typeof data.relayUrl !== "string" || typeof data.enabled !== "boolean") {
-        throw new Error("invalid config");
+      const raw = await readFile(this.deps.file, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (raw === null) {
+        const next = { enabled: false, relayUrl: "", deviceId: randomUUID(), secret: randomBytes(32).toString("hex"), deviceName: "" };
+        await this.save(next);
+        this.config = next;
+      } else {
+        const value: unknown = JSON.parse(raw);
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid config");
+        const data = value as Record<string, unknown>;
+        if (typeof data.deviceId !== "string" || !data.deviceId ||
+            typeof data.secret !== "string" || !/^[0-9a-f]{64}$/.test(data.secret) ||
+            typeof data.relayUrl !== "string" || typeof data.enabled !== "boolean") {
+          throw new Error("invalid config");
+        }
+        if (data.relayUrl) relayEndpoint(data.relayUrl);
+        const deviceName = typeof data.deviceName === "string" ? data.deviceName : "";
+        const next = {
+          deviceId: data.deviceId, secret: data.secret, relayUrl: data.relayUrl, deviceName,
+          enabled: data.enabled && Boolean(data.relayUrl && deviceName),
+        };
+        if (Object.hasOwn(data, "username") || Object.hasOwn(data, "password") || next.enabled !== data.enabled) {
+          await this.save(next);
+        }
+        this.config = next;
       }
-      if (data.relayUrl) relayEndpoint(data.relayUrl);
-      this.config = {
-        deviceId: data.deviceId, secret: data.secret, relayUrl: data.relayUrl,
-        deviceName: typeof data.deviceName === "string" ? data.deviceName : "",
-        username: typeof data.username === "string" ? data.username : "",
-        password: typeof data.password === "string" ? data.password : "",
-        enabled: data.enabled,
-      };
-      if (this.config.enabled && (!this.config.deviceName || !this.config.username || !this.config.password)) {
-        this.config.enabled = false;
-        await this.save();
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.status = "error";
-        this.error = "远程配置损坏或无法读取，请在本地检查";
-        this.publish();
-        return this.getConfig();
-      }
-      this.config = { enabled: false, relayUrl: "", deviceId: randomUUID(), secret: randomBytes(32).toString("hex"), deviceName: "", username: "", password: "" };
-      await this.save();
+    } catch {
+      this.status = "error";
+      this.error = "远程配置无法读取或保存，请在本地检查";
+      this.publish();
+      return this.getConfig();
     }
     if (this.config.enabled) this.open();
     this.publish();
@@ -130,8 +129,6 @@ export class RemoteBridge {
       relayUrl: this.config?.relayUrl ?? "",
       deviceId: this.config?.deviceId ?? "",
       deviceName: this.config?.deviceName ?? "",
-      username: this.config?.username ?? "",
-      hasPassword: Boolean(this.config?.password),
       status: this.status,
       ...(this.error ? { error: this.error } : {}),
     };
@@ -141,23 +138,20 @@ export class RemoteBridge {
     if (!this.config) throw new Error("远程配置不可用");
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("无效的远程设置");
     const patch = input as Record<string, unknown>;
-    if (Object.keys(patch).some((key) => !["enabled", "relayUrl", "deviceName", "username", "password"].includes(key)) ||
+    if (Object.keys(patch).some((key) => !["enabled", "relayUrl", "deviceName"].includes(key)) ||
         (patch.enabled !== undefined && typeof patch.enabled !== "boolean") ||
-        ["relayUrl", "deviceName", "username", "password"].some((key) => patch[key] !== undefined && typeof patch[key] !== "string")) {
+        ["relayUrl", "deviceName"].some((key) => patch[key] !== undefined && typeof patch[key] !== "string")) {
       throw new Error("无效的远程设置");
     }
     const relayUrl = typeof patch.relayUrl === "string" ? patch.relayUrl.trim() : this.config.relayUrl;
     const enabled = typeof patch.enabled === "boolean" ? patch.enabled : this.config.enabled;
     const deviceName = typeof patch.deviceName === "string" ? patch.deviceName.trim() : this.config.deviceName;
-    const username = typeof patch.username === "string" ? patch.username.trim() : this.config.username;
-    const password = typeof patch.password === "string" && patch.password ? patch.password : this.config.password;
-    if (deviceName.length > 100 || username.length > 100 || password.length > 256) throw new Error("远程设置过长");
+    if (deviceName.length > 100) throw new Error("远程设置过长");
     if (relayUrl) relayEndpoint(relayUrl);
-    if (enabled && (!relayUrl || !deviceName || !username || !password)) throw new Error("启用前请填写地址、设备名、用户名和密码");
-    const changed = enabled !== this.config.enabled || relayUrl !== this.config.relayUrl ||
-      deviceName !== this.config.deviceName || username !== this.config.username || password !== this.config.password;
+    if (enabled && (!relayUrl || !deviceName)) throw new Error("启用前请填写中继地址和设备名");
+    const changed = enabled !== this.config.enabled || relayUrl !== this.config.relayUrl || deviceName !== this.config.deviceName;
     if (changed) {
-      const next = { ...this.config, enabled, relayUrl, deviceName, username, password };
+      const next = { ...this.config, enabled, relayUrl, deviceName };
       await this.save(next);
       this.config = next;
       this.disconnect();
@@ -171,7 +165,9 @@ export class RemoteBridge {
 
   async revoke(): Promise<RemoteStatus> {
     if (!this.config) throw new Error("远程配置不可用");
-    if (!this.ready || !this.socket || this.pendingRotation) throw new Error("中继未连接；请先保持远程连接在线，或使用开关暂时关闭");
+    const socket = this.socket;
+    if (!this.ready || !socket || socket.readyState !== WebSocket.OPEN) throw new Error("中继未连接；请先保持远程连接在线，或使用开关暂时关闭");
+    if (this.pendingPair || this.pendingRotation) throw new Error("配对或撤销请求进行中，请稍后重试");
     const next = { ...this.config, enabled: false, secret: randomBytes(32).toString("hex") };
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -179,7 +175,7 @@ export class RemoteBridge {
         reject(new Error("中继撤销超时；连接状态不确定，请检查后重试"));
       }, 15_000);
       this.pendingRotation = { resolve, reject, timer };
-      this.send(this.socket!, { type: "device.rotate", secret: next.secret });
+      this.send(socket, { type: "device.rotate", secret: next.secret });
     });
     await this.save(next);
     this.config = next;
@@ -191,14 +187,19 @@ export class RemoteBridge {
   }
 
   requestPairCode(): Promise<{ code: string; expiresAt: number }> {
-    if (!this.ready || !this.socket || this.pendingPair) return Promise.reject(new Error("设备尚未连接或配对请求进行中"));
+    const socket = this.socket;
+    if (!this.ready || !socket || socket.readyState !== WebSocket.OPEN || this.pendingPair || this.pendingRotation) {
+      return Promise.reject(new Error("设备尚未连接或配对、撤销请求进行中"));
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingPair = null;
         reject(new Error("配对请求超时"));
+        // 配对应答没有请求 ID，重新连接以免把迟到的应答交给下一次请求。
+        socket.close();
       }, 15_000);
       this.pendingPair = { resolve, reject, timer };
-      this.send(this.socket!, { type: "pair.request" });
+      this.send(socket, { type: "pair.request" });
     });
   }
 
@@ -207,12 +208,19 @@ export class RemoteBridge {
     this.status = "disabled";
   }
 
-  private async save(next = this.config): Promise<void> {
-    if (!next) throw new Error("远程配置不可用");
-    await mkdir(dirname(this.deps.file), { recursive: true });
-    await writeFile(this.deps.file, JSON.stringify(next), { mode: 0o600 });
-    // POSIX 保证已有文件也是 0600；Windows 的 mode 不控制 ACL，由用户目录权限隔离。
-    if (process.platform !== "win32") await chmod(this.deps.file, 0o600);
+  private async save(next: DeviceConfig): Promise<void> {
+    const file = this.deps.file;
+    const temp = `${file}.${randomUUID()}.tmp`;
+    await mkdir(dirname(file), { recursive: true });
+    try {
+      await writeFile(temp, JSON.stringify(next), { flag: "wx", mode: 0o600 });
+      // Windows 的 mode 不控制 ACL，由用户目录权限隔离。
+      if (process.platform !== "win32") await chmod(temp, 0o600);
+      await rename(temp, file);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private publish(): void {
@@ -254,7 +262,7 @@ export class RemoteBridge {
     socket.addEventListener("open", () => {
       if (this.socket !== socket || !this.config?.enabled) return;
       this.send(socket, { type: "hello", deviceId: this.config.deviceId, secret: this.config.secret,
-        name: this.config.deviceName, username: this.config.username, password: this.config.password });
+        name: this.config.deviceName });
     });
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket || typeof event.data !== "string" || event.data.length > MAX_RELAY_FRAME) return;
@@ -276,8 +284,10 @@ export class RemoteBridge {
         return;
       }
       if (data.type === "pair.code" && this.pendingPair &&
-          typeof data.code === "string" && /^\d{6}$/.test(data.code) &&
-          typeof data.expiresAt === "number" && Number.isFinite(data.expiresAt)) {
+          typeof data.code === "string" && /^[0-9]{8}$/.test(data.code) &&
+          typeof data.expiresAt === "number" && Number.isSafeInteger(data.expiresAt)) {
+        const remaining = data.expiresAt - Date.now();
+        if (remaining <= 0 || remaining > 2_147_483_647) return;
         const pair = this.pendingPair;
         this.pendingPair = null;
         clearTimeout(pair.timer);

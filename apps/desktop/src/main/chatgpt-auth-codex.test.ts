@@ -20,6 +20,7 @@ import {
   codexLoginCancel,
   codexLoginComplete,
   codexLoginStart,
+  createCodexResponseFetch,
   getChatGptAuthStatus,
   parseCodexCallbackInput,
   resolveChatGptCredentials,
@@ -234,10 +235,13 @@ describe("Codex CLI 手动回调登录", () => {
     });
     const refreshCall = vi.mocked(fetch).mock.calls.at(-1)!;
     expect(refreshCall[0]).toBe("https://auth.openai.com/oauth/token");
-    const body = new URLSearchParams(String((refreshCall[1] as RequestInit).body));
-    expect(body.get("grant_type")).toBe("refresh_token");
-    expect(body.get("client_id")).toBe(CODEX_CLIENT_ID);
-    expect(body.has("resource")).toBe(false);
+    expect(new Headers(refreshCall[1]?.headers).get("content-type")).toBe("application/json");
+    const body = JSON.parse(String(refreshCall[1]?.body));
+    expect(body).toEqual({
+      grant_type: "refresh_token",
+      client_id: CODEX_CLIENT_ID,
+      refresh_token: "refresh-1",
+    });
   });
 });
 
@@ -253,6 +257,92 @@ describe("Codex refresh token 轮换", () => {
   function save(value: ReturnType<typeof stored>) {
     conn.prepare("UPDATE model_providers SET oauth_enc = ? WHERE id = 'p'").run(JSON.stringify(value));
   }
+
+  it("收到未到期令牌的拒绝结果后立即续期，并让并发请求共用结果", async () => {
+    save(stored("old-refresh", "old-access", Date.now() + 86400_000));
+    const rejected = await resolveChatGptCredentials("p");
+    const refresh = vi.fn(async () => Response.json({ access_token: "new-access", refresh_token: "new-refresh" }));
+    vi.stubGlobal("fetch", refresh);
+
+    const results = await Promise.all([
+      resolveChatGptCredentials("p", rejected),
+      resolveChatGptCredentials("p", rejected),
+    ]);
+
+    expect(results.map((item) => item.accessToken)).toEqual(["new-access", "new-access"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(await resolveChatGptCredentials("p", rejected)).toMatchObject({ accessToken: "new-access" });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[200, false], [401, false], [200, true]] as const)("发送消息收到 401 后重试，返回 HTTP %s，Fast=%s", async (status, fastMode) => {
+    save(stored("old-refresh", "old-access", Date.now() + 86400_000));
+    const unauthorized = () => Response.json({
+      error: { code: "token_expired", message: "Your authentication token has expired. Please try refreshing it." },
+    }, { status: 401 });
+    const network = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(unauthorized())
+      .mockResolvedValueOnce(Response.json({ access_token: "new-access" }))
+      .mockResolvedValueOnce(status === 200 ? new Response("stream") : unauthorized());
+    vi.stubGlobal("fetch", network);
+    const send = createCodexResponseFetch("p", await resolveChatGptCredentials("p"), fastMode);
+    const url = `${CODEX_API_BASE_URL}/responses`;
+    const payload = { input: "hello", stream: true };
+    const body = JSON.stringify(payload);
+    const expectedBody = fastMode ? JSON.stringify({ ...payload, service_tier: "priority" }) : body;
+
+    const response = await send(url, { method: "POST", body, headers: { "ChatGPT-Account-ID": "acct-1" } });
+
+    expect(response.status).toBe(status);
+    expect(network.mock.calls.map(([input, init]) => [
+      input, new Headers(init?.headers).get("authorization"),
+    ])).toEqual([
+      [url, "Bearer old-access"],
+      ["https://auth.openai.com/oauth/token", null],
+      [url, "Bearer new-access"],
+    ]);
+    expect(network.mock.calls[0]?.[1]?.body).toBe(expectedBody);
+    expect(network.mock.calls[2]?.[1]?.body).toBe(expectedBody);
+    expect(new Headers(network.mock.calls[2]?.[1]?.headers).get("chatgpt-account-id")).toBe("acct-1");
+  });
+
+  it("Fast 不改写非 Codex 端点或非 Codex 授权的请求", async () => {
+    const network = vi.fn<typeof fetch>().mockImplementation(async () => new Response("ok"));
+    vi.stubGlobal("fetch", network);
+    const codexSend = createCodexResponseFetch("p", { accessToken: "test", profile: "codex" }, true);
+    const zenSend = createCodexResponseFetch("p", { accessToken: "test", profile: "zen" }, true);
+    const init = { method: "POST", body: JSON.stringify({ input: "hello" }) };
+    await codexSend("https://api.openai.com/v1/responses", init);
+    await zenSend(`${CODEX_API_BASE_URL}/responses`, init);
+    expect(network.mock.calls[0]?.[1]).toBe(init);
+    expect(network.mock.calls[1]?.[1]?.body).toBe(init.body);
+  });
+
+  it("服务端用嵌套错误码确认刷新令牌已撤销时要求重新登录", async () => {
+    save(stored("old-refresh", "old-access", Date.now() + 86400_000));
+    const rejected = await resolveChatGptCredentials("p");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      error: { code: "refresh_token_invalidated" },
+    }, { status: 401 })));
+
+    await expect(resolveChatGptCredentials("p", rejected)).rejects.toThrow("登录已失效");
+    expect(await getChatGptAuthStatus("p")).toEqual({ loggedIn: false, expiresAt: 0 });
+  });
+
+  it("刷新期间退出登录，迟到的续期结果不能恢复旧会话", async () => {
+    save(stored("old-refresh", "old-access", Date.now() + 86400_000));
+    const rejected = await resolveChatGptCredentials("p");
+    let finish: (response: Response) => void = () => { throw new Error("刷新尚未开始"); };
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    const pending = resolveChatGptCredentials("p", rejected);
+    const rejectedRefresh = expect(pending).rejects.toThrow("登录状态已变更");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    save(stored("", ""));
+    finish(Response.json({ access_token: "new-access", refresh_token: "new-refresh" }));
+
+    await rejectedRefresh;
+    expect(await getChatGptAuthStatus("p")).toEqual({ loggedIn: false, expiresAt: 0 });
+  });
 
   it("旧刷新被拒绝时不能抹去另一进程已轮换的有效令牌", async () => {
     save(stored("old-refresh", "old-access"));

@@ -19,7 +19,7 @@ function broadcastRun(event: ExternalRunEvent): void {
 
 /**
  * 外部 agent 会话 IPC：列表、轨迹、能力探测、续聊发送与停止。
- * 续聊的客户端 / 会话 ID / 目录全部由主进程从本地扫描结果推导，渲染层只传会话 id 与文本。
+ * 续聊的客户端 / 会话 ID / 目录由主进程从本地扫描结果推导；渲染层可为 Codex 请求 Fast。
  */
 export function registerExternalSessionsIpc(): void {
   ipcMain.handle("external-sessions:list", async () => {

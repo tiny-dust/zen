@@ -1,6 +1,39 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants } from "node:fs";
-import { delimiter, join } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+
+/** 桌面启动可能没有终端 PATH；只为 CLI 探测/子进程补常见目录，不修改系统环境。 */
+export function cliSearchPath(): string {
+  const home = homedir();
+  const dirs = (process.env.PATH ?? process.env.Path ?? "").split(delimiter).filter(Boolean);
+  dirs.push(
+    join(home, ".local", "bin"), join(home, ".bun", "bin"), join(home, ".volta", "bin"),
+    join(home, ".npm-global", "bin"), join(home, ".vite-plus", "bin"),
+  );
+  if (process.platform === "win32") {
+    if (process.env.APPDATA) dirs.push(join(process.env.APPDATA, "npm"));
+    if (process.env.LOCALAPPDATA) dirs.push(join(process.env.LOCALAPPDATA, "Programs", "nodejs"));
+    if (process.env.ProgramFiles) dirs.push(join(process.env.ProgramFiles, "nodejs"));
+  } else {
+    if (process.platform === "darwin") dirs.push("/opt/homebrew/bin");
+    dirs.push("/usr/local/bin", "/usr/bin", "/bin");
+  }
+  return [...new Set(dirs)].join(delimiter);
+}
+
+/** npm 安装的 CLI 可能通过 env node 启动；将命令目录一并传给子进程。 */
+export function cliExecutionEnv(commandPath: string): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (process.platform === "win32") {
+    // Windows 环境变量名不区分大小写，避免 PATH / Path 两份值互相遮蔽。
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === "path") delete env[key];
+    }
+  }
+  env.PATH = [...new Set([dirname(commandPath), ...cliSearchPath().split(delimiter)])].join(delimiter);
+  return env;
+}
 
 /**
  * 外部 CLI 运行时：把本机已安装的 Claude Code / Codex 当作会话底座。
@@ -51,6 +84,7 @@ function executableSuffixes(): string[] {
 
 function isExecutable(path: string): boolean {
   try {
+    if (!statSync(path).isFile()) return false;
     accessSync(path, constants.X_OK);
     return true;
   } catch {
@@ -59,7 +93,7 @@ function isExecutable(path: string): boolean {
 }
 
 /** 在 PATH 中解析命令；找不到返回 null（不抛错，缺装是正常状态） */
-export function resolveOnPath(command: string, pathEnv = process.env.PATH ?? ""): string | null {
+export function resolveOnPath(command: string, pathEnv = cliSearchPath()): string | null {
   for (const dir of pathEnv.split(delimiter)) {
     if (!dir) {
       continue;
@@ -126,7 +160,7 @@ export interface CliProcessOptions {
 export function spawnCliProcess(options: CliProcessOptions): CliRun {
   const child: ChildProcessWithoutNullStreams = spawn(options.path, options.args, {
     cwd: options.cwd,
-    env: process.env,
+    env: cliExecutionEnv(options.path),
     // 不经过 shell：参数里有用户输入，拼接会带来注入面
     shell: false,
     // POSIX 下自成一个进程组，停止时能连 CLI 拉起的后代一起收掉

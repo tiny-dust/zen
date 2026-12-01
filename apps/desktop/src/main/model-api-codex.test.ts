@@ -1,15 +1,18 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveChatGptCredentials } from "./chatgpt-auth";
+import { CODEX_CLIENT_VERSION } from "./codex-client-version";
 import { chatGptRequestTarget, completeOnce, completeVisionOnce, fetchModelsFromProvider, mapChatGptModels } from "./model-api";
 import { listProviders } from "./model-db";
 
 import type { ProviderSummary } from "@zen/shared";
 
+vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
 vi.mock("./model-catalog", () => ({ matchCatalogModel: () => ({ model: null }) }));
 vi.mock("./chatgpt-auth", () => ({
   CODEX_API_BASE_URL: "https://chatgpt.com/backend-api/codex",
-  CODEX_CLIENT_VERSION: "0.160.0",
   resolveChatGptCredentials: vi.fn(async () => ({ accessToken: "account-token" })),
 }));
 vi.mock("./model-db", () => ({
@@ -38,6 +41,10 @@ const provider: ProviderSummary = {
   updatedAt: 1,
 };
 
+beforeEach(() => {
+  vi.mocked(readFile).mockRejectedValue(new Error("ENOENT"));
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -64,26 +71,37 @@ describe("Codex model configuration", () => {
     expect(result.models[0]?.capabilities?.reasoning).toBe(true);
   });
 
-  it("uses the Codex backend for the account catalog and requests", async () => {
+  it.each([undefined, "0.160.0", "0.171.0", "0.172.0"])("fetches new models from the Codex account with cached version %s", async (cachedVersion) => {
+    if (cachedVersion) {
+      vi.mocked(readFile).mockResolvedValue(JSON.stringify({
+        client_version: cachedVersion, models: [{ slug: "cached-other-account-model" }],
+      }));
+    }
     vi.mocked(resolveChatGptCredentials).mockResolvedValueOnce({
-      accessToken: "codex-token",
-      accountId: "acct-1",
-      profile: "codex",
+      accessToken: "codex-token", accountId: "acct-1", profile: "codex",
     });
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({
-      models: [{ slug: "gpt-5.6-sol", display_name: "GPT-5.6-Sol", visibility: "list" }],
-    }), { status: 200 }));
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({
+      models: [
+        { slug: "gpt-6.2-sol", display_name: "GPT-6.2-Sol", visibility: "list", context_window: 500_000, input_modalities: ["text", "image"] },
+        { slug: "gpt-6.2-astra", display_name: "GPT-6.2-Astra", visibility: "list", context_window: 272_000 },
+        { slug: "internal", visibility: "hidden" },
+      ],
+    }));
     vi.stubGlobal("fetch", fetchMock);
 
     const result = await fetchModelsFromProvider(provider);
-    expect(result.models.map((model) => model.id)).toEqual(["gpt-5.6-sol"]);
-    const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe(`https://chatgpt.com/backend-api/codex/models?client_version=${encodeURIComponent("0.160.0")}`);
-    expect((init as RequestInit).headers).toMatchObject({
-      Authorization: "Bearer codex-token",
-      "ChatGPT-Account-ID": "acct-1",
-      originator: "codex_cli_rs",
+    expect(result.models.map((model) => model.id)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra"]);
+    expect(result.models[0]?.capabilities).toMatchObject({ contextWindow: 500_000, vision: true, reasoning: true, toolCall: true });
+    expect(result.models[1]?.capabilities?.vision).toBeUndefined();
+    const call = fetchMock.mock.calls[0];
+    if (!call) throw new Error("missing catalog request");
+    const [url, init] = call;
+    const expectedVersion = cachedVersion === "0.172.0" ? cachedVersion : CODEX_CLIENT_VERSION;
+    expect(url).toBe(`https://chatgpt.com/backend-api/codex/models?client_version=${expectedVersion}`);
+    expect(init?.headers).toMatchObject({
+      Authorization: "Bearer codex-token", "ChatGPT-Account-ID": "acct-1", originator: "codex_cli_rs",
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("posts Codex completions to the Codex responses endpoint with the account header", async () => {
@@ -109,8 +127,48 @@ describe("Codex model configuration", () => {
     });
   });
 
-  it("rejects a non-account model catalog shape", () => {
-    expect(() => mapChatGptModels({ data: [{ id: "gpt-6.1-sol" }] })).toThrow("格式无效");
+  it.each([null, undefined, {}, { data: [{ id: "gpt-6.1-sol" }] }, { models: null }])("rejects invalid catalog payload %j", (payload) => {
+    expect(() => mapChatGptModels(payload)).toThrow("格式无效");
+  });
+
+  it.each([
+    null, "invalid", [], {}, { slug: "gpt-6.2-sol" }, { visibility: "list" },
+    { visibility: "list", slug: "  " }, { visibility: "list", slug: 62 },
+  ])("rejects malformed catalog entry %j rather than syncing a partial or empty result", (entry) => {
+    expect(() => mapChatGptModels({ models: [
+      { slug: "gpt-6.2-sol", visibility: "list" }, entry,
+    ] })).toThrow("ChatGPT 模型目录");
+  });
+
+  it("accepts a valid empty catalog and keeps unknown future listed IDs without a whitelist", () => {
+    expect(mapChatGptModels({ models: [] }).models).toEqual([]);
+    const result = mapChatGptModels({ models: [
+      { slug: "future-model", visibility: "list" },
+      { slug: "hidden-model", visibility: "hidden" },
+      { slug: "unlisted-model", visibility: "unlisted" },
+    ] });
+    expect(result.models.map(({ id, name }) => ({ id, name }))).toEqual([{ id: "future-model", name: "future-model" }]);
+  });
+
+  it.each([401, 403, 500])("reports HTTP %s without falling back to another account's cached models", async (status) => {
+    vi.mocked(resolveChatGptCredentials).mockResolvedValueOnce({ accessToken: "codex-token", profile: "codex" });
+    vi.mocked(readFile).mockResolvedValue(JSON.stringify({
+      client_version: "0.172.0", models: [{ slug: "cached-other-account-model", visibility: "list" }],
+    }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { message: "Catalog unavailable" } }, { status })));
+    await expect(fetchModelsFromProvider(provider)).rejects.toThrow("Catalog unavailable");
+    expect(provider.models.map((model) => model.id)).toEqual(["gpt-6.1-sol"]);
+  });
+
+  it("leaves API-key model discovery on the provider endpoint without reading a Codex cache", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ data: [{ id: "gpt-6.2-sol" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await fetchModelsFromProvider({ ...provider, authMode: "api-key", baseUrl: "https://api.openai.com/v1" });
+    expect(result.models.map((model) => model.id)).toEqual(["gpt-6.2-sol"]);
+    expect(fetchMock).toHaveBeenCalledWith("https://api.openai.com/v1/models", expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer sk-test" }),
+    }));
+    expect(readFile).not.toHaveBeenCalled();
   });
 
   it("sends a completed streaming Responses request to the public endpoint", async () => {
