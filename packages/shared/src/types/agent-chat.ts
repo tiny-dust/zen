@@ -316,6 +316,8 @@ export interface AgentRunRequest {
   model?: string;
   providerId?: string;
   reasoningEffort?: ReasoningEffort;
+  /** 显式请求 Codex Fast；其他账号协议不适用。 */
+  fastMode?: boolean;
   attachments?: AttachmentRef[];
   history?: ChatTurn[];
   /**

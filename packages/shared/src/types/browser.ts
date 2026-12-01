@@ -162,6 +162,8 @@ export interface BrowserOpenResult {
   url: string;
   title: string;
   error?: string;
+  cancelled?: boolean;
+  download?: boolean;
 }
 
 export interface BrowserActionResult {

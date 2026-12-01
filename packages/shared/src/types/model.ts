@@ -134,6 +134,8 @@ export interface CodexLoginStart {
 export interface ChatGptAuthStatus {
   /** 已登录（存在刷新令牌） */
   loggedIn: boolean;
+  /** 当前登录使用的授权客户端；未登录时省略。 */
+  profile?: "zen" | "codex";
   /** 账号邮箱（id_token claims；未解析到为空） */
   email?: string;
   /** ChatGPT 账号/组织 id（chatgpt-account-id 请求头来源） */

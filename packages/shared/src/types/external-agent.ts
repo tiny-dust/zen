@@ -108,6 +108,8 @@ export type ExternalResumeBlocked = "missing-cli" | "unsupported" | "unknown-ses
 export interface ExternalRunRequest {
   id: string;
   message: string;
+  /** 仅 Codex：为这次续聊请求 Fast；省略或 false 时沿用 CLI 配置。 */
+  codexFast?: boolean;
 }
 
 export interface ExternalRunStarted {
