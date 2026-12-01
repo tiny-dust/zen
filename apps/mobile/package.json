@@ -1,0 +1,21 @@
+{
+  "name": "@zen/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build:web": "pnpm --filter @zen/ui exec vite build --mode mobile",
+    "sync:android": "pnpm run build:web && cap sync android",
+    "sync:ios": "pnpm run build:web && cap sync ios",
+    "build:android": "pnpm run sync:android && node scripts/build-android.mjs",
+    "open:ios": "cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
+    "capacitor-secure-storage-plugin": "0.14.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3"
+  }
+}
