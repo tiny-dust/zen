@@ -23,17 +23,20 @@ const { t } = useI18n();
 const open = ref(false);
 const rootEl = ref<HTMLElement | null>(null);
 
-const steps = computed(() => {
-  // 模型声明了推理档位时，直接展示配置的档位（不含「关闭」）
-  if (props.allowed?.length) {
-    return [...props.allowed];
-  }
-  return ["off" as ReasoningEffort, ...REASONING_EFFORTS.filter((item) => item.id !== "off").map((item) => item.id)];
-});
+const effortOrder = REASONING_EFFORTS.map((item) => item.id);
+const configuredSteps = computed(() => (props.allowed?.length ? props.allowed : effortOrder));
+const steps = computed(() =>
+  [...configuredSteps.value].sort((a, b) => effortOrder.indexOf(a) - effortOrder.indexOf(b)),
+);
 
 const index = computed(() => {
   const i = steps.value.indexOf(props.modelValue);
-  return i >= 0 ? i : steps.value.length ? Math.floor(steps.value.length / 2) : 0;
+  if (i >= 0) {
+    return i;
+  }
+  // 排序只影响显示，默认档位仍取配置列表的中间项。
+  const fallback = configuredSteps.value[Math.floor(configuredSteps.value.length / 2)];
+  return fallback ? steps.value.indexOf(fallback) : 0;
 });
 
 const label = computed(() => {

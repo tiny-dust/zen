@@ -50,6 +50,26 @@ describe("hasOpenOverlayLayer", () => {
     expect(hasOpenOverlayLayer()).toBe(true);
   });
 
+  it("只压制与浏览器相交的局部弹层，且按内容而非 Popper 包装节点测量", () => {
+    const rect = { x: 300, y: 50, width: 200, height: 250 };
+    const wrapper = appendLayer('<div data-reka-popper-content-wrapper><div role="dialog" data-slot="popover-content"></div></div>');
+    const content = wrapper.firstElementChild as HTMLElement;
+    wrapper.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    content.getBoundingClientRect = () => new DOMRect(180, 55, 120, 80);
+    expect(hasOpenOverlayLayer(document, rect)).toBe(false);
+    content.getBoundingClientRect = () => new DOMRect(181, 55, 120, 80);
+    expect(hasOpenOverlayLayer(document, rect)).toBe(true);
+    wrapper.parentElement?.setAttribute("hidden", "");
+    expect(hasOpenOverlayLayer(document, rect)).toBe(false);
+  });
+
+  it("全屏模态即使内容与浏览器不相交，也压制原生视图", () => {
+    const rect = { x: 300, y: 50, width: 200, height: 250 };
+    const dialog = appendLayer('<div role="dialog" aria-modal="true"></div>');
+    dialog.getBoundingClientRect = () => new DOMRect(10, 10, 100, 100);
+    expect(hasOpenOverlayLayer(document, rect)).toBe(true);
+  });
+
   it("关闭态（data-state=closed）与 hidden 节点不算", () => {
     const closed = appendLayer('<div role="dialog" data-state="closed"></div>');
     expect(hasOpenOverlayLayer()).toBe(false);
@@ -109,8 +129,8 @@ describe("useBrowserOverlayAutoGuard", () => {
     await flushFrames();
     expect(browser.overlayDepth).toBe(1);
 
-    // 第二个弹层叠加不重复记账（已压制中）
-    const menu = appendLayer('<div role="menu"></div>');
+    // 第二个模态叠加不重复记账（已压制中）
+    const menu = appendLayer('<div role="alertdialog"></div>');
     await flushFrames();
     expect(browser.overlayDepth).toBe(1);
 
@@ -119,6 +139,42 @@ describe("useBrowserOverlayAutoGuard", () => {
     expect(browser.overlayDepth).toBe(1);
 
     menu.remove();
+    await flushFrames();
+    expect(browser.overlayDepth).toBe(0);
+  });
+
+  it("菜单重定位、浏览器区域变化和隐藏属性都会重新判定遮挡", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const app = createApp(defineComponent({ setup() {
+      useBrowserOverlayAutoGuard();
+      return () => h("div");
+    } }));
+    app.use(pinia);
+    app.mount(host);
+    unmount = () => app.unmount();
+
+    const browser = useBrowserStore();
+    browser.viewRect = { x: 300, y: 50, width: 200, height: 250 };
+    const wrapper = appendLayer('<div data-reka-popper-content-wrapper><div role="menu"></div></div>');
+    const menu = wrapper.firstElementChild as HTMLElement;
+    menu.getBoundingClientRect = () => new DOMRect(20, 100, 90, 30);
+    await flushFrames();
+    expect(browser.overlayDepth).toBe(0);
+
+    menu.getBoundingClientRect = () => new DOMRect(320, 100, 90, 30);
+    wrapper.style.transform = "translateX(300px)";
+    await flushFrames();
+    expect(browser.overlayDepth).toBe(1);
+
+    browser.viewRect = { x: 450, y: 50, width: 200, height: 250 };
+    await flushFrames();
+    expect(browser.overlayDepth).toBe(0);
+
+    browser.viewRect = { x: 300, y: 50, width: 200, height: 250 };
+    await flushFrames();
+    expect(browser.overlayDepth).toBe(1);
+    wrapper.hidden = true;
     await flushFrames();
     expect(browser.overlayDepth).toBe(0);
   });

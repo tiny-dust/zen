@@ -134,4 +134,28 @@ describe("BrowserPanel 打开失败", () => {
     expect(wrapper.text()).toContain("ERR_NAME_NOT_RESOLVED");
     wrapper.unmount();
   });
+
+  it("shows the attempted address and uses it for retry and system-browser fallback", async () => {
+    const previous = "https://previous.test/";
+    const attempted = "http://localhost:5173?mode=dev";
+    const open = vi.fn().mockResolvedValueOnce({ ok: true, url: previous, title: "Previous" })
+      .mockResolvedValueOnce({ ok: false, url: attempted, title: "", error: "Connection refused" })
+      .mockResolvedValueOnce({ ok: true, url: attempted, title: "Retried" });
+    const openExternal = vi.fn().mockResolvedValue({ ok: true });
+    const { wrapper } = await mountPanel(browserMock({ open, openExternal }));
+    const store = useBrowserStore();
+    await store.openUrl(previous);
+    await store.openUrl(attempted);
+    await addressInput(wrapper).setValue("another address being typed");
+
+    expect(wrapper.text()).toContain(attempted);
+    await wrapper.get('button[aria-label="在系统浏览器中打开"]').trigger("click");
+    expect(openExternal).toHaveBeenCalledWith(attempted);
+    await wrapper.get('button[aria-label="重试打开地址"]').trigger("click");
+    await flushPromises();
+
+    expect(open).toHaveBeenLastCalledWith(attempted);
+    expect(store.urlInput).toBe("another address being typed");
+    wrapper.unmount();
+  });
 });

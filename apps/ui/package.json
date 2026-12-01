@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@ai-sdk/vue": "4.0.99",
+    "@capacitor/core": "8.6.3",
     "@codemirror/commands": "6.11.0",
     "@codemirror/lang-css": "6.3.1",
     "@codemirror/lang-html": "6.4.12",
@@ -37,6 +38,7 @@
     "@xterm/xterm": "6.0.0",
     "@zen/shared": "workspace:*",
     "@zen/tools-browser": "workspace:*",
+    "capacitor-secure-storage-plugin": "0.14.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "codemirror": "6.0.2",

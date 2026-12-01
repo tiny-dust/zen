@@ -1,49 +1,32 @@
-import { onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, watch } from "vue";
 
 import { useBrowserStore } from "@/stores/browser";
 
-/**
- * 全局弹层感知：任何 HTML 弹层（弹窗 / 菜单 / 下拉 / 右键 / 悬浮卡 / 选择器）打开期间，
- * 压制内嵌浏览器原生视图（WebContentsView）。
- *
- * 为什么需要全局兜底：WebContentsView 挂在窗口 contentView 上，层级高于渲染层一切 HTML，
- * 单个弹层组件各挂守卫（useOverlayGeometry / useBrowserOverlayGuard）容易漏（自定义弹层、
- * 新加组件、遮罩期间视图仍然可见）。这里按 DOM 物化结果统一判定：只要页面上有处于打开
- * 状态的弹层节点，就把视图藏起来；全部关闭后恢复。
- * 标记 data-browser-overlay-geometry 的局部弹层由几何守卫负责，不走全局压制。
- *
- * 判定不区分几何：弹窗遮罩本就把整屏压暗，此时视图继续显示既压住遮罩也压住弹窗边缘，
- * 一律隐藏最符合预期。计数制与组件级守卫共用（browser.beginOverlay/endOverlay），可叠加。
- */
-const OVERLAY_SELECTOR = [
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[role="menu"]',
-  '[role="listbox"]',
-  "[data-reka-popper-content-wrapper]",
-].join(",");
+const POPPER = "[data-reka-popper-content-wrapper]";
+const MODAL = '[role="dialog"], [role="alertdialog"]';
+const OVERLAY_SELECTOR = [MODAL, '[role="menu"]', '[role="listbox"]', POPPER].join(",");
 
-/**
- * 节点是否为「打开中」的弹层：reka-ui 关闭时置 data-state="closed"（退场动画期间仍在 DOM）
- * 或直接卸载节点，两者都视为关闭；显式 hidden / 已脱离文档的节点同样不算。
- */
-function isOpenLayer(element: Element): boolean {
-  if (!element.isConnected || element.hasAttribute("hidden")) {
-    return false;
-  }
-  // 输入框建议列表等局部弹层由 useOverlayGeometry 按与浏览器的相交情况判定。
-  if (element.closest("[data-browser-overlay-geometry]")) {
-    return false;
-  }
-  return !element.closest('[data-state="closed"]');
-}
+type ViewRect = { x: number; y: number; width: number; height: number };
 
-/** 页面当前是否存在打开中的弹层（导出供单测直接断言） */
-export function hasOpenOverlayLayer(root: ParentNode = document): boolean {
-  for (const element of root.querySelectorAll(OVERLAY_SELECTOR)) {
-    if (isOpenLayer(element)) {
-      return true;
+/** 全屏模态需要隔离原生视图；局部弹层仅在实际遮挡原生视图时压制。 */
+export function hasOpenOverlayLayer(root: ParentNode = document, viewRect?: ViewRect | null): boolean {
+  for (const candidate of root.querySelectorAll(OVERLAY_SELECTOR)) {
+    // Reka 的定位包装层并不是用户看到的弹层，可能比内容大。
+    const element = candidate.matches(POPPER) ? candidate.firstElementChild : candidate;
+    if (!element?.isConnected || element.closest('[hidden], [data-state="closed"], [data-browser-overlay-geometry]')) {
+      continue;
     }
+    const style = getComputedStyle(element);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") continue;
+    if (element.getAttribute("aria-modal") === "true" || (
+      element.matches(MODAL) && element.getAttribute("aria-modal") !== "false" && !element.closest(POPPER)
+    )) return true;
+    // 无参数时只检测弹层状态；运行时显式传入 null 表示没有嵌入视图。
+    if (viewRect === undefined) return true;
+    if (!viewRect) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.left < viewRect.x + viewRect.width &&
+      rect.right > viewRect.x && rect.top < viewRect.y + viewRect.height && rect.bottom > viewRect.y) return true;
   }
   return false;
 }
@@ -53,62 +36,60 @@ export function useBrowserOverlayAutoGuard(): void {
   let observer: MutationObserver | null = null;
   let frame = 0;
   let active = false;
-  let mounted = false;
 
   function sync(): void {
-    const open = hasOpenOverlayLayer();
-    if (open === active) {
-      return;
-    }
+    const open = hasOpenOverlayLayer(document, browser.viewRect);
+    if (open === active) return;
     active = open;
-    if (open) {
-      browser.beginOverlay();
-    } else {
-      browser.endOverlay();
-    }
+    if (open) browser.beginOverlay();
+    else browser.endOverlay();
   }
 
-  /** DOM 变更可能成批到达：合并到下一帧统一判定，避免一次弹窗动画里反复记账 */
   function schedule(): void {
-    if (frame) {
-      cancelAnimationFrame(frame);
-    }
+    if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
       sync();
     });
   }
 
+  // 只跟踪坐标变化，避免恢复时用同一几何反复触发检查。
+  watch(() => {
+    const rect = browser.viewRect;
+    return rect ? `${rect.x},${rect.y},${rect.width},${rect.height}` : "";
+  }, () => { if (observer) schedule(); }, { flush: "post" });
+
   onMounted(() => {
-    if (typeof MutationObserver !== "function") {
-      return;
-    }
-    mounted = true;
-    // attributes 只盯 data-state（弹层开合态）；几何变化由 resize 兜底
-    observer = new MutationObserver(schedule);
+    if (typeof MutationObserver !== "function") return;
+    observer = new MutationObserver((changes) => {
+      // Floating UI 可只改 wrapper 的 transform，既不调整尺寸也不触发视口 resize。
+      if (changes.some(({ attributeName, target }) =>
+        attributeName !== "style" || (target instanceof Element && target.matches(OVERLAY_SELECTOR))
+      )) schedule();
+    });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-state"],
+      attributeFilter: ["data-state", "hidden", "aria-modal", "style"],
     });
     window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    document.addEventListener("animationend", schedule, true);
+    document.addEventListener("transitionend", schedule, true);
     schedule();
   });
 
   onBeforeUnmount(() => {
-    observer?.disconnect();
-    observer = null;
-    if (mounted) {
+    if (observer) {
+      observer.disconnect();
+      observer = null;
       window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      document.removeEventListener("animationend", schedule, true);
+      document.removeEventListener("transitionend", schedule, true);
     }
-    if (frame) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    }
-    if (active) {
-      active = false;
-      browser.endOverlay();
-    }
+    if (frame) cancelAnimationFrame(frame);
+    if (active) browser.endOverlay();
   });
 }

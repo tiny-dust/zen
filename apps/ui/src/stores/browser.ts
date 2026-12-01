@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 import type {
   BrowserActionResult,
@@ -27,8 +27,15 @@ import { i18n } from "@/locales";
 export { normalizeBrowserUrl };
 
 /** 单个工作区的浏览器面板状态（分桶快照）；共享原生视图与运行态不随切换销毁 */
+interface NavigationFailure {
+  url: string;
+  message: string;
+}
+
 interface BrowserBucketState {
   urlInput: string;
+  pageUrl: string | null;
+  navigationFailure: NavigationFailure | null;
   showHome: boolean;
   panelNote: string;
   lastSnapshot: BrowserSnapshot | null;
@@ -88,6 +95,12 @@ export const useBrowserStore = defineStore("browser", () => {
   const lastPicked = ref<BrowserElementRef | null>(null);
   const panelNote = ref("");
   const busy = ref(false);
+  const opening = ref("");
+  const navigationFailure = ref<NavigationFailure | null>(null);
+  // null: 尚未恢复原生页面；空串: 当前工作区没有已提交的页面。
+  const pageUrl = ref<string | null>(null);
+  let navigationSequence = 0;
+  const pendingOpens = new Map<string, number>();
   /** 浏览历史本体（按工作区分桶）；初始用旧版全局历史兜底，bindWorkspaceScope 后按工作区恢复 */
   const history = ref<BrowserHistoryItem[]>(loadSessionHistory(""));
   /** 书签本体（按工作区分桶）：系统浏览器导入 + 当前页收藏 */
@@ -115,8 +128,6 @@ export const useBrowserStore = defineStore("browser", () => {
   const viewRect = ref<BrowserViewBounds | null>(null);
   const annotating = ref(false);
   const lastScreenshotPath = ref("");
-  /** 短暂抑制「自动展开右栏」，避免循环打开 */
-  const agentNavLock = ref(false);
   /** 浏览器设置（UA / 缩放），持久化在 ~/.zen/config.json */
   const browserSettings = ref<BrowserSettings>({ ...DEFAULT_BROWSER_SETTINGS });
 
@@ -139,6 +150,8 @@ export const useBrowserStore = defineStore("browser", () => {
   const buckets = createSessionBuckets<BrowserBucketState>({
     initial: (key) => ({
       urlInput: "",
+      pageUrl: null,
+      navigationFailure: null,
       showHome: true,
       panelNote: "",
       lastSnapshot: null,
@@ -151,6 +164,8 @@ export const useBrowserStore = defineStore("browser", () => {
     }),
     capture: () => ({
       urlInput: urlInput.value,
+      pageUrl: pageUrl.value,
+      navigationFailure: navigationFailure.value,
       showHome: showHome.value,
       panelNote: panelNote.value,
       lastSnapshot: lastSnapshot.value,
@@ -163,6 +178,8 @@ export const useBrowserStore = defineStore("browser", () => {
     }),
     restore: (state) => {
       urlInput.value = state.urlInput;
+      pageUrl.value = state.pageUrl;
+      navigationFailure.value = state.navigationFailure;
       showHome.value = state.showHome;
       panelNote.value = state.panelNote;
       lastSnapshot.value = state.lastSnapshot;
@@ -175,40 +192,47 @@ export const useBrowserStore = defineStore("browser", () => {
     },
   });
 
-  /**
-   * 共享视图与当前会话状态对齐：会话停留在某页面且视图 URL 不一致时导航过去；
-   * 会话在新标签页 / 从未浏览时回到历史页（原生视图由面板 bounds 逻辑隐藏）。
-   * 画中画悬浮期间不动视图。BrowserPanel 挂载与会话切换（面板已开）时调用。
-   */
+  let scopeStatus: Promise<boolean> | undefined;
+
+  /** 恢复已提交页面；不把编辑中的文字或失败地址当成恢复目标。 */
   async function reconcileView() {
-    const zen = window.zen?.browser;
-    if (!zen || status.value.pip || status.value.pipHidden) {
+    const sequence = navigationSequence;
+    const synced = await (scopeStatus ?? syncStatus());
+    if (!synced || sequence !== navigationSequence || pendingOpens.has(buckets.activeKey) || isPip.value || isPipHidden.value) {
       return;
     }
-    await syncStatus();
-    const url = urlInput.value.trim();
-    if (!url) {
-      // 本会话没有浏览现场：回到新标签页（历史页），隐藏原生视图
-      showHome.value = true;
-      await syncBoundsHost();
-      return;
-    }
-    if (status.value.state === "running" && status.value.url === url) {
+    const current = status.value;
+    if (pageUrl.value === null && current.state === "running" && current.url && current.url !== "about:blank" && !current.error) {
+      pageUrl.value = current.url;
+      urlInput.value ||= current.url;
       showHome.value = false;
-      await pushBoundsNow();
+    } else if (!showHome.value && pageUrl.value && current.url !== pageUrl.value && !navigationFailure.value) {
+      await navigateTo(pageUrl.value, urlInput.value === pageUrl.value);
       return;
     }
-    await openUrl(url);
+    void syncBoundsHost();
   }
 
   /** 工作区切换入口（chat store 调用）：面板状态入桶/恢复，视图按需对齐 */
   function bindWorkspaceScope(workspaceId: string) {
-    const switched = buckets.switchTo(workspaceId);
-    if (!switched) {
+    if (!buckets.switchTo(workspaceId)) {
       return;
     }
-    // 浏览器面板已打开才同步导航；未打开时等面板挂载（BrowserPanel onMounted）再对齐
+    navigationSequence += 1;
+    opening.value = "";
+    scopeStatus = undefined;
+    status.value = emptyStatus();
+    annotating.value = false;
+    window.zen?.browser?.setScope?.(workspaceId);
     if (useRightPanelStore().hasKind("browser")) {
+      // 切换 IPC 生效前，队列里还可能有旧工作区广播。
+      const snapshot = syncStatus();
+      scopeStatus = snapshot;
+      void snapshot.then(() => {
+        if (scopeStatus === snapshot) {
+          scopeStatus = undefined;
+        }
+      });
       void reconcileView();
     }
   }
@@ -220,22 +244,33 @@ export const useBrowserStore = defineStore("browser", () => {
       return () => undefined;
     }
     const offStatus = zen.browser.onStatus((next) => {
+      if (scopeStatus) {
+        return;
+      }
       const prevUrl = status.value.url;
       status.value = next;
-      if (next.error) {
-        panelNote.value = next.error;
-      }
-      // 仅在真正导航到新 URL 时拉起页面视图：可见性/标题等状态事件若也重置
-      // showHome，会把用户刚打开的历史页（新标签页）立刻弹回原页面
-      if (next.url && next.url !== "about:blank" && next.url !== prevUrl) {
-        urlInput.value = next.url;
-        showHome.value = false;
-        pushHistory(next.url, next.title);
-        // 任意来源（消息链接 / IPC / Agent）导航到真实页面时，展开右栏浏览器
-        ensurePanelVisible();
-      }
       if (!next.picking) {
         annotating.value = false;
+      }
+      // open() 的结果才决定是否提交地址和历史；中间状态仅更新原生视图元数据。
+      if (pendingOpens.has(buckets.activeKey)) {
+        return;
+      }
+      if (next.error) {
+        if (!navigationFailure.value && next.url === pageUrl.value) {
+          panelNote.value = next.error;
+        }
+        return;
+      }
+      if (next.url && next.url !== "about:blank" && next.url !== prevUrl) {
+        if (urlInput.value === (pageUrl.value ?? "")) {
+          urlInput.value = next.url;
+        }
+        pageUrl.value = next.url;
+        navigationFailure.value = null;
+        showHome.value = false;
+        pushHistory(next.url, next.title);
+        ensurePanelVisible();
       }
     });
     const offPick = zen.browser.onElementPicked((ref) => {
@@ -268,24 +303,37 @@ export const useBrowserStore = defineStore("browser", () => {
   async function onAgentBrowserTool(toolName: string, args: unknown) {
     ensurePanelVisible();
     const record = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
-    panelNote.value = i18n.global.t("app.browser.agentUsingTool", { name: toolName });
     if (toolName === "browserOpen" && typeof record.url === "string" && record.url.trim()) {
-      await openUrl(record.url.trim());
+      await navigateTo(record.url, urlInput.value === (pageUrl.value ?? ""));
       return;
     }
-    // 其它浏览器工具：确保内嵌浏览器已启动并露出页面区
+    if (opening.value) {
+      return;
+    }
+    panelNote.value = i18n.global.t("app.browser.agentUsingTool", { name: toolName });
+    const sequence = navigationSequence;
     await ensureRunning();
-    if (status.value.state === "running" && status.value.url && status.value.url !== "about:blank") {
+    if (sequence === navigationSequence && isRunning.value && pageUrl.value === status.value.url) {
       showHome.value = false;
-      await pushBoundsNow();
+      void syncBoundsHost();
     }
   }
 
   async function syncStatus() {
-    if (!window.zen?.browser) {
-      return;
+    const zen = window.zen?.browser;
+    if (!zen?.status) {
+      return false;
     }
-    status.value = await window.zen.browser.status();
+    const sequence = navigationSequence;
+    const before = status.value;
+    const next = await zen.status().catch(() => null);
+    if (!next || sequence !== navigationSequence) {
+      return false;
+    }
+    if (status.value === before) {
+      status.value = next;
+    }
+    return true;
   }
 
   async function ensureRunning() {
@@ -294,29 +342,23 @@ export const useBrowserStore = defineStore("browser", () => {
       panelNote.value = i18n.global.t("app.browser.ipcNotReady");
       return status.value;
     }
-    busy.value = true;
+    const sequence = navigationSequence;
+    const before = status.value;
     panelNote.value = i18n.global.t("app.browser.starting");
     try {
-      // 渲染层再套一层超时，防止主进程 handler 卡死导致 UI 永久 loading
-      const statusPromise = zen.ensureRunning();
-      const timeout = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error(i18n.global.t("app.browser.startTimeout"))), 12_000);
-      });
-      status.value = await Promise.race([statusPromise, timeout]);
-      if (status.value.error) {
-        panelNote.value = status.value.error;
-      } else if (status.value.state === "running") {
-        panelNote.value = i18n.global.t("app.browser.ready");
+      const next = await zen.ensureRunning();
+      if (sequence === navigationSequence) {
+        if (status.value === before) {
+          status.value = next;
+        }
+        panelNote.value = next.error || i18n.global.t("app.browser.ready");
       }
-      return status.value;
     } catch (error) {
-      const message = error instanceof Error ? error.message : i18n.global.t("app.browser.startFailed");
-      panelNote.value = message;
-      status.value = { ...status.value, state: "error", error: message };
-      return status.value;
-    } finally {
-      busy.value = false;
+      if (sequence === navigationSequence) {
+        panelNote.value = error instanceof Error ? error.message : i18n.global.t("app.browser.startFailed");
+      }
     }
+    return status.value;
   }
 
   async function syncBounds(rect: DOMRect | null, visible: boolean) {
@@ -347,84 +389,81 @@ export const useBrowserStore = defineStore("browser", () => {
     );
   }
 
-  /** 打开失败：错误必须留在面板上；此前没有可用页面时回到新标签页，不留一块空白视图 */
-  async function failOpen(message: string) {
+  function failOpen(url: string, message: string) {
+    navigationFailure.value = { url, message };
     panelNote.value = message;
-    const url = status.value.url;
-    if (!url || url === "about:blank") {
+    if (!pageUrl.value || status.value.url !== pageUrl.value) {
       showHome.value = true;
-      await syncBoundsHost();
     }
   }
 
-  async function openUrl(url?: string) {
+  function openUrl(url = urlInput.value) {
+    return navigateTo(url, true);
+  }
+
+  function retryNavigation() {
+    const failure = navigationFailure.value;
+    if (failure) {
+      return navigateTo(failure.url, urlInput.value === failure.url);
+    }
+  }
+
+  async function navigateTo(raw: string, updateAddress: boolean) {
     const zen = window.zen?.browser;
     if (!zen) {
       panelNote.value = i18n.global.t("app.browser.ipcNotReady");
       return;
     }
-    const normalized = normalizeBrowserUrl(url ?? urlInput.value);
-    if (!normalized) {
-      showHome.value = true;
-      await syncBoundsHost();
+    const url = normalizeBrowserUrl(raw);
+    if (!url) {
+      openNewTab();
       panelNote.value = i18n.global.t("app.browser.enterAddress");
       return;
     }
-    urlInput.value = normalized;
+    const sequence = ++navigationSequence;
+    const scope = buckets.activeKey;
+    pendingOpens.set(scope, sequence);
+    pageUrl.value ??= "";
+    opening.value = url;
+    navigationFailure.value = null;
+    panelNote.value = "";
+    if (updateAddress) {
+      urlInput.value = url;
+    }
     ensurePanelVisible();
-    busy.value = true;
-    panelNote.value = i18n.global.t("app.browser.openingUrl", { url: normalized });
-    agentNavLock.value = true;
     try {
-      const runStatus = await ensureRunning();
-      if (runStatus.state === "error") {
-        panelNote.value = runStatus.error || i18n.global.t("app.browser.launchFailed");
+      const result = await zen.open(url);
+      if (sequence !== navigationSequence || result.cancelled) {
         return;
       }
-      showHome.value = false;
-      // 等宿主 div 挂载后再对齐原生视图
-      await nextTick();
-      await syncBoundsHost();
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      await pushBoundsNow();
-      const result = await Promise.race([
-        zen.open(normalized),
-        new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error(i18n.global.t("app.browser.openPageTimeout"))), 15_000);
-        }),
-      ]);
+      if (result.download) {
+        panelNote.value = i18n.global.t("app.browser.downloadRequested");
+        return;
+      }
       if (!result.ok) {
-        await failOpen(result.error || i18n.global.t("app.browser.openFailed"));
+        failOpen(url, result.error || i18n.global.t("app.browser.openFailed"));
         return;
       }
-      urlInput.value = result.url;
-      status.value = {
-        ...status.value,
-        url: result.url,
-        title: result.title,
-        error: undefined,
-      };
+      status.value = { ...status.value, state: "running", url: result.url, title: result.title, error: undefined };
+      if (updateAddress && urlInput.value === url) {
+        urlInput.value = result.url;
+      }
+      pageUrl.value = result.url;
+      showHome.value = false;
       pushHistory(result.url, result.title);
       panelNote.value = i18n.global.t("app.browser.opened", { title: result.title || result.url });
-      await nextTick();
-      await pushBoundsNow();
-      // 再拉一次诊断，便于排查「打开了但看不见」
-      if (zen.debug) {
-        const debug = await zen.debug();
-        const visible = debug.viewVisible === true;
-        const bounds = debug.viewBounds as { width?: number; height?: number } | null;
-        if (!visible || (bounds && (bounds.width || 0) < 2)) {
-          panelNote.value = `${panelNote.value}｜${i18n.global.t("app.browser.viewNotVisible", {
-            bounds: JSON.stringify(bounds),
-            visible: String(debug.viewVisible),
-          })}`;
-        }
-      }
+      void syncBoundsHost();
     } catch (error) {
-      await failOpen(error instanceof Error ? error.message : i18n.global.t("app.browser.openAddressFailed"));
+      if (sequence === navigationSequence) {
+        failOpen(url, error instanceof Error ? error.message : i18n.global.t("app.browser.openAddressFailed"));
+      }
     } finally {
-      agentNavLock.value = false;
-      busy.value = false;
+      if (pendingOpens.get(scope) === sequence) {
+        pendingOpens.delete(scope);
+      }
+      if (sequence === navigationSequence) {
+        opening.value = "";
+      }
     }
   }
 
@@ -493,57 +532,56 @@ export const useBrowserStore = defineStore("browser", () => {
     }
   }
 
-  async function goBack() {
-    const zen = window.zen?.browser;
-    if (!zen || !isRunning.value) {
-      return;
-    }
-    const result = await zen.goBack();
-    if (!result.ok) {
-      panelNote.value = result.error || i18n.global.t("app.browser.cannotGoBack");
-      return;
-    }
-    urlInput.value = result.url || urlInput.value;
-    panelNote.value = "";
+  function goBack() {
+    return navigateHistory("goBack");
   }
 
-  async function goForward() {
-    const zen = window.zen?.browser;
-    if (!zen || !isRunning.value) {
-      return;
-    }
-    const result = await zen.goForward();
-    if (!result.ok) {
-      panelNote.value = result.error || i18n.global.t("app.browser.cannotGoForward");
-      return;
-    }
-    urlInput.value = result.url || urlInput.value;
-    panelNote.value = "";
+  function goForward() {
+    return navigateHistory("goForward");
   }
 
-  async function reloadPage(ignoreCache = false) {
+  function reloadPage(ignoreCache = false) {
+    return navigateHistory("reload", ignoreCache);
+  }
+
+  async function navigateHistory(action: "goBack" | "goForward" | "reload", ignoreCache = false) {
     const zen = window.zen?.browser;
-    if (!zen || !isRunning.value) {
+    const canRecover = action === "reload" && Boolean(status.value.url) && !showHome.value;
+    if (!zen || (!isRunning.value && !canRecover) || opening.value) {
       return;
     }
-    const result = await zen.reload(ignoreCache);
-    if (!result.ok) {
-      panelNote.value = result.error || i18n.global.t("app.browser.reloadFailed");
+    const sequence = ++navigationSequence;
+    const errorKey = {
+      goBack: "app.browser.cannotGoBack",
+      goForward: "app.browser.cannotGoForward",
+      reload: "app.browser.reloadFailed",
+    } as const;
+    try {
+      const result = await zen[action](ignoreCache);
+      if (sequence === navigationSequence) {
+        panelNote.value = result.ok ? "" : result.error || i18n.global.t(errorKey[action]);
+      }
+    } catch (error) {
+      if (sequence === navigationSequence) {
+        panelNote.value = error instanceof Error ? error.message : i18n.global.t(errorKey[action]);
+      }
     }
   }
 
   async function openInSystemBrowser() {
     const zen = window.zen?.browser;
-    if (!zen) {
+    const target = navigationFailure.value?.url || pageUrl.value || urlInput.value;
+    if (!zen || !target) {
       return;
     }
-    // 显式「在系统浏览器中打开」仍走系统；其余链接一律应用内
-    const result = await zen.openExternal(status.value.url || urlInput.value);
-    if (!result.ok) {
-      panelNote.value = result.error || i18n.global.t("app.browser.cannotOpenExternal");
+    const sequence = navigationSequence;
+    const result = await zen.openExternal(target);
+    if (sequence !== navigationSequence) {
       return;
     }
-    panelNote.value = i18n.global.t("app.browser.openedInSystemBrowser");
+    panelNote.value = result.ok
+      ? i18n.global.t("app.browser.openedInSystemBrowser")
+      : result.error || i18n.global.t("app.browser.cannotOpenExternal");
   }
 
   async function startAnnotate() {
@@ -817,8 +855,14 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   function openNewTab() {
+    navigationSequence += 1;
+    opening.value = "";
+    navigationFailure.value = null;
+    panelNote.value = "";
+    pageUrl.value = "";
     showHome.value = true;
     urlInput.value = "";
+    status.value = { ...status.value, error: undefined };
     void syncBoundsHost();
   }
 
@@ -894,16 +938,6 @@ export const useBrowserStore = defineStore("browser", () => {
     },
   );
 
-  watch(
-    () => status.value.url,
-    (url) => {
-      if (url && url !== "about:blank") {
-        urlInput.value = url;
-        showHome.value = false;
-      }
-    },
-  );
-
   return {
     status,
     urlInput,
@@ -912,7 +946,10 @@ export const useBrowserStore = defineStore("browser", () => {
     lastExtract,
     lastPicked,
     panelNote,
-    busy,
+    busy: computed(() => busy.value || Boolean(opening.value)),
+    opening,
+    navigationFailure,
+    retryNavigation,
     history,
     suggestions,
     showHome,

@@ -159,7 +159,15 @@ function isPicked(ask: AskUserQuestionEvent, option: string) {
   return draft.picked.includes(option) || stagedAnswer(ask.askId) === option;
 }
 
-function pick(ask: AskUserQuestionEvent, option: string) {
+function clearTextSelection() {
+  window.getSelection()?.removeAllRanges();
+}
+
+function pick(event: MouseEvent, ask: AskUserQuestionEvent, option: string) {
+  // Chromium 仍会在选项内拖选后派发 click，键盘激活则不受选区影响。
+  if (event.detail > 0 && window.getSelection()?.isCollapsed === false) {
+    return;
+  }
   const draft = draftOf(ask.askId);
   if (isMulti(ask)) {
     draft.picked = draft.picked.includes(option)
@@ -218,6 +226,7 @@ async function submitAll() {
     v-if="current"
     class="rounded-2xl bg-[var(--color-composer-surface)] p-3 shadow-[var(--shadow-composer)] outline outline-1 -outline-offset-1 outline-[color-mix(in_srgb,var(--color-accent)_30%,transparent)]"
     role="group"
+    data-select-text
     :aria-label="t('chat.ask.title')"
   >
     <!-- 卡头：图标 + 标题 + 已答进度 + 上/下切换（优先级在选项上，不在题上） -->
@@ -328,7 +337,8 @@ async function submitAll() {
                 ? 'border-[color-mix(in_srgb,var(--color-accent)_45%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] text-[var(--color-txt-strong)] hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] hover:text-[var(--color-txt-strong)]'
                 : 'border-[var(--color-line)] text-[var(--color-txt)] hover:bg-[var(--color-menu-hover)] dark:hover:bg-[var(--color-menu-hover)]'
             "
-            @click="pick(current, askOptionLabel(option))"
+            @mousedown.left="clearTextSelection"
+            @click="pick($event, current, askOptionLabel(option))"
           >
             <span
               class="grid size-3.5 flex-none place-items-center border text-[var(--color-accent)]"
@@ -337,7 +347,7 @@ async function submitAll() {
             >
               <Check v-if="isPicked(current, askOptionLabel(option))" class="size-2.5" />
             </span>
-            <span class="min-w-0 flex-1 break-words">{{ askOptionLabel(option) }}</span>
+            <span class="min-w-0 flex-1 break-words" data-select-text>{{ askOptionLabel(option) }}</span>
             <span
               v-if="levelOf(option)"
               class="flex-none rounded-full px-1.5 py-px text-[10px] leading-4 font-medium"

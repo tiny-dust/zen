@@ -58,7 +58,7 @@ export type ExternalSendResult =
 
 /**
  * 外部 agent 会话：列表 + 轨迹 + 在原厂商会话里续聊。
- * 读路径以主进程为准；续聊只传「会话 id + 文本」，命令与参数由主进程固定。
+ * 读路径以主进程为准；续聊传会话 id、文本与可选的 Codex Fast，命令与参数由主进程固定。
  * 进度事件 external-sessions:run 由本 store 统一订阅，组件只读状态。
  */
 export const useExternalSessionsStore = defineStore("externalSessions", () => {
@@ -299,7 +299,7 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
    * 发一条续聊消息。返回 error 时输入框内容由组件保留；
    * blocked 表示该会话本来就不该发（按能力/会话文件判定）。
    */
-  async function send(text: string): Promise<ExternalSendResult> {
+  async function send(text: string, codexFast = false): Promise<ExternalSendResult> {
     const api = bridge();
     const body = text.trim();
     if (!api) {
@@ -318,7 +318,10 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     }
     ensureRunSubscription(api);
     try {
-      const result = await api.send({ id, message: body });
+      const request = { id, message: body };
+      const result = await api.send(codexFast && selected.value?.client === "codex"
+        ? { ...request, codexFast: true }
+        : request);
       if ("error" in result) {
         return {
           ok: false,

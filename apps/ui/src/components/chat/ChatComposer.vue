@@ -59,6 +59,8 @@ const {
   sessionMode,
   queuedMessages,
   editAnchorId,
+  fastMode,
+  fastModeAvailable,
 } = storeToRefs(chatStore);
 const { effectiveModel } = storeToRefs(chatStore);
 // 推理档位跟随当前会话生效模型（会话级覆盖优先）
@@ -651,6 +653,19 @@ function removeAttachment(id: string) {
             </div>
 
             <div class="flex min-w-0 flex-none items-center gap-1">
+              <Button
+                v-if="fastModeAvailable"
+                type="button"
+                :variant="fastMode ? 'secondary' : 'ghost'"
+                size="xs"
+                :disabled="isPreparing"
+                :aria-pressed="fastMode"
+                :aria-description="t('chat.fastModeHint')"
+                :title="t('chat.fastModeHint')"
+                @click="fastMode = !fastMode"
+              >
+                {{ t("chat.fastMode") }}
+              </Button>
               <EffortSlider
                 v-if="selectedSupportsReasoning"
                 v-model="effort"

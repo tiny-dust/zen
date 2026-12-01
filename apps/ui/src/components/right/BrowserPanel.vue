@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { siteHost, siteInitial } from "@/lib/site-url";
-import { useBrowserOverlayGuard } from "@/composables/useBrowserOverlayGuard";
+import { useOverlayGeometry } from "@/composables/useOverlayGeometry";
 import { useBrowserStore } from "@/stores/browser";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -30,6 +30,8 @@ const {
   showHome,
   annotating,
   panelNote,
+  opening,
+  navigationFailure,
   busy,
   isRunning,
   kernelLabel,
@@ -56,10 +58,10 @@ const importOpen = ref(false);
 const settingsOpen = ref(false);
 const uaDraft = ref("");
 const zoomDraft = ref(100);
-// 弹层覆盖在页面视图区上方：打开期间压制原生 WebContentsView，否则被其盖住（表现为点了没反应）
-useBrowserOverlayGuard(settingsOpen);
-// 地址联想下拉同样落到页面视图区上方，展开期间一并压制原生视图
-useBrowserOverlayGuard(computed(() => suggestOpen.value && suggestions.value.length > 0));
+const browserSettingsLayer = ref<HTMLElement | null>(null);
+const suggestionLayer = ref<HTMLElement | null>(null);
+useOverlayGeometry(browserSettingsLayer);
+useOverlayGeometry(suggestionLayer);
 
 function openSettings() {
   settingsOpen.value = !settingsOpen.value;
@@ -255,27 +257,21 @@ function pickSuggestion(url: string) {
   void onSubmitUrl();
 }
 
-onMounted(async () => {
+onMounted(() => {
   unbind = browserStore.bindEvents();
   browserStore.setBoundsPusher(pushBounds);
-  await browserStore.syncStatus();
-  // 刷新后主进程里视图可能仍在：若仍在运行则恢复浏览器 tab，而不是关掉面板却留下页面
-  if (browserStore.status.state === "running" && browserStore.status.url) {
-    rightPanel.ensureTab("browser");
-  }
-  // 面板内容随会话绑定：本会话有浏览现场则把共享视图对齐回来（必要时导航），
-  // 本会话从未浏览则回到新标签页（历史页），不吞并其它会话的页面
-  await browserStore.reconcileView();
-  await pushBounds();
-  if (viewHost.value) {
-    ro = new ResizeObserver(() => {
-      void pushBounds();
-    });
-    ro.observe(viewHost.value);
-  }
   window.addEventListener("resize", pushBounds);
   window.addEventListener("zen:browser-bounds-sync", onBoundsEvent);
+  void browserStore.reconcileView();
 });
+
+watch(viewHost, (host) => {
+  ro?.disconnect();
+  if (host) {
+    ro ??= new ResizeObserver(onBoundsEvent);
+    ro.observe(host);
+  }
+}, { flush: "post" });
 
 onBeforeUnmount(() => {
   browserStore.setBoundsPusher(null);
@@ -366,7 +362,7 @@ watch(
               class="flex-none text-[var(--color-dim)] hover:text-[var(--color-txt-strong)]"
               :aria-label="t('panels.openAddress')"
               :title="t('panels.open')"
-              :disabled="busy"
+              :disabled="busy && !opening"
               @mousedown.prevent
             >
               <Search class="size-3.5" />
@@ -375,6 +371,7 @@ watch(
         </form>
         <div
           v-if="suggestOpen && suggestions.length"
+          ref="suggestionLayer"
           data-browser-suggestions
           class="absolute top-full right-0 left-0 z-[var(--z-popup)] max-h-48 overflow-auto rounded-b-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] py-1 shadow-[var(--shadow-menu)]"
           @focusout="onBlurSuggestions"
@@ -429,7 +426,7 @@ watch(
           size="icon-xs"
           :title="t('panels.openInSystemBrowser')"
           :aria-label="t('panels.openInSystemBrowser')"
-          :disabled="showHome && !urlInput"
+          :disabled="showHome && !urlInput && !navigationFailure"
           @click="browserStore.openInSystemBrowser()"
         >
           <ExternalLink />
@@ -475,6 +472,7 @@ watch(
            弹层落到面板底部之外且被 overflow-hidden 裁剪，表现为「点击设置没反应」 -->
       <div
         v-if="settingsOpen"
+        ref="browserSettingsLayer"
         class="absolute top-full right-0 z-[var(--z-popup)] mt-1 w-72 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] p-2.5 shadow-[var(--shadow-menu)]"
       >
         <div class="mb-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
@@ -541,10 +539,28 @@ watch(
       <span v-if="annotating" class="flex-none text-[var(--color-accent)]">
         {{ t("panels.annotating") }}
       </span>
-      <span class="min-w-0 flex-1 truncate">{{ panelNote }}</span>
+      <span class="min-w-0 flex-1 truncate" role="status">
+        <template v-if="opening">{{ t('app.browser.openingUrl', { url: opening }) }}</template>
+        <template v-else-if="panelNote !== navigationFailure?.message">{{ panelNote }}</template>
+      </span>
     </div>
 
-    <div v-if="status.error" class="flex-none text-[11px] text-[var(--color-err)]">
+    <div v-if="navigationFailure" class="flex flex-none items-start gap-2 text-[11px] text-[var(--color-err)]">
+      <div class="min-w-0 flex-1 break-all" role="alert">
+        <div>{{ t('app.browser.failedAddress', { url: navigationFailure.url }) }}</div>
+        <div>{{ navigationFailure.message }}</div>
+      </div>
+      <Button
+        variant="outline"
+        size="xs"
+        class="flex-none"
+        :aria-label="t('app.browser.retryAddress')"
+        @click="browserStore.retryNavigation()"
+      >
+        {{ t('app.browser.retryAddress') }}
+      </Button>
+    </div>
+    <div v-else-if="status.error && !opening" class="flex-none text-[11px] text-[var(--color-err)]">
       {{ status.error }}
     </div>
 

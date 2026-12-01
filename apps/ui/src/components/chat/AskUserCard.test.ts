@@ -104,6 +104,31 @@ describe("AskUserCard", () => {
     wrapper.unmount();
   });
 
+  it("拖选选项文字不勾选，键盘激活和单击仍可切换勾选", async () => {
+    store().pendingAsks = [{ ...askOf("a1", "多选问询"), multiSelect: true }];
+    const wrapper = mount(AskUserCard, { attachTo: document.body });
+    const option = wrapper.get('[role="option"]');
+    const selection = window.getSelection();
+
+    try {
+      selection?.selectAllChildren(option.get("[data-select-text]").element);
+      expect(selection?.toString()).toBe("选项 A");
+      await option.trigger("click", { detail: 1 });
+      expect(option.attributes("aria-selected")).toBe("false");
+
+      await option.trigger("click", { detail: 0 });
+      expect(option.attributes("aria-selected")).toBe("true");
+
+      await option.trigger("mousedown", { button: 0 });
+      await option.trigger("click", { detail: 1 });
+      expect(option.attributes("aria-selected")).toBe("false");
+      expect(resolveAsk).not.toHaveBeenCalled();
+    } finally {
+      selection?.removeAllRanges();
+      wrapper.unmount();
+    }
+  });
+
   it("单问询：点选项即回答，无统一提交栏", async () => {
     const chat = store();
     chat.pendingAsks = [askOf("a1", "只此一问", "neutral")];

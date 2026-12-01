@@ -1,0 +1,36 @@
+import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it } from "vitest";
+
+import EffortSlider from "@/components/chat/EffortSlider.vue";
+
+import type { ReasoningEffort } from "@zen/shared";
+
+enableAutoUnmount(afterEach);
+
+describe("EffortSlider", () => {
+  it("按强度显示模型支持的档位，并保持选中值和滑杆发出的档位", async () => {
+    const allowed: readonly ReasoningEffort[] = Object.freeze(["xhigh", "low", "high"]);
+    const wrapper = mount(EffortSlider, { props: { modelValue: "high", allowed } });
+    const trigger = wrapper.get('button[aria-label="思考强度"]');
+    expect(trigger.text()).toBe("高");
+    await trigger.trigger("click");
+
+    const dialog = wrapper.get('[role="dialog"]');
+    const slider = dialog.get<HTMLInputElement>('input[type="range"]');
+    expect(dialog.findAll("span").slice(-3).map((item) => item.text())).toEqual(["低", "高", "极高"]);
+    expect(slider.attributes("max")).toBe("2");
+    expect(slider.element.value).toBe("1");
+
+    await slider.setValue("2");
+    expect(wrapper.emitted("update:modelValue")).toEqual([["xhigh"]]);
+  });
+
+  it("当前档位不可用时保留配置列表原有的默认档位", async () => {
+    const wrapper = mount(EffortSlider, { props: { modelValue: "off", allowed: ["xhigh", "low", "high"] } });
+    const trigger = wrapper.get('button[aria-label="思考强度"]');
+    expect(trigger.text()).toBe("低");
+    await trigger.trigger("click");
+    expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe("0");
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+  });
+});

@@ -1,7 +1,23 @@
-import { flushPromises, mount } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { pairingStore } from "./pairingStore";
 import RemoteApp from "./RemoteApp.vue";
+
+vi.mock("./pairingStore", () => ({
+  pairingStore: { load: vi.fn(), save: vi.fn(), remove: vi.fn() },
+}));
+
+enableAutoUnmount(afterEach);
+
+const origin = "https://relay.example.test:8085";
+const code = "12345678";
+const token = "a".repeat(64);
+const device = { deviceId: "d1", deviceName: "Laptop", token };
+const pairing = { origin, ...device };
+const bearer = { Authorization: `Bearer ${token}` };
+const session = { id: "s1", title: "项目讨论", state: "idle" };
+const common = { id: "common", name: "公共区" };
 
 class MockSocket {
   static instances: MockSocket[] = [];
@@ -13,147 +29,177 @@ class MockSocket {
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(public readonly url: string) { MockSocket.instances.push(this); }
-  open() { this.readyState = 1; this.onopen?.(); }
+  open(sendStatus = true) {
+    this.readyState = MockSocket.OPEN;
+    this.onopen?.();
+    if (sendStatus) this.emit({ type: "status", online: true });
+  }
   close() { this.readyState = 3; this.onclose?.(); }
   send(frame: string) { this.sent.push(JSON.parse(frame)); }
   emit(frame: object) { this.onmessage?.({ data: JSON.stringify(frame) }); }
 }
 
-const session = { id: "s1", title: "项目讨论", state: "idle" };
-const devices = [{ id: "d1", name: "Laptop", online: true }, { id: "d2", name: "Desktop", online: false }];
-let authenticated = false;
-let snapshot = [{ id: "m1", role: "assistant", content: "旧消息" }];
-let statusDeviceId: string | undefined = "d1";
-const fetchResponse = async (path: string, options?: RequestInit): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }> => {
-  const ok = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
-  if (path === "/api/devices") return ok({ devices });
-  if (path === "/api/status") return ok({ paired: authenticated, online: true, deviceId: statusDeviceId });
-  if (path === "/api/login") {
-    const input = JSON.parse(String(options?.body));
-    if (input.password !== "correct") return { ok: false, status: 403, json: async () => ({}) };
-    authenticated = true;
-    statusDeviceId = input.deviceId;
-    return ok({ ok: true });
+let storedPairing: typeof pairing | null;
+let statusDeviceId: string | undefined;
+let pages: Map<string, object>;
+
+function response(status: number, data?: unknown) {
+  return { ok: status >= 200 && status < 300, status, json: async () => data };
+}
+
+async function fetchResponse(url: string, options?: RequestInit) {
+  const target = new URL(url);
+  const path = `${target.pathname}${target.search}`;
+  const headers = new Headers(options?.headers);
+  if (target.origin !== origin) throw new Error(`Unexpected relay: ${target.origin}`);
+  if (path === "/api/pair" && options?.method === "POST" && !headers.has("Authorization")) {
+    return options.body === JSON.stringify({ code }) ? response(200, device) : response(403);
   }
-  if (path === "/api/sessions" && options?.method === "POST") return ok({ session });
-  if (path === "/api/sessions") return ok({ sessions: [session], workspaces: [{ id: "common", name: "公共区" }] });
-  if (path === "/api/sessions/s1") return ok({ session, messages: snapshot });
-  if (path === "/api/sessions/s1/messages") return ok({ ok: true });
-  throw new Error(`Unexpected request: ${path}`);
-};
+  if (headers.get("Authorization") !== bearer.Authorization) return response(401);
+  if (path === "/api/status") return response(200, { paired: true, online: true, deviceId: statusDeviceId });
+  if (path === "/api/logout" && options?.method === "POST") return response(204);
+  if (path === "/api/sessions" && options?.method === "POST") return response(200, { session });
+  if (pages.has(path)) return response(200, pages.get(path));
+  throw new Error(`Unexpected request: ${url}`);
+}
 const fetchMock = vi.fn(fetchResponse);
 
 beforeEach(() => {
+  vi.stubEnv("VITE_ZEN_RELAY_URL", "");
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("WebSocket", MockSocket);
   MockSocket.instances = [];
-  authenticated = false;
-  statusDeviceId = "d1";
-  snapshot = [{ id: "m1", role: "assistant", content: "旧消息" }];
-  fetchMock.mockReset();
-  fetchMock.mockImplementation(fetchResponse);
+  storedPairing = null;
+  statusDeviceId = device.deviceId;
+  pages = new Map([
+    ["/api/sessions", { sessions: [session], workspaces: [common] }],
+    ["/api/sessions/s1", { session, messages: [{ id: "m1", role: "assistant", content: "旧消息" }] }],
+  ]);
+  vi.mocked(pairingStore.load).mockReset().mockImplementation(async () => storedPairing);
+  vi.mocked(pairingStore.save).mockReset().mockImplementation(async (value) => { storedPairing = value; });
+  vi.mocked(pairingStore.remove).mockReset().mockImplementation(async () => { storedPairing = null; });
+  fetchMock.mockReset().mockImplementation(fetchResponse);
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
-async function login(wrapper: ReturnType<typeof mount>, password = "correct") {
-  await wrapper.findAll(".remote-device")[0]!.trigger("click");
-  await wrapper.find("#remote-username").setValue("user");
-  await wrapper.find("#remote-password").setValue(password);
-  await wrapper.find(".remote-pair-form").trigger("submit");
+function socketAt(index = 0) {
+  const socket = MockSocket.instances[index];
+  if (!socket) throw new Error(`Expected socket ${index + 1}`);
+  return socket;
+}
+
+async function mountPaired(options?: Parameters<typeof mount<typeof RemoteApp>>[1]) {
+  storedPairing = pairing;
+  const wrapper = mount(RemoteApp, options);
+  await flushPromises();
+  socketAt().open();
+  await flushPromises();
+  return wrapper;
+}
+
+async function clickButton(wrapper: ReturnType<typeof mount>, label: string) {
+  const button = wrapper.findAll("button").find((item) => item.text() === label);
+  if (!button) throw new Error(`Expected button: ${label}`);
+  await button.trigger("click");
   await flushPromises();
 }
 
-describe("remote device login and conversation", () => {
-  it("lists devices first, logs in with a cookie, and keeps failed login on the login page", async () => {
+describe("remote app pairing and conversation", () => {
+  it("does not request an anonymous list, and recovers from an invalid pairing code", async () => {
     const wrapper = mount(RemoteApp);
     await flushPromises();
-    expect(wrapper.text()).toContain("Laptop · 在线");
-    expect(wrapper.text()).toContain("Desktop · 离线");
-    expect(wrapper.find("#remote-password").attributes("type")).toBe("password");
-    await login(wrapper, "wrong");
-    expect(wrapper.text()).toContain("登录已失效");
     expect(wrapper.find(".remote-pair-form").exists()).toBe(true);
-    expect(fetchMock).not.toHaveBeenCalledWith("/api/sessions", expect.anything());
-    await wrapper.find("#remote-password").setValue("correct");
-    await wrapper.find(".remote-pair-form").trigger("submit");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(MockSocket.instances).toHaveLength(0);
+
+    await wrapper.get("#remote-relay").setValue(origin);
+    await wrapper.get("#remote-code").setValue("00000000");
+    await wrapper.get(".remote-pair-form").trigger("submit");
     await flushPromises();
-    expect(wrapper.text()).toContain("项目讨论");
-    expect(fetchMock).toHaveBeenCalledWith("/api/login", expect.objectContaining({ credentials: "include", body: JSON.stringify({ deviceId: "d1", username: "user", password: "correct" }) }));
-    wrapper.unmount();
+    expect(wrapper.get('[role="alert"]').text()).toContain("配对码无效或已过期");
+    expect(wrapper.find(".remote-pair-form").exists()).toBe(true);
+    expect(pairingStore.save).not.toHaveBeenCalled();
+    expect(MockSocket.instances).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await wrapper.get("#remote-code").setValue(code);
+    await wrapper.get(".remote-pair-form").trigger("submit");
+    await flushPromises();
+    expect(fetchMock).toHaveBeenLastCalledWith(`${origin}/api/pair`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ code }),
+    }));
+    expect(pairingStore.save).toHaveBeenCalledWith(pairing);
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+
+    const socket = socketAt();
+    expect(socket.url).toBe("wss://relay.example.test:8085/ws/browser");
+    socket.open(false);
+    await flushPromises();
+    expect(socket.sent).toEqual([{ type: "authenticate", token }]);
+    expect(fetchMock).not.toHaveBeenCalledWith(`${origin}/api/sessions`, expect.anything());
+    socket.emit({ type: "status", online: true });
+    await flushPromises();
+    expect(wrapper.text()).toContain(device.deviceName);
+    expect(wrapper.text()).toContain(session.title);
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/sessions`, expect.objectContaining({ method: "GET", headers: expect.objectContaining(bearer) }));
   });
 
-  it("does not restore a cookie when status cannot identify its device", async () => {
-    authenticated = true;
+  it("discards a saved pairing when relay status cannot identify its device", async () => {
+    storedPairing = pairing;
     statusDeviceId = undefined;
     const wrapper = mount(RemoteApp);
     await flushPromises();
+    expect(pairingStore.load).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/status`, expect.objectContaining({ headers: expect.objectContaining(bearer) }));
+    expect(pairingStore.remove).toHaveBeenCalledOnce();
     expect(wrapper.find(".remote-pair-form").exists()).toBe(true);
-    expect(fetchMock).not.toHaveBeenCalledWith("/api/sessions", expect.anything());
-    wrapper.unmount();
+    expect(fetchMock).not.toHaveBeenCalledWith(`${origin}/api/sessions`, expect.anything());
+    expect(MockSocket.instances).toHaveLength(0);
   });
 
   it("loads paginated sessions and earlier messages without displaying private roles", async () => {
-    authenticated = true;
-    fetchMock.mockImplementation(async (path: string) => {
-      const ok = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
-      if (path === "/api/devices") return ok({ devices });
-      if (path === "/api/status") return ok({ paired: true, online: true, deviceId: "d1" });
-      if (path === "/api/sessions") return ok({ sessions: [session], workspaces: [{ id: "common", name: "公共区" }], nextCursor: "1" });
-      if (path === "/api/sessions?cursor=1") return ok({ sessions: [{ id: "s2", title: "第二页", state: "idle" }], workspaces: [] });
-      if (path === "/api/sessions/s1") return ok({ session, messages: snapshot, nextCursor: "1" });
-      if (path === "/api/sessions/s1?cursor=1") return ok({ session, messages: [{ id: "old", role: "user", content: "更早的提问" }, { id: "tool", role: "tool", content: "私密工具输出" }], nextCursor: null });
-      throw new Error(`Unexpected request: ${path}`);
-    });
-    const wrapper = mount(RemoteApp);
-    await flushPromises();
+    pages.set("/api/sessions", { sessions: [session], workspaces: [common], nextCursor: "1" });
+    pages.set("/api/sessions?cursor=1", { sessions: [{ id: "s2", title: "第二页", state: "idle" }], workspaces: [] });
+    pages.set("/api/sessions/s1", { session, messages: [{ id: "m1", role: "assistant", content: "旧消息" }], nextCursor: "1" });
+    pages.set("/api/sessions/s1?cursor=1", { session, messages: [{ id: "old", role: "user", content: "更早的提问" }, { id: "tool", role: "tool", content: "私密工具输出" }], nextCursor: null });
+    const wrapper = await mountPaired();
     expect(wrapper.text()).toContain("第二页");
-    await wrapper.find(".remote-session").trigger("click");
+    await wrapper.get(".remote-session").trigger("click");
     await flushPromises();
-    await wrapper.findAll("button").find((button) => button.text() === "加载更早")!.trigger("click");
-    await flushPromises();
+    await clickButton(wrapper, "加载更早");
     expect(wrapper.text()).toContain("更早的提问");
     expect(wrapper.text()).not.toContain("私密工具输出");
-    wrapper.unmount();
   });
 
   it("assembles >40KB latest and archived older messages before rendering, without leaking private roles", async () => {
-    authenticated = true;
     const latest = `${"中".repeat(21_000)}😀结束`;
     const older = `${"旧".repeat(22_000)}😀开头`;
-    const pages = new Map<string, object>([
-      ["/api/sessions/s1", { session, messages: [{ id: "new", role: "assistant", content: latest.slice(12_000), offset: 12_000, totalLength: latest.length }], nextCursor: "2:12000" }],
-      ["/api/sessions/s1?cursor=2%3A12000", { session, messages: [{ id: "new", role: "assistant", content: latest.slice(0, 12_000), offset: 0, totalLength: latest.length }], nextCursor: "1" }],
-      ["/api/sessions/s1?cursor=1", { session, messages: [{ id: "old", role: "user", content: older.slice(12_000), offset: 12_000, totalLength: older.length }, { id: "private", role: "tool", content: "secret" }], nextCursor: "1:12000" }],
-      ["/api/sessions/s1?cursor=1%3A12000", { session, messages: [{ id: "old", role: "user", content: older.slice(0, 12_000), offset: 0, totalLength: older.length }], nextCursor: null }],
-    ]);
-    fetchMock.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (pages.has(path)) return { ok: true, status: 200, json: async () => pages.get(path) };
-      return fetchResponse(path, options);
-    });
-    const wrapper = mount(RemoteApp);
-    await flushPromises();
-    await wrapper.find(".remote-session").trigger("click");
+    pages.set("/api/sessions/s1", { session, messages: [{ id: "new", role: "assistant", content: latest.slice(12_000), offset: 12_000, totalLength: latest.length }], nextCursor: "2:12000" });
+    pages.set("/api/sessions/s1?cursor=2%3A12000", { session, messages: [{ id: "new", role: "assistant", content: latest.slice(0, 12_000), offset: 0, totalLength: latest.length }], nextCursor: "1" });
+    pages.set("/api/sessions/s1?cursor=1", { session, messages: [{ id: "old", role: "user", content: older.slice(12_000), offset: 12_000, totalLength: older.length }, { id: "private", role: "tool", content: "secret" }], nextCursor: "1:12000" });
+    pages.set("/api/sessions/s1?cursor=1%3A12000", { session, messages: [{ id: "old", role: "user", content: older.slice(0, 12_000), offset: 0, totalLength: older.length }], nextCursor: null });
+    const wrapper = await mountPaired();
+    await wrapper.get(".remote-session").trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain(latest);
     expect(wrapper.text()).not.toContain(older);
-    expect(wrapper.text()).not.toContain("secret");
-    await wrapper.findAll("button").find((button) => button.text() === "加载更早")!.trigger("click");
-    await flushPromises();
+    await clickButton(wrapper, "加载更早");
     expect(wrapper.text()).toContain(older);
     expect(wrapper.text()).toContain(latest);
+    expect(wrapper.text()).not.toContain("secret");
     expect(wrapper.findAll(".remote-message")).toHaveLength(2);
-    wrapper.unmount();
   });
 
   it("subscribes after selection, unsubscribes on leave, and restores the snapshot on reconnect", async () => {
     vi.useFakeTimers();
-    authenticated = true;
-    const wrapper = mount(RemoteApp);
-    await flushPromises();
-    const socket = MockSocket.instances[0]!;
-    socket.open();
-    await flushPromises();
-    await wrapper.find(".remote-session").trigger("click");
+    const wrapper = await mountPaired();
+    const socket = socketAt();
+    expect(socket.sent[0]).toEqual({ type: "authenticate", token });
+    await wrapper.get(".remote-session").trigger("click");
     await flushPromises();
     expect(socket.sent).toContainEqual({ type: "subscribe", sessionId: "s1" });
     socket.emit({ type: "event", sessionId: "s1", event: { type: "status", status: "running" } });
@@ -162,31 +208,65 @@ describe("remote device login and conversation", () => {
     expect(wrapper.text()).toContain("增量回复");
     expect(wrapper.text()).toContain("正在生成");
     socket.close();
-    snapshot = [{ id: "m2", role: "assistant", content: "断线后的完整回复" }];
+    pages.set("/api/sessions/s1", { session, messages: [{ id: "m2", role: "assistant", content: "断线后的完整回复" }] });
     await vi.advanceTimersByTimeAsync(2000);
-    const restored = MockSocket.instances[1]!;
+    const restored = socketAt(1);
     restored.open();
     await flushPromises();
+    expect(restored.sent[0]).toEqual({ type: "authenticate", token });
     expect(restored.sent).toContainEqual({ type: "subscribe", sessionId: "s1" });
     expect(wrapper.text()).toContain("断线后的完整回复");
     expect(wrapper.text()).not.toContain("增量回复");
-    await wrapper.find('[aria-label="返回会话列表"]').trigger("click");
+    await wrapper.get('[aria-label="返回会话列表"]').trigger("click");
     expect(restored.sent).toContainEqual({ type: "subscribe", sessionId: null });
-    wrapper.unmount();
   });
 
-  it("creates and selects a session, and clears local data when switching devices", async () => {
-    authenticated = true;
-    const wrapper = mount(RemoteApp);
-    await flushPromises();
-    await wrapper.findAll("button").find((button) => button.text() === "新建会话")!.trigger("click");
-    await flushPromises();
+  it("filters the session list when switching to a populated or empty workspace", async () => {
+    pages.set("/api/sessions", {
+      sessions: [session, { id: "s2", title: "工程会话", state: "idle", workspaceId: "project" }],
+      workspaces: [common, { id: "project", name: "工程" }, { id: "empty", name: "空白" }],
+    });
+    const wrapper = await mountPaired({ global: { stubs: {
+      Select: {
+        props: ["modelValue"],
+        emits: ["update:modelValue"],
+        template: `<select aria-label="选择工作区" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><slot /></select>`,
+      },
+      SelectTrigger: { render: () => null },
+      SelectContent: { template: "<slot />" },
+      SelectItem: { template: "<option><slot /></option>" },
+    } } });
+    const select = wrapper.get<HTMLSelectElement>('select[aria-label="选择工作区"]');
+    const titles = () => wrapper.findAll(".remote-session-title").map((item) => item.text());
+    expect(select.element.value).toBe("common");
+    expect(titles()).toEqual([session.title]);
+    await select.setValue("project");
+    expect(titles()).toEqual(["工程会话"]);
+    await select.setValue("empty");
+    expect(titles()).toEqual([]);
+    expect(wrapper.get(".remote-empty").text()).toBe("这个工作区还没有会话。");
+    await select.setValue("common");
+    expect(titles()).toEqual([session.title]);
+    expect(wrapper.find(".remote-empty").exists()).toBe(false);
+  });
+
+  it("creates and selects a session, then revokes the pairing and clears local data on disconnect", async () => {
+    const wrapper = await mountPaired();
+    await clickButton(wrapper, "新建会话");
     expect(wrapper.find("textarea").exists()).toBe(true);
-    expect(fetchMock).toHaveBeenCalledWith("/api/sessions", expect.objectContaining({ body: JSON.stringify({ workspaceId: "common" }) }));
-    await wrapper.find('[aria-label="返回会话列表"]').trigger("click");
-    await wrapper.find(".remote-switch").trigger("click");
-    expect(wrapper.text()).not.toContain("项目讨论");
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/sessions`, expect.objectContaining({
+      method: "POST", headers: expect.objectContaining(bearer), body: JSON.stringify({ workspaceId: "common" }),
+    }));
+    await wrapper.get('[aria-label="返回会话列表"]').trigger("click");
+    await wrapper.get(".remote-switch").trigger("click");
+    await flushPromises();
+    expect(fetchMock).toHaveBeenLastCalledWith(`${origin}/api/logout`, expect.objectContaining({
+      method: "POST", headers: expect.objectContaining(bearer),
+    }));
+    expect(pairingStore.remove).toHaveBeenCalledOnce();
+    expect(storedPairing).toBeNull();
+    expect(socketAt().readyState).toBe(3);
+    expect(wrapper.text()).not.toContain(session.title);
     expect(wrapper.find(".remote-pair-form").exists()).toBe(true);
-    wrapper.unmount();
   });
 });

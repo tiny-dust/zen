@@ -29,7 +29,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useBrowserOverlayGuard } from "@/composables/useBrowserOverlayGuard";
 import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
 import { useLayoutStore } from "@/stores/layout";
@@ -54,13 +53,6 @@ const gitStore = useGitStore();
 const chatStore = useChatStore();
 const sideChatStore = useSideChatStore();
 const { tabs, activeId } = storeToRefs(rightPanel);
-
-/** 「打开面板」菜单展开态：菜单浮层 z 低于内嵌浏览器原生视图，打开期间需压制 */
-const panelMenuOpen = ref(false);
-useBrowserOverlayGuard(panelMenuOpen);
-/** 侧边对话菜单同样会盖在原生视图上 */
-const sideChatMenuOpen = ref(false);
-useBrowserOverlayGuard(sideChatMenuOpen);
 
 /** 当前主会话的侧边对话（最近更新在前），历史菜单直接列它 */
 const sideChats = computed(() => sideChatStore.list);
@@ -209,10 +201,7 @@ function closeTab(id: string) {
 
     <div class="flex flex-none items-center gap-0.5">
       <!-- 侧边对话：新建 + 当前会话的历史记录（没有主会话时不显示入口） -->
-      <DropdownMenu
-        v-if="hasSession"
-        @update:open="(open: boolean) => (sideChatMenuOpen = open)"
-      >
+      <DropdownMenu v-if="hasSession" :modal="false">
         <DropdownMenuTrigger as-child>
           <Button
             variant="ghost"
@@ -248,7 +237,7 @@ function closeTab(id: string) {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <DropdownMenu @update:open="(open: boolean) => (panelMenuOpen = open)">
+      <DropdownMenu :modal="false">
         <DropdownMenuTrigger as-child>
           <Button
             variant="ghost"

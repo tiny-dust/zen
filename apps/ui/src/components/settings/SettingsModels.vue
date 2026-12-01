@@ -165,19 +165,21 @@ async function onSaveProvider(patch: {
 }
 
 async function onRefreshModels() {
-  const providerId = activeProviderId.value;
-  if (!providerId) {
+  const provider = activeProvider.value;
+  if (!provider) {
     return;
   }
+  const { id: providerId, authMode } = provider;
   const result = await modelsStore.refreshFromProvider(providerId);
-  if (!result || !activeProvider.value) {
+  const currentProvider = providers.value.find((item) => item.id === providerId);
+  if (!result || !currentProvider) {
     return;
   }
-  if (activeProvider.value.authMode === "chatgpt-oauth") {
+  if (authMode === "chatgpt-oauth") {
     await modelsStore.refresh();
     return;
   }
-  const known = new Set(activeProvider.value.models.map((item) => item.id));
+  const known = new Set(currentProvider.models.map((item) => item.id));
   for (const item of result.models) {
     if (!known.has(item.id)) {
       await modelsStore.addModel({

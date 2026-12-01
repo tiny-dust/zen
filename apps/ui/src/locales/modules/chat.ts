@@ -81,6 +81,8 @@ export default {
     stop: "停止",
     resume: "继续",
     send: "发送",
+    fastMode: "Fast",
+    fastModeHint: "加快 Codex 回复，可能消耗更多额度。",
     aiDisclaimer: "内容由 AI 生成，请注意核实",
     background: {
       done: "后台会话已完成，点击 Zen 查看结果。",
@@ -496,6 +498,8 @@ export default {
     stop: "Stop",
     resume: "Resume",
     send: "Send",
+    fastMode: "Fast",
+    fastModeHint: "Get faster Codex replies. Fast may use more of your quota.",
     aiDisclaimer: "AI-generated content — please verify",
     background: {
       done: "A background chat finished. Open Zen to review the result.",

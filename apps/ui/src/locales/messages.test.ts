@@ -37,6 +37,15 @@ describe("locales/messages", () => {
     expect(en).toEqual(zh);
   });
 
+  it.each([
+    ["zh-CN", "图片编辑/生成"],
+    ["en-US", "Image edit/generation"],
+  ] as const)("%s 提供模型图片编辑/生成开关和徽标的翻译", (locale, label) => {
+    i18n.global.locale.value = locale;
+    expect(i18n.global.t("settings.models.imageEdit")).toBe(label);
+    expect(i18n.global.t("settings.models.capImageEdit")).toBe(label);
+  });
+
   it("语言包非空，且模块不得自我嵌套命名空间", () => {
     // 防回归：模块文件以文件名为命名空间注册，若内部又多包一层同名命名空间
     // （如 mcpapps.ts 导出 {mcpapps: {...}}），键会落错层级且现有断言无法发现

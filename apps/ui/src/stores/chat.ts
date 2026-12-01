@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { uuid } from "rattail";
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 
 import type {
   AgentDoneReason,
@@ -424,6 +424,41 @@ export const useChatStore = defineStore("chat", () => {
     const sel = activeModelSelection.value;
     return useModelsStore().findEnabledModel(sel.providerId, sel.modelId) ?? null;
   });
+
+  const fastMode = shallowRef(false);
+  const fastProviderId = computed(() => {
+    const provider = effectiveModel.value?.provider;
+    return !sessionRuntimeCli.value && provider?.authMode === "chatgpt-oauth" ? provider.id : null;
+  });
+  const verifiedFastProviderId = shallowRef<string | null>(null);
+  const fastModeAvailable = computed(() =>
+    fastProviderId.value !== null && fastProviderId.value === verifiedFastProviderId.value,
+  );
+
+  async function hasCodexOAuth(providerId: string) {
+    try {
+      const auth = await window.zen?.models?.chatgptStatus(providerId);
+      return auth?.loggedIn === true && auth.profile === "codex";
+    } catch {
+      return false;
+    }
+  }
+
+  watch([sessionId, fastProviderId], () => { fastMode.value = false; }, { flush: "sync" });
+  watch(
+    [fastProviderId, () => useSettingsStore().settingsOpen],
+    async ([providerId, settingsOpen], _previous, onCleanup) => {
+      verifiedFastProviderId.value = null;
+      if (!providerId || settingsOpen) return;
+      let stale = false;
+      onCleanup(() => { stale = true; });
+      const available = await hasCodexOAuth(providerId);
+      if (stale || providerId !== fastProviderId.value) return;
+      if (available) verifiedFastProviderId.value = providerId;
+      else fastMode.value = false;
+    },
+    { immediate: true },
+  );
 
   const contextWindowTokens = computed(
     () => effectiveModel.value?.model.capabilities?.contextWindow ?? 0,
@@ -1109,6 +1144,21 @@ export const useChatStore = defineStore("chat", () => {
       }
     }
 
+    // 自动路由后再验证实际供应商，避免把已失效的登录状态用于发送。
+    const fastProvider = fastMode.value && fastModeAvailable.value ? fastProviderId.value : null;
+    let useFast = false;
+    if (fastProvider) {
+      const available = await hasCodexOAuth(fastProvider);
+      if (seq !== switchSeq) return;
+      if (fastProvider === fastProviderId.value) {
+        if (!available) {
+          verifiedFastProviderId.value = null;
+          fastMode.value = false;
+        }
+        useFast = available && fastMode.value && fastModeAvailable.value;
+      }
+    }
+
     // 技能已以内联 token（/skill:名称）写在正文里，随消息直接发给 Agent；
     // meta.skills 供气泡渲染 tag（正文展示时会隐藏 token）
     const skills = extractSkills(text);
@@ -1231,6 +1281,7 @@ export const useChatStore = defineStore("chat", () => {
         providerId: activeModelSelection.value.providerId || undefined,
         model: activeModelSelection.value.modelId || undefined,
         reasoningEffort: effort.value,
+        ...(useFast ? { fastMode: true } : {}),
         attachments: attachmentRefs.length ? attachmentRefs : undefined,
         history: compression.turns,
         // 展示版消息（原始正文 + meta）：main 落库优先用它，气泡 tag（元素/技能/附件）
@@ -1827,6 +1878,8 @@ export const useChatStore = defineStore("chat", () => {
     goalBudgetLabel,
     effectiveSelection,
     effectiveModel,
+    fastMode,
+    fastModeAvailable,
     setSessionModel,
     setPhaseModel,
     setPairMode,

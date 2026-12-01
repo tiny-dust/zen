@@ -116,6 +116,39 @@ describe("ExternalSessionsPanel", () => {
     wrapper.unmount();
   });
 
+  it("Fast 仅在可续聊的 Codex 会话出现，默认沿用 CLI，勾选只影响一条消息", async () => {
+    const { send, emit } = stubZen({
+      sessions: [summary("codex:c", "codex"), summary("claude:a"), {
+        ...summary("codex:blocked", "codex"), resumable: false,
+      }],
+    });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const fast = '[role="checkbox"]';
+    await openSession(wrapper, "a");
+    expect(wrapper.find(fast).exists()).toBe(false);
+    await openSession(wrapper, "blocked");
+    expect(wrapper.find(fast).exists()).toBe(false);
+    await openSession(wrapper, "c");
+    expect(wrapper.get(fast).attributes("aria-checked")).toBe("false");
+
+    const submit = async (text: string) => {
+      await wrapper.get('[data-testid="external-composer"]').setValue(text);
+      await wrapper.get('[data-testid="external-send"]').trigger("click");
+      await flushPromises();
+    };
+    await submit("默认");
+    expect(send).toHaveBeenNthCalledWith(1, { id: "codex:c", message: "默认" });
+    emit({ id: "codex:c", runId: "run-1", type: "done" });
+    await flushPromises();
+
+    await wrapper.get(fast).trigger("click");
+    await submit("加速");
+    expect(send).toHaveBeenNthCalledWith(2, { id: "codex:c", message: "加速", codexFast: true });
+    expect(wrapper.get(fast).attributes("aria-checked")).toBe("false");
+    wrapper.unmount();
+  });
+
   it("发送后追加流式气泡，done 后换成权威记录", async () => {
     let calls = 0;
     const { send, emit } = stubZen({

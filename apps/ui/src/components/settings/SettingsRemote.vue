@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconDevices as MonitorSmartphone } from "@tabler/icons-vue";
-import { computed, onMounted, onUnmounted, shallowRef } from "vue";
+import { onMounted, onUnmounted, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -14,8 +14,6 @@ const { t } = useI18n();
 const config = shallowRef<RemoteStatus | null>(null);
 const relayUrl = shallowRef("");
 const deviceName = shallowRef("");
-const username = shallowRef("");
-const password = shallowRef("");
 const pairCode = shallowRef("");
 const error = shallowRef("");
 const pending = shallowRef(false);
@@ -23,25 +21,21 @@ const confirmRevoke = shallowRef(false);
 let offStatus: (() => void) | undefined;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
-const phoneUrl = computed(() => {
-  if (!config.value?.relayUrl) return "";
-  try {
-    const url = new URL(config.value.relayUrl);
-    url.protocol = "https:";
-    url.pathname = "/";
-    return url.toString();
-  } catch {
-    return "";
-  }
-});
+function clearPairCode() {
+  clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  pairCode.value = "";
+}
+
+function updateStatus(next: RemoteStatus) {
+  config.value = next;
+  if (!next.enabled || next.status !== "connected") clearPairCode();
+}
 
 function updateConfig(next: RemoteStatus) {
-  config.value = next;
+  updateStatus(next);
   relayUrl.value = next.relayUrl;
   deviceName.value = next.deviceName;
-  username.value = next.username;
-  password.value = "";
-  if (!next.enabled || next.status !== "connected") pairCode.value = "";
 }
 
 onMounted(async () => {
@@ -49,10 +43,7 @@ onMounted(async () => {
     error.value = t("settings.remote.unavailable");
     return;
   }
-  offStatus = window.zen.remote.onStatus((next) => {
-    config.value = next;
-    if (!next.enabled || next.status !== "connected") pairCode.value = "";
-  });
+  offStatus = window.zen.remote.onStatus(updateStatus);
   try {
     updateConfig(await window.zen.remote.getConfig());
   } catch (cause) {
@@ -62,7 +53,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   offStatus?.();
-  if (expiryTimer) clearTimeout(expiryTimer);
+  offStatus = undefined;
+  clearPairCode();
 });
 
 async function saveConfig(enabled: boolean) {
@@ -70,7 +62,7 @@ async function saveConfig(enabled: boolean) {
   pending.value = true;
   error.value = "";
   try {
-    updateConfig(await window.zen.remote.setConfig({ relayUrl: relayUrl.value, deviceName: deviceName.value, username: username.value, password: password.value, enabled }));
+    updateConfig(await window.zen.remote.setConfig({ relayUrl: relayUrl.value, deviceName: deviceName.value, enabled }));
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.remote.failed");
   } finally {
@@ -82,12 +74,17 @@ async function requestCode() {
   if (!window.zen?.remote || pending.value) return;
   pending.value = true;
   error.value = "";
-  pairCode.value = "";
+  clearPairCode();
   try {
     const result = await window.zen.remote.requestPairCode();
+    const remaining = result.expiresAt - Date.now();
+    if (!offStatus || !config.value?.enabled || config.value.status !== "connected") return;
+    if (remaining <= 0) {
+      error.value = t("settings.remote.failed");
+      return;
+    }
     pairCode.value = result.code;
-    if (expiryTimer) clearTimeout(expiryTimer);
-    expiryTimer = setTimeout(() => { pairCode.value = ""; }, Math.max(0, result.expiresAt - Date.now()));
+    expiryTimer = setTimeout(clearPairCode, remaining);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.remote.failed");
   } finally {
@@ -125,11 +122,6 @@ async function revoke() {
       <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.relayHint") }}</p>
       <label for="remote-device-name" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.deviceName") }}</label>
       <Input id="remote-device-name" v-model="deviceName" maxlength="100" autocomplete="off" />
-      <label for="remote-username" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.username") }}</label>
-      <Input id="remote-username" v-model="username" maxlength="100" autocomplete="username" />
-      <label for="remote-password" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.password") }}</label>
-      <Input id="remote-password" v-model="password" type="password" maxlength="256" autocomplete="new-password" :placeholder="config?.hasPassword ? t('settings.remote.passwordSaved') : ''" />
-      <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.passwordHint") }}</p>
       <Button variant="outline" size="sm" class="self-start" :disabled="pending || !config" @click="saveConfig(config?.enabled ?? false)">{{ t("settings.remote.save") }}</Button>
     </div>
     <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] p-3">
@@ -142,7 +134,6 @@ async function revoke() {
     <div v-if="config?.enabled" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
       <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.pairTitle") }}</span>
       <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.pairHint") }}</p>
-      <p v-if="phoneUrl" class="m-0 break-all text-[11px] text-[var(--color-txt-strong)]">{{ t("settings.remote.phoneUrl", { url: phoneUrl }) }}</p>
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" :disabled="pending || config.status !== 'connected'" @click="requestCode">{{ t("settings.remote.generateCode") }}</Button>
         <span v-if="pairCode" class="font-[family-name:var(--font-mono)] text-lg tracking-[0.2em] text-[var(--color-txt-strong)]" role="status">{{ pairCode }}</span>

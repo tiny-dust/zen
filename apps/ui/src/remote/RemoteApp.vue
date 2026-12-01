@@ -6,21 +6,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { pairingStore } from "./pairingStore";
 import { useRemote } from "./useRemote";
 
-const remote = useRemote();
-const loginDeviceId = shallowRef("");
-const username = shallowRef("");
-const password = shallowRef("");
+const remote = useRemote(pairingStore);
+const relay = shallowRef(import.meta.env.VITE_ZEN_RELAY_URL?.trim() || "");
+const showRelay = shallowRef(!relay.value);
+const code = shallowRef("");
 const draft = shallowRef("");
-function login() {
-  void remote.login(loginDeviceId.value, username.value.trim(), password.value).then(() => { password.value = ""; });
+
+async function pair() {
+  if (await remote.pair(relay.value, code.value)) code.value = "";
 }
-function switchDevice() {
-  loginDeviceId.value = "";
-  username.value = "";
-  password.value = "";
-  remote.switchDevice();
+
+async function disconnect() {
+  await remote.disconnect();
+  if (!remote.paired.value) draft.value = "";
 }
 const timeline = useTemplateRef<HTMLElement>("timeline");
 const view = computed(() => !remote.paired.value ? "pair" : remote.selectedId.value ? "conversation" : "sessions");
@@ -54,7 +55,7 @@ watch(() => remote.messages.value, async () => {
         </Button>
         <div class="remote-title-group">
           <span class="remote-brand">Zen <span class="remote-brand-divider">/</span> 远程</span>
-          <h1>{{ view === 'conversation' ? remote.selected.value?.title || '会话' : view === 'pair' ? '连接设备' : '会话' }}</h1>
+          <h1>{{ view === 'conversation' ? remote.selected.value?.title || '会话' : view === 'pair' ? '连接设备' : remote.deviceName.value || '会话' }}</h1>
         </div>
       </div>
       <Button v-if="view !== 'pair'" variant="ghost" size="icon-lg" aria-label="刷新连接" :disabled="remote.loading.value" @click="remote.start">
@@ -65,7 +66,7 @@ watch(() => remote.messages.value, async () => {
     <main class="remote-main">
       <div v-if="remote.error.value" class="remote-error" role="alert">
         <span>{{ remote.error.value }}</span>
-        <Button variant="ghost" size="sm" @click="remote.start">重试</Button>
+        <Button v-if="view !== 'pair'" variant="ghost" size="sm" :disabled="remote.loading.value || remote.busy.value" @click="remote.start">重试</Button>
       </div>
 
       <section v-if="remote.loading.value && !remote.paired.value" class="remote-center" role="status">
@@ -75,21 +76,16 @@ watch(() => remote.messages.value, async () => {
       <section v-else-if="view === 'pair'" class="remote-center remote-pair">
         <div class="remote-mark" aria-hidden="true">Z</div>
         <h2>在手机上继续对话</h2>
-        <p>选择设备并输入该设备的登录凭据。</p>
-        <form class="remote-pair-form" @submit.prevent="login">
-          <label>设备</label>
-          <div v-if="!remote.devices.value.length" class="remote-empty">暂无可用设备，请先在桌面端连接中继。</div>
-          <div v-else class="remote-device-list" role="group" aria-label="选择设备">
-            <Button v-for="device in remote.devices.value" :key="device.id" type="button" variant="ghost" class="remote-device"
-              :aria-pressed="loginDeviceId === device.id" @click="loginDeviceId = device.id">
-              {{ device.name }} · {{ device.online ? '在线' : '离线' }}
-            </Button>
-          </div>
-          <label for="remote-username">用户名</label>
-          <Input id="remote-username" v-model="username" autocomplete="username" :disabled="remote.busy.value" />
-          <label for="remote-password">密码</label>
-          <Input id="remote-password" v-model="password" type="password" autocomplete="current-password" :disabled="remote.busy.value" />
-          <Button size="lg" type="submit" :disabled="remote.busy.value || !loginDeviceId || !username.trim() || !password">{{ remote.busy.value ? '登录中…' : '登录设备' }}</Button>
+        <p>在桌面 Zen 的「设置 → 远程」生成配对码。</p>
+        <form class="remote-pair-form" @submit.prevent="pair">
+          <label for="remote-code">一次性配对码</label>
+          <Input id="remote-code" v-model="code" type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go" maxlength="8" placeholder="8 位数字" :disabled="remote.busy.value" />
+          <template v-if="showRelay">
+            <label for="remote-relay">中继地址（与桌面端相同）</label>
+            <Input id="remote-relay" v-model="relay" inputmode="url" autocapitalize="none" autocomplete="url" spellcheck="false" :disabled="remote.busy.value" />
+          </template>
+          <Button v-else variant="ghost" type="button" @click="showRelay = true">更换中继地址</Button>
+          <Button size="lg" type="submit" :disabled="remote.busy.value || !relay.trim() || !/^\d{8}$/.test(code.trim())">{{ remote.busy.value ? '正在配对…' : '连接设备' }}</Button>
         </form>
       </section>
 
@@ -103,8 +99,8 @@ watch(() => remote.messages.value, async () => {
 
         <section v-if="view === 'sessions'" class="remote-sessions" aria-label="会话列表">
           <div class="remote-section-heading">
-            <h2>最近的会话</h2>
-            <span>{{ remote.sessions.value.length }}</span>
+            <h2>工作区会话</h2>
+            <span>{{ remote.visibleSessions.value.length }}</span>
           </div>
           <div class="remote-session-actions">
             <Select v-model="remote.workspaceId.value">
@@ -116,10 +112,10 @@ watch(() => remote.messages.value, async () => {
             </Select>
             <Button :disabled="!remote.online.value || remote.busy.value" @click="remote.createSession">新建会话</Button>
           </div>
-          <Button variant="ghost" class="remote-switch" @click="switchDevice">切换设备</Button>
-          <p v-if="!remote.sessions.value.length" class="remote-empty">{{ remote.online.value ? '暂无会话。请先在桌面端创建会话。' : '设备离线，恢复连接后会自动加载会话。' }}</p>
+          <Button variant="ghost" class="remote-switch" :disabled="remote.busy.value || remote.loading.value" @click="disconnect">解除配对</Button>
+          <p v-if="!remote.visibleSessions.value.length" class="remote-empty">{{ remote.online.value ? '这个工作区还没有会话。' : '设备离线，恢复连接后会自动加载会话。' }}</p>
           <ul v-else class="remote-session-list">
-            <li v-for="session in remote.sessions.value" :key="session.id">
+            <li v-for="session in remote.visibleSessions.value" :key="session.id">
               <Button variant="ghost" class="remote-session" @click="remote.selectSession(session.id)">
                 <span class="remote-session-copy">
                   <span class="remote-session-title">{{ session.title || '未命名会话' }}</span>
@@ -166,7 +162,7 @@ watch(() => remote.messages.value, async () => {
 .remote-main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .remote-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; background: var(--color-danger-bg); color: var(--color-danger-fg); font-size: 13px; }
 .remote-center { display: flex; flex: 1; flex-direction: column; justify-content: center; align-items: center; padding: 28px; text-align: center; }
-.remote-pair { padding-bottom: max(80px, env(safe-area-inset-bottom)); }
+.remote-pair { justify-content: flex-start; overflow-y: auto; padding-top: clamp(28px, 11vh, 100px); padding-bottom: max(28px, env(safe-area-inset-bottom)); }
 .remote-mark { display: grid; place-items: center; width: 52px; height: 52px; margin-bottom: 28px; border: 1px solid var(--color-line-strong); border-radius: var(--radius-shell); font-size: 27px; font-weight: 700; letter-spacing: -.08em; color: var(--color-txt-strong); }
 .remote-pair h2 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -.025em; color: var(--color-txt-strong); }
 .remote-pair p { margin: 9px 0 32px; color: var(--color-mut); font-size: 14px; }
@@ -174,9 +170,6 @@ watch(() => remote.messages.value, async () => {
 .remote-pair-form label { font-size: 12px; font-weight: 600; color: var(--color-mut); }
 .remote-pair-form :deep([data-slot="input"]) { height: 44px; font-family: var(--font-mono); font-size: 17px; letter-spacing: .08em; }
 .remote-pair-form :deep([data-slot="button"]) { min-height: 44px; margin-top: 8px; }
-.remote-device-list { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
-.remote-device { justify-content: flex-start; border: 1px solid var(--color-line-soft); }
-.remote-device[aria-pressed="true"] { border-color: var(--color-line-strong); background: var(--color-side-sel); }
 .remote-session-actions { display: flex; gap: 8px; margin-bottom: 8px; }
 .remote-session-actions :deep([data-slot="select-trigger"]) { flex: 1; min-width: 0; }
 .remote-switch { margin-bottom: 12px; }

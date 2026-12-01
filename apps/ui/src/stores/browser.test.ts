@@ -4,8 +4,12 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useBrowserStore } from "@/stores/browser";
+import type { BrowserOpenResult, BrowserStatus } from "@zen/shared";
+
 import { useChatStore } from "@/stores/chat";
 import { LEGACY_HISTORY_KEY } from "@/stores/browser-history";
+import { emptyStatus } from "@/stores/browser-utils";
+import { useRightPanelStore } from "@/stores/right-panel";
 
 beforeEach(() => {
   localStorage.clear();
@@ -66,6 +70,155 @@ describe("browser bindWorkspaceScope 按工作区分桶", () => {
     const store = useBrowserStore();
     expect(() => store.bindWorkspaceScope("s1")).not.toThrow();
     expect(() => store.bindWorkspaceScope("s2")).not.toThrow();
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function navigationMock() {
+  const running: BrowserStatus = { ...emptyStatus(), state: "running" };
+  const open = vi.fn<(url: string) => Promise<BrowserOpenResult>>();
+  const status = vi.fn(async () => running);
+  const debug = vi.fn(async () => ({}));
+  let listener: ((status: BrowserStatus) => void) | undefined;
+  vi.stubGlobal("zen", {
+    browser: {
+      open,
+      status,
+      debug,
+      ensureRunning: async () => running,
+      onStatus: (handler: typeof listener) => { listener = handler; },
+      onElementPicked: vi.fn(),
+    },
+  });
+  return { open, status, debug, emit: (next: Partial<BrowserStatus>) => listener?.({ ...running, ...next }) };
+}
+
+describe("browser navigation", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("lets the IPC own the navigation deadline and never waits on diagnostics", async () => {
+    const { open, debug } = navigationMock();
+    const reply = deferred<BrowserOpenResult>();
+    open.mockReturnValue(reply.promise);
+    debug.mockRejectedValue(new Error("diagnostics unavailable"));
+    const store = useBrowserStore();
+    const target = "https://example.test";
+
+    const pending = store.openUrl(target);
+    await vi.advanceTimersByTimeAsync(0);
+    expect.soft(open).toHaveBeenCalledWith(target);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect.soft(store.busy).toBe(true);
+    reply.resolve({ ok: true, url: target, title: "Example" });
+    await pending;
+
+    expect(debug).not.toHaveBeenCalled();
+    expect(store.history.map((item) => item.url)).toEqual([target]);
+    expect(store.busy).toBe(false);
+  });
+
+  it("ignores old replies, including after switching away and back", async () => {
+    const { open } = navigationMock();
+    const oldReply = deferred<BrowserOpenResult>();
+    const latestReply = deferred<BrowserOpenResult>();
+    open.mockReturnValueOnce(oldReply.promise).mockReturnValueOnce(latestReply.promise);
+    const store = useBrowserStore();
+    const oldUrl = "https://old.test";
+    const latestUrl = "https://latest.test";
+    store.bindWorkspaceScope("first");
+    const first = store.openUrl(oldUrl);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(open).toHaveBeenCalledWith(oldUrl);
+
+    store.bindWorkspaceScope("second");
+    expect.soft(store.busy).toBe(false);
+    store.bindWorkspaceScope("first");
+    const latest = store.openUrl(latestUrl);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(open).toHaveBeenCalledWith(latestUrl);
+    oldReply.resolve({ ok: true, url: oldUrl, title: "Old" });
+    await first;
+
+    expect.soft(store.urlInput).toBe(latestUrl);
+    expect.soft(store.busy).toBe(true);
+    expect.soft(store.history).toEqual([]);
+    latestReply.resolve({ ok: true, url: latestUrl, title: "Latest" });
+    await latest;
+    expect(store.history.map((item) => item.url)).toEqual([latestUrl]);
+  });
+
+  it("ignores old workspace replies and broadcasts while the new scope binds", async () => {
+    const { open, status, emit } = navigationMock();
+    const old = deferred<BrowserStatus>();
+    status.mockReturnValueOnce(old.promise);
+    const store = useBrowserStore();
+    store.bindEvents();
+    useRightPanelStore().ensureTab("browser");
+    store.bindWorkspaceScope("first");
+    store.bindWorkspaceScope("second");
+    const oldUrl = "https://old.test";
+    emit({ url: oldUrl });
+    old.resolve({ ...emptyStatus(), state: "running", url: oldUrl });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(store.urlInput).toBe("");
+    expect(store.showHome).toBe(true);
+    expect(store.history).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("allows refreshing a committed page after its renderer stops", async () => {
+    const reload = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal("zen", { browser: { reload } });
+    const store = useBrowserStore();
+    store.status = { ...emptyStatus(), url: "https://example.test/", error: "crashed" };
+    store.showHome = false;
+
+    await store.reloadPage();
+
+    expect(reload).toHaveBeenCalledWith(false);
+  });
+
+  it("does not record a cancelled request or a download as a visit", async () => {
+    const { open } = navigationMock();
+    const target = "https://example.test/report.csv";
+    const store = useBrowserStore();
+    open.mockResolvedValueOnce({ ok: false, url: target, title: "", cancelled: true });
+    await store.openUrl(target);
+    expect(store.navigationFailure).toBeNull();
+    expect(store.panelNote).toBe("");
+
+    open.mockResolvedValueOnce({ ok: true, url: target, title: "", download: true });
+    await store.openUrl(target);
+    expect(store.navigationFailure).toBeNull();
+    expect(store.panelNote).toBeTruthy();
+    expect(store.history).toEqual([]);
+    expect(store.showHome).toBe(true);
+    expect(store.busy).toBe(false);
+  });
+
+  it("does not replace a newer address draft or log intermediate status URLs", async () => {
+    const { open, emit } = navigationMock();
+    const reply = deferred<BrowserOpenResult>();
+    open.mockReturnValue(reply.promise);
+    const store = useBrowserStore();
+    store.bindEvents();
+    const pending = store.openUrl("https://initial.test");
+    await vi.advanceTimersByTimeAsync(40);
+    store.urlInput = "my next address";
+    emit({ url: "https://redirect.test" });
+    const final = "https://final.test/";
+    reply.resolve({ ok: true, url: final, title: "Final" });
+    await pending;
+
+    expect(store.urlInput).toBe("my next address");
+    expect(store.history.map((item) => item.url)).toEqual([final]);
   });
 });
 

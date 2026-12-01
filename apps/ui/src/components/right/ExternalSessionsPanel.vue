@@ -11,11 +11,12 @@ import {
   IconTool as Wrench,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import VendorLogo from "@/components/brand/VendorLogo.vue";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useExternalSessionsStore } from "@/stores/external-sessions";
@@ -24,7 +25,7 @@ import type { ExternalAgentClient, ExternalResumeBlocked, ExternalTraceEvent } f
 
 /**
  * 外部 agent 会话：本机 Claude Code / Codex / Gemini / DSH / Grok 的会话文件，
- * 以及「在原厂商会话里继续对话」——续聊由主进程按固定配方调 CLI，这里只发 id + 文本。
+ * 以及「在原厂商会话里继续对话」——续聊由主进程按固定配方调 CLI。
  */
 const { t } = useI18n();
 const store = useExternalSessionsStore();
@@ -58,6 +59,7 @@ const VENDOR: Record<ExternalAgentClient, string> = {
 };
 
 const draft = ref("");
+const codexFast = shallowRef(false);
 const sending = ref(false);
 const sendError = ref("");
 const scrollEl = ref<HTMLElement | null>(null);
@@ -156,15 +158,20 @@ async function submit(): Promise<void> {
   }
   sending.value = true;
   sendError.value = "";
-  const result = await store.send(text);
+  const result = await store.send(text, codexFast.value);
   sending.value = false;
   if (result.ok) {
     draft.value = "";
+    codexFast.value = false;
     return;
   }
   // 失败时保留输入原文；能力拦下的情况由输入框上方的说明行交代原因
   sendError.value = result.error ?? "";
 }
+
+watch(selectedId, () => {
+  codexFast.value = false;
+});
 
 // 流事件要求原文回填（同一段文字可能连续失败两次，用对象引用区分）
 watch(
@@ -454,6 +461,19 @@ onUnmounted(() => {
                 </Button>
               </div>
             </div>
+            <label
+              v-if="selected.client === 'codex' && !blockedReason"
+              class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--font-size-xs)] text-[var(--color-mut)]"
+            >
+              <Checkbox
+                :model-value="codexFast"
+                :aria-label="t('panels.externalCodexFast')"
+                :disabled="!canSend || sending"
+                @update:model-value="codexFast = $event === true"
+              />
+              <span>{{ t("panels.externalCodexFast") }}</span>
+              <span>{{ t("panels.externalCodexFastHint") }}</span>
+            </label>
           </footer>
         </template>
       </section>

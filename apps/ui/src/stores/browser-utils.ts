@@ -25,12 +25,23 @@ export function normalizeBrowserUrl(raw: string): string {
   if (/^(https?:\/\/|about:|file:)/i.test(value)) {
     return value;
   }
-  if (/^localhost(:\d+)?(\/|$)/i.test(value) || /^127\.0\.0\.1(:\d+)?(\/|$)/.test(value) || /^\[::1\](:\d+)?(\/|$)/i.test(value)) {
+  if (/^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(value)) {
     // 保留原始 host（含 [::1]），主进程会按 IPv4/IPv6 候选重试
     return `http://${value}`;
   }
-  // 域名启发式（含路径）
-  if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/i.test(value) && !/\s/.test(value)) {
+  if (!/\s/.test(value) && /^[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#].*)?$/.test(value)) {
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):\d+(?:[/?#]|$)/.exec(value);
+    if (ipv4) {
+      const octets = ipv4.slice(1).map(Number);
+      const [a, b] = octets;
+      if (octets.every((part) => part <= 255)
+        && (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))) {
+        return `http://${value}`;
+      }
+    }
+    if (/^[\w.-]+\.local:\d+(?:[/?#]|$)/i.test(value)) {
+      return `http://${value}`;
+    }
     return `https://${value}`;
   }
   // 其它输入（中文/关键词）→ 搜索，避免 loadURL 拒绝后「毫无反应」

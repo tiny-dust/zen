@@ -6,7 +6,8 @@ import { defineConfig } from "vite";
 
 const srcDir = resolve(__dirname, "src");
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  root: mode === "mobile" ? resolve(__dirname, "mobile") : __dirname,
   server: {
     port: 10011,
     strictPort: true,
@@ -23,12 +24,6 @@ export default defineConfig({
       "@": srcDir,
     },
   },
-  build: {
-    rollupOptions: {
-      input: {
-        index: resolve(__dirname, "index.html"),
-        remote: resolve(__dirname, "remote.html"),
-      },
-    },
-  },
-});
+  envDir: __dirname,
+  build: mode === "mobile" ? { outDir: resolve(__dirname, "dist-mobile"), emptyOutDir: true } : undefined,
+}));

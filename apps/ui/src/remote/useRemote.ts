@@ -1,34 +1,62 @@
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 
-type Device = { id: string; name: string; online: boolean };
+type Pairing = { origin: string; deviceId: string; deviceName: string; token: string };
+type PairingStore = {
+  load: () => Promise<Pairing | null>;
+  save: (pairing: Pairing) => Promise<void>;
+  remove: () => Promise<void>;
+};
+
+export function relayOrigin(value: string) {
+  const input = value.trim();
+  const invalid = () => new Error("请输入 HTTPS 中继地址，不含路径或账号信息。");
+  let url: URL;
+  try { url = new URL(input.includes("://") ? input : `https://${input}`); } catch { throw invalid(); }
+  if (url.protocol === "wss:") url.protocol = "https:";
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw invalid();
+  }
+  return url.origin;
+}
+
+export function readPairing(value: unknown): Pairing | null {
+  if (!value || typeof value !== "object") return null;
+  const { origin, deviceId, deviceName, token } = value as Partial<Pairing>;
+  if (typeof origin !== "string" || typeof deviceId !== "string" || !deviceId || typeof deviceName !== "string" ||
+    typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null;
+  try { return { origin: relayOrigin(origin), deviceId, deviceName, token }; } catch { return null; }
+}
 type Workspace = { id: string; name: string };
-type Session = { id: string; title: string; state: string; updatedAt?: string; workspaceId?: string };
+type Session = { id: string; title: string; state: string; updatedAt?: string; workspaceId?: string | null };
 type Message = { id: string; role: string; content: string; createdAt?: string; offset?: number; totalLength?: number };
 type SessionDetail = { session: Session; messages: Message[]; nextCursor?: string | null };
 type BrowserEvent = { type?: string; status?: string; delta?: string; text?: string };
 
 class RequestError extends Error {
   constructor(public readonly status: number) {
-    super(status === 401 || status === 403 ? "登录已失效，请重新登录。" : `请求失败（${status}），请稍后重试。`);
+    super(status === 401 || status === 403 ? "配对已失效，请重新配对。" : `请求失败（${status}），请稍后重试。`);
   }
 }
 
-function request<T>(path: string): Promise<T>;
-function request<T = void>(path: string, body: object): Promise<T>;
-async function request(path: string, body?: object): Promise<unknown> {
+async function callRelay<T>(origin: string, path: string, token?: string, body?: object): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body) headers["Content-Type"] = "application/json";
+  if (token) headers.Authorization = `Bearer ${token}`;
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(`${origin}${path}`, {
       method: body ? "POST" : "GET",
-      credentials: "include",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+      headers,
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
     throw new Error("无法连接远程服务，请检查网络后重试。");
   }
   if (!response.ok) throw new RequestError(response.status);
-  return response.status === 204 ? undefined : response.json();
+  return response.status === 204 ? (undefined as T) : response.json();
 }
 
 function visibleMessages(messages: Message[]): Message[] {
@@ -58,10 +86,10 @@ function mergePage(page: Message[], loaded: Message[]): Message[] {
   return result;
 }
 
-export function useRemote() {
-  const devices = shallowRef<Device[]>([]);
-  const deviceId = shallowRef<string | null>(null);
-  const paired = shallowRef(false);
+export function useRemote(store: PairingStore) {
+  const pairing = shallowRef<Pairing | null>(null);
+  const paired = computed(() => pairing.value !== null);
+  const deviceName = computed(() => pairing.value?.deviceName ?? "");
   const online = shallowRef(false);
   const loading = shallowRef(true);
   const busy = shallowRef(false);
@@ -86,14 +114,22 @@ export function useRemote() {
   let streamId = 0;
   let pendingEvents: { sessionId: string; event: BrowserEvent }[] | null = null;
   let syncing = false;
-  let syncAgain = false;
+  let syncAgain: WebSocket | null = null;
   let olderLoading = false;
-  let choosingDevice = false;
+  const visibleSessions = computed(() => sessions.value.filter((session) => (session.workspaceId ?? "common") === workspaceId.value));
+
+  function request<T = void>(path: string, body?: object): Promise<T> {
+    const current = pairing.value;
+    if (!current) return Promise.reject(new RequestError(401));
+    return callRelay<T>(current.origin, path, current.token, body).catch((cause: unknown) => {
+      if (current !== pairing.value || disposed) throw new DOMException("配对已变更", "AbortError");
+      throw cause;
+    });
+  }
 
   function clearSession() {
     version++;
-    paired.value = false;
-    deviceId.value = null;
+    pairing.value = null;
     online.value = false;
     connected.value = false;
     sessions.value = [];
@@ -113,26 +149,25 @@ export function useRemote() {
   }
 
   function fail(cause: unknown) {
-    if (disposed) return;
-    if (cause instanceof RequestError && cause.status === 401) clearSession();
+    if (disposed || (cause instanceof DOMException && cause.name === "AbortError")) return;
     error.value = cause instanceof Error ? cause.message : "操作失败，请重试。";
+    if (cause instanceof RequestError && cause.status === 401 && pairing.value && !forgetting) {
+      forgetting = store.remove().catch(() => { error.value = "无法清除本机配对记录。"; }).finally(() => { forgetting = null; });
+      clearSession();
+    }
   }
 
-  async function refreshStatus(expectedId = deviceId.value) {
+  let forgetting: Promise<void> | null = null;
+  async function refreshStatus(current = pairing.value) {
+    if (!current) return;
     const status = await request<{ online: boolean; paired: boolean; deviceId?: string }>("/api/status");
-    if (disposed || !expectedId || expectedId !== deviceId.value) return;
-    // A status without deviceId cannot prove that the cookie belongs to the selected device.
-    if (!status.paired || status.deviceId !== expectedId) {
-      clearSession();
-      return;
-    }
-    paired.value = true;
+    if (disposed || current !== pairing.value) return;
+    if (!status.paired || status.deviceId !== current.deviceId) throw new RequestError(401);
     online.value = status.online === true;
   }
 
   async function refreshSessions() {
-    const generation = version;
-    const id = deviceId.value;
+    const current = pairing.value;
     const all: Session[] = [];
     const names = new Map<string, Workspace>();
     const seen = new Set<string>();
@@ -141,7 +176,7 @@ export function useRemote() {
       const result = await request<{ sessions: Session[]; workspaces: Workspace[]; nextCursor?: string | null }>(
         `/api/sessions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
       );
-      if (disposed || generation !== version || id !== deviceId.value) return;
+      if (disposed || current !== pairing.value) return;
       if (Array.isArray(result.sessions)) all.push(...result.sessions);
       if (Array.isArray(result.workspaces)) for (const workspace of result.workspaces) {
         if (typeof workspace.id === "string" && typeof workspace.name === "string") names.set(workspace.id, workspace);
@@ -159,7 +194,7 @@ export function useRemote() {
   }
 
   function subscribe(id: string | null) {
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "subscribe", sessionId: id }));
+    if (connected.value && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "subscribe", sessionId: id }));
   }
 
   function leaveSession() {
@@ -267,7 +302,7 @@ export function useRemote() {
 
   async function syncSnapshot(current: WebSocket) {
     if (disposed || socket !== current || !paired.value || !online.value) return;
-    if (syncing) { syncAgain = true; return; }
+    if (syncing) { syncAgain = current; return; }
     syncing = true;
     pendingEvents = [];
     try {
@@ -282,20 +317,21 @@ export function useRemote() {
     } finally {
       pendingEvents = null;
       syncing = false;
-      if (syncAgain) { syncAgain = false; void syncSnapshot(current); }
+      const next = syncAgain;
+      syncAgain = null;
+      if (next) void syncSnapshot(next);
     }
   }
 
   function connect() {
-    if (disposed || !paired.value || socket) return;
-    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const current = new WebSocket(`${scheme}//${location.host}/ws/browser`);
+    const active = pairing.value;
+    if (disposed || !active || socket) return;
+    clearTimeout(reconnectTimer);
+    const current = new WebSocket(`${active.origin.replace(/^https:/, "wss:")}/ws/browser`);
     socket = current;
     current.onopen = () => {
       if (disposed || socket !== current) return;
-      connected.value = true;
-      subscribe(selectedId.value);
-      void syncSnapshot(current);
+      current.send(JSON.stringify({ type: "authenticate", token: active.token }));
     };
     current.onmessage = (message) => {
       if (disposed || socket !== current) return;
@@ -303,10 +339,13 @@ export function useRemote() {
         const frame: unknown = JSON.parse(String(message.data));
         if (!frame || typeof frame !== "object" || !("type" in frame)) return;
         if (frame.type === "status" && "online" in frame) {
+          const firstStatus = !connected.value;
           const wasOnline = online.value;
           online.value = frame.online === true;
-          if (online.value && !wasOnline) void syncSnapshot(current);
-        } else if (frame.type === "event" && "sessionId" in frame && frame.sessionId === selectedId.value && "event" in frame) {
+          connected.value = true;
+          if (firstStatus) subscribe(selectedId.value);
+          if (online.value && (firstStatus || !wasOnline)) void syncSnapshot(current);
+        } else if (connected.value && frame.type === "event" && "sessionId" in frame && frame.sessionId === selectedId.value && "event" in frame) {
           const event = frame.event;
           if (!event || typeof event !== "object" || !("type" in event)) return;
           const safeEvent = event as BrowserEvent;
@@ -331,58 +370,79 @@ export function useRemote() {
   }
 
   async function start() {
+    if (busy.value) return;
     loading.value = true;
     error.value = "";
     try {
-      const result = await request<{ devices: Device[] }>("/api/devices");
-      if (disposed) return;
-      devices.value = Array.isArray(result.devices) ? result.devices : [];
-      const status = await request<{ online: boolean; paired: boolean; deviceId?: string }>("/api/status");
-      if (disposed || choosingDevice) return;
-      if (status.paired && status.deviceId && devices.value.some((device) => device.id === status.deviceId)) {
-        if (deviceId.value && deviceId.value !== status.deviceId) clearSession();
-        deviceId.value = status.deviceId;
-        paired.value = true;
-        online.value = status.online === true;
-        connect();
-        if (online.value) {
-          await refreshSessions();
-          await refreshSession();
-        }
-      } else if (paired.value) clearSession();
+      await forgetting;
+      const saved = pairing.value ?? await store.load();
+      if (disposed || !saved) return;
+      pairing.value = saved;
+      await refreshStatus();
+      connect();
+      if (online.value) {
+        await refreshSessions();
+        await refreshSession();
+      }
     } catch (cause) {
       fail(cause);
+      if (pairing.value) connect();
     } finally {
       loading.value = false;
     }
   }
 
-  async function login(id: string, username: string, password: string) {
-    if (!devices.value.some((device) => device.id === id)) return;
+  async function pair(address: string, input: string): Promise<boolean> {
+    if (busy.value || loading.value || pairing.value) return false;
+    const code = input.trim();
+    if (!/^\d{8}$/.test(code)) return false;
     busy.value = true;
     error.value = "";
-    clearSession();
     try {
-      await request("/api/login", { deviceId: id, username, password });
-      if (disposed) return;
-      deviceId.value = id;
-      await refreshStatus(id);
-      if (!paired.value) throw new Error("无法确认设备登录状态，请重试。");
-      choosingDevice = false;
+      await forgetting;
+      const origin = relayOrigin(address);
+      const result = await callRelay<Omit<Pairing, "origin">>(origin, "/api/pair", undefined, { code });
+      const next = readPairing({ ...result, origin });
+      if (!next) throw new Error("中继没有返回有效配对结果。");
+      if (disposed) {
+        void callRelay(origin, "/api/logout", next.token, {}).catch(() => undefined);
+        return false;
+      }
+      try {
+        await store.save(next);
+      } catch {
+        await callRelay(origin, "/api/logout", next.token, {}).catch(() => undefined);
+        throw new Error("无法在手机上安全保存配对，请重新生成配对码。");
+      }
+      if (disposed) return true;
+      pairing.value = next;
       connect();
-      if (online.value) await refreshSessions();
+      return true;
     } catch (cause) {
-      clearSession();
-      fail(cause);
+      if (cause instanceof RequestError && [400, 401, 403, 404, 410].includes(cause.status)) {
+        error.value = cause.status === 404 ? "中继不支持 App 配对，请检查地址或更新中继。" : "配对码无效或已过期，请在桌面重新生成。";
+      } else fail(cause);
+      return false;
     } finally {
       busy.value = false;
     }
   }
 
-  function switchDevice() {
-    choosingDevice = true;
-    clearSession();
+  async function disconnect() {
+    if (!pairing.value || busy.value || loading.value) return;
+    busy.value = true;
     error.value = "";
+    try {
+      await request("/api/logout", {}).catch((cause: unknown) => {
+        if (!(cause instanceof RequestError) || cause.status !== 401) throw cause;
+      });
+      await store.remove();
+      clearSession();
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      busy.value = false;
+    }
   }
 
   async function createSession() {
@@ -426,7 +486,7 @@ export function useRemote() {
     clearSession();
   });
 
-  return { devices, deviceId, paired, online, loading, busy, error, sessions, workspaces, workspaceId, selected, selectedId,
-    messages, olderCursor, loadingOlder, generating, generationStatus, connected, start, login, switchDevice,
+  return { deviceName, paired, online, loading, busy, error, visibleSessions, workspaces, workspaceId, selected, selectedId,
+    messages, olderCursor, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
     leaveSession, selectSession, loadOlder, createSession, send };
 }

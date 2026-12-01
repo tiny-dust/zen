@@ -2,7 +2,7 @@
 // 挂载真实 ChatComposer（含 ComposerEditor），走「输入 → Enter / 点击」完整绑定链路，
 // 断言 agent.run 被调起。store 层测试（chat-send 等）只覆盖 send() 本身，覆盖不到
 // update:modelValue → input 同步、keydown 拦截、发送按钮 disabled 这段 UI 绑定。
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,10 +16,12 @@ import { useModelsStore } from "@/stores/models";
 import type { ProviderSummary } from "@zen/shared";
 
 const agentRun = vi.fn();
+const chatgptStatus = vi.fn();
 
 function stubZen() {
   vi.stubGlobal("zen", {
     app: { info: vi.fn().mockResolvedValue({}) },
+    models: { chatgptStatus: chatgptStatus.mockReset().mockResolvedValue({ loggedIn: false, expiresAt: 0 }) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
       run: agentRun.mockResolvedValue({ ok: true }),
@@ -112,6 +114,88 @@ afterEach(() => {
   setAppLocale("zh-CN");
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+describe("ChatComposer Fast", () => {
+  const selector = "button[aria-pressed][aria-description]";
+  const provider: ProviderSummary = {
+    id: "p1", name: "Test account", protocol: "openai-responses", baseUrl: "", enabled: true,
+    authMode: "chatgpt-oauth", hasApiKey: false, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+    models: [{ id: "m1", name: "Test model", enabled: true }],
+  };
+
+  async function sendFromComposer(wrapper: ReturnType<typeof composer>) {
+    type(wrapper, "你好");
+    await wrapper.get(".composer-editor").trigger("keydown", { key: "Enter" });
+    await flushPromises();
+  }
+
+  it("Codex OAuth 默认关闭，开启才发送 fastMode，切换会话后复位", async () => {
+    useModelsStore().providers = [provider];
+    chatgptStatus.mockResolvedValue({ loggedIn: true, profile: "codex", expiresAt: 0 });
+    const wrapper = composer();
+    await flushPromises();
+    const fast = wrapper.get(selector);
+    expect(fast.text()).toBe("Fast");
+    expect(fast.attributes("aria-description")).toContain("额度");
+    expect(fast.attributes("aria-pressed")).toBe("false");
+
+    await sendFromComposer(wrapper);
+    expect(agentRun).toHaveBeenCalledTimes(1);
+    expect(agentRun.mock.calls[0][0]).not.toHaveProperty("fastMode");
+
+    const chat = useChatStore();
+    chat.status = "idle";
+    await fast.trigger("click");
+    expect(fast.attributes("aria-pressed")).toBe("true");
+    await sendFromComposer(wrapper);
+    expect(agentRun).toHaveBeenCalledTimes(2);
+    expect(agentRun.mock.calls[1][0]).toMatchObject({ providerId: "p1", fastMode: true });
+
+    chat.status = "idle";
+    await fast.trigger("click");
+    expect(fast.attributes("aria-pressed")).toBe("false");
+    await sendFromComposer(wrapper);
+    expect(agentRun).toHaveBeenCalledTimes(3);
+    expect(agentRun.mock.calls[2][0]).not.toHaveProperty("fastMode");
+
+    await fast.trigger("click");
+    await chat.newTask();
+    await flushPromises();
+    expect(wrapper.get(selector).attributes("aria-pressed")).toBe("false");
+
+    chat.sessionRuntimeCli = "codex";
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(selector).exists()).toBe(false);
+  });
+
+  it.each([
+    { loggedIn: true, profile: "zen" },
+    { loggedIn: true },
+    { loggedIn: false, profile: "codex" },
+  ])("不依据供应商名开启 Fast：%o", async (auth) => {
+    useModelsStore().providers = [{ ...provider, name: "Codex" }];
+    chatgptStatus.mockResolvedValue({ ...auth, expiresAt: 0 });
+    const wrapper = composer();
+    await flushPromises();
+    expect(chatgptStatus).toHaveBeenCalledWith("p1");
+    expect(wrapper.find(selector).exists()).toBe(false);
+    await sendFromComposer(wrapper);
+    expect(agentRun).toHaveBeenCalledTimes(1);
+    expect(agentRun.mock.calls[0][0]).not.toHaveProperty("fastMode");
+  });
+
+  it("发送前重新确认登录状态，已失效时不发送 Fast", async () => {
+    useModelsStore().providers = [provider];
+    chatgptStatus.mockResolvedValueOnce({ loggedIn: true, profile: "codex", expiresAt: 0 });
+    const wrapper = composer();
+    await flushPromises();
+    await wrapper.get(selector).trigger("click");
+    await sendFromComposer(wrapper);
+    expect(agentRun).toHaveBeenCalledTimes(1);
+    expect(agentRun.mock.calls[0][0]).not.toHaveProperty("fastMode");
+    expect(wrapper.find(selector).exists()).toBe(false);
+  });
 });
 
 describe("ChatComposer 发送交互", () => {
