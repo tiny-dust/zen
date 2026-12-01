@@ -67,6 +67,7 @@ export function createLanguageModel(config: AgentSessionConfig): LanguageModel {
       apiKey: config.apiKey,
       baseURL: withResponsesBaseUrl(config.baseUrl),
       headers: config.authHeaders,
+      fetch: config.modelFetch,
     });
     return openai.responses(config.model);
   }

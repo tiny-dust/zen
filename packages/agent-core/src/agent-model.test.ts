@@ -1,4 +1,4 @@
-import { InvalidToolInputError, NoSuchToolError, tool } from "ai";
+import { InvalidToolInputError, NoSuchToolError, streamText, tool } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -215,6 +215,42 @@ describe("createLanguageModel", () => {
       expect(model).toBeTruthy();
       expect(typeof (model as { modelId?: string }).modelId).toBe("string");
     }
+  });
+
+  it("OpenAI Responses 请求经过会话注入的 fetch", async () => {
+    const event = (type: string, payload: Record<string, unknown>) =>
+      `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`;
+    const sse = [
+      event("response.created", { response: { id: "resp_test", created_at: 0, model: "m", status: "in_progress" } }),
+      event("response.output_item.added", {
+        output_index: 0,
+        item: { type: "message", id: "msg_test", status: "in_progress", role: "assistant", content: [] },
+      }),
+      event("response.output_text.delta", { item_id: "msg_test", output_index: 0, delta: "ok" }),
+      event("response.output_text.done", { item_id: "msg_test", output_index: 0, text: "ok" }),
+      event("response.output_item.done", {
+        output_index: 0,
+        item: { type: "message", id: "msg_test", status: "completed", role: "assistant" },
+      }),
+      event("response.completed", {
+        response: { id: "resp_test", created_at: 0, model: "m", status: "completed", output: [] },
+      }),
+    ].join("");
+    const modelFetch = vi.fn<typeof globalThis.fetch>(async () =>
+      new Response(sse, { headers: { "content-type": "text/event-stream" } }),
+    );
+    const result = streamText({
+      model: createLanguageModel(config({
+        protocol: "openai-responses",
+        baseUrl: "https://example.test/v1",
+        modelFetch,
+      })),
+      prompt: "ping",
+    });
+
+    expect(await result.text).toBe("ok");
+    expect(modelFetch).toHaveBeenCalledTimes(1);
+    expect(modelFetch.mock.calls[0]?.[0]).toBe("https://example.test/v1/responses");
   });
 });
 
