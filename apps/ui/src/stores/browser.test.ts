@@ -314,3 +314,24 @@ describe("resyncVisibility 自愈", () => {
     expect(pushes).toBe(0);
   });
 });
+
+describe("resyncVisibility 防止回环", () => {
+  it("同一地址 2 秒内只自愈一次，避免与主进程广播互相触发", async () => {
+    vi.useFakeTimers();
+    const store = useBrowserStore();
+    store.showHome = false;
+    store.status = { ...emptyStatus(), state: "running", url: "https://loop.test/", visible: false };
+    let pushes = 0;
+    store.setBoundsPusher(async () => {
+      pushes += 1;
+    });
+
+    void store.resyncVisibility(3);
+    await vi.advanceTimersByTimeAsync(400);
+    const afterFirst = pushes;
+    void store.resyncVisibility(3);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(pushes).toBe(afterFirst);
+    vi.useRealTimers();
+  });
+});

@@ -30,6 +30,9 @@ export default {
     addFile: "添加文件",
     addFileTitle: "添加文件（也可直接粘贴文件/图像）",
     moreOptions: "更多选项",
+    expertMode: "专家模式",
+    expertModeHint: "开启后主 Agent 拆解任务，把开发工作交给对应专家子 Agent；只影响之后发出的任务",
+    expertModeOn: "专家模式已开启",
     /* 生图 + 素材库弹层 */
     imageStudio: {
       open: "生成图片",
@@ -447,6 +450,9 @@ export default {
     addFile: "Add file",
     addFileTitle: "Add file (you can also paste files or images)",
     moreOptions: "More options",
+    expertMode: "Expert mode",
+    expertModeHint: "Main agent splits the task and hands implementation to expert sub-agents; applies to later messages only",
+    expertModeOn: "Expert mode on",
     /* Image generation + library dialog */
     imageStudio: {
       open: "Generate image",

@@ -219,3 +219,19 @@ describe("terminal bindWorkspaceScope 按工作区分桶", () => {
     expect(write).toHaveBeenCalledWith("t1", "npm run dev\\r", "owner-session");
   });
 });
+
+describe("关闭终端不被主进程拖住", () => {
+  it("kill 一直不返回时，标签立即移除且 close 不挂起", async () => {
+    const store = useTerminalStore();
+    store.sessions = [termOf("1"), termOf("2")];
+    store.activeId = "1";
+    store.paneIds = ["1"];
+
+    const kill = vi.fn(() => new Promise<{ ok: boolean }>(() => undefined));
+    vi.stubGlobal("zen", { terminal: { onData: vi.fn(), onExit: vi.fn(), kill } });
+
+    await expect(store.close("1")).resolves.toBeUndefined();
+    expect(store.sessions.map((item) => item.id)).toEqual(["2"]);
+    expect(kill).toHaveBeenCalledWith("1");
+  });
+});

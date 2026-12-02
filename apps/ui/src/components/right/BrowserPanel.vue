@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { siteHost, siteInitial } from "@/lib/site-url";
 import { useOverlayGeometry } from "@/composables/useOverlayGeometry";
+import { useBrowserOverlayGuard } from "@/composables/useBrowserOverlayGuard";
 import { useBrowserStore } from "@/stores/browser";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -257,6 +258,10 @@ function pickSuggestion(url: string) {
   void onSubmitUrl();
 }
 
+const suggestLayerOpen = computed(() => suggestOpen.value && suggestions.value.length > 0);
+// 地址建议是 HTML 弹层，而原生 WebContentsView 层级更高，必须临时隐藏视图。
+useBrowserOverlayGuard(suggestLayerOpen);
+
 onMounted(() => {
   unbind = browserStore.bindEvents();
   browserStore.setBoundsPusher(pushBounds);
@@ -298,9 +303,12 @@ watch(
 // 主进程会在渲染层重载/切窗口后主动隐藏视图，布局不变时就没人再推 bounds，
 // 表现为「提示已打开但内容区空白」；状态回落成不可见且仍有页面时补推几次。
 watch(
-  () => [browserStore.status.visible, browserStore.status.url] as const,
-  ([visible, url]) => {
-    if (!visible && url) void browserStore.resyncVisibility();
+  () => `${browserStore.status.visible ? 1 : 0}|${browserStore.status.url}`,
+  () => {
+    // 只有面板真的能显示时才自愈；否则 pushBounds 会继续把视图隐藏，形成回环。
+    if (!browserStore.status.visible && browserStore.status.url && hostVisible() && browserStore.overlayDepth === 0) {
+      void browserStore.resyncVisibility();
+    }
   },
 );
 </script>

@@ -413,7 +413,9 @@ export const useTerminalStore = defineStore("terminal", () => {
     if (!window.zen?.terminal || !id) {
       return;
     }
-    await window.zen.terminal.kill(id);
+    // 先移除界面再杀进程：主进程忙于跑 Agent 时，kill 的 IPC 可能迟迟不回，
+    // 不能让「关闭终端」看起来没生效、甚至把整个面板卡住。
+    void window.zen.terminal.kill(id).catch(() => undefined);
     buffers.delete(id);
     const nextNames = { ...names.value };
     delete nextNames[id];

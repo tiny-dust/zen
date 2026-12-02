@@ -480,6 +480,9 @@ export const useBrowserStore = defineStore("browser", () => {
     window.dispatchEvent(new CustomEvent("zen:browser-bounds-sync"));
   }
 
+  let resyncing = false;
+  let resyncUrl = "";
+  let resyncAt = 0;
   let boundsTimer: ReturnType<typeof setTimeout> | null = null;
   async function syncBoundsHost() {
     if (boundsTimer) {
@@ -519,11 +522,20 @@ export const useBrowserStore = defineStore("browser", () => {
    * 布局没变时没有任何监听会触发，于是出现「页面已加载但内容区空白」——这里补几次重推。
    */
   async function resyncVisibility(attempts = 3): Promise<void> {
-    for (let index = 0; index < attempts; index += 1) {
-      if (!status.value.url || showHome.value) return;
-      if (status.value.visible) return;
-      await pushBoundsNow();
-      await new Promise((resolve) => setTimeout(resolve, 120));
+    if (!status.value.url || showHome.value || status.value.visible || resyncing) return;
+    // 同一地址短时间内只自愈一次：pushBounds 会触发主进程广播，广播再触发自愈就会死循环。
+    if (resyncUrl === status.value.url && Date.now() - resyncAt < 2000) return;
+    resyncUrl = status.value.url;
+    resyncAt = Date.now();
+    resyncing = true;
+    try {
+      for (let index = 0; index < attempts; index += 1) {
+        if (status.value.visible) return;
+        await pushBoundsNow();
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    } finally {
+      resyncing = false;
     }
   }
 

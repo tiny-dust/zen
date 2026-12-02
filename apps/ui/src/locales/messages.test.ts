@@ -84,3 +84,14 @@ describe("locales/messages", () => {
     }
   });
 });
+
+describe("专家模式入口文案", () => {
+  // 模板用 chat.expertMode 取文案；键放错层级会直接露出键名（曾经放到 chat.model 下）
+  it.each(["zh-CN", "en-US"])("%s 在 chat 顶层提供专家模式文案", (locale) => {
+    const chat = (messagesOf(locale).chat ?? {}) as Record<string, unknown>;
+    expect(typeof chat.expertMode).toBe("string");
+    expect(String(chat.expertMode)).not.toContain("chat.");
+    expect(typeof chat.expertModeHint).toBe("string");
+    expect(typeof chat.expertModeOn).toBe("string");
+  });
+});

@@ -268,3 +268,39 @@ describe("insertQueued 启动失败复位", () => {
     expect(chat.lastError).toContain("bridge 挂了");
   });
 });
+
+describe("专家模式开关", () => {
+  it("默认关闭，切换后按会话记忆并随本轮任务发送", async () => {
+    const chat = useChatStore();
+    expect(chat.expertMode).toBe(false);
+
+    chat.setExpertMode(true);
+    expect(chat.expertMode).toBe(true);
+    expect(JSON.parse(localStorage.getItem("zen.expertMode") ?? "{}")).toEqual({
+      [chat.sessionId]: true,
+    });
+
+    agentRun.mockResolvedValue({ ok: true });
+    await chat.send("把页面和接口一起改了");
+    expect(agentRun.mock.calls[0]?.[0]).toMatchObject({ expertMode: true });
+  });
+
+  it("关闭后本轮不再带专家模式，其它会话互不影响", async () => {
+    const chat = useChatStore();
+    chat.setExpertMode(true);
+    const first = chat.sessionId;
+
+    await chat.newTask();
+    expect(chat.sessionId).not.toBe(first);
+    expect(chat.expertMode).toBe(false);
+
+    agentRun.mockResolvedValue({ ok: true });
+    await chat.send("只改一个函数");
+    expect(agentRun.mock.calls.at(-1)?.[0]).toMatchObject({ expertMode: false });
+
+    chat.setExpertMode(false);
+    expect(JSON.parse(localStorage.getItem("zen.expertMode") ?? "{}")).toEqual({
+      [first]: true,
+    });
+  });
+});

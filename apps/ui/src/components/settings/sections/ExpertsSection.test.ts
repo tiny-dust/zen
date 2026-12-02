@@ -143,3 +143,61 @@ describe("ExpertsSection", () => {
     expect(document.body.textContent ?? "").toContain("保存失败");
   });
 });
+
+describe("ExpertsSection 样式约束", () => {
+  it("编辑弹窗给长指令留出可滚动的编辑区，并限制视口高度", async () => {
+    stubZen({ experts: [profile()] });
+    await mountSection();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label^="编辑"]')?.click();
+    await flushPromises();
+
+    const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+    expect(dialog?.className).toContain("max-h-[min(780px,calc(100vh-64px))]");
+    expect(dialog?.className).toContain("w-[min(840px,calc(100vw-32px))]");
+
+    const textarea = document.querySelector<HTMLTextAreaElement>("#expert-instructions");
+    expect(textarea?.className).toContain("min-h-[220px]");
+    expect(textarea?.className).toContain("break-words");
+  });
+
+  it("长专家名与长模型名不会挤掉开关和操作按钮", async () => {
+    const longName = "超长没有空格的专家名称".repeat(4);
+    const longScope = "超长适用任务说明".repeat(8);
+    stubZen({
+      experts: [
+        profile({ name: longName, scope: longScope, model: { providerId: "p", modelId: "m".repeat(40) } }),
+      ],
+    });
+    await mountSection();
+
+    const row = document.querySelector<HTMLElement>(".border-b");
+    const name = row?.querySelector<HTMLElement>(".truncate");
+    expect(name?.className).toContain("truncate");
+    // 开关与两个操作按钮不能被长文本挤压
+    const actions = [...(row?.querySelectorAll("button[aria-label]") ?? [])];
+    expect(actions.length).toBeGreaterThanOrEqual(2);
+    for (const action of actions) {
+      expect(action.className).toContain("shrink-0");
+    }
+  });
+
+  it("模板长描述与删除确认长名字允许换行", async () => {
+    const template = profile({ id: "tpl-1", name: "后端专家", scope: "很长的说明".repeat(30) });
+    stubZen({ experts: [profile({ name: "超长专家名".repeat(10) })], templates: [template] });
+    await mountSection();
+
+    buttonByText("从模板添加").click();
+    await flushPromises();
+    const scope = document.querySelector<HTMLElement>(".line-clamp-3");
+    expect(scope?.className).toContain("break-words");
+
+    buttonByText("取消").click();
+    await flushPromises();
+    const deleteButton = document.querySelector<HTMLButtonElement>('button[aria-label^="删除"]');
+    deleteButton?.click();
+    await flushPromises();
+    const description = document.querySelector<HTMLElement>('[data-slot="dialog-description"]');
+    expect(description?.className).toContain("break-words");
+  });
+});

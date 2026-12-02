@@ -76,6 +76,42 @@ function rememberSessionModel(model: SessionModel) {
   }
 }
 
+const EXPERT_MODE_KEY = "zen.expertMode";
+/**
+ * 会话切换上限：主进程忙于跑 Agent 时，快照 IPC 可能排在长任务后面。
+ * 超时后放弃本次切换并提示，而不是让界面永远停在「点了没反应」。
+ */
+const SWITCH_TIMEOUT_MS = 6000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("会话切换超时")), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function readExpertModes(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(EXPERT_MODE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, boolean] => entry[1] === true),
+    );
+  } catch {
+    return {};
+  }
+}
+
 export const useChatStore = defineStore("chat", () => {
   const messages = ref<ChatMessage[]>([]);
   const input = ref("");
@@ -103,6 +139,12 @@ export const useChatStore = defineStore("chat", () => {
   const pairMode = ref(true);
   /** 会话模式（interactive/plan/autopilot）：main 侧按它注入模式指令，切换即落库 */
   const sessionMode = ref<SessionMode>("interactive");
+  /**
+   * 专家模式（会话级，默认关闭）：开启后本轮把开发工作交给对应专家子 Agent；
+   * 只影响之后发出的任务，运行中的 run 不受影响。按会话记忆，存本地。
+   */
+  const expertModes = ref<Record<string, boolean>>(readExpertModes());
+  const expertMode = computed(() => expertModes.value[sessionId.value] === true);
   /** 会话底座：本机外部 CLI；null = 走 API 模型（默认，旧会话一律 API） */
   const sessionRuntimeCli = ref<CliRuntimeId | null>(null);
   /** 会话目标（Goals 目标模式）：文本 + 状态 + token 预算；null = 未设定 */
@@ -1280,6 +1322,7 @@ export const useChatStore = defineStore("chat", () => {
         workspaceId: sessionWorkspaceId.value,
         providerId: activeModelSelection.value.providerId || undefined,
         model: activeModelSelection.value.modelId || undefined,
+        expertMode: expertModes.value[runSessionId] === true,
         reasoningEffort: effort.value,
         ...(useFast ? { fastMode: true } : {}),
         attachments: attachmentRefs.length ? attachmentRefs : undefined,
@@ -1597,9 +1640,20 @@ export const useChatStore = defineStore("chat", () => {
     stashQueuedMessages();
 
     // 先读无副作用快照，等会话工作树加载完成后再切可见会话与浏览器 scope。
-    const found = zen.session.snapshot
-      ? await zen.session.snapshot(record.id)
-      : await zen.session.open(record.id);
+    let found: Awaited<ReturnType<typeof zen.session.open>> | null = null;
+    try {
+      found = await withTimeout(
+        zen.session.snapshot ? zen.session.snapshot(record.id) : zen.session.open(record.id),
+        SWITCH_TIMEOUT_MS,
+      );
+    } catch (error) {
+      // 主进程繁忙/超时：保留当前会话，明确告诉用户没切过去，不静默卡住
+      if (seq === switchSeq) {
+        lastError.value = error instanceof Error ? error.message : i18n.global.t("app.chat.unknownError");
+        statusText.value = lastError.value;
+      }
+      return;
+    }
     if (!found || seq !== switchSeq) {
       // 打开失败，或等待期间用户又点了其他会话/新建：丢弃本次结果，
       // 否则慢返回的旧请求会覆盖新会话（选中异常、输入框内容被换掉）
@@ -1854,6 +1908,18 @@ export const useChatStore = defineStore("chat", () => {
     bindPanelSessions();
   }
 
+  function setExpertMode(on: boolean) {
+    const next = { ...expertModes.value };
+    if (on) next[sessionId.value] = true;
+    else delete next[sessionId.value];
+    expertModes.value = next;
+    try {
+      localStorage.setItem(EXPERT_MODE_KEY, JSON.stringify(next));
+    } catch {
+      // quota / 隐私模式：只保留内存态
+    }
+  }
+
   return {
     messages,
     input,
@@ -1873,6 +1939,8 @@ export const useChatStore = defineStore("chat", () => {
     pairMode,
     activeModelSelection,
     sessionMode,
+    expertMode,
+    setExpertMode,
     sessionRuntimeCli,
     sessionGoal,
     goalBudgetLabel,

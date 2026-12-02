@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconArrowUp as ArrowUp, IconCheck as Check, IconChevronDown as ChevronDown, IconPhotoPlus as ImagePlus, IconWorld as Globe, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconPlus as Plus, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconSitemap as Workflow, IconX as X } from "@tabler/icons-vue";
+import { IconArrowUp as ArrowUp, IconCheck as Check, IconChevronDown as ChevronDown, IconPhotoPlus as ImagePlus, IconWorld as Globe, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconPlus as Plus, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconSitemap as Workflow, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -672,6 +672,23 @@ function removeAttachment(id: string) {
                 :allowed="allowedEfforts"
               />
               <ModelPicker ref="modelPickerRef" :compact="isCompactBar" />
+              <Button
+                variant="ghost"
+                size="sm"
+                class="h-7 gap-1 rounded-full border px-2 text-[12px]"
+                :class="
+                  chatStore.expertMode
+                    ? 'border-[var(--color-accent)] bg-[var(--color-menu-active)] font-semibold text-[var(--color-accent)] shadow-[inset_0_0_0_1px_var(--color-accent)]'
+                    : 'border-transparent text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]'
+                "
+                :aria-pressed="chatStore.expertMode"
+                :aria-label="chatStore.expertMode ? t('chat.expertModeOn') : t('chat.expertMode')"
+                :title="t('chat.expertModeHint')"
+                @click="chatStore.setExpertMode(!chatStore.expertMode)"
+              >
+                <UsersGroup class="size-3.5" aria-hidden="true" />
+                {{ t("chat.expertMode") }}
+              </Button>
               <!-- 语音输入：平台不支持时隐藏；录音中变停止（点击结束并转写） -->
               <Button
                 v-if="voiceSupported"

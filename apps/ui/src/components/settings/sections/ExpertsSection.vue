@@ -297,8 +297,10 @@ const instructionsCount = computed(() =>
       </template>
     </SectionHeader>
 
-    <p v-if="loadError" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">{{ loadError }}</p>
-    <p v-if="actionError" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">
+    <p v-if="loadError" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
+      {{ loadError }}
+    </p>
+    <p v-if="actionError" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
       {{ actionError }}
     </p>
 
@@ -329,7 +331,7 @@ const instructionsCount = computed(() =>
         </div>
 
         <span
-          class="min-w-0 max-w-[40%] flex-none truncate text-right text-[11px]"
+          class="min-w-0 max-w-[34%] flex-none truncate text-right text-[11px]"
           :class="modelMissing(expert) ? 'text-[var(--color-err)]' : 'text-[var(--color-dim)]'"
           :title="modelLabel(expert)"
         >
@@ -338,6 +340,7 @@ const instructionsCount = computed(() =>
 
         <Switch
           :model-value="expert.enabled"
+          class="shrink-0"
           size="sm"
           :aria-label="t('settings.agent.experts.enabledAria', { name: expert.name })"
           @update:model-value="(value: boolean) => toggleEnabled(expert, value)"
@@ -346,7 +349,7 @@ const instructionsCount = computed(() =>
         <Button
           variant="ghost"
           size="icon-sm"
-          class="text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
+          class="shrink-0 text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
           :aria-label="t('settings.agent.experts.editAria', { name: expert.name })"
           @click="openEdit(expert)"
         >
@@ -355,7 +358,7 @@ const instructionsCount = computed(() =>
         <Button
           variant="ghost"
           size="icon-sm"
-          class="text-[var(--color-mut)] hover:text-[var(--color-danger-fg)]"
+          class="shrink-0 text-[var(--color-mut)] hover:text-[var(--color-danger-fg)]"
           :aria-label="t('settings.agent.experts.deleteAria', { name: expert.name })"
           @click="deleteTarget = expert"
         >
@@ -366,8 +369,11 @@ const instructionsCount = computed(() =>
 
     <!-- 编辑 / 新增 -->
     <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
-      <DialogContent data-large-panel="true" class="flex w-[min(680px,calc(100vw-32px))] flex-col gap-3">
-        <DialogHeader>
+      <DialogContent
+        data-large-panel="true"
+        class="flex max-h-[min(780px,calc(100vh-64px))] w-[min(840px,calc(100vw-32px))] flex-col gap-0 overflow-hidden p-0"
+      >
+        <DialogHeader class="shrink-0 gap-1 border-b border-[var(--color-line-soft)] px-4 py-3 pr-12">
           <DialogTitle>
             {{ editing ? t("settings.agent.experts.editTitle") : t("settings.agent.experts.addTitle") }}
           </DialogTitle>
@@ -376,8 +382,8 @@ const instructionsCount = computed(() =>
           </DialogDescription>
         </DialogHeader>
 
-        <div class="flex flex-col">
-          <div class="field-row">
+        <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3">
+          <div class="field-row flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
             <Label class="field-row-label font-normal" for="expert-name">
               {{ t("settings.agent.experts.nameLabel") }}
             </Label>
@@ -389,7 +395,7 @@ const instructionsCount = computed(() =>
             />
           </div>
 
-          <div class="field-row">
+          <div class="field-row flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
             <Label class="field-row-label font-normal" for="expert-scope">
               {{ t("settings.agent.experts.scopeLabel") }}
             </Label>
@@ -401,7 +407,7 @@ const instructionsCount = computed(() =>
             />
           </div>
 
-          <div class="field-row items-start">
+          <div class="field-row flex-wrap items-start gap-x-3 gap-y-1.5 sm:flex-nowrap">
             <Label class="field-row-label pt-1 font-normal" for="expert-model">
               {{ t("settings.agent.experts.modelLabel") }}
             </Label>
@@ -422,8 +428,8 @@ const instructionsCount = computed(() =>
             </Select>
           </div>
 
-          <div class="field-row items-start">
-            <Label class="field-row-label pt-1 font-normal" for="expert-enabled">
+          <div class="field-row flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
+            <Label class="field-row-label font-normal" for="expert-enabled">
               {{ t("settings.agent.experts.enabledLabel") }}
             </Label>
             <Switch
@@ -435,8 +441,8 @@ const instructionsCount = computed(() =>
           </div>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center justify-between">
+        <div class="flex min-h-0 flex-1 flex-col gap-1 px-4 pb-2">
+          <div class="flex items-center justify-between gap-2">
             <Label class="text-[12px] font-normal" for="expert-instructions">
               {{ t("settings.agent.experts.instructionsLabel") }}
             </Label>
@@ -446,19 +452,23 @@ const instructionsCount = computed(() =>
             id="expert-instructions"
             v-model="draft.instructions"
             :maxlength="INSTRUCTIONS_MAX"
-            class="min-h-[132px] text-[12px]"
+            class="min-h-[220px] flex-1 resize-y text-[12.5px] leading-relaxed break-words"
             :placeholder="t('settings.agent.experts.instructionsPlaceholder')"
           />
-          <p class="m-0 text-[11px] text-[var(--color-dim)]">
+          <p class="m-0 text-[11px] break-words text-[var(--color-dim)]">
             {{ t("settings.agent.experts.instructionsHint") }}
           </p>
         </div>
 
-        <p v-if="formError" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">
+        <p
+          v-if="formError"
+          class="m-0 shrink-0 break-words px-4 pb-1 text-[11px] text-[var(--color-err)]"
+          role="alert"
+        >
           {{ formError }}
         </p>
 
-        <DialogFooter>
+        <DialogFooter class="shrink-0 gap-2 border-t border-[var(--color-line-soft)] px-4 py-3">
           <Button variant="ghost" size="sm" :disabled="submitting" @click="dialogOpen = false">
             {{ t("settings.agent.experts.cancel") }}
           </Button>
@@ -471,7 +481,9 @@ const instructionsCount = computed(() =>
 
     <!-- 从模板添加 -->
     <Dialog :open="templateOpen" @update:open="templateOpen = $event">
-      <DialogContent class="flex w-[min(560px,calc(100vw-32px))] flex-col gap-3">
+      <DialogContent
+        class="flex max-h-[min(680px,calc(100vh-64px))] w-[min(560px,calc(100vw-32px))] flex-col gap-3"
+      >
         <DialogHeader>
           <DialogTitle>{{ t("settings.agent.experts.templateTitle") }}</DialogTitle>
           <DialogDescription class="text-[12px]">
@@ -482,7 +494,7 @@ const instructionsCount = computed(() =>
         <p v-if="!templates.length" class="m-0 text-[12px] text-[var(--color-mut)]">
           {{ t("settings.agent.experts.templateEmpty") }}
         </p>
-        <div v-else class="flex flex-col gap-1">
+        <div v-else class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
           <Button
             v-for="template in templates"
             :key="template.id"
@@ -494,11 +506,13 @@ const instructionsCount = computed(() =>
             <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
               {{ template.name }}
             </span>
-            <span class="line-clamp-2 text-[11px] text-[var(--color-mut)]">{{ template.scope }}</span>
+            <span class="line-clamp-3 text-[11px] break-words text-[var(--color-mut)]">
+              {{ template.scope }}
+            </span>
           </Button>
         </div>
 
-        <p v-if="templateError" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">
+        <p v-if="templateError" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
           {{ templateError }}
         </p>
 
@@ -515,7 +529,7 @@ const instructionsCount = computed(() =>
       <DialogContent class="flex w-[min(420px,calc(100vw-32px))] flex-col gap-3">
         <DialogHeader>
           <DialogTitle>{{ t("settings.agent.experts.deleteTitle") }}</DialogTitle>
-          <DialogDescription class="text-[12px]">
+          <DialogDescription class="break-words text-[12px]">
             {{ t("settings.agent.experts.deleteDesc", { name: deleteTarget?.name ?? "" }) }}
           </DialogDescription>
         </DialogHeader>
