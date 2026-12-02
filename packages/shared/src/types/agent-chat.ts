@@ -335,4 +335,9 @@ export interface AgentRunRequest {
   autoPlan?: boolean;
   /** 本轮用外部 CLI 执行；缺省走 API 模型。不支持的能力（审批/工具事件）由 main 明确拒绝或降级 */
   runtimeCli?: CliRuntimeId;
+  /**
+   * 专家模式（会话级，本轮生效）：主 Agent 负责拆解与验收，按任务领域把开发工作交给
+   * 已启用的专家子 Agent；关闭时不注入专家清单，子任务走通用流程。
+   */
+  expertMode?: boolean;
 }
