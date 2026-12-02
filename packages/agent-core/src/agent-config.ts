@@ -8,6 +8,7 @@ import type {
   AgentStreamEvent,
   BrowserAgentBridge,
   CuaAgentBridge,
+  ExpertProfile,
   MemoryCategory,
   PermissionMode,
   ProviderProtocol,
@@ -62,6 +63,8 @@ export interface AgentSessionConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** 当前供应商 id（专家模型仅在同供应商时覆盖子会话模型） */
+  providerId?: string;
   reasoningEffort?: ReasoningEffort;
   /** 模型是否具备推理能力（用于 Anthropic adaptive 思考与推理档位映射） */
   reasoning?: boolean;
@@ -133,6 +136,8 @@ export interface AgentSessionConfig {
   ) => Promise<string | null>;
   /** 是否启用多 Agent 协作工具（spawnAgent 等）；子 Agent 应为 false */
   multiAgent?: boolean;
+  /** 已启用的专家配置：注入主提示词供主 Agent 选择，并按 id/名称解析 spawnAgent.expert */
+  experts?: ExpertProfile[];
   /**
    * 共享资源锁（写/终端/浏览器互斥）。子 Agent 必须传入父会话同一实例，
    * 否则互斥失效（各自 new ResourceLock）。
@@ -201,7 +206,7 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
     );
   }
   if (config.multiAgent !== false) {
-    parts.push(multiAgentInstructions());
+    parts.push(multiAgentInstructions(config.experts));
   }
   if (config.memoryContext?.trim()) {
     parts.push(config.memoryContext.trim());

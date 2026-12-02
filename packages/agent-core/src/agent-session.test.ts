@@ -8,7 +8,7 @@ import * as childProcess from "node:child_process";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { AgentStreamEvent, ChatTurn } from "@zen/shared";
+import type { AgentStreamEvent, ChatTurn, ExpertProfile } from "@zen/shared";
 
 import {
   AgentSession,
@@ -174,6 +174,7 @@ type Behavior =
   | "spawn-ask"
   | "spawn-error"
   | "spawn-retry"
+  | "spawn-expert"
   | "overflow-retry"
   | "auto-compact"
   | "compact-reinject"
@@ -535,6 +536,18 @@ function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] 
       ? toolCall("spawnAgent", { name: "helper", task: "重试任务" }, "call_spawn_retry")
       : seq === 2 ? textBlocks("父会话先结束") : textBlocks("父会话根据结果继续完成");
   }
+  if (behavior === "spawn-expert") {
+    if (isChild) {
+      return textBlocks("专家完成");
+    }
+    return seq === 1
+      ? toolCall(
+          "spawnAgent",
+          { name: "helper", task: "领域任务", expert: "tpl-frontend" },
+          "call_spawn_expert",
+        )
+      : textBlocks("父完成");
+  }
   // spawn-error
   if (isChild) {
     return [];
@@ -845,6 +858,82 @@ describe("AgentSession 子 Agent 派生", () => {
       // 条目 id 加 agentId 前缀（agentId 是节点 id，不是显示名）
       expect(update.items[0]?.id.endsWith("-t1")).toBe(true);
     }
+  });
+
+  it("专家角色注入子 Agent 提示；同供应商模型覆盖并写入轨迹", async () => {
+    const events: AgentStreamEvent[] = [];
+    requestBodies.length = 0;
+    const expert: ExpertProfile = {
+      id: "tpl-frontend",
+      name: "前端专家",
+      scope: "页面实现",
+      instructions: "复用既有组件，交付文件清单。",
+      model: { providerId: "p1", modelId: "expert-model" },
+      enabled: true,
+    };
+    const session = createSession(events, "sess-expert-same", "spawn-expert", {
+      providerId: "p1",
+      experts: [expert],
+    });
+    await session.start("派给专家");
+
+    await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+    const childBody = requestBodies.find((body) => body.includes("【专家角色：前端专家】"));
+    expect(childBody).toBeTruthy();
+    if (!childBody) {
+      return;
+    }
+    // 专家角色段包含名称/适用任务/角色指令，且排在前缀之后、父提示之前
+    expect(childBody).toContain("适用任务：页面实现");
+    expect(childBody).toContain("复用既有组件");
+    expect(childBody.indexOf("子 Agent「helper」")).toBeLessThan(
+      childBody.indexOf("【专家角色：前端专家】"),
+    );
+    // 同供应商：子会话模型被专家模型覆盖
+    expect((JSON.parse(childBody) as { model: string }).model).toBe("expert-model");
+    // 轨迹快照记录专家与实际生效的模型
+    expect(session.agentTree?.agents[0]?.expert).toEqual({
+      id: "tpl-frontend",
+      name: "前端专家",
+      model: "expert-model",
+    });
+    // 主 Agent 提示词注入已启用专家的名称 + 适用任务
+    const parentBody = requestBodies.find((body) => body.includes("【专家配置】"));
+    expect(parentBody).toContain("前端专家");
+    expect(parentBody).toContain("页面实现");
+  });
+
+  it("专家模型跨供应商时回退会话模型，并写一行日志", async () => {
+    const events: AgentStreamEvent[] = [];
+    requestBodies.length = 0;
+    const expert: ExpertProfile = {
+      id: "tpl-frontend",
+      name: "前端专家",
+      scope: "页面实现",
+      instructions: "复用既有组件。",
+      model: { providerId: "other-provider", modelId: "expert-model" },
+      enabled: true,
+    };
+    const session = createSession(events, "sess-expert-cross", "spawn-expert", {
+      providerId: "p1",
+      experts: [expert],
+    });
+    await session.start("派给专家");
+
+    await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+    const childBody = requestBodies.find((body) => body.includes("【专家角色：前端专家】"));
+    expect(childBody).toBeTruthy();
+    if (!childBody) {
+      return;
+    }
+    // 跨供应商不覆盖模型：仍是会话模型
+    expect((JSON.parse(childBody) as { model: string }).model).toBe("zen-test-model");
+    const node = session.agentTree?.agents[0];
+    // 轨迹只记录实际生效的模型；未覆盖时不带 model
+    expect(node?.expert).toEqual({ id: "tpl-frontend", name: "前端专家" });
+    expect(
+      node?.log.some((line) => line.text.includes("专家模型与当前供应商不同，已使用会话模型")),
+    ).toBe(true);
   });
 
   it("子 Agent 的 askUser 上抛父会话，resolveAsk 按 askId 路由到子会话", async () => {

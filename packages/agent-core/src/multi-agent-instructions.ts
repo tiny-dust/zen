@@ -1,6 +1,8 @@
-/** 主会话 system prompt 附加的多 Agent 约定 */
-export function multiAgentInstructions(): string {
-  return [
+import type { ExpertProfile } from "@zen/shared";
+
+/** 主会话 system prompt 附加的多 Agent 约定（experts：已启用专家清单，空则不注入专家段） */
+export function multiAgentInstructions(experts?: ExpertProfile[]): string {
+  const lines = [
     "【多 Agent 协作】",
     "- 复杂可并行任务可用 spawnAgent 拆分；用 dependsOn 表达依赖；用 waitForAgents 等待完成；用 collectAgentResults 汇总。",
     "- 并发有上限；写文件/终端/浏览器独占资源会串行化，不要为绕过锁把临时文件写进软件包目录。",
@@ -10,7 +12,34 @@ export function multiAgentInstructions(): string {
     "- 临时文件一律放到用户目录下 .zen/cache（由系统能力处理），禁止写入应用安装目录。",
     "- 子 Agent 只报告结构化结果；主 Agent 负责整合并向用户交付自包含结论。",
     "- 右侧面板可查看各 Agent 状态与日志；「等待回答」表示该 Agent 正在等用户答复 askUser。",
-  ].join("\n");
+  ];
+  const enabled = (experts ?? []).filter((expert) => expert.enabled);
+  if (enabled.length) {
+    lines.push(
+      "【专家配置】spawnAgent 可用 expert 参数按任务领域指定专家（传专家 id 或名称）：",
+      ...enabled.map((expert) => `- ${expert.name}（id: ${expert.id}）：${expert.scope || "未填写适用任务"}`),
+      "- 按任务领域选择专家；跨领域任务可拆成多个子任务分别指定不同专家；",
+      "- 没有合适专家时直接用通用子 Agent；简单任务不必拆分，也不要为了用专家而硬拆。",
+      "- 专家只提供角色指令，工具与权限仍继承当前会话，不能绕过审批或扩大访问范围。",
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 专家角色段：追加在子 Agent 职责前缀之后、父系统提示之前。
+ * 只注入角色指令，不改变权限；角色指令不得覆盖会话规则。
+ */
+export function expertInstructions(expert: ExpertProfile): string {
+  const body = expert.instructions.trim();
+  return [
+    `【专家角色：${expert.name}】`,
+    expert.scope.trim() ? `适用任务：${expert.scope.trim()}` : "",
+    body,
+    "角色指令只约束工作方式，不提升权限：工具、审批与可访问范围仍按当前会话执行。",
+  ]
+    .filter((line) => line.length > 0)
+    .join("\n");
 }
 
 /** 子 Agent 系统提示词前缀 */

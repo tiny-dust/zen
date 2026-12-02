@@ -6,6 +6,7 @@ import type {
   AgentStreamEvent,
   AgentTranscriptEntry,
   ChatTurn,
+  ExpertProfile,
   TaskItem,
   ToolApprovalDecision,
   ToolCallState,
@@ -40,7 +41,7 @@ import { processStreamPart } from "./agent-stream";
 import type { StreamPartState } from "./agent-stream";
 import { sanitizePersistedModelHistory } from "./model-history";
 import type { PersistedModelHistory } from "./model-history";
-import { subAgentInstructions } from "./multi-agent-instructions";
+import { expertInstructions, subAgentInstructions } from "./multi-agent-instructions";
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 import { SubAgentTranscript } from "./sub-agent-transcript";
 
@@ -381,6 +382,9 @@ export class AgentSession {
             resourceLock: this.resourceLock,
             // 父会话暂停/取消时级联中断子 Agent：node controller 随父 signal abort
             getParentSignal: () => this.controller?.signal ?? null,
+            // 专家配置按派发时快照读取：run 开始后改配置只影响之后的 run
+            experts: () => config.experts ?? [],
+            sessionProviderId: config.providerId,
             runChild: (spec) => this.runSubAgent(spec),
           });
 
@@ -606,9 +610,19 @@ export class AgentSession {
     onToolRunning: (running: boolean) => void;
     onWaitingUser: (waiting: boolean) => void;
     onTranscript?: (entries: AgentTranscriptEntry[]) => void;
+    /** 派发时选中的专家（角色指令追加到子 Agent 系统提示） */
+    expert?: ExpertProfile;
   }): Promise<{ ok: boolean; text: string; error?: string }> {
     if (spec.signal.aborted) {
       return { ok: false, text: "", error: "cancelled" };
+    }
+    // 专家模型只在同供应商时覆盖子会话模型；跨供应商保持会话模型并留一行日志
+    const expertModelId =
+      spec.expert?.model && spec.expert.model.providerId === this.config.providerId
+        ? spec.expert.model.modelId
+        : undefined;
+    if (spec.expert?.model && !expertModelId) {
+      spec.onLog("专家模型与当前供应商不同，已使用会话模型");
     }
     let collected = "";
     let childError = "";
@@ -641,10 +655,18 @@ export class AgentSession {
       // 共享父资源锁 + owner 对齐节点 id，保证写/终端/浏览器跨 Agent 互斥且 UI 可显示占用
       resourceLock: this.resourceLock,
       ownerLabel: spec.agentId,
-      systemPrompt: `${subAgentInstructions({
-        name: spec.name,
-        parentSessionId: this.config.sessionId,
-      })}\n\n${this.config.systemPrompt ?? ""}`.trim(),
+      ...(expertModelId ? { model: expertModelId } : {}),
+      // 顺序：子 Agent 职责前缀 → 专家角色段 → 父系统提示
+      systemPrompt: [
+        subAgentInstructions({
+          name: spec.name,
+          parentSessionId: this.config.sessionId,
+        }),
+        spec.expert ? expertInstructions(spec.expert) : "",
+        this.config.systemPrompt ?? "",
+      ]
+        .filter((part) => part.trim().length > 0)
+        .join("\n\n"),
       browserBridge: this.config.browserBridge,
       emit: (event) => {
         // 消息流时间线：先喂收集器，再做既有控制流（collected / waitingUser / ask 上抛）

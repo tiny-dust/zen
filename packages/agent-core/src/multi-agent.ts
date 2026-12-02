@@ -3,6 +3,7 @@ import type {
   AgentStreamEvent,
   AgentTranscriptEntry,
   AgentTreeSnapshot,
+  ExpertProfile,
   SubAgentStatus,
 } from "@zen/shared";
 import { tool } from "ai";
@@ -73,10 +74,16 @@ export interface MultiAgentDeps {
     onWaitingUser: (waiting: boolean) => void;
     /** 子 Agent 消息流时间线（正文 / 工具 / 提问 / 错误）；调用方负责节流 */
     onTranscript?: (entries: AgentTranscriptEntry[]) => void;
+    /** 派发时选中的专家（完整配置，角色指令注入子 Agent 系统提示） */
+    expert?: ExpertProfile;
   }) => Promise<{ ok: boolean; text: string; error?: string }>;
   emit: (event: AgentStreamEvent) => void;
   resourceLock: ResourceLock;
   concurrencyLimit?: number;
+  /** 当前会话可用专家（含停用项，spawn 时按 id/名称解析并校验 enabled） */
+  experts?: () => ExpertProfile[];
+  /** 当前会话供应商 id：专家模型仅在同供应商时才算实际生效（轨迹展示用） */
+  sessionProviderId?: string;
   /** 空闲超时（毫秒），缺省 SUB_AGENT_IDLE_TIMEOUT_MS */
   subAgentIdleTimeoutMs?: number;
   /** @deprecated 兼容旧字段：等价于 subAgentIdleTimeoutMs */
@@ -102,6 +109,8 @@ export class MultiAgentOrchestrator {
   private readonly nodes = new Map<string, AgentNodeState>();
   private readonly runs = new Map<string, Promise<void>>();
   private readonly aborts = new Map<string, AbortController>();
+  /** 节点 id → 派发时选中的专家（重试沿用，轨迹快照只在 node.expert） */
+  private readonly expertProfiles = new Map<string, ExpertProfile>();
   private readonly limit: number;
   private readonly idleTimeoutMs: number;
   private pumping = false;
@@ -187,9 +196,15 @@ export class MultiAgentOrchestrator {
     task: string;
     dependsOn?: string[];
     maxAttempts?: number;
+    /** 已解析好的专家（工具层校验通过后才传；spawn 本身不再查配置） */
+    expert?: ExpertProfile;
   }): AgentNodeState {
     const id = `sub-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const dependsOn = (input.dependsOn ?? []).filter((dep) => this.nodes.has(dep));
+    const expertModelId =
+      input.expert?.model && this.deps.sessionProviderId === input.expert.model.providerId
+        ? input.expert.model.modelId
+        : undefined;
     const agent: AgentNodeState = {
       id,
       sessionId: this.deps.parentSessionId,
@@ -203,7 +218,20 @@ export class MultiAgentOrchestrator {
       log: [],
       busyResource: null,
       waitingUser: false,
+      ...(input.expert
+        ? {
+            expert: {
+              id: input.expert.id,
+              name: input.expert.name,
+              ...(expertModelId ? { model: expertModelId } : {}),
+            },
+          }
+        : {}),
     };
+    if (input.expert) {
+      this.expertProfiles.set(id, input.expert);
+      this.appendLog(agent, `使用专家：${input.expert.name}`);
+    }
     this.appendLog(agent, "已创建，等待调度");
     this.nodes.set(id, agent);
     this.emitStatus(agent);
@@ -425,6 +453,7 @@ export class MultiAgentOrchestrator {
                 touch();
                 this.emitStatus(agent);
               },
+              expert: this.expertProfiles.get(agent.id),
             })
             .then((result): RaceOutcome => ({ type: "result", ...result }))
             .catch((error): RaceOutcome => ({
@@ -607,14 +636,40 @@ export class MultiAgentOrchestrator {
             .number()
             .optional()
             .describe("Retry attempts on failure (1-3, default 1)."),
+          expert: z
+            .string()
+            .optional()
+            .describe(
+              "Expert id or name from the 【专家配置】 list in instructions. Omit for a general sub-agent.",
+            ),
         }),
         execute: async (input) => {
-          const node = this.spawn(input);
+          const experts = this.deps.experts?.() ?? [];
+          let expert: ExpertProfile | undefined;
+          const wanted = input.expert?.trim();
+          if (wanted) {
+            const hit =
+              experts.find((item) => item.id === wanted) ??
+              experts.find((item) => item.name === wanted);
+            if (!hit || !hit.enabled) {
+              // 明确报错，不静默改派通用子 Agent
+              return `expert unavailable: ${wanted}`;
+            }
+            expert = hit;
+          }
+          const node = this.spawn({
+            name: input.name,
+            task: input.task,
+            dependsOn: input.dependsOn,
+            maxAttempts: input.maxAttempts,
+            expert,
+          });
           return {
             id: node.id,
             name: node.name,
             status: node.status,
             dependsOn: node.dependsOn,
+            ...(expert ? { expert: { id: expert.id, name: expert.name } } : {}),
           };
         },
       }),

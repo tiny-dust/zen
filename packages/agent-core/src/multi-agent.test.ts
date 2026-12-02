@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import type { ExpertProfile } from "@zen/shared";
+
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 
 /**
@@ -508,5 +510,90 @@ describe("MultiAgentOrchestrator 手动重试与结果保留", () => {
     const spawned = orchestrator.spawn({ name: "长报告", task: "x" });
     const [node] = await orchestrator.waitForAgents([spawned.id]);
     expect(node?.result).toBe(long);
+  });
+});
+
+describe("MultiAgentOrchestrator 专家派发", () => {
+  const experts: ExpertProfile[] = [
+    {
+      id: "tpl-frontend",
+      name: "前端专家",
+      scope: "页面实现",
+      instructions: "复用既有组件。",
+      model: { providerId: "p1", modelId: "expert-model" },
+      enabled: true,
+    },
+    {
+      id: "tpl-off",
+      name: "停用专家",
+      scope: "停用",
+      instructions: "x",
+      model: null,
+      enabled: false,
+    },
+  ];
+
+  function spawnTool(orchestrator: MultiAgentOrchestrator) {
+    const tool = orchestrator.buildTools().spawnAgent as unknown as {
+      execute: (input: Record<string, unknown>, options: unknown) => Promise<unknown>;
+    };
+    return tool.execute;
+  }
+
+  it("按 id 或名称解析专家：写入节点快照并把完整 profile 透传 runChild", async () => {
+    let received: ExpertProfile | undefined;
+    const orchestrator = createOrchestrator(
+      async (spec) => {
+        received = spec.expert;
+        return { ok: true, text: "ok" };
+      },
+      { experts: () => experts, sessionProviderId: "p1" },
+    );
+    const execute = spawnTool(orchestrator);
+
+    const byId = await execute(
+      { name: "前端任务", task: "实现页面", expert: "tpl-frontend" },
+      { toolCallId: "call-1", messages: [] },
+    );
+    expect(byId).toMatchObject({ expert: { id: "tpl-frontend", name: "前端专家" } });
+
+    const byName = await execute(
+      { name: "前端任务2", task: "实现另一个页面", expert: "前端专家" },
+      { toolCallId: "call-2", messages: [] },
+    );
+    expect(byName).toMatchObject({ expert: { id: "tpl-frontend", name: "前端专家" } });
+
+    await orchestrator.waitForAgents(orchestrator.list().map((node) => node.id));
+    expect(received?.id).toBe("tpl-frontend");
+    // 同供应商专家模型记入节点快照
+    expect(orchestrator.list()[0]?.expert).toEqual({
+      id: "tpl-frontend",
+      name: "前端专家",
+      model: "expert-model",
+    });
+  });
+
+  it("专家不存在或已停用时返回明确错误且不派发", async () => {
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "ok" }), {
+      experts: () => experts,
+    });
+    const execute = spawnTool(orchestrator);
+
+    await expect(
+      execute({ name: "x", task: "y", expert: "missing" }, { toolCallId: "c", messages: [] }),
+    ).resolves.toBe("expert unavailable: missing");
+    await expect(
+      execute({ name: "x", task: "y", expert: "tpl-off" }, { toolCallId: "c", messages: [] }),
+    ).resolves.toBe("expert unavailable: tpl-off");
+    expect(orchestrator.list()).toHaveLength(0);
+  });
+
+  it("未选专家时保持通用子 Agent，节点不带 expert", async () => {
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "ok" }), {
+      experts: () => experts,
+    });
+    const execute = spawnTool(orchestrator);
+    await execute({ name: "通用任务", task: "y" }, { toolCallId: "c", messages: [] });
+    expect(orchestrator.list()[0]?.expert).toBeUndefined();
   });
 });
