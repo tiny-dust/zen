@@ -1,5 +1,10 @@
 apply plugin: 'com.android.application'
 
+// 发布签名从本地 keystore.properties 读取；文件缺失时退回 debug 签名，保证协作环境也能构建。
+def keystoreProps = new Properties()
+def keystoreFile = rootProject.file('keystore.properties')
+if (keystoreFile.exists()) keystoreProps.load(new FileInputStream(keystoreFile))
+
 android {
     namespace = "com.zen.mobile"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +12,8 @@ android {
         applicationId "com.zen.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "1.1"
+        versionCode 8
+        versionName "1.7"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,10 +21,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile rootProject.file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (keystoreFile.exists()) signingConfig signingConfigs.release
         }
     }
 }
@@ -43,6 +59,14 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+// 发布包必须带正式签名：缺少 keystore 时让 release 任务直接失败，避免产出无法覆盖升级的包。
+gradle.taskGraph.whenReady { graph ->
+    def buildingRelease = graph.allTasks.any { it.name.toLowerCase().contains('release') }
+    if (buildingRelease && !keystoreFile.exists()) {
+        throw new GradleException("缺少发布签名配置：需要 apps/mobile/android/keystore.properties 与 keystore/zen-release.jks")
+    }
+}
 
 try {
     def servicesJSON = file('google-services.json')

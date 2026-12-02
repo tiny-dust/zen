@@ -3,6 +3,10 @@
   "appName": "Zen",
   "webDir": "../ui/dist-mobile",
   "loggingBehavior": "none",
-  "android": { "webContentsDebuggingEnabled": false },
-  "ios": { "webContentsDebuggingEnabled": false }
+  "android": {
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "webContentsDebuggingEnabled": false
+  }
 }
