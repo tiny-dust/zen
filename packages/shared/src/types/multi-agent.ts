@@ -35,6 +35,27 @@ export type SubAgentStatus =
   | "error"
   | "cancelled";
 
+/** 专家配置：名字 + 适用任务 + 角色指令 + 可选模型；工具与权限始终继承当前会话 */
+export interface ExpertProfile {
+  id: string;
+  name: string;
+  /** 适用任务（给主 Agent 选择专家的依据） */
+  scope: string;
+  /** 角色指令：追加到子 Agent 系统提示 */
+  instructions: string;
+  /** 可选模型；未指定则继承会话模型 */
+  model?: { providerId: string; modelId: string } | null;
+  enabled: boolean;
+}
+
+/** 派发时快照下来的专家信息，用于轨迹展示（历史不随之后改名/停用而变） */
+export interface AgentExpertRef {
+  id: string;
+  name: string;
+  /** 实际使用的模型；未覆盖时为空（表示继承会话模型） */
+  model?: string;
+}
+
 /** 右侧面板展示的 Agent 节点（主 Agent + 子 Agent） */
 export interface AgentNodeState {
   id: string;
@@ -67,6 +88,8 @@ export interface AgentNodeState {
   busyResource?: "write" | "terminal" | "browser" | null;
   /** 是否在等待用户回答（与 status=waiting_user 等价的冗余标记，便于旧 UI） */
   waitingUser?: boolean;
+  /** 该子任务派发时使用的专家（快照，便于轨迹展示） */
+  expert?: AgentExpertRef;
 }
 
 export interface AgentTreeSnapshot {
