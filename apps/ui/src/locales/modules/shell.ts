@@ -181,6 +181,8 @@ export default {
     attemptOf: "第 {current}/{total} 次",
     agentTaskTitle: "{task} · 在右栏查看消息",
     retryAgent: "重试子 Agent",
+    agentExpertTitle: "专家：{expert}",
+    agentExpertWithModel: "专家：{expert} · 模型：{model}",
     // 底部终端面板
     terminalManage: "终端管理",
     active: "活动中",
@@ -399,6 +401,8 @@ export default {
     attemptOf: "attempt {current}/{total}",
     agentTaskTitle: "{task} · view messages in the right panel",
     retryAgent: "Retry sub-agent",
+    agentExpertTitle: "Expert: {expert}",
+    agentExpertWithModel: "Expert: {expert} · model: {model}",
     // Bottom terminal panel
     terminalManage: "Terminal manager",
     active: "Active",

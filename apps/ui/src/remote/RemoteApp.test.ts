@@ -236,6 +236,8 @@ describe("remote app pairing and conversation", () => {
       SelectContent: { template: "<slot />" },
       SelectItem: { template: "<option><slot /></option>" },
     } } });
+    // 公共区 Tab 不再显示工作区选择器，切到「工作区」Tab 后再筛选。
+    await wrapper.findAll("button").find((item) => item.text() === "工作区")!.trigger("click");
     const select = wrapper.get<HTMLSelectElement>('select[aria-label="选择工作区"]');
     const titles = () => wrapper.findAll(".remote-session-title").map((item) => item.text());
     expect(select.element.value).toBe("common");
@@ -258,6 +260,8 @@ describe("remote app pairing and conversation", () => {
       method: "POST", headers: expect.objectContaining(bearer), body: JSON.stringify({ workspaceId: "common" }),
     }));
     await wrapper.get('[aria-label="返回会话列表"]').trigger("click");
+    // 解除配对只保留在设置里，列表页不再放这个破坏性入口。
+    await wrapper.findAll("button").find((item) => item.text() === "设置")!.trigger("click");
     await wrapper.get(".remote-switch").trigger("click");
     await flushPromises();
     expect(fetchMock).toHaveBeenLastCalledWith(`${origin}/api/logout`, expect.objectContaining({

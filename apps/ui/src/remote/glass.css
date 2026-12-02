@@ -1,0 +1,112 @@
+/**
+ * 手机端液态玻璃材质：只在操作层（顶栏、底栏、输入工具）使用，内容层保持实色。
+ * 默认是实色，玻璃属于增强：仅在支持 backdrop-filter 且未要求减少透明时叠加。
+ * 折射（backdrop-filter: url()）不在移动端启用。
+ */
+
+.remote-shell {
+  --glass-rgb: 255 255 255;
+  --glass-solid: 250 250 252;
+  --glass-alpha: 0.18;
+  --glass-alpha-strong: 0.34;
+  --glass-sat: 180%;
+  --glass-bri: 1.05;
+  --glass-blur: 18px;
+  --glass-edge:
+    inset 1.5px 1.5px 1px -1px rgb(255 255 255 / 0.9),
+    inset -1.5px -1.5px 1px -1px rgb(255 255 255 / 0.5),
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.28),
+    0 0 0 0.5px rgb(0 0 0 / 0.05),
+    0 8px 28px rgb(0 0 0 / 0.07);
+  --glass-glow:
+    radial-gradient(120% 90% at 14% 0%, rgb(255 255 255 / 0.42) 0%, transparent 58%),
+    radial-gradient(90% 70% at 88% 100%, rgb(255 255 255 / 0.16) 0%, transparent 64%);
+  /* 玻璃容器内的实心选中片（Tab 选中态）：纯色，不再叠第二层 backdrop-filter */
+  --glass-chip-bg: 238 238 243;
+}
+
+.dark .remote-shell,
+.remote-shell[data-theme="dark"] {
+  --glass-rgb: 24 24 28;
+  --glass-solid: 30 30 34;
+  --glass-alpha: 0.42;
+  --glass-alpha-strong: 0.58;
+  --glass-sat: 160%;
+  --glass-bri: 0.82;
+  --glass-edge:
+    inset 1.5px 1.5px 1px -1px rgb(255 255 255 / 0.28),
+    inset -1.5px -1.5px 1px -1px rgb(255 255 255 / 0.12),
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.1),
+    0 0 0 0.5px rgb(0 0 0 / 0.4),
+    0 8px 28px rgb(0 0 0 / 0.34);
+  --glass-glow:
+    radial-gradient(120% 90% at 14% 0%, rgb(255 255 255 / 0.14) 0%, transparent 58%),
+    radial-gradient(90% 70% at 88% 100%, rgb(255 255 255 / 0.06) 0%, transparent 64%);
+  --glass-chip-bg: 48 51 58;
+}
+
+/* 默认（不支持模糊时）实色。 */
+.remote-glass,
+.remote-glass--strong {
+  position: relative;
+  background-color: rgb(var(--glass-solid));
+  box-shadow: var(--glass-edge);
+}
+
+/* 支持模糊就启用玻璃；旧 WebView 不认识 prefers-reduced-transparency 时不能影响这条正向分支。 */
+@supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .remote-glass {
+    background-color: rgb(var(--glass-rgb) / var(--glass-alpha));
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat)) brightness(var(--glass-bri));
+    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat)) brightness(var(--glass-bri));
+  }
+  .remote-glass--strong { background-color: rgb(var(--glass-rgb) / var(--glass-alpha-strong)); }
+}
+
+/* 内光：单独一层，贴边更亮、底部略暗。 */
+.remote-glass::before {
+  position: absolute;
+  inset: 0;
+  display: none;
+  border-radius: inherit;
+  background: var(--glass-glow);
+  pointer-events: none;
+}
+
+@supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .remote-glass::before { display: block; }
+}
+
+/* 减少透明或强制配色时退回实色（负向分支，未知特性不会误触发）。 */
+@media (prefers-reduced-transparency: reduce) {
+  .remote-glass,
+  .remote-glass--strong {
+    background-color: rgb(var(--glass-solid));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .remote-glass::before { display: none; }
+}
+
+@media (forced-colors: active) {
+  .remote-glass,
+  .remote-glass--strong {
+    background-color: Canvas;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .remote-glass::before { display: none; }
+}
+
+/* 玻璃容器内的实心选中片：不叠第二层模糊，保证文字对比度与合成开销都可控。 */
+.remote-glass-chip {
+  background-color: rgb(var(--glass-chip-bg));
+}
+
+@media (forced-colors: active) {
+  .remote-glass-chip {
+    background-color: Canvas;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}

@@ -24,6 +24,7 @@ import { SLOW_STEP_MS, type TraceDocument } from "@/lib/trace/document";
 import { formatDuration, offsetLabel } from "@/lib/trace/format";
 import type { TraceFilterResult } from "@/lib/trace/queries";
 
+import TraceExpertTag from "./TraceExpertTag.vue";
 import TraceHighlight from "./TraceHighlight.vue";
 import TraceNodeIcon from "./TraceNodeIcon.vue";
 
@@ -599,6 +600,7 @@ onBeforeUnmount(() => {
                   {{ offsetLabel(node.node.start, props.doc.from) }}
                 </template>
               </span>
+              <TraceExpertTag :args="node.node.call?.args" />
               <span v-if="node.node.status !== 'done'" class="node-status" :data-status="node.node.status">
                 {{
                   node.node.status === "error"

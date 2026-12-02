@@ -13,6 +13,7 @@ import { SLOW_STEP_MS, type TraceDocument, type TraceNode, type TraceTurn } from
 import { formatDuration, offsetLabel } from "@/lib/trace/format";
 import type { TraceFilterResult } from "@/lib/trace/queries";
 
+import TraceExpertTag from "./TraceExpertTag.vue";
 import TraceHighlight from "./TraceHighlight.vue";
 import TraceNodeIcon from "./TraceNodeIcon.vue";
 
@@ -245,6 +246,7 @@ function onKeydown(event: KeyboardEvent) {
                 <span class="row-title">
                   <TraceHighlight :text="row.node.title" :query="searchQuery" />
                 </span>
+                <TraceExpertTag :args="row.node.call?.args" />
                 <span v-if="row.node.status === 'error'" class="row-badge">
                   {{ t("trace.failed") }}
                 </span>

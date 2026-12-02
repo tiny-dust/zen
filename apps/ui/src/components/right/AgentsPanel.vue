@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Response } from "@/components/ai-elements/response";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
+import { Badge } from "@/components/ui/badge";
 import { SUB_AGENT_STATUS_META, useAgentsStore } from "@/stores/agents";
 
 import type { AgentNode } from "@/stores/agents";
@@ -247,6 +248,15 @@ async function onRetry() {
         <span v-if="selected" class="flex-none" :class="meta(selected.status).cls">
           {{ meta(selected.status).label }}
         </span>
+        <Badge
+          v-if="selected?.expert"
+          variant="outline"
+          class="max-w-[160px] flex-none truncate text-[10px] font-normal"
+          :title="selected.expert.model ? t('panels.expertWithModel', { expert: selected.expert.name, model: selected.expert.model }) : t('panels.expertTitle', { expert: selected.expert.name })"
+        >
+          {{ selected.expert.name }}
+          <template v-if="selected.expert.model"> · {{ selected.expert.model }}</template>
+        </Badge>
         <span
           v-if="selected && elapsedLabel(selected)"
           class="flex-none tabular-nums text-[var(--font-size-xs)] text-[var(--color-dim)]"
@@ -296,6 +306,13 @@ async function onRetry() {
             aria-hidden="true"
           />
           <span class="max-w-[160px] truncate">{{ node.name }}</span>
+          <span
+            v-if="node.expert"
+            class="max-w-[96px] flex-none truncate text-[10px] text-[var(--color-dim)]"
+            :title="node.expert.model ? t('panels.expertWithModel', { expert: node.expert.name, model: node.expert.model }) : t('panels.expertTitle', { expert: node.expert.name })"
+          >
+            {{ node.expert.name }}
+          </span>
         </button>
       </div>
     </header>

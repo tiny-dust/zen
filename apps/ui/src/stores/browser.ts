@@ -515,6 +515,19 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   /**
+   * 自愈：主进程在渲染层重载、切窗口或系统弹窗后会主动隐藏视图，只等面板重新推 bounds。
+   * 布局没变时没有任何监听会触发，于是出现「页面已加载但内容区空白」——这里补几次重推。
+   */
+  async function resyncVisibility(attempts = 3): Promise<void> {
+    for (let index = 0; index < attempts; index += 1) {
+      if (!status.value.url || showHome.value) return;
+      if (status.value.visible) return;
+      await pushBoundsNow();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+  }
+
+  /**
    * HTML 弹窗打开期间压制原生浏览器视图（计数制，支持弹窗叠弹窗）。
    * 计数增减同步执行避免竞态；关闭时按当前布局重新评估可见性。
    */
@@ -1008,6 +1021,7 @@ export const useBrowserStore = defineStore("browser", () => {
     setBoundsPusher,
     focusHostInput,
     beginFileDialog,
+    resyncVisibility,
     beginOverlay,
     endOverlay,
     onAgentBrowserTool,

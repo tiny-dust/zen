@@ -84,6 +84,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   // Agent 能力
   {
     tab: "agent",
+    sectionId: "set-agent-experts",
+    titleKey: "settings.agent.expertsTitle",
+    keywords: ["expert role sub-agent dispatch 专家 角色 子任务 派发 模型"],
+  },
+  {
+    tab: "agent",
     sectionId: "set-agent-websearch",
     titleKey: "settings.agent.webSearchTitle",
     keywords: ["web search tavily bocha serper 搜索 联网 api key"],

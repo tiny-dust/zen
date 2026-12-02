@@ -279,3 +279,38 @@ describe("browser 画中画回到面板后恢复 bounds", () => {
     expect(pushes).toBe(1);
   });
 });
+
+describe("resyncVisibility 自愈", () => {
+  it("页面已加载但视图被隐藏时补推 bounds，恢复可见后停止", async () => {
+    vi.useFakeTimers();
+    const setBounds = vi.fn(async () => emptyStatus());
+    vi.stubGlobal("zen", { browser: { setBounds } });
+    const store = useBrowserStore();
+    store.showHome = false;
+    store.status = { ...emptyStatus(), state: "running", url: "https://a.test/", visible: false };
+
+    let pushes = 0;
+    store.setBoundsPusher(async () => {
+      pushes += 1;
+      // 第二次推送后模拟主进程把视图点亮
+      if (pushes >= 2) store.status = { ...store.status, visible: true };
+    });
+
+    void store.resyncVisibility(3);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(pushes).toBe(2);
+    vi.useRealTimers();
+  });
+
+  it("没有已提交页面时不推 bounds，避免新标签页亮起空白视图", async () => {
+    const store = useBrowserStore();
+    store.showHome = true;
+    store.status = { ...emptyStatus(), visible: false };
+    let pushes = 0;
+    store.setBoundsPusher(async () => {
+      pushes += 1;
+    });
+    await store.resyncVisibility(2);
+    expect(pushes).toBe(0);
+  });
+});

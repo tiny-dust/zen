@@ -20,6 +20,7 @@ import { formatDuration, offsetLabel, prettyJson } from "@/lib/trace/format";
 import { computeTraceInsights } from "@/lib/trace/queries";
 
 import TraceBlock from "./TraceBlock.vue";
+import TraceExpertTag from "./TraceExpertTag.vue";
 import TraceNodeIcon from "./TraceNodeIcon.vue";
 
 /**
@@ -184,6 +185,7 @@ const facts = computed<Array<{ label: string; value: string }>>(() => {
         </div>
         <div class="inspector-meta">
           <span class="lane-chip">{{ props.doc.lanesById[node.laneId]?.name }}</span>
+          <TraceExpertTag :args="node.call?.args" />
           <span v-if="node.durationMs !== undefined" class="mono">
             {{ formatDuration(node.durationMs) }}
           </span>

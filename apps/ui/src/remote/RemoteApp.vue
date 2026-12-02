@@ -1,13 +1,29 @@
 <script setup lang="ts">
-import { IconArrowLeft as ArrowLeft, IconArrowUp as ArrowUp, IconChevronRight as ChevronRight, IconRefresh as RefreshCw, IconWifiOff as WifiOff } from "@tabler/icons-vue";
-import { computed, nextTick, onMounted, shallowRef, useTemplateRef, watch } from "vue";
+import {
+  IconAlertTriangle as AlertTriangle,
+  IconArrowLeft as ArrowLeft,
+  IconArrowUp as ArrowUp,
+  IconBell as Bell,
+  IconChevronRight as ChevronRight,
+  IconDownload as Download,
+  IconPlugConnected as PlugConnected,
+  IconPlus as Plus,
+  IconRefresh as RefreshCw,
+} from "@tabler/icons-vue";
+import { computed, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from "vue";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import MessageBody from "./MessageBody.vue";
+import { pinToBottom } from "./scroll";
+import RemoteAskInbox from "./RemoteAskInbox.vue";
+import RemoteComposerTools from "./RemoteComposerTools.vue";
+import RemoteTabBar from "./RemoteTabBar.vue";
 import { pairingStore } from "./pairingStore";
 import { appUpdate, checkAppUpdate, installAppUpdate, postponeUpdate } from "./appUpdate";
+import { clearAsk, notifyAsk, notifyAskActions, notifyGranted, notifyPermission, onNotifyAction } from "./notify";
 import { relayOrigin, useRemote } from "./useRemote";
 
 const remote = useRemote(pairingStore);
@@ -39,11 +55,58 @@ const timeline = useTemplateRef<HTMLElement>("timeline");
 const view = computed(() => !remote.paired.value ? "pair" : remote.selectedId.value ? "conversation" : "sessions");
 const statusLabel = computed(() => !remote.online.value ? "设备离线" : !remote.connected.value ? "正在同步" : "已连接");
 const canSend = computed(() => remote.online.value && !remote.busy.value && Boolean(draft.value.trim()));
+const sticky = shallowRef(true); // 用户在底部附近时才自动跟随新消息
+const unread = shallowRef(0);
+const draftForSession = computed(() => (remote.selectedId.value ? remote.drafts.value[remote.selectedId.value] ?? "" : ""));
+
+watch(draftForSession, (text) => {
+  if (text !== draft.value) draft.value = text;
+}, { immediate: true });
+
+let releasePin: (() => void) | null = null;
+function stickToLatest() {
+  releasePin?.();
+  const box = timeline.value;
+  // 消息体才是真正长高的元素，容器高度固定，观察它不会触发。
+  const body = box?.querySelector<HTMLElement>(".remote-timeline-body") ?? box;
+  releasePin = pinToBottom(box, { content: body, isPinned: () => sticky.value });
+}
+
+watch(() => remote.selectedId.value, () => {
+  draft.value = draftForSession.value;
+  sticky.value = true;
+  unread.value = 0;
+  void nextTick(stickToLatest);
+});
+
+function updateDraft(value: string | number) {
+  const text = String(value ?? "");
+  draft.value = text;
+  remote.setDraft(text);
+}
+
+function onScroll() {
+  const el = timeline.value;
+  if (!el) return;
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  sticky.value = distance < 80;
+  if (sticky.value) unread.value = 0;
+}
+
+function jumpToBottom() {
+  sticky.value = true;
+  unread.value = 0;
+  void nextTick(stickToLatest);
+}
 
 async function send() {
   const text = draft.value.trim();
   if (!text || !canSend.value) return;
-  if (await remote.send(text)) draft.value = "";
+  if (await remote.send(text)) {
+    remote.clearDraft();
+    draft.value = "";
+    jumpToBottom();
+  }
 }
 
 function onEnter(event: KeyboardEvent) {
@@ -53,26 +116,177 @@ function onEnter(event: KeyboardEvent) {
 }
 
 watch(() => remote.messages.value, async () => {
+  if (!sticky.value) {
+    unread.value += 1;
+    return;
+  }
   await nextTick();
-  timeline.value?.scrollTo({ top: timeline.value.scrollHeight, behavior: "smooth" });
+  stickToLatest();
+});
+
+const askReply = shallowRef("");
+const askSelected = shallowRef<string[]>([]);
+
+watch(() => remote.currentAsk.value?.askId, () => {
+  askReply.value = "";
+  askSelected.value = [];
+});
+
+async function answerOption(option: string) {
+  const ask = remote.currentAsk.value;
+  if (!ask || remote.busy.value) return;
+  if (ask.multiple) {
+    askSelected.value = askSelected.value.includes(option)
+      ? askSelected.value.filter((item) => item !== option)
+      : [...askSelected.value, option];
+    return;
+  }
+  await remote.answerAsk(option);
+}
+
+async function submitAsk() {
+  const ask = remote.currentAsk.value;
+  if (!ask || remote.busy.value) return;
+  if (ask.multiple) {
+    if (askSelected.value.length) await remote.answerAsk(askSelected.value);
+    return;
+  }
+  const text = askReply.value.trim();
+  if (text) await remote.answerAsk(text);
+}
+
+const notified = new Set<string>();
+watch(() => remote.asks.value, async (list) => {
+  for (const ask of list) {
+    if (notified.has(ask.askId)) continue;
+    notified.add(ask.askId);
+    // 正在看这个会话时不需要打扰；其余情况（后台/别的会话）从通知栏提醒。
+    if (ask.sessionId === remote.selectedId.value && document.visibilityState === "visible") continue;
+    const quick = !ask.multiple && !ask.allowFreeText && ask.options.length > 1 && ask.options.length <= 3;
+    const payload = { id: ask.askId, title: "Zen 需要你的选择", body: ask.question.slice(0, 120) };
+    if (quick) await notifyAskActions(payload, ask.options.map((option) => ({ id: option, label: option.slice(0, 24) })));
+    else await notifyAsk(payload);
+  }
+}, { deep: false });
+
+onMounted(async () => {
+  // 不在启动时申请通知权限：MIUI/澎湃会把「启动即索权」当成敏感权限拦截。
+  const off = await onNotifyAction(async ({ askId, actionId }) => {
+    await remote.selectSession(remote.asks.value.find((ask) => ask.askId === askId)?.sessionId ?? "");
+    await remote.answerAsk(actionId, askId);
+    await clearAsk(askId);
+  });
+  onUnmounted(off);
+});
+
+const tab = shallowRef<"common" | "workspace" | "asks" | "settings">("common");
+const tabs = computed(() => [
+  { id: "common", label: "公共区" },
+  { id: "workspace", label: "工作区" },
+  { id: "asks", label: "问询", badge: remote.asks.value.length },
+  { id: "settings", label: "设置" },
+]);
+
+watch(tab, (next) => {
+  if (next === "common") remote.workspaceId.value = "common";
+});
+
+const inboxItems = computed(() => remote.asks.value.map((ask) => ({
+  askId: ask.askId,
+  sessionId: ask.sessionId,
+  sessionTitle: remote.sessions?.value?.find?.((session: { id: string; title?: string }) => session.id === ask.sessionId)?.title,
+  question: ask.question,
+  options: ask.options,
+  allowFreeText: ask.allowFreeText,
+  multiple: ask.multiple,
+})));
+
+async function answerFromInbox(payload: { askId: string; answer: string | string[] }) {
+  await remote.answerAsk(payload.answer, payload.askId);
+}
+
+async function openAskSession(sessionId: string) {
+  const session = remote.visibleSessions?.value?.find?.((item: { id: string }) => item.id === sessionId);
+  if (!session) remote.workspaceId.value = "common";
+  await remote.selectSession(sessionId);
+}
+
+const notifyBusy = shallowRef(false);
+const notifyLabel = shallowRef("开启通知");
+async function enableNotifications() {
+  if (notifyBusy.value) return;
+  notifyBusy.value = true;
+  const granted = await notifyPermission();
+  notifyLabel.value = granted ? "通知已开启" : "通知被拒绝，请在系统设置中允许";
+  notifyBusy.value = false;
+}
+onMounted(async () => {
+  // 只查询已有授权，不弹系统对话框。
+  if (await notifyGranted()) notifyLabel.value = "通知已开启";
+});
+
+const pickedModel = shallowRef<{ providerId: string; modelId: string } | null>(null);
+const currentModelLabel = computed(() => {
+  const picked = pickedModel.value;
+  if (!picked) return null;
+  return remote.catalog.value.models.find((item) => item.providerId === picked.providerId && item.modelId === picked.modelId) ?? null;
+});
+
+/** 技能与 MCP 以桌面同款 token 内联进正文，Agent 从正文解析，无需新增协议。 */
+function insertToken({ token }: { token: string }) {
+  updateDraft(`${draft.value}${draft.value && !draft.value.endsWith(" ") ? " " : ""}${token}`);
+}
+
+async function setModelFromTool({ providerId, modelId }: { providerId: string; modelId: string }) {
+  if (await remote.setModel(providerId, modelId)) pickedModel.value = { providerId, modelId };
+}
+
+function messageTime(createdAt?: string) {
+  if (!createdAt) return "";
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
+function sessionTime(updatedAt?: string) {
+  if (!updatedAt) return "";
+  const date = new Date(updatedAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function sessionDotClass(state?: string) {
+  if (state === "running" || state === "busy") return "is-busy";
+  if (state === "idle") return "is-idle";
+  return "";
+}
+
+const workspaceName = computed(() => {
+  const id = remote.workspaceId.value;
+  if (id === "common") return "公共区";
+  return remote.workspaces.value.find((workspace) => workspace.id === id)?.name ?? "工作区";
 });
 </script>
 
 <template>
   <div class="remote-shell">
-    <header class="remote-header">
+    <header class="remote-header remote-glass">
       <div class="remote-heading">
         <Button v-if="view === 'conversation'" variant="ghost" size="icon-lg" aria-label="返回会话列表" @click="remote.leaveSession">
           <ArrowLeft />
         </Button>
         <div class="remote-title-group">
-          <span class="remote-brand">Zen <span class="remote-brand-divider">/</span> 远程</span>
           <h1>{{ view === 'conversation' ? remote.selected.value?.title || '会话' : view === 'pair' ? '连接设备' : remote.deviceName.value || '会话' }}</h1>
         </div>
       </div>
-      <Button v-if="view !== 'pair'" variant="ghost" size="icon-lg" aria-label="刷新连接" :disabled="remote.loading.value" @click="remote.start">
-        <RefreshCw />
-      </Button>
+      <div class="remote-head-actions">
+        <span v-if="view !== 'pair'" class="remote-head-status" :class="{ 'is-offline': !remote.online.value }" role="status" aria-live="polite">
+          <span class="remote-head-dot" aria-hidden="true"></span>{{ statusLabel }}
+        </span>
+        <Button v-if="view !== 'pair'" variant="ghost" size="icon-lg" aria-label="刷新连接" :disabled="remote.loading.value" @click="remote.start">
+          <RefreshCw />
+        </Button>
+      </div>
     </header>
 
     <div v-if="appUpdate.next.value" class="remote-update" role="alert">
@@ -113,19 +327,68 @@ watch(() => remote.messages.value, async () => {
       </section>
 
       <template v-else>
-        <div class="remote-status" :class="{ 'remote-status--offline': !remote.online.value }" role="status" aria-live="polite">
-          <WifiOff v-if="!remote.online.value" aria-hidden="true" />
-          <span v-else class="remote-status-dot" aria-hidden="true"></span>
-          <span>{{ statusLabel }}</span>
-          <span v-if="!remote.online.value" class="remote-status-hint">请确认桌面端已打开，连接恢复后可继续。</span>
-        </div>
+        <section v-if="view === 'sessions' && tab === 'asks'" class="remote-inbox" aria-label="问询">
+          <RemoteAskInbox
+            :asks="inboxItems"
+            :busy="remote.busy.value"
+            @answer="answerFromInbox"
+            @open="openAskSession"
+          />
+        </section>
 
-        <section v-if="view === 'sessions'" class="remote-sessions" aria-label="会话列表">
-          <div class="remote-section-heading">
-            <h2>工作区会话</h2>
-            <span>{{ remote.visibleSessions.value.length }}</span>
+        <section v-else-if="view === 'sessions' && tab === 'settings'" class="remote-settings" aria-label="设置">
+          <article class="remote-card">
+            <header class="remote-card-head">
+              <span class="remote-card-icon" aria-hidden="true"><PlugConnected /></span>
+              <h2>连接</h2>
+            </header>
+            <p class="remote-card-value">{{ remote.deviceName.value || '未命名设备' }}</p>
+            <p class="remote-meta">{{ statusLabel }}</p>
+            <p v-if="remote.pairingOrigin.value" class="remote-meta remote-mono">{{ remote.pairingOrigin.value }}</p>
+          </article>
+
+          <article class="remote-card">
+            <header class="remote-card-head">
+              <span class="remote-card-icon" aria-hidden="true"><Bell /></span>
+              <h2>通知</h2>
+            </header>
+            <p class="remote-meta">Agent 提问或任务完成时提醒，仅在你没看这个会话时推送。</p>
+            <Button variant="outline" class="remote-card-action" :disabled="notifyBusy" @click="enableNotifications">{{ notifyLabel }}</Button>
+          </article>
+
+          <article class="remote-card">
+            <header class="remote-card-head">
+              <span class="remote-card-icon" aria-hidden="true"><Download /></span>
+              <h2>版本</h2>
+            </header>
+            <p class="remote-meta">Zen {{ appUpdate.current.value || '1.2' }}{{ appUpdate.next.value ? ` · 可更新到 ${appUpdate.next.value.versionName}` : '' }}</p>
+            <Button variant="outline" class="remote-card-action" @click="checkAppUpdate(remote.pairingOrigin.value)">检查更新</Button>
+          </article>
+
+          <article class="remote-card remote-card--danger">
+            <header class="remote-card-head">
+              <span class="remote-card-icon" aria-hidden="true"><AlertTriangle /></span>
+              <h2>危险区</h2>
+            </header>
+            <p class="remote-meta">解除配对会清除本机配对记录与草稿，需要重新输入桌面端生成的配对码。</p>
+            <Button variant="outline" class="remote-switch" :disabled="remote.busy.value || remote.loading.value" @click="disconnect">解除配对</Button>
+          </article>
+        </section>
+
+        <section v-else-if="view === 'sessions' && (tab === 'common' || tab === 'workspace')" class="remote-sessions" aria-label="会话列表">
+          <div class="remote-context">
+            <div class="remote-context-copy">
+              <p class="remote-context-eyebrow">{{ tab === 'common' ? '会话' : '工作区' }}</p>
+              <h2 class="remote-context-title">{{ workspaceName }}</h2>
+              <p class="remote-context-meta">{{ remote.visibleSessions.value.length }} 个会话 · {{ statusLabel }}</p>
+            </div>
+            <Button class="remote-new-session" size="lg" :disabled="!remote.online.value || remote.busy.value" @click="remote.createSession">
+              <Plus aria-hidden="true" />
+              <span>新建会话</span>
+            </Button>
           </div>
-          <div class="remote-session-actions">
+
+          <div v-if="tab === 'workspace'" class="remote-workspace-filter">
             <Select v-model="remote.workspaceId.value">
               <SelectTrigger aria-label="选择工作区"><SelectValue placeholder="公共区" /></SelectTrigger>
               <SelectContent>
@@ -133,54 +396,136 @@ watch(() => remote.messages.value, async () => {
                 <SelectItem v-for="workspace in remote.workspaces.value.filter((item) => item.id !== 'common')" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</SelectItem>
               </SelectContent>
             </Select>
-            <Button :disabled="!remote.online.value || remote.busy.value" @click="remote.createSession">新建会话</Button>
           </div>
-          <Button variant="ghost" class="remote-switch" :disabled="remote.busy.value || remote.loading.value" @click="disconnect">解除配对</Button>
-          <p v-if="!remote.visibleSessions.value.length" class="remote-empty">{{ remote.online.value ? '这个工作区还没有会话。' : '设备离线，恢复连接后会自动加载会话。' }}</p>
+
+          <p v-if="!remote.visibleSessions.value.length" class="remote-empty">
+            {{ remote.online.value ? (tab === 'common' ? '公共区还没有会话，点右上角新建一个开始。' : '这个工作区还没有会话。') : '设备离线，恢复连接后会自动加载会话。' }}
+          </p>
           <ul v-else class="remote-session-list">
-            <li v-for="session in remote.visibleSessions.value" :key="session.id">
+            <li v-for="session in remote.visibleSessions.value" :key="session.id" class="remote-session-item">
               <Button variant="ghost" class="remote-session" @click="remote.selectSession(session.id)">
                 <span class="remote-session-copy">
                   <span class="remote-session-title">{{ session.title || '未命名会话' }}</span>
-                  <span class="remote-session-meta">{{ session.state || '会话' }}<template v-if="session.updatedAt"> · {{ new Date(session.updatedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}</template></span>
+                  <span class="remote-session-meta">
+                    <span class="remote-session-dot" :class="sessionDotClass(session.state)" aria-hidden="true"></span>
+                    <span>{{ session.state || '会话' }}</span>
+                    <template v-if="session.updatedAt">
+                      <span aria-hidden="true">·</span>
+                      <span class="remote-session-time">{{ sessionTime(session.updatedAt) }}</span>
+                    </template>
+                  </span>
                 </span>
-                <ChevronRight aria-hidden="true" />
+                <ChevronRight class="remote-session-chevron" aria-hidden="true" />
               </Button>
             </li>
           </ul>
         </section>
 
         <section v-else class="remote-conversation" aria-label="对话">
-          <div ref="timeline" class="remote-timeline" data-select-text>
-            <Button v-if="remote.olderCursor.value" variant="ghost" :disabled="remote.loadingOlder.value" @click="remote.loadOlder">{{ remote.loadingOlder.value ? '加载中…' : '加载更早' }}</Button>
-            <p v-if="remote.generating.value" class="remote-generation" role="status">{{ remote.generationStatus.value || '正在生成…' }}</p>
-            <p v-if="!remote.messages.value.length" class="remote-empty">还没有消息。在下方输入并发送，继续这个会话。</p>
-            <div v-for="message in remote.messages.value" :key="message.id" class="remote-message" :class="{ 'remote-message--user': message.role === 'user' }">
-              <span class="remote-message-label">{{ message.role === 'user' ? '你' : 'Zen' }}</span>
-              <p>{{ message.content }}</p>
+          <div ref="timeline" class="remote-timeline" data-select-text @scroll.passive="onScroll">
+            <div class="remote-timeline-top">
+              <Button v-if="remote.olderCursor.value" variant="ghost" :disabled="remote.loadingOlder.value" @click="remote.loadOlder">{{ remote.loadingOlder.value ? '加载中…' : '加载更早' }}</Button>
+              <p v-if="remote.generating.value" class="remote-generation" role="status">{{ remote.generationStatus.value || '正在生成…' }}</p>
+            </div>
+            <div class="remote-timeline-body">
+              <p v-if="!remote.messages.value.length" class="remote-empty">还没有消息。在下方输入并发送，继续这个会话。</p>
+              <div v-for="message in remote.messages.value" :key="message.id" class="remote-message" :class="{ 'remote-message--user': message.role === 'user' }">
+                <template v-if="message.role === 'user'">
+                  <div class="remote-bubble">
+                    <MessageBody :content="message.content" role="user" />
+                    <span v-if="messageTime(message.createdAt)" class="remote-message-time">{{ messageTime(message.createdAt) }}</span>
+                  </div>
+                </template>
+                <template v-else>
+                  <span class="remote-message-label">
+                    Zen
+                    <span v-if="messageTime(message.createdAt)" class="remote-message-time">{{ messageTime(message.createdAt) }}</span>
+                  </span>
+                  <MessageBody
+                    :content="message.content"
+                    role="assistant"
+                    :streaming="remote.generating.value && message.id === remote.messages.value.at(-1)?.id"
+                  />
+                </template>
+              </div>
             </div>
           </div>
-          <form class="remote-composer-wrap" @submit.prevent="send">
-            <div class="remote-composer">
-              <label for="remote-draft" class="sr-only">发送消息</label>
-              <Textarea id="remote-draft" v-model="draft" variant="ghost" rows="2" placeholder="发送消息…" :disabled="!remote.online.value || remote.busy.value" @keydown.enter.exact="onEnter" />
-              <Button type="submit" size="icon" class="remote-send" :disabled="!canSend" aria-label="发送消息"><ArrowUp /></Button>
-            </div>
-            <p class="remote-disclaimer">内容由 AI 生成，请注意核实</p>
-          </form>
+
+          <div class="remote-dock-area">
+            <button v-if="!sticky && unread > 0" type="button" class="remote-jump" @click="jumpToBottom">
+              {{ unread }} 条新消息 · 回到底部
+            </button>
+
+            <section v-if="remote.currentAsk.value" class="remote-ask" aria-label="Agent 提问">
+              <p class="remote-ask-question">{{ remote.currentAsk.value.question }}</p>
+              <div v-if="remote.currentAsk.value.options.length" class="remote-ask-options">
+                <Button
+                  v-for="option in remote.currentAsk.value.options"
+                  :key="option"
+                  variant="outline"
+                  size="sm"
+                  class="remote-ask-option"
+                  :aria-pressed="remote.currentAsk.value.multiple ? askSelected.includes(option) : undefined"
+                  :class="{ 'is-picked': remote.currentAsk.value.multiple && askSelected.includes(option) }"
+                  :disabled="remote.busy.value"
+                  @click="answerOption(option)"
+                >{{ option }}</Button>
+                <Button v-if="remote.currentAsk.value.multiple" size="sm" class="remote-ask-submit" :disabled="remote.busy.value || !askSelected.length" @click="submitAsk">提交</Button>
+              </div>
+              <form v-if="remote.currentAsk.value.allowFreeText" class="remote-ask-free" @submit.prevent="submitAsk">
+                <Input v-model="askReply" placeholder="输入你的回答…" :disabled="remote.busy.value" enterkeyhint="send" />
+                <Button type="submit" size="sm" :disabled="remote.busy.value || !askReply.trim()">发送</Button>
+              </form>
+            </section>
+
+            <form class="remote-composer-wrap" @submit.prevent="send">
+              <div class="remote-dock remote-glass remote-glass--strong">
+                <RemoteComposerTools
+                  :skills="remote.catalog.value.skills"
+                  :tools="remote.catalog.value.tools"
+                  :models="remote.catalog.value.models"
+                  :current-model="pickedModel"
+                  :disabled="!remote.online.value || remote.busy.value"
+                  @insert-skill="insertToken"
+                  @insert-tool="insertToken"
+                  @set-model="setModelFromTool"
+                />
+                <div class="remote-composer">
+                  <label for="remote-draft" class="sr-only">发送消息</label>
+                  <Textarea
+                    id="remote-draft"
+                    :model-value="draft"
+                    variant="ghost"
+                    rows="2"
+                    placeholder="发送消息…"
+                    :disabled="!remote.online.value || remote.busy.value"
+                    @update:model-value="updateDraft"
+                    @keydown.enter.exact="onEnter"
+                  />
+                  <Button type="submit" size="icon" class="remote-send" :disabled="!canSend" aria-label="发送消息"><ArrowUp /></Button>
+                </div>
+              </div>
+              <p class="remote-disclaimer">内容由 AI 生成，请注意核实</p>
+            </form>
+          </div>
         </section>
       </template>
     </main>
+
+    <RemoteTabBar v-if="view === 'sessions'" :items="tabs" :active="tab" @select="(id: string) => (tab = id as typeof tab)" />
   </div>
 </template>
 
 <style scoped>
 .remote-shell { display: flex; flex-direction: column; width: 100%; min-height: 100%; height: 100dvh; background: var(--color-bg); color: var(--color-txt); }
-.remote-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 76px; padding: max(14px, env(safe-area-inset-top)) 18px 12px; border-bottom: 1px solid var(--color-line-soft); }
+.remote-header { position: relative; z-index: var(--z-overlay); flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: max(8px, env(safe-area-inset-top)) 16px 8px; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 .remote-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.remote-head-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.remote-head-status { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; color: var(--color-mut); font-size: 11px; white-space: nowrap; }
+.remote-head-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
+.remote-head-status.is-offline { color: var(--color-danger-fg); }
+.remote-head-status.is-offline .remote-head-dot { background: var(--color-danger-fg); }
 .remote-title-group { min-width: 0; }
-.remote-brand { font-size: 11px; font-weight: 600; letter-spacing: .03em; color: var(--color-mut); }
-.remote-brand-divider { padding: 0 3px; color: var(--color-dim); }
 .remote-title-group h1 { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 650; letter-spacing: -.02em; color: var(--color-txt-strong); }
 .remote-update { display: flex; flex: none; align-items: center; gap: 8px; padding: 9px 18px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); font-size: 12px; }
 .remote-update-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; color: var(--color-mut); }
@@ -196,40 +541,77 @@ watch(() => remote.messages.value, async () => {
 .remote-pair-form label { font-size: 12px; font-weight: 600; color: var(--color-mut); }
 .remote-pair-form :deep([data-slot="input"]) { height: 44px; font-family: var(--font-mono); font-size: 17px; letter-spacing: .08em; }
 .remote-pair-form :deep([data-slot="button"]) { min-height: 44px; margin-top: 8px; }
-.remote-session-actions { display: flex; gap: 8px; margin-bottom: 8px; }
-.remote-session-actions :deep([data-slot="select-trigger"]) { flex: 1; min-width: 0; }
-.remote-switch { margin-bottom: 12px; }
-.remote-generation { margin: 0; color: var(--color-mut); font-size: 12px; }
-.remote-status { display: flex; align-items: center; gap: 8px; flex: none; min-height: 38px; padding: 7px 20px; border-bottom: 1px solid var(--color-line-soft); color: var(--color-mut); font-size: 12px; }
-.remote-status svg { width: 14px; height: 14px; }
-.remote-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
-.remote-status--offline { flex-wrap: wrap; background: var(--color-danger-bg); color: var(--color-danger-fg); }
-.remote-status-hint { margin-left: auto; }
-.remote-sessions { overflow: auto; width: 100%; max-width: 720px; margin: 0 auto; padding: 27px 18px 40px; }
-.remote-section-heading { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 15px; color: var(--color-dim); font-size: 12px; }
-.remote-section-heading h2 { margin: 0; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
-.remote-session-list { margin: 0; padding: 0; list-style: none; }
-.remote-session-list li + li { border-top: 1px solid var(--color-line-soft); }
-.remote-session { width: 100%; height: auto; min-height: 72px; padding: 11px 4px; justify-content: space-between; text-align: left; }
-.remote-session-copy { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.remote-session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 14px; font-weight: 550; }
-.remote-session-meta { color: var(--color-mut); font-size: 12px; font-weight: 400; }
-.remote-session :deep(svg) { color: var(--color-dim); }
-.remote-empty { margin: auto; padding: 40px 18px; color: var(--color-mut); text-align: center; font-size: 13px; }
+
+/* 会话列表：顶部语境区 + 卡片列表 */
+.remote-sessions { overflow: auto; width: 100%; max-width: 720px; margin: 0 auto; padding: 16px 16px calc(112px + env(safe-area-inset-bottom)); }
+.remote-context { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-context-copy { min-width: 0; }
+.remote-context-eyebrow { margin: 0 0 4px; color: var(--color-mut); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+.remote-context-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 20px; font-weight: 650; letter-spacing: -.02em; }
+.remote-context-meta { margin: 6px 0 0; color: var(--color-mut); font-size: 12px; }
+.remote-new-session { flex: none; min-height: 48px; }
+.remote-workspace-filter { margin-top: 12px; }
+.remote-workspace-filter :deep([data-slot="select-trigger"]) { width: 100%; min-height: 48px; }
+.remote-session-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 0; padding: 0; list-style: none; }
+.remote-session { width: 100%; height: auto; min-height: 72px; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); text-align: left; white-space: normal; }
+.remote-session:hover { border-color: var(--color-line-strong); background: var(--color-side-hover); }
+.remote-session:active { background: var(--color-menu-active); }
+.remote-session-copy { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.remote-session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
+.remote-session-meta { display: flex; align-items: center; gap: 6px; color: var(--color-mut); font-size: 12px; font-weight: 400; }
+.remote-session-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-dim); }
+.remote-session-dot.is-idle { background: var(--color-ok); }
+.remote-session-dot.is-busy { background: var(--color-accent); }
+.remote-session-time { font-family: var(--font-mono); }
+.remote-session-chevron { flex: none; width: 18px; height: 18px; color: var(--color-dim); }
+.remote-empty { margin: 16px 0; padding: 40px 18px; border: 1px dashed var(--color-line); border-radius: var(--radius-lg); color: var(--color-mut); text-align: center; font-size: 13px; }
+
+/* 对话：单层滚动 + 底部统一操作坞 */
 .remote-conversation { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.remote-timeline { display: flex; flex: 1; flex-direction: column; gap: 25px; overflow-y: auto; min-height: 0; width: 100%; padding: 28px max(20px, calc((100% - 690px) / 2)) 30px; overscroll-behavior: contain; }
+.remote-timeline { display: flex; flex: 1; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; width: 100%; padding: 16px max(16px, calc((100% - 720px) / 2)) 20px; overscroll-behavior: contain; }
+.remote-timeline-top { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.remote-timeline-body { display: flex; flex-direction: column; gap: 22px; width: 100%; }
+.remote-generation { margin: 0; color: var(--color-mut); font-size: 12px; }
 .remote-message { align-self: flex-start; max-width: 100%; min-width: 0; }
-.remote-message-label { display: block; margin-bottom: 7px; font-size: 11px; font-weight: 600; color: var(--color-mut); }
-.remote-message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-txt-strong); font-size: 14px; line-height: 1.75; user-select: text; }
-.remote-message--user { align-self: flex-end; max-width: min(86%, 540px); padding: 10px 14px; border-radius: var(--radius-lg); background: var(--color-side-sel); }
-.remote-message--user .remote-message-label { margin-bottom: 3px; }
-.remote-composer-wrap { flex: none; width: 100%; padding: 12px max(16px, calc((100% - 690px) / 2)) max(10px, env(safe-area-inset-bottom)); background: var(--color-bg); box-shadow: var(--shadow-edge-top); }
-.remote-composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 9px 8px 13px; border-radius: var(--radius-shell); background: var(--color-composer-surface); box-shadow: var(--shadow-composer); }
-.remote-composer :deep(textarea) { min-height: 46px; max-height: 160px; resize: none; padding: 5px 0; font-size: 16px; line-height: 1.5; color: var(--color-txt-strong); }
-.remote-send { flex: none; margin-bottom: 2px; border-radius: var(--radius); background: var(--color-accent); color: var(--color-accent-fg); }
+.remote-message-label { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; color: var(--color-mut); font-size: 11px; font-weight: 600; }
+.remote-message-time { color: var(--color-dim); font-weight: 400; font-family: var(--font-mono); }
+.remote-message--user { align-self: flex-end; max-width: min(86%, 540px); }
+.remote-bubble { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--color-side-sel); }
+.remote-bubble .remote-message-time { align-self: flex-end; color: var(--color-mut); font-size: 10px; }
+.remote-ask { display: flex; flex: none; flex-direction: column; gap: 10px; margin: 0 max(12px, calc((100% - 720px) / 2)) 8px; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-ask-question { margin: 0; color: var(--color-txt-strong); font-size: 14px; line-height: 1.6; }
+.remote-ask-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.remote-ask-option { height: auto; min-height: 48px; max-width: 100%; gap: 6px; padding: 8px 14px; border-radius: 999px; text-align: left; white-space: normal; }
+.remote-ask-option.is-picked { border-color: var(--color-accent); background: var(--color-menu-active); color: var(--color-accent); }
+.remote-ask-submit { min-height: 48px; }
+.remote-ask-free { display: flex; gap: 8px; }
+.remote-ask-free :deep([data-slot="input"]) { min-height: 48px; }
+.remote-ask-free :deep([data-slot="button"]) { min-height: 48px; }
+.remote-dock-area { position: relative; flex: none; padding-top: 8px; }
+.remote-composer-wrap { width: 100%; padding: 0 max(12px, calc((100% - 720px) / 2)) max(8px, env(safe-area-inset-bottom)); }
+.remote-jump { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); min-height: 48px; padding: 0 16px; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-composer-surface); color: var(--color-txt-strong); font-size: 12px; white-space: nowrap; box-shadow: var(--shadow-composer); }
+.remote-dock { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--radius-shell); }
+.remote-composer { display: flex; align-items: flex-end; gap: 8px; padding-left: 8px; }
+.remote-composer :deep(textarea) { min-height: 48px; max-height: 160px; resize: none; padding: 12px 0; font-size: 16px; line-height: 1.5; color: var(--color-txt-strong); }
+.remote-send { flex: none; width: 48px; height: 48px; border-radius: 999px; background: var(--color-accent); color: var(--color-accent-fg); }
 .remote-send:hover { background: var(--color-accent); }
 .remote-send:disabled { background: var(--color-sunken); color: var(--color-dim); }
-.remote-disclaimer { margin: 10px 0 0; color: var(--color-dim); font-size: 11px; text-align: center; }
-@media (max-width: 420px) { .remote-status-hint { flex-basis: 100%; margin-left: 22px; } }
+.remote-disclaimer { margin: 8px 0 0; color: var(--color-dim); font-size: 11px; text-align: center; }
+
+/* 设置：四组卡片 */
+.remote-settings { display: flex; flex-direction: column; gap: 12px; overflow: auto; width: 100%; max-width: 720px; margin: 0 auto; padding: 20px 16px calc(112px + env(safe-area-inset-bottom)); }
+.remote-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-card-head { display: flex; align-items: center; gap: 8px; }
+.remote-card-icon { display: flex; color: var(--color-mut); }
+.remote-card-icon :deep(svg) { width: 18px; height: 18px; }
+.remote-card h2 { margin: 0; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
+.remote-card-value { margin: 0; color: var(--color-txt-strong); font-size: 15px; font-weight: 600; }
+.remote-meta { margin: 0; color: var(--color-mut); font-size: 12px; line-height: 1.5; }
+.remote-mono { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+.remote-card-action { align-self: flex-start; min-height: 48px; }
+.remote-card--danger { border-color: var(--color-danger-fg); }
+.remote-card--danger .remote-card-icon { color: var(--color-danger-fg); }
+.remote-card--danger .remote-switch { align-self: flex-start; min-height: 48px; border-color: var(--color-danger-fg); color: var(--color-danger-fg); }
+.remote-card--danger .remote-switch:hover { background: var(--color-danger-bg); color: var(--color-danger-fg); }
 @media (prefers-reduced-motion: reduce) { .remote-shell * { scroll-behavior: auto !important; } }
 </style>

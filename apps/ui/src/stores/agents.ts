@@ -196,12 +196,15 @@ export const useAgentsStore = defineStore("agents", () => {
     concurrency: { limit: number; running: number };
   }) {
     applyToSession(payload.sessionId, (state) => {
+      const index = state.nodes.findIndex((item) => item.id === payload.agent.id);
+      const previous = index >= 0 ? state.nodes[index] : undefined;
       const next = {
         ...payload.agent,
         log: [...payload.agent.log],
         transcript: payload.agent.transcript?.map((entry) => ({ ...entry })),
+        // 专家是派发时快照：状态事件没带时沿用已有值，避免轨迹标签闪没
+        expert: payload.agent.expert ?? previous?.expert,
       };
-      const index = state.nodes.findIndex((item) => item.id === next.id);
       if (index >= 0) {
         state.nodes.splice(index, 1, next);
       } else {

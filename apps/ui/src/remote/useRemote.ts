@@ -31,6 +31,17 @@ type Session = { id: string; title: string; state: string; updatedAt?: string; w
 type Message = { id: string; role: string; content: string; createdAt?: string; offset?: number; totalLength?: number };
 type SessionDetail = { session: Session; messages: Message[]; nextCursor?: string | null };
 type BrowserEvent = { type?: string; status?: string; delta?: string; text?: string };
+export type ModelOption = { providerId: string; modelId: string; label: string; providerName: string };
+export type SkillOption = { name: string; description: string };
+export type ToolOption = { server: string; name: string; description: string };
+export type RemoteAsk = {
+  askId: string;
+  sessionId: string;
+  question: string;
+  options: string[];
+  allowFreeText: boolean;
+  multiple: boolean;
+};
 
 class RequestError extends Error {
   constructor(public readonly status: number) {
@@ -306,7 +317,7 @@ export function useRemote(store: PairingStore) {
     syncing = true;
     pendingEvents = [];
     try {
-      await refreshSessions();
+      await Promise.all([refreshSessions(), refreshAsks().catch(() => undefined), refreshCatalog().catch(() => undefined)]);
       await refreshSession();
       const queued = pendingEvents;
       if (socket === current && queued) queued.forEach(({ sessionId, event }) => {
@@ -351,6 +362,11 @@ export function useRemote(store: PairingStore) {
           const safeEvent = event as BrowserEvent;
           if (pendingEvents && typeof frame.sessionId === "string") pendingEvents.push({ sessionId: frame.sessionId, event: safeEvent });
           else applyEvent(safeEvent);
+        } else if (frame.type === "ask") {
+          const ask = readAsk((frame as { ask?: unknown }).ask, (frame as { sessionId?: unknown }).sessionId);
+          if (ask && !asks.value.some((item) => item.askId === ask.askId)) asks.value = [...asks.value, ask];
+        } else if (frame.type === "ask.resolved" && typeof (frame as unknown as { askId?: unknown }).askId === "string") {
+          removeAsk((frame as unknown as { askId: string }).askId);
         }
       } catch {
         // A malformed frame cannot update the UI; reconnect restores the snapshot.
@@ -369,6 +385,48 @@ export function useRemote(store: PairingStore) {
     current.onerror = () => current.close();
   }
 
+  /** 桌面允许手机使用的技能、MCP 工具和已启用模型，只读目录，不含任何密钥。 */
+  const catalog = shallowRef<{ models: ModelOption[]; skills: SkillOption[]; tools: ToolOption[] }>({
+    models: [], skills: [], tools: [],
+  });
+
+  async function refreshCatalog() {
+    const data = await request<{ models?: ModelOption[]; skills?: SkillOption[]; tools?: ToolOption[] }>("/api/catalog");
+    if (disposed) return;
+    catalog.value = {
+      models: Array.isArray(data.models) ? data.models : [],
+      skills: Array.isArray(data.skills) ? data.skills : [],
+      tools: Array.isArray(data.tools) ? data.tools : [],
+    };
+  }
+
+  async function setModel(providerId: string, modelId: string): Promise<boolean> {
+    const id = selectedId.value;
+    if (!id || busy.value) return false;
+    busy.value = true;
+    error.value = "";
+    try {
+      await request(`/api/sessions/${encodeURIComponent(id)}/model`, { providerId, modelId });
+      await refreshSession();
+      return true;
+    } catch (cause) {
+      fail(cause);
+      return false;
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  /** 重连后补拉全设备待答问询，避免只靠实时帧导致收件箱缺项。 */
+  async function refreshAsks() {
+    const data = await request<{ asks?: Array<{ sessionId?: unknown; ask?: unknown }> }>("/api/asks");
+    if (disposed || !Array.isArray(data.asks)) return;
+    const next = data.asks
+      .map((item) => readAsk(item.ask, item.sessionId))
+      .filter((ask): ask is RemoteAsk => ask !== null);
+    asks.value = next;
+  }
+
   async function start() {
     if (busy.value) return;
     loading.value = true;
@@ -381,7 +439,7 @@ export function useRemote(store: PairingStore) {
       await refreshStatus();
       connect();
       if (online.value) {
-        await refreshSessions();
+        await Promise.all([refreshSessions(), refreshCatalog().catch(() => undefined), refreshAsks().catch(() => undefined)]);
         await refreshSession();
       }
     } catch (cause) {
@@ -462,6 +520,63 @@ export function useRemote(store: PairingStore) {
     }
   }
 
+  /** 每个会话独立的草稿，切换会话或返回列表都不会丢字。 */
+  const drafts = shallowRef<Record<string, string>>({});
+  function setDraft(text: string) {
+    const id = selectedId.value;
+    if (!id) return;
+    drafts.value = { ...drafts.value, [id]: text };
+  }
+  function clearDraft(id = selectedId.value) {
+    if (!id) return;
+    const next = { ...drafts.value };
+    delete next[id];
+    drafts.value = next;
+  }
+
+  /** Agent 待答问询：按 askId 去重保存，跨会话保留，切换会话后仍能看到。 */
+  const asks = shallowRef<RemoteAsk[]>([]);
+  const currentAsk = computed(() => asks.value.find((ask) => ask.sessionId === selectedId.value) ?? null);
+
+  function readAsk(value: unknown, sessionId: unknown): RemoteAsk | null {
+    if (!value || typeof value !== "object" || typeof sessionId !== "string") return null;
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.askId !== "string" || !raw.askId || typeof raw.question !== "string") return null;
+    const options = Array.isArray(raw.options) ? raw.options.filter((item): item is string => typeof item === "string") : [];
+    return {
+      askId: raw.askId,
+      sessionId,
+      question: raw.question,
+      options,
+      allowFreeText: raw.allowFreeText !== false,
+      multiple: raw.multiple === true,
+    };
+  }
+
+  function removeAsk(askId: string) {
+    asks.value = asks.value.filter((ask) => ask.askId !== askId);
+  }
+
+  async function answerAsk(answer: string | string[], askId = currentAsk.value?.askId): Promise<boolean> {
+    const ask = asks.value.find((item) => item.askId === askId);
+    if (!ask || busy.value) return false;
+    busy.value = true;
+    error.value = "";
+    try {
+      await request(`/api/sessions/${encodeURIComponent(ask.sessionId)}/ask`, { askId: ask.askId, answer });
+      removeAsk(ask.askId);
+      return true;
+    } catch (cause) {
+      if (cause instanceof RequestError && cause.status === 409) {
+        removeAsk(ask.askId);
+        error.value = "这个问题已经在桌面回答或已过期。";
+      } else fail(cause);
+      return false;
+    } finally {
+      busy.value = false;
+    }
+  }
+
   async function send(text: string): Promise<boolean> {
     const id = selectedId.value;
     if (!id || !paired.value || !online.value || !text.trim() || busy.value) return false;
@@ -486,7 +601,9 @@ export function useRemote(store: PairingStore) {
     clearSession();
   });
 
-  return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, visibleSessions, workspaces, workspaceId, selected, selectedId,
+  return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, sessions, visibleSessions, workspaces, workspaceId, selected, selectedId,
     messages, olderCursor, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
+    drafts, setDraft, clearDraft,
+    asks, currentAsk, answerAsk, catalog, refreshCatalog, setModel, refreshAsks,
     leaveSession, selectSession, loadOlder, createSession, send };
 }

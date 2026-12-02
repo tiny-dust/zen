@@ -11,6 +11,7 @@ import type {
   ErrorReportAnalysis,
   ErrorReportPayload,
   ErrorReportRecord,
+  ExpertProfile,
   ExternalSessionTrace,
   ExternalSessionsResult,
   ExternalClientCapability,
@@ -490,6 +491,11 @@ export interface ZenApi {
     setServers(servers: McpServerConfig[]): Promise<McpServerStatus[]>;
     /** 发起浏览器 OAuth 授权；成功返回最新状态列表，失败 reject 中文错误 */
     authorize(serverId: string): Promise<McpServerStatus[]>;
+  };
+  experts: {
+    list(): Promise<ExpertProfile[]>;
+    save(experts: ExpertProfile[]): Promise<ExpertProfile[]>;
+    templates(): Promise<ExpertProfile[]>;
   };
   memory: {
     /** 对话记忆（对照 Nomi）：摘要 / 事实 / 档案 / 设置，与设备备注各自独立 */

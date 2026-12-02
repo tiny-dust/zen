@@ -95,6 +95,14 @@ function extraLine(node: AgentNode): string {
         <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]">
           {{ node.name }}
         </span>
+        <span
+          v-if="node.expert"
+          class="flex min-w-0 max-w-[40%] flex-none items-center gap-1 truncate rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] text-[var(--color-mut)]"
+          :title="node.expert.model ? t('shell.agentExpertWithModel', { expert: node.expert.name, model: node.expert.model }) : t('shell.agentExpertTitle', { expert: node.expert.name })"
+        >
+          {{ node.expert.name }}
+          <template v-if="node.expert.model"> · {{ node.expert.model }}</template>
+        </span>
         <span v-if="extraLine(node)" class="flex-none text-[10px] text-[var(--color-dim)]">
           {{ extraLine(node) }}
         </span>

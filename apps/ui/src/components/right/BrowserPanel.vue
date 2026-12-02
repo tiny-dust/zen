@@ -294,6 +294,15 @@ watch(
     void pushBounds();
   },
 );
+
+// 主进程会在渲染层重载/切窗口后主动隐藏视图，布局不变时就没人再推 bounds，
+// 表现为「提示已打开但内容区空白」；状态回落成不可见且仍有页面时补推几次。
+watch(
+  () => [browserStore.status.visible, browserStore.status.url] as const,
+  ([visible, url]) => {
+    if (!visible && url) void browserStore.resyncVisibility();
+  },
+);
 </script>
 
 <template>
