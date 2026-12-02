@@ -78,3 +78,26 @@ describe("multiAgent-instructions", () => {
     expect(text).toContain("不要 git commit");
   });
 });
+
+describe("专家模式提示", () => {
+  const expert = {
+    id: "expert-fe",
+    name: "前端专家",
+    scope: "页面与组件实现",
+    instructions: "你是资深前端工程师。",
+    enabled: true,
+  };
+
+  it("开启专家模式时要求主 Agent 拆解、派发并验收专家产出", () => {
+    const text = multiAgentInstructions([expert], true);
+    expect(text).toContain("本轮专家模式");
+    expect(text).toContain("前端专家");
+    expect(text).toContain("验收");
+    expect(text).toContain("不得借专家绕过审批");
+  });
+
+  it("未开启时不注入专家模式约束", () => {
+    const text = multiAgentInstructions([expert], false);
+    expect(text).not.toContain("本轮专家模式");
+  });
+});

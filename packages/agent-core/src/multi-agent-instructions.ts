@@ -1,7 +1,7 @@
 import type { ExpertProfile } from "@zen/shared";
 
 /** 主会话 system prompt 附加的多 Agent 约定（experts：已启用专家清单，空则不注入专家段） */
-export function multiAgentInstructions(experts?: ExpertProfile[]): string {
+export function multiAgentInstructions(experts?: ExpertProfile[], expertMode = false): string {
   const lines = [
     "【多 Agent 协作】",
     "- 复杂可并行任务可用 spawnAgent 拆分；用 dependsOn 表达依赖；用 waitForAgents 等待完成；用 collectAgentResults 汇总。",
@@ -21,6 +21,16 @@ export function multiAgentInstructions(experts?: ExpertProfile[]): string {
       "- 按任务领域选择专家；跨领域任务可拆成多个子任务分别指定不同专家；",
       "- 没有合适专家时直接用通用子 Agent；简单任务不必拆分，也不要为了用专家而硬拆。",
       "- 专家只提供角色指令，工具与权限仍继承当前会话，不能绕过审批或扩大访问范围。",
+    );
+  }
+  if (expertMode) {
+    lines.push(
+      "【本轮专家模式】用户已开启专家模式：",
+      "- 先拆解任务，把开发工作按领域派给对应专家的子 Agent（spawnAgent 传 expert），主 Agent 负责计划、协调与验收。",
+      "- 单领域任务交给一位专家；跨领域任务按依赖顺序或并行派发，可能修改同一文件的任务不要并行。",
+      "- 没有合适专家时按普通流程执行，并在回复里说明原因；简单改动不必为用专家而硬拆。",
+      "- 专家与你拥有同样的工具能力（文件、终端、技能、MCP、联网搜索），权限按当前会话执行，不得借专家绕过审批。",
+      "- 收尾必须核对专家产出（读代码、跑测试），不要只转述专家结论。",
     );
   }
   return lines.join("\n");

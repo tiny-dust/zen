@@ -138,6 +138,8 @@ export interface AgentSessionConfig {
   multiAgent?: boolean;
   /** 已启用的专家配置：注入主提示词供主 Agent 选择，并按 id/名称解析 spawnAgent.expert */
   experts?: ExpertProfile[];
+  /** 专家模式：本轮要求主 Agent 按专家分工并验收（仅影响提示词，不放宽权限） */
+  expertMode?: boolean;
   /**
    * 共享资源锁（写/终端/浏览器互斥）。子 Agent 必须传入父会话同一实例，
    * 否则互斥失效（各自 new ResourceLock）。
@@ -206,7 +208,7 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
     );
   }
   if (config.multiAgent !== false) {
-    parts.push(multiAgentInstructions(config.experts));
+    parts.push(multiAgentInstructions(config.experts, config.expertMode));
   }
   if (config.memoryContext?.trim()) {
     parts.push(config.memoryContext.trim());

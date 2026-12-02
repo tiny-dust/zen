@@ -647,7 +647,8 @@ export class AgentSession {
       ...this.config,
       sessionId: `${this.config.sessionId}::${spec.agentId}`,
       multiAgent: false,
-      permissionMode: "full",
+      // 子 Agent 继承父会话权限：专家能力对齐主 Agent，但不能绕过主 Agent 需要的审批
+      permissionMode: this.config.permissionMode,
       // 子会话历史一次性（随父 run 结束即弃），不回放也不持久化
       modelHistoryStore: undefined,
       // 子 Agent 清单经侧信道以 version=0 合并进父会话当前版，不继承父的版本种子
