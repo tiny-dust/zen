@@ -299,6 +299,77 @@ test("App subscription routes only the selected session and device; disconnect u
   assert.deepEqual(await next(b), { type: "watch", sessionIds: [] });
 });
 
+test("ask questions reach only the paired App of the same device, answers go over RPC, expired ones never reach the agent twice", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const b = await device(f.url, "b");
+  const token = await pair(f.url, a, "a");
+  const tokenB = await pair(f.url, b, "b");
+  const appA = await app(f.url, token);
+  const appB = await app(f.url, tokenB, iosOrigin);
+  send(appA, { type: "subscribe", sessionId: "s1" });
+  assert.deepEqual(await next(a), { type: "watch", sessionIds: ["s1"] });
+  send(appB, { type: "subscribe", sessionId: "s1" });
+  assert.deepEqual(await next(b), { type: "watch", sessionIds: ["s1"] });
+
+  const question = "问".repeat(3_000);
+  send(a, { type: "ask", sessionId: "s1", ask: { askId: "q1", question, options: Array.from({ length: 12 }, () => "选".repeat(300)),
+    allowFreeText: true, multiple: true, createdAt: 10, secret: "SECRET" } });
+  assert.deepEqual(await next(appA), { type: "ask", sessionId: "s1", ask: { askId: "q1", question: "问".repeat(2_000),
+    options: Array.from({ length: 8 }, () => "选".repeat(200)), allowFreeText: true, multiple: true, createdAt: 10 } });
+  // 另一台设备的 App 订阅同一会话也收不到；未认证连接更收不到。
+  assert.deepEqual(inbox.get(appB)?.frames, []);
+  const anonymous = await socket(f.url, "/ws/browser", { origin: androidOrigin });
+  const anonymousClosed = once(anonymous, "close");
+  send(anonymous, { type: "subscribe", sessionId: "s1" });
+  assert.equal((await anonymousClosed)[0], 1008);
+  // 未订阅的会话也要送达同一设备的 App（手机通知栏依赖它）；非法 askId 仍然丢弃。
+  send(a, { type: "ask", sessionId: "unwatched", ask: { askId: "q9", question: "other", options: [],
+    allowFreeText: true, createdAt: 10 } });
+  assert.deepEqual(await next(appA), { type: "ask", sessionId: "unwatched", ask: { askId: "q9", question: "other",
+    options: [], allowFreeText: true, createdAt: 10 } });
+  // 已答/过期通知与 ask 同口径：未订阅该会话的 App 也要收到，否则收件箱会残留已答问题。
+  send(a, { type: "ask.resolved", sessionId: "unwatched", askId: "q9", reason: "answered" });
+  assert.deepEqual(await next(appA), { type: "ask.resolved", sessionId: "unwatched", askId: "q9", reason: "answered" });
+  assert.deepEqual(inbox.get(appB)?.frames, []);
+  send(a, { type: "ask", sessionId: "s1", ask: { askId: "", question: "bad", options: [], allowFreeText: true, createdAt: 10 } });
+  assert.deepEqual(inbox.get(appA)?.frames, []);
+
+  // 回答：多选按「、」拼接后走既有 RPC 通道。
+  const answering = post(f.url + "/api/sessions/s1/ask", { askId: "q1", answer: ["A", "B"] }, auth(token));
+  const request = await next(a);
+  assert.deepEqual(request, { type: "request", id: request.id, action: "ask.answer", sessionId: "s1", askId: "q1", answer: "A、B" });
+  send(a, { type: "response", id: request.id, ok: true });
+  const answered = await answering;
+  assert.equal(answered.status, 200);
+  assert.deepEqual(await answered.json(), { ok: true });
+
+  send(a, { type: "ask.resolved", sessionId: "s1", askId: "q1", reason: "answered" });
+  assert.deepEqual(await next(appA), { type: "ask.resolved", sessionId: "s1", askId: "q1", reason: "answered" });
+  assert.deepEqual(inbox.get(appB)?.frames, []);
+  send(a, { type: "ask.resolved", sessionId: "s1", askId: "q1", reason: "arbitrary" });
+  assert.deepEqual(inbox.get(appA)?.frames, []);
+
+  // 过期后再答：桌面回 ask expired，HTTP 明确失败，且不再给 App 或 Agent 任何额外投递。
+  const stale = post(f.url + "/api/sessions/s1/ask", { askId: "q1", answer: "B" }, auth(token));
+  const retry = await next(a);
+  send(a, { type: "response", id: retry.id, ok: false, error: "ask expired" });
+  const staleResponse = await stale;
+  assert.equal(staleResponse.status, 409);
+  assert.deepEqual(await staleResponse.json(), { error: "ask expired" });
+  assert.deepEqual(inbox.get(appA)?.frames, []);
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 非法请求在转发前就被拦下；不鉴权直接 401。
+  for (const body of [{}, { askId: "q1" }, { askId: "q1", answer: "" }, { askId: "q1", answer: ["A", 1] },
+    { askId: "q1", answer: Array.from({ length: 9 }, () => "A") }, { askId: "q1", answer: "x".repeat(2_001) }]) {
+    assert.equal((await post(f.url + "/api/sessions/s1/ask", body, auth(token))).status, 400);
+  }
+  assert.equal((await post(f.url + "/api/sessions/s1/ask", { askId: "q1", answer: "A" })).status, 401);
+  assert.equal((await post(f.url + "/api/sessions/s1/ask", { askId: "q1", answer: "A" }, { ...auth(token), "content-type": "text/plain" })).status, 415);
+  assert.deepEqual(inbox.get(a)?.frames, []);
+});
+
 test("origin allowlist, removed routes, and unauthorized HTTP/WS fail closed", options, async (t) => {
   const f = await fixture(t);
   const deviceWs = await device(f.url, "a");
@@ -345,4 +416,80 @@ test("origin allowlist, removed routes, and unauthorized HTTP/WS fail closed", o
   }
   await closed;
   assert.deepEqual(inbox.get(idle)?.frames, []);
+});
+
+test("catalog, session model, and pending asks route over Bearer HTTP with offline and validation guards", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const b = await device(f.url, "b");
+  const token = await pair(f.url, a, "a");
+  const headers = auth(token);
+
+  // 未鉴权一律 401；跨域仍走现有 Origin 白名单。
+  assert.equal((await fetch(f.url + "/api/catalog")).status, 401);
+  assert.equal((await fetch(f.url + "/api/asks")).status, 401);
+  assert.equal((await post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" })).status, 401);
+  assert.equal((await post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, { ...headers, origin: "https://untrusted.test" })).status, 403);
+
+  // catalog.list：设备多发的字段（密钥 / 工具 schema / 技能正文）一律不透传。
+  const catalogFrame = next(a);
+  const catalog = fetch(f.url + "/api/catalog", { headers });
+  const catalogRequest = await respond(a, catalogFrame, {
+    models: [{ providerId: "p", modelId: "m", label: "M", providerName: "P", apiKey: "SECRET" }, { providerId: "p" }, null],
+    skills: [{ name: "coder", description: "写代码", body: "SECRET" }, { description: "缺名字" }],
+    tools: [{ server: "fs", name: "read", description: "读", inputSchema: { token: "SECRET" } }],
+  });
+  assert.deepEqual(catalogRequest, { type: "request", id: catalogRequest.id, action: "catalog.list" });
+  assert.deepEqual(await (await catalog).json(), {
+    models: [{ providerId: "p", modelId: "m", label: "M", providerName: "P" }],
+    skills: [{ name: "coder", description: "写代码" }],
+    tools: [{ server: "fs", name: "read", description: "读" }],
+  });
+
+  // ask.list：跨会话聚合待答问询，非法条目丢弃。
+  const asksFrame = next(a);
+  const asks = fetch(f.url + "/api/asks", { headers });
+  assert.equal((await respond(a, asksFrame, { asks: [
+    { sessionId: "s1", ask: { askId: "q1", question: "问", options: ["A"], allowFreeText: true, createdAt: 10, secret: "SECRET" } },
+    { sessionId: "", ask: { askId: "q2" } },
+  ] })).action, "ask.list");
+  assert.deepEqual(await (await asks).json(), { asks: [
+    { sessionId: "s1", ask: { askId: "q1", question: "问", options: ["A"], allowFreeText: true, createdAt: 10 } },
+  ] });
+
+  // session.model：合法参数按白名单字段转发，回执 ok。
+  const switching = post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, headers);
+  const switchFrame = await next(a);
+  assert.deepEqual(switchFrame, { type: "request", id: switchFrame.id, action: "session.model", sessionId: "s1", providerId: "p", modelId: "m" });
+  send(a, { type: "response", id: switchFrame.id, ok: true });
+  const switched = await switching;
+  assert.equal(switched.status, 200);
+  assert.deepEqual(await switched.json(), { ok: true });
+
+  // 非法参数在转发前拦下；设备拒绝映射 400，未知错误映射 502。
+  for (const body of [{}, { providerId: "p" }, { providerId: "", modelId: "m" }, { providerId: "p", modelId: "x".repeat(201) },
+    { providerId: "p", modelId: "m", extra: 1 }]) {
+    assert.equal((await post(f.url + "/api/sessions/s1/model", body, headers)).status, 400);
+  }
+  assert.equal((await post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, { ...headers, "content-type": "text/plain" })).status, 415);
+  const rejectedModel = post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, headers);
+  const modelReject = await next(a);
+  send(a, { type: "response", id: modelReject.id, ok: false, error: "model unavailable" });
+  const rejected = await rejectedModel;
+  assert.equal(rejected.status, 400);
+  assert.deepEqual(await rejected.json(), { error: "model unavailable" });
+  const failedModel = post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, headers);
+  const modelFailure = await next(a);
+  send(a, { type: "response", id: modelFailure.id, ok: false, error: "boom" });
+  assert.equal((await failedModel).status, 502);
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 设备离线：三个新接口都是 503，不排队等待。
+  const headersB = auth(await pair(f.url, b, "b"));
+  const closed = once(b, "close");
+  b.close();
+  await closed;
+  assert.equal((await fetch(f.url + "/api/catalog", { headers: headersB })).status, 503);
+  assert.equal((await fetch(f.url + "/api/asks", { headers: headersB })).status, 503);
+  assert.equal((await post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, headersB)).status, 503);
 });

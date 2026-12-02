@@ -68,6 +68,52 @@ async function safeStatePath(path: string): Promise<string> {
 }
 function validId(value: unknown): value is string { return typeof value === "string" && value.length > 0 && value.length <= 128; }
 function validSecret(value: unknown): value is string { return typeof value === "string" && HEX_256.test(value); }
+/** 设备拒绝/超时的 HTTP 映射：离线与超时 503，参数类 400，其它 502 */
+function rpcFailure(error: unknown): { status: number; error: string } {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "device offline" || message === "device timeout") return { status: 503, error: "device offline" };
+  if (/^(invalid|unsupported)/.test(message)) return { status: 400, error: "invalid request" };
+  if (message === "session unavailable" || message === "model unavailable") return { status: 400, error: message };
+  return { status: 502, error: "request unavailable" };
+}
+function catalogEntry(value: unknown, keys: string[]): Record<string, unknown> | null {
+  if (!object(value) || keys.some((key) => typeof value[key] !== "string" || !(value[key] as string).trim())) return null;
+  const entry: Record<string, unknown> = {};
+  for (const key of keys) entry[key] = (value[key] as string).slice(0, 200);
+  return entry;
+}
+function catalogModel(value: unknown): object | null {
+  const entry = catalogEntry(value, ["providerId", "modelId"]);
+  if (!entry || !object(value)) return null;
+  const label = typeof value.label === "string" && value.label.trim() ? value.label.slice(0, 200) : entry.modelId;
+  const providerName = typeof value.providerName === "string" && value.providerName.trim() ? value.providerName.slice(0, 200) : entry.providerId;
+  return { providerId: entry.providerId, modelId: entry.modelId, label, providerName };
+}
+function catalogSkill(value: unknown): object | null {
+  const entry = catalogEntry(value, ["name"]);
+  if (!entry || typeof (value as Record<string, unknown>).description !== "string") return null;
+  return { name: entry.name, description: (value as { description: string }).description.slice(0, 200) };
+}
+function catalogTool(value: unknown): object | null {
+  const entry = catalogEntry(value, ["server", "name"]);
+  if (!entry || typeof (value as Record<string, unknown>).description !== "string") return null;
+  return { server: entry.server, name: entry.name, description: (value as { description: string }).description.slice(0, 200) };
+}
+function pendingAsk(value: unknown): object | null {
+  if (!object(value) || !validId(value.sessionId) || !object(value.ask)) return null;
+  const ask = value.ask;
+  if (!validId(ask.askId) || typeof ask.question !== "string" || !Array.isArray(ask.options) ||
+    !ask.options.every((option) => typeof option === "string") ||
+    typeof ask.allowFreeText !== "boolean" || !Number.isSafeInteger(ask.createdAt)) return null;
+  return { sessionId: value.sessionId, ask: {
+    askId: ask.askId,
+    question: ask.question.slice(0, 2_000),
+    options: ask.options.slice(0, 8).map((option: string) => option.slice(0, 200)),
+    allowFreeText: ask.allowFreeText,
+    ...(ask.multiple === true ? { multiple: true } : {}),
+    createdAt: ask.createdAt,
+  } };
+}
 function cursor(url: URL): string | null | undefined {
   const value = url.searchParams.get("cursor");
   return value === null ? undefined : value.length > 0 && value.length <= 512 ? value : null;
@@ -280,6 +326,25 @@ export async function createRelay(options: RelayOptions = {}) {
         else return;
         if ([...browsers.values()].some((b) => b.deviceId === deviceId && b.sessionId === frame.sessionId))
           broadcast(deviceId, { type: "event", seq: ++seq, sessionId: frame.sessionId, event: safeEvent }, frame.sessionId);
+      } else if (frame.type === "ask" && validId(frame.sessionId) && object(frame.ask)) {
+        const ask = frame.ask;
+        if (!validId(ask.askId) || typeof ask.question !== "string" || !Array.isArray(ask.options) ||
+          !ask.options.every((option) => typeof option === "string") ||
+          typeof ask.allowFreeText !== "boolean" || typeof ask.createdAt !== "number" || !Number.isSafeInteger(ask.createdAt) ||
+          (ask.multiple !== undefined && typeof ask.multiple !== "boolean")) return;
+        // 只按白名单重建字段并截断体积，设备多发的其它字段一律不透传。
+        broadcast(deviceId, { type: "ask", sessionId: frame.sessionId, ask: {
+          askId: ask.askId,
+          question: ask.question.slice(0, 2_000),
+          options: ask.options.slice(0, 8).map((option: string) => option.slice(0, 200)),
+          allowFreeText: ask.allowFreeText,
+          ...(ask.multiple === true ? { multiple: true } : {}),
+          createdAt: ask.createdAt,
+        } });
+      } else if (frame.type === "ask.resolved" && validId(frame.sessionId) && validId(frame.askId) &&
+        ["answered", "expired", "cancelled"].includes(String(frame.reason))) {
+        // 与 ask 同口径：按 deviceId 广播给全部已认证连接，否则未订阅该会话的 App 收件箱会残留已答问题。
+        broadcast(deviceId, { type: "ask.resolved", sessionId: frame.sessionId, askId: frame.askId, reason: frame.reason });
       }
     });
     ws.on("close", () => { clearTimeout(helloTimer); if (deviceId) dropDevice(deviceId, ws); });
@@ -363,7 +428,7 @@ export async function createRelay(options: RelayOptions = {}) {
         res.end(); return;
       }
     }
-    const match = /^\/api\/sessions\/([^/]+)(\/messages)?$/.exec(pathname);
+    const match = /^\/api\/sessions\/([^/]+)(\/messages|\/ask|\/model)?$/.exec(pathname);
     if (method === "POST" && (pathname === "/api/pair" || pathname === "/api/sessions" || match?.[2]) &&
       !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
       json(res, 415, { error: "unsupported content type" }); return;
@@ -388,6 +453,39 @@ export async function createRelay(options: RelayOptions = {}) {
       if (!saved) { json(res, 401, { error: "unauthorized" }); return; }
       closeBrowsers(device.deviceId);
       json(res, 200, { ok: true }); return;
+    }
+    // App 目录：可用模型 / 技能 / MCP 工具（只回白名单字段，密钥与 MCP 配置不出设备）
+    if (pathname === "/api/catalog" && method === "GET") {
+      if (!device) { json(res, 401, { error: "unauthorized" }); return; }
+      if (!online(device.deviceId)) { json(res, 503, { error: "device offline" }); return; }
+      try {
+        const data = await rpc(device.deviceId, "catalog.list");
+        if (!checkAuth()) return;
+        const catalog = object(data) ? data : {};
+        const list = (value: unknown) => Array.isArray(value) ? value : [];
+        json(res, 200, {
+          models: list(catalog.models).map(catalogModel).filter(object),
+          skills: list(catalog.skills).map(catalogSkill).filter(object),
+          tools: list(catalog.tools).map(catalogTool).filter(object),
+        }); return;
+      } catch (error) {
+        const failure = rpcFailure(error);
+        json(res, failure.status, { error: failure.error }); return;
+      }
+    }
+    // App 收件箱：桌面当前仍待答的全部问询（跨会话聚合）
+    if (pathname === "/api/asks" && method === "GET") {
+      if (!device) { json(res, 401, { error: "unauthorized" }); return; }
+      if (!online(device.deviceId)) { json(res, 503, { error: "device offline" }); return; }
+      try {
+        const data = await rpc(device.deviceId, "ask.list");
+        if (!checkAuth()) return;
+        const asks = object(data) && Array.isArray(data.asks) ? data.asks : [];
+        json(res, 200, { asks: asks.map(pendingAsk).filter(object) }); return;
+      } catch (error) {
+        const failure = rpcFailure(error);
+        json(res, failure.status, { error: failure.error }); return;
+      }
     }
     if (pathname === "/api/sessions" || match) {
       if (!device) { json(res, 401, { error: "unauthorized" }); return; }
@@ -431,13 +529,53 @@ export async function createRelay(options: RelayOptions = {}) {
                 })),
               ...(typeof data.nextCursor === "string" ? { nextCursor: data.nextCursor } : {}) }); return;
           }
-          if (match[2] && method === "POST") {
+          if (match[2] === "/model" && method === "POST") {
+            const input = await body(req);
+            if (!checkAuth()) return;
+            if (!object(input) || !validId(input.providerId) || !validId(input.modelId) || input.modelId.length > 200 ||
+              Object.keys(input).some((key) => key !== "providerId" && key !== "modelId")) {
+              json(res, 400, { error: "invalid model" }); return;
+            }
+            try {
+              await rpc(device.deviceId, "session.model", { sessionId, providerId: input.providerId, modelId: input.modelId });
+            } catch (error) {
+              if (!checkAuth()) return;
+              const failure = rpcFailure(error);
+              json(res, failure.status, { error: failure.error }); return;
+            }
+            if (!checkAuth()) return;
+            json(res, 200, { ok: true }); return;
+          }
+          if (match[2] === "/messages" && method === "POST") {
             const input = await body(req);
             if (!checkAuth()) return;
             if (!object(input) || typeof input.text !== "string" || !input.text.trim() || input.text.length > 8_000) {
               json(res, 400, { error: "invalid message" }); return;
             }
             await rpc(device.deviceId, "message.send", { sessionId, text: input.text });
+            if (!checkAuth()) return;
+            json(res, 200, { ok: true }); return;
+          }
+          if (match[2] === "/ask" && method === "POST") {
+            const input = await body(req);
+            if (!checkAuth()) return;
+            if (!object(input) || !validId(input.askId)) { json(res, 400, { error: "invalid ask" }); return; }
+            // 多选答案与桌面端一致用「、」拼成单个字符串；超限一律拒绝，不截断答案。
+            const value = input.answer;
+            const answer = typeof value === "string"
+              ? value.trim() && value.length <= 2_000 ? value : ""
+              : Array.isArray(value) && value.length > 0 && value.length <= 8 &&
+                value.every((item) => typeof item === "string" && item.trim() && item.length <= 200)
+                ? value.join("、")
+                : "";
+            if (!answer) { json(res, 400, { error: "invalid answer" }); return; }
+            try {
+              await rpc(device.deviceId, "ask.answer", { sessionId, askId: input.askId, answer });
+            } catch (error) {
+              if (!checkAuth()) return;
+              if (error instanceof Error && error.message === "ask expired") { json(res, 409, { error: "ask expired" }); return; }
+              throw error;
+            }
             if (!checkAuth()) return;
             json(res, 200, { ok: true }); return;
           }
