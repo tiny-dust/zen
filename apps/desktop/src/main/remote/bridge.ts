@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import type { AgentStreamEvent, WorkspaceGroup } from "@zen/shared";
+import type { AgentStreamEvent, AskUserQuestionEvent, WorkspaceGroup } from "@zen/shared";
 import type { LarkChatStartResult } from "../agent-runner";
 import type { createSession, getSession } from "../workspace-db";
 
@@ -10,7 +10,42 @@ type SessionSnapshot = NonNullable<ReturnType<typeof getSession>>;
 const MAX_RELAY_FRAME = 32_768;
 // Leave room for the relay's 32 KiB inbound frame limit, including JSON envelope and escaping.
 const RESPONSE_BUDGET = 30_000;
+// 目录（模型/技能/MCP 工具）属慢变数据：短时缓存，避免每次请求都扫盘/连 MCP。
+const CATALOG_TTL = 30_000;
+// 目录自身预算收紧一点，给帧包装留余量；超出则按列表收缩，而不是整帧失败。
+const CATALOG_BUDGET = 24_000;
 type ConnectionStatus = "disabled" | "connecting" | "connected" | "disconnected" | "error";
+
+/** 手机可选模型：只含桌面已启用的供应商与模型 */
+export interface CatalogModel {
+  providerId: string;
+  modelId: string;
+  label: string;
+  providerName: string;
+}
+export interface CatalogSkill {
+  name: string;
+  description: string;
+}
+export interface CatalogTool {
+  server: string;
+  name: string;
+  description: string;
+}
+export interface RemoteCatalog {
+  models: CatalogModel[];
+  skills: CatalogSkill[];
+  tools: CatalogTool[];
+}
+/** 已下发给 App 的待答问询（只保留白名单字段，供收件箱按需拉取） */
+export interface PendingAsk {
+  askId: string;
+  question: string;
+  options: string[];
+  allowFreeText: boolean;
+  multiple?: boolean;
+  createdAt: number;
+}
 interface DeviceConfig {
   enabled: boolean;
   relayUrl: string;
@@ -33,13 +68,57 @@ export interface RemoteDeps {
   getSession: (id: string) => SessionSnapshot | undefined;
   createSession: (workspaceId: string, id?: string) => ReturnType<typeof createSession>;
   isBusy: (id: string) => boolean;
+  /** 写回 Agent 问询答案；返回 false 表示该 askId 已不在待答集合（过期/已被回答） */
+  resolveAsk: (id: string, askId: string, answer: string) => boolean;
   continueChat: (
     id: string,
     text: string,
     send: (event: AgentStreamEvent) => void,
     onFinished: () => void,
   ) => LarkChatStartResult;
+  /** App 可选目录：桌面已启用的模型 + 已安装技能 + 已启用 MCP 工具（供应商密钥一律不经此处下发） */
+  listCatalog: () => Promise<RemoteCatalog>;
+  /** 会话级模型覆盖（null 跟随全局默认时由桌面侧自行处理，这里只接受显式值） */
+  setSessionModel: (sessionId: string, providerId: string, modelId: string) => void;
   connect?: (url: string) => WebSocket;
+}
+
+function catalogText(value: unknown, max: number): string | null {
+  return typeof value === "string" && value.trim() ? value.slice(0, max) : null;
+}
+
+/** 目录只保留白名单字段并截断长度，避免把注入源的额外字段（密钥等）带给 App */
+function normalizeCatalog(input: RemoteCatalog): RemoteCatalog {
+  const models: CatalogModel[] = [];
+  for (const item of Array.isArray(input.models) ? input.models : []) {
+    const providerId = catalogText(item?.providerId, 128);
+    const modelId = catalogText(item?.modelId, 200);
+    if (!providerId || !modelId) continue;
+    models.push({ providerId, modelId, label: catalogText(item.label, 200) ?? modelId,
+      providerName: catalogText(item.providerName, 100) ?? providerId });
+  }
+  const skills: CatalogSkill[] = [];
+  for (const item of Array.isArray(input.skills) ? input.skills : []) {
+    const name = catalogText(item?.name, 100);
+    if (!name) continue;
+    skills.push({ name, description: catalogText(item.description, 200) ?? "" });
+  }
+  const tools: CatalogTool[] = [];
+  for (const item of Array.isArray(input.tools) ? input.tools : []) {
+    const server = catalogText(item?.server, 100);
+    const name = catalogText(item?.name, 100);
+    if (!server || !name) continue;
+    tools.push({ server, name, description: catalogText(item.description, 200) ?? "" });
+  }
+  const catalog: RemoteCatalog = { models, skills, tools };
+  // 条目多而描述长时逐级对半收缩，宁可少列也不整帧超限失败。
+  while (Buffer.byteLength(JSON.stringify(catalog)) > CATALOG_BUDGET) {
+    // 只收缩还能变短的列表：长度已为 1 的列表再对半仍是 1，会原地死循环。
+    const target = [tools, skills, models].find((list) => list.length > 1);
+    if (!target) break;
+    target.length = Math.ceil(target.length / 2);
+  }
+  return catalog;
 }
 
 function relayEndpoint(input: string): string {
@@ -79,6 +158,10 @@ export class RemoteBridge {
   private pendingRotation: { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | null = null;
   private readonly sending = new Set<string>();
   private readonly watched = new Set<string>();
+  /** 已推给 App 的待答问询：askId → 会话 + 已下发的白名单字段（供收件箱整体拉取） */
+  private readonly asks = new Map<string, { sessionId: string; ask: PendingAsk }>();
+  /** 目录短时缓存，避免每次 RPC 都扫技能目录 / 连 MCP */
+  private catalogCache: { at: number; data: RemoteCatalog } | null = null;
 
   constructor(private readonly deps: RemoteDeps) {}
 
@@ -232,6 +315,7 @@ export class RemoteBridge {
     this.retry = null;
     this.ready = false;
     this.watched.clear();
+    this.asks.clear();
     if (this.pendingPair) {
       clearTimeout(this.pendingPair.timer);
       this.pendingPair.reject(new Error("设备已断开"));
@@ -312,7 +396,8 @@ export class RemoteBridge {
         this.watched.clear();
         for (const id of data.sessionIds) this.watched.add(id);
       } else if (data.type === "request") {
-        this.handleRequest(socket, data);
+        // 目录/模型动作要 await 注入的异步查询；响应仍按 request id 单帧回包。
+        void this.handleRequest(socket, data);
       }
     });
     socket.addEventListener("error", () => {
@@ -351,8 +436,17 @@ export class RemoteBridge {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
   }
 
-  private handleRequest(socket: WebSocket, data: Record<string, unknown>): void {
-    const { id, action, sessionId, text, workspaceId, cursor } = data;
+  /** 目录按 TTL 缓存；缓存只存已归一化的白名单字段 */
+  private async catalog(): Promise<RemoteCatalog> {
+    const cached = this.catalogCache;
+    if (cached && Date.now() - cached.at < CATALOG_TTL) return cached.data;
+    const data = normalizeCatalog(await this.deps.listCatalog());
+    this.catalogCache = { at: Date.now(), data };
+    return data;
+  }
+
+  private async handleRequest(socket: WebSocket, data: Record<string, unknown>): Promise<void> {
+    const { id, action, sessionId, text, workspaceId, cursor, askId, answer } = data;
     if (cursor !== undefined && (typeof cursor !== "string" ||
         !(action === "sessions.get" ? /^(0|[1-9][0-9]{0,8})(?::(0|[1-9][0-9]{0,8}))?$/.test(cursor) : /^(0|[1-9][0-9]{0,8})$/.test(cursor)))) return;
     if (typeof id !== "string" || !id || id.length > 128) return;
@@ -362,6 +456,46 @@ export class RemoteBridge {
       if (ok && !fits(result)) return this.send(socket, { type: "response", id, ok: false, error: "response too large" });
       this.send(socket, ok ? response(result) : { type: "response", id, ok: false, error });
     };
+    if (action === "catalog.list") {
+      if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
+          cursor !== undefined || askId !== undefined || answer !== undefined) {
+        return respond(false, undefined, "invalid request");
+      }
+      try {
+        return respond(true, await this.catalog());
+      } catch {
+        return respond(false, undefined, "catalog unavailable");
+      }
+    }
+    if (action === "ask.list") {
+      if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
+          cursor !== undefined || askId !== undefined || answer !== undefined) {
+        return respond(false, undefined, "invalid request");
+      }
+      return respond(true, { asks: [...this.asks.values()] });
+    }
+    if (action === "session.model") {
+      const { providerId, modelId } = data;
+      if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128 ||
+          typeof providerId !== "string" || !providerId || providerId.length > 128 ||
+          typeof modelId !== "string" || !modelId || modelId.length > 200 ||
+          text !== undefined || workspaceId !== undefined || cursor !== undefined ||
+          askId !== undefined || answer !== undefined) {
+        return respond(false, undefined, "invalid request");
+      }
+      try {
+        if (!this.deps.getSession(sessionId)) return respond(false, undefined, "session unavailable");
+        // 只接受目录里真实启用的模型，避免手机把任意 provider/model 写进会话。
+        const catalog = await this.catalog();
+        if (!catalog.models.some((item) => item.providerId === providerId && item.modelId === modelId)) {
+          return respond(false, undefined, "model unavailable");
+        }
+        this.deps.setSessionModel(sessionId, providerId, modelId);
+        return respond(true);
+      } catch {
+        return respond(false, undefined, "model unavailable");
+      }
+    }
     if (action === "sessions.list") {
       if (sessionId !== undefined || text !== undefined || workspaceId !== undefined) return respond(false, undefined, "invalid request");
       try {
@@ -398,6 +532,24 @@ export class RemoteBridge {
         if (!this.deps.listGroups().some((group) => group.id === workspaceId)) return respond(false, undefined, "workspace unavailable");
         return respond(true, { session: safeSession(this.deps.createSession(workspaceId)) });
       } catch { return respond(false, undefined, "workspace unavailable"); }
+    }
+    if (action === "ask.answer") {
+      // 只接受已下发的待答问询，且答案与桌面待答集合一一对应；重复提交会落到「已过期」分支。
+      if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128 ||
+          typeof askId !== "string" || !askId || askId.length > 128 ||
+          typeof answer !== "string" || !answer.trim() || answer.length > 2_000 ||
+          text !== undefined || workspaceId !== undefined || cursor !== undefined) {
+        return respond(false, undefined, "invalid request");
+      }
+      if (this.asks.get(askId)?.sessionId !== sessionId) return respond(false, undefined, "ask expired");
+      let resolved = false;
+      try { resolved = this.deps.resolveAsk(sessionId, askId, answer); } catch { resolved = false; }
+      if (!resolved) {
+        this.asks.delete(askId);
+        this.send(socket, { type: "ask.resolved", sessionId, askId, reason: "expired" });
+        return respond(false, undefined, "ask expired");
+      }
+      return respond(true);
     }
     if (action !== "sessions.get" && action !== "message.send") return respond(false, undefined, "unsupported action");
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128) return respond(false, undefined, "invalid session");
@@ -472,7 +624,10 @@ export class RemoteBridge {
   }
 
   private forwardEvent(socket: WebSocket, sessionId: string, event: AgentStreamEvent): void {
-    if (socket !== this.socket || !this.ready || !this.watched.has(sessionId) || event.sessionId !== sessionId) return;
+    if (socket !== this.socket || !this.ready || event.sessionId !== sessionId) return;
+    // 问询要跨会话送达手机（通知栏要用），其余事件仍只推给正在看该会话的 App。
+    const pendingAsk = event.type === "done" && [...this.asks.values()].some((item) => item.sessionId === sessionId);
+    if (!this.watched.has(sessionId) && event.type !== "ask_user" && event.type !== "ask_resolved" && !pendingAsk) return;
     // 明确白名单：不发送工具输入/输出、终端原文、审批请求、推理、错误详情。
     if (event.type === "delta") {
       for (let offset = 0; offset < event.text.length;) {
@@ -483,8 +638,41 @@ export class RemoteBridge {
       }
     } else if (event.type === "status") {
       this.send(socket, { type: "event", sessionId, event: { type: "status", sessionId, status: event.status } });
+    } else if (event.type === "ask_user") {
+      this.forwardAsk(socket, sessionId, event.question);
+    } else if (event.type === "ask_resolved") {
+      if (this.asks.delete(event.askId)) {
+        this.send(socket, { type: "ask.resolved", sessionId, askId: event.askId, reason: "answered" });
+      }
     } else if (event.type === "done") {
+      // 运行结束仍在待答的问询不会再有人回答（取消/结束），先让手机收起卡片再发 done。
+      for (const [askId, item] of [...this.asks]) {
+        if (item.sessionId !== sessionId) continue;
+        this.asks.delete(askId);
+        this.send(socket, { type: "ask.resolved", sessionId, askId, reason: "cancelled" });
+      }
       this.send(socket, { type: "event", sessionId, event: { type: "done", sessionId, reason: event.reason } });
     }
+  }
+
+  private forwardAsk(socket: WebSocket, sessionId: string, question: AskUserQuestionEvent): void {
+    if (typeof question.askId !== "string" || !question.askId || question.askId.length > 128 ||
+        typeof question.question !== "string") return;
+    const options = question.options
+      .map((option) => typeof option === "string" ? option : option.label)
+      .map((label) => label.trim())
+      .filter((label) => label.length > 0)
+      .slice(0, 8)
+      .map((label) => label.slice(0, 200));
+    const ask: PendingAsk = {
+      askId: question.askId,
+      question: question.question.slice(0, 2_000),
+      options,
+      allowFreeText: question.allowFreeText !== false,
+      ...(question.multiSelect === true ? { multiple: true } : {}),
+      createdAt: Date.now(),
+    };
+    this.asks.set(question.askId, { sessionId, ask });
+    this.send(socket, { type: "ask", sessionId, ask });
   }
 }

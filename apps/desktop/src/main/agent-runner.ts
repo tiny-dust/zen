@@ -26,6 +26,7 @@ import {
   readPersonaBlock,
   renderRecallBlock,
 } from "./memory-conversations";
+import { loadExperts } from "./expert-store";
 import { enabledMcpTools } from "./mcp-ipc";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { chatGptUsageAccountKey, recordProviderUsage } from "./model-usage";
@@ -587,6 +588,8 @@ async function runAgentSinglePhase(
 
     // agent 域配置：权限模式、提示词、技能路径；工作区按沙箱模式解析实际目录
     const agentSettings = await loadAgentSettings();
+    // 专家配置：run 开始时快照，本轮派发与提示词共用同一份；读取失败不阻塞 run
+    const experts = await loadExperts().catch(() => []);
     const projectPath = getWorkspace(request.workspaceId)?.path;
     let workspaceRoot: string;
     if (projectPath) {
@@ -697,6 +700,8 @@ async function runAgentSinglePhase(
       baseUrl: runBaseUrl,
       apiKey,
       model: modelId,
+      providerId: provider.id,
+      experts,
       chatgptPlan: isChatGptAuthProvider(provider),
       // 已知上下文窗口下发给 agent-core：run 内步间按真实 usage 主动压缩；未知则不主动压缩
       contextWindow: capabilities.contextWindow,

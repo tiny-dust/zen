@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AgentStreamEvent, WorkspaceGroup } from "@zen/shared";
-import { RemoteBridge, type RemoteDeps } from "./bridge";
+import { RemoteBridge, type RemoteCatalog, type RemoteDeps } from "./bridge";
 
 const session = {
   id: "s1", title: "聊天", workspaceId: "common", archived: false,
@@ -34,6 +34,11 @@ describe("RemoteBridge", () => {
   let lookup: RemoteDeps["getSession"];
   let sendEvent: (event: AgentStreamEvent) => void;
   let finish: () => void;
+  let resolveAskResult: boolean;
+  let resolveAsk: Mock<(id: string, askId: string, answer: string) => boolean>;
+  let catalog: RemoteCatalog;
+  let listCatalog: Mock<() => Promise<RemoteCatalog>>;
+  let setSessionModel: Mock<(sessionId: string, providerId: string, modelId: string) => void>;
   const continueChat = vi.fn((_id: string, _text: string, send: (event: AgentStreamEvent) => void, onFinished: () => void) => {
     sendEvent = send;
     finish = onFinished;
@@ -50,6 +55,15 @@ describe("RemoteBridge", () => {
         meta: { token: "NEVER_SEND" }, reasoning: "NEVER_SEND" }], taskLists: [],
     } : undefined;
     continueChat.mockClear();
+    resolveAskResult = true;
+    resolveAsk = vi.fn(() => resolveAskResult);
+    catalog = {
+      models: [{ providerId: "p", modelId: "m", label: "模型 M", providerName: "供应商 P" }],
+      skills: [{ name: "coder", description: "写代码" }],
+      tools: [{ server: "fs", name: "read", description: "读文件" }],
+    };
+    listCatalog = vi.fn(async () => catalog);
+    setSessionModel = vi.fn();
     connect = vi.fn((_url: string): WebSocket => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -60,7 +74,7 @@ describe("RemoteBridge", () => {
       connect, listGroups: () => groups,
       getSession: (id) => lookup(id),
       createSession: (workspaceId) => ({ ...session, workspaceId }),
-      isBusy: () => busy, continueChat,
+      isBusy: () => busy, resolveAsk, continueChat, listCatalog, setSessionModel,
     });
   });
   afterEach(async () => {
@@ -259,6 +273,128 @@ describe("RemoteBridge", () => {
     expect(socket.sent.at(-1)).toMatchObject({ ok: true, data: { messages: [{ id: "old", content: "早期提问" }] } });
     socket.message({ type: "request", id: "invalid", action: "sessions.get", sessionId: "s1", cursor: "2:999999" });
     expect(socket.sent.at(-1)).toMatchObject({ id: "invalid", ok: false, error: "invalid cursor" });
+  });
+
+  it("只把已 watch 会话的问询透传给 App，并同步回答/过期/结束", async () => {
+    const socket = await ready();
+    // 先发一条消息拿到该连接的 send 回调，再立刻释放会话锁。
+    socket.message({ type: "request", id: "seed", action: "message.send", sessionId: "s1", text: "seed" });
+    finish();
+    sendEvent({ type: "ask_user", sessionId: "s1", question: { askId: "a1", toolCallId: "t1",
+      question: "选哪个？", options: [{ label: "A", priority: "recommended" }, "B"], multiSelect: true, allowFreeText: false } });
+    // 未 watch 也要转发问询：手机靠自己订阅不到别的会话，但通知栏必须收到。
+    expect(socket.sent.some((frame) => frame.type === "ask")).toBe(true);
+    socket.sent.length = 0;
+    socket.message({ type: "watch", sessionIds: ["s1"] });
+    sendEvent({ type: "ask_user", sessionId: "s1", question: { askId: "a1", toolCallId: "t1",
+      question: "选哪个？", options: [{ label: "A", priority: "recommended" }, "B"], multiSelect: true, allowFreeText: false } });
+    expect(socket.sent.at(-1)).toEqual({ type: "ask", sessionId: "s1", ask: {
+      askId: "a1", question: "选哪个？", options: ["A", "B"], allowFreeText: false, multiple: true, createdAt: expect.any(Number) } });
+
+    socket.message({ type: "request", id: "answer", action: "ask.answer", sessionId: "s1", askId: "a1", answer: "A" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "answer", ok: true });
+    expect(resolveAsk).toHaveBeenCalledWith("s1", "a1", "A");
+    sendEvent({ type: "ask_resolved", sessionId: "s1", askId: "a1", toolCallId: "t1", answer: "A" });
+    expect(socket.sent.at(-1)).toEqual({ type: "ask.resolved", sessionId: "s1", askId: "a1", reason: "answered" });
+
+    // 已回答的 askId 再次提交：明确报错，且不再喂给 Agent。
+    resolveAsk.mockClear();
+    socket.message({ type: "request", id: "again", action: "ask.answer", sessionId: "s1", askId: "a1", answer: "B" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "again", ok: false, error: "ask expired" });
+    expect(resolveAsk).not.toHaveBeenCalled();
+
+    // 桌面已回答但 Agent 侧已不在待答集合：回过期并让手机同步收起。
+    sendEvent({ type: "ask_user", sessionId: "s1", question: { askId: "a2", toolCallId: "t2",
+      question: "继续？", options: [], allowFreeText: true } });
+    resolveAskResult = false;
+    socket.message({ type: "request", id: "stale", action: "ask.answer", sessionId: "s1", askId: "a2", answer: "继续" });
+    expect(socket.sent.at(-2)).toEqual({ type: "ask.resolved", sessionId: "s1", askId: "a2", reason: "expired" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "stale", ok: false, error: "ask expired" });
+
+    // 会话结束仍在待答：按 cancelled 通知，再发 done。
+    resolveAskResult = true;
+    sendEvent({ type: "ask_user", sessionId: "s1", question: { askId: "a3", toolCallId: "t3",
+      question: "结束前最后一个问题", options: ["是"], allowFreeText: true } });
+    sendEvent({ type: "done", sessionId: "s1", reason: "cancelled" });
+    expect(socket.sent.at(-2)).toEqual({ type: "ask.resolved", sessionId: "s1", askId: "a3", reason: "cancelled" });
+    expect(socket.sent.at(-1)).toMatchObject({ type: "event", event: { type: "done" } });
+  });
+
+  it("目录 RPC 只回白名单字段并短时缓存", async () => {
+    const socket = await ready();
+    catalog = {
+      models: [{ providerId: "p", modelId: "m", label: "M", providerName: "P", apiKey: "NEVER_SEND" } as never],
+      skills: [{ name: "coder", description: "写法", body: "NEVER_SEND" } as never],
+      tools: [{ server: "fs", name: "read", description: "读", inputSchema: { secret: "NEVER_SEND" } } as never],
+    };
+    socket.message({ type: "request", id: "c1", action: "catalog.list" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "c1", ok: true }));
+    expect(socket.sent.at(-1)!.data).toEqual({
+      models: [{ providerId: "p", modelId: "m", label: "M", providerName: "P" }],
+      skills: [{ name: "coder", description: "写法" }],
+      tools: [{ server: "fs", name: "read", description: "读" }],
+    });
+    expect(JSON.stringify(socket.sent)).not.toContain("NEVER_SEND");
+    socket.message({ type: "request", id: "c2", action: "catalog.list" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "c2", ok: true }));
+    expect(listCatalog).toHaveBeenCalledTimes(1);
+    socket.message({ type: "request", id: "c3", action: "catalog.list", sessionId: "s1" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "c3", ok: false, error: "invalid request" }));
+  });
+
+  it("目录超出单帧预算时按列表收缩而不是整帧失败", async () => {
+    const socket = await ready();
+    catalog = {
+      models: Array.from({ length: 400 }, (_, i) => ({ providerId: "p".repeat(120), modelId: `m${i}`.padEnd(200, "m"),
+        label: "模".repeat(200), providerName: "供".repeat(100) })),
+      skills: Array.from({ length: 400 }, (_, i) => ({ name: `s${i}`, description: "技".repeat(200) })),
+      tools: Array.from({ length: 400 }, (_, i) => ({ server: `v${i}`, name: `t${i}`, description: "具".repeat(200) })),
+    };
+    socket.message({ type: "request", id: "big", action: "catalog.list" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "big" }));
+    const frame = socket.sent.at(-1)!;
+    expect(frame.ok).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThan(32_768);
+  });
+
+  it("session.model 只接受目录内模型，非法参数与未知会话明确失败", async () => {
+    const socket = await ready();
+    socket.message({ type: "request", id: "ok", action: "session.model", sessionId: "s1", providerId: "p", modelId: "m" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "ok", ok: true }));
+    expect(setSessionModel).toHaveBeenCalledWith("s1", "p", "m");
+
+    for (const frame of [
+      { type: "request", id: "nomodel", action: "session.model", sessionId: "s1" },
+      { type: "request", id: "longmodel", action: "session.model", sessionId: "s1", providerId: "p", modelId: "x".repeat(201) },
+      { type: "request", id: "extra", action: "session.model", sessionId: "s1", providerId: "p", modelId: "m", text: "hi" },
+    ]) {
+      socket.message(frame);
+      await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: frame.id, ok: false, error: "invalid request" }));
+    }
+    socket.message({ type: "request", id: "missing", action: "session.model", sessionId: "nope", providerId: "p", modelId: "m" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "missing", ok: false, error: "session unavailable" }));
+    socket.message({ type: "request", id: "unknown", action: "session.model", sessionId: "s1", providerId: "p", modelId: "zzz" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "unknown", ok: false, error: "model unavailable" }));
+    expect(setSessionModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("ask.list 返回桌面仍待答的问询，回答后清空", async () => {
+    const socket = await ready();
+    socket.message({ type: "request", id: "seed", action: "message.send", sessionId: "s1", text: "seed" });
+    finish();
+    sendEvent({ type: "ask_user", sessionId: "s1", question: { askId: "a1", toolCallId: "t1",
+      question: "选？", options: ["A"], allowFreeText: true } });
+    socket.message({ type: "request", id: "asks", action: "ask.list" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "asks", ok: true, data: { asks: [{
+      sessionId: "s1", ask: { askId: "a1", question: "选？", options: ["A"], allowFreeText: true, createdAt: expect.any(Number) },
+    }] } });
+    socket.message({ type: "request", id: "bad", action: "ask.list", sessionId: "s1" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "bad", ok: false, error: "invalid request" });
+    socket.message({ type: "request", id: "answer", action: "ask.answer", sessionId: "s1", askId: "a1", answer: "A" });
+    // 回答后要等 Agent 的 ask_resolved 才从待答集合移除（与卡片收起同一时刻）
+    sendEvent({ type: "ask_resolved", sessionId: "s1", askId: "a1", toolCallId: "t1", answer: "A" });
+    socket.message({ type: "request", id: "empty", action: "ask.list" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "empty", ok: true, data: { asks: [] } });
   });
 
   it("断线重连并在撤销后停止、轮换 secret", async () => {

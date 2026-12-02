@@ -6,6 +6,7 @@ import { authApi } from "./auth";
 import { browserApi } from "./browser";
 import { cacheApi } from "./cache";
 import { errorsApi } from "./errors";
+import { expertsApi } from "./experts";
 import { externalSessionsApi } from "./external-sessions";
 import { featureApi } from "./feature";
 import { gitApi } from "./git";
@@ -52,6 +53,7 @@ const zen = {
   ...skillsApi,
   ...mcpApi,
   ...memoryApi,
+  ...expertsApi,
   ...errorsApi,
   ...externalSessionsApi,
   ...syncApi,

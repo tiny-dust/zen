@@ -49,6 +49,7 @@ import {
   shutdownBrowserService,
 } from "./browser/service";
 import { registerCacheIpc } from "./cache-ipc";
+import { registerExpertIpc } from "./expert-ipc";
 import { registerFaviconIpc } from "./favicons";
 import { registerSkillsMarketIpc } from "./skills-market";
 import { registerTerminalIpc } from "./terminal/ipc";
@@ -65,7 +66,10 @@ import { registerLarkIpc, shutdownLark, syncLarkGatewayWithSettings } from "./la
 import { registerWindowControlsIpc, registerTitleBarOverlayThemeSync, titleBarOverlayOptions } from "./window-controls";
 import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities/ipc";
 import { unregisterAllGlobalShortcuts } from "./global-shortcuts";
-import { appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups } from "./workspace-db";
+import { appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups, setSessionModel } from "./workspace-db";
+import { listProviders } from "./model-db";
+import { enabledMcpTools } from "./mcp-ipc";
+import { listSkills } from "@zen/skills";
 import { RemoteBridge } from "./remote/bridge";
 
 import type { AgentSession } from "@zen/agent-core";
@@ -87,7 +91,26 @@ const remote = new RemoteBridge({
     const state = sessions.get(id)?.getRunState();
     return Boolean(state && (state.runActive || state.waitingApproval || state.waitingAskCount > 0 || state.inserting));
   },
+  resolveAsk: (id, askId, answer) => sessions.get(id)?.resolveAsk(askId, answer) ?? false,
   continueChat: (id, text, send, onFinished) => continueLarkChat(id, text, sessions, send, onFinished),
+  // App 目录：只给已启用供应商/模型、已安装技能、已启用 MCP 工具；密钥与 MCP 配置不出主进程
+  listCatalog: async () => {
+    const settings = await loadAgentSettings();
+    const [providers, skills, tools] = await Promise.all([
+      listProviders(),
+      listSkills(settings.skillExtraPaths).catch(() => []),
+      enabledMcpTools().catch(() => []),
+    ]);
+    return {
+      models: providers.filter((provider) => provider.enabled).flatMap((provider) =>
+        provider.models.filter((model) => model.enabled).map((model) => ({
+          providerId: provider.id, modelId: model.id, label: model.name || model.id, providerName: provider.name,
+        }))),
+      skills: skills.map((skill) => ({ name: skill.name, description: skill.description })),
+      tools: tools.map((tool) => ({ server: tool.serverName, name: tool.name, description: tool.description ?? "" })),
+    };
+  },
+  setSessionModel: (id, providerId, modelId) => setSessionModel(id, providerId, modelId),
 });
 let mainWindow: BrowserWindow | null = null;
 
@@ -552,6 +575,7 @@ app.whenReady().then(() => {
   registerImageIpc();
   registerMcpIpc();
   registerCacheIpc();
+  registerExpertIpc();
   // 站点图标（浏览器历史 / 网络来源）：主进程抓取 + 缓存，渲染层只拿 data URL
   registerFaviconIpc();
   registerSkillsMarketIpc();
