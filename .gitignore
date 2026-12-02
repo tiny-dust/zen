@@ -16,3 +16,7 @@ coverage/
 .coder/
 artifacts/
 .playwright-mcp/
+
+# Android 发布签名（本地保管，不进仓库）
+apps/mobile/android/keystore/
+apps/mobile/android/keystore.properties
