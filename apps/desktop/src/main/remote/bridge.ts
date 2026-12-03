@@ -2,9 +2,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import { restoreRunSummaryFromMessages } from "@zen/shared";
 import type {
   AgentStreamEvent,
   AskUserQuestionEvent,
+  ChatMessagePart,
+  SessionRecord,
   Task,
   TaskListResult,
   TaskPlanState,
@@ -120,6 +123,8 @@ export interface RemoteDeps {
   acceptTask: (id: string) => Task | null;
   /** 归档会话：只归档，可见性由本文件按 listGroups 校验后再调用 */
   archiveSession: (id: string) => void;
+  /** 会话生效模型的上下文窗口（真实能力值）；解析不出来返回 null，手机端据此整块不渲染 */
+  contextWindowTokens: (session: SessionRecord) => Promise<number | null>;
   connect?: (url: string) => WebSocket;
 }
 
@@ -184,6 +189,106 @@ function safeSession(session: SessionSnapshot["session"]) {
     archived: session.archived,
     updatedAt: session.updatedAt,
   };
+}
+
+/** 单条消息最多下发的工具段：手机只需要最近的步骤，超出会挤占正文预算 */
+const MESSAGE_TOOL_PARTS = 40;
+
+function remoteText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+/** 取第一行做摘要：任务正文可能含代码与路径，整段不下发 */
+function firstLine(value: unknown, max: number): string {
+  return remoteText(value, max).split("\n")[0]?.trim().slice(0, max) ?? "";
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * 下发到手机的工具段：只保留展示需要的字段。
+ * 工具入参（args）与输出（output）整块不带——里面常有绝对路径、命令原文和终端输出；
+ * 委派卡需要的少量字段单独提取成 delegate。
+ */
+export interface RemoteToolPart {
+  type: "tool";
+  toolCallId: string;
+  toolName: string;
+  /** 工具状态（ToolCallState 原值，手机端只认已知值） */
+  state: string;
+  message?: string;
+  percent?: number;
+  summary?: string;
+  error?: string;
+  delegate?: { name: string; task: string; status: string; expert: string };
+}
+
+/** 会话上下文用量：真实上报的输入 token + 会话生效模型的窗口；任一缺失即不下发 */
+export interface RemoteUsage {
+  inputTokens: number;
+  contextWindow: number;
+}
+
+/** spawnAgent 委派摘要：全部来自工具真实入参/结果，缺的字段留空由手机端整块不渲染 */
+function delegateOf(part: Extract<ChatMessagePart, { type: "tool" }>): RemoteToolPart["delegate"] {
+  const args = recordOf(part.args);
+  const output = recordOf(part.output);
+  const delegate = {
+    name: remoteText(args.name, 100),
+    task: firstLine(args.task, 200),
+    status: remoteText(output.status, 32),
+    expert: remoteText(recordOf(output.expert).name, 100),
+  };
+  return delegate.name || delegate.task || delegate.expert ? delegate : undefined;
+}
+
+/** 消息分段 → 手机可见工具段；推理正文与纯文本段不重复下发（正文已在 content 里） */
+function safeToolParts(parts: ChatMessagePart[] | undefined): RemoteToolPart[] | undefined {
+  if (!Array.isArray(parts) || !parts.length) return undefined;
+  const tools: RemoteToolPart[] = [];
+  for (const part of parts) {
+    if (part?.type !== "tool") continue;
+    const toolCallId = remoteText(part.toolCallId, 128);
+    const toolName = remoteText(part.toolName, 100);
+    if (!toolCallId || !toolName) continue;
+    const message = remoteText(part.message, 120);
+    const summary = remoteText(part.summary, 240);
+    const error = remoteText(part.error, 240);
+    const delegate = toolName === "spawnAgent" ? delegateOf(part) : undefined;
+    tools.push({
+      type: "tool",
+      toolCallId,
+      toolName,
+      state: remoteText(part.state, 32),
+      ...(message ? { message } : {}),
+      ...(typeof part.percent === "number" && Number.isFinite(part.percent) ? { percent: part.percent } : {}),
+      ...(summary ? { summary } : {}),
+      ...(error ? { error } : {}),
+      ...(delegate ? { delegate } : {}),
+    });
+  }
+  return tools.length ? tools.slice(-MESSAGE_TOOL_PARTS) : undefined;
+}
+
+/** 会话上下文用量：只用落库的真实 run usage 与模型真实窗口，缺一个就整块 null（不估算） */
+async function sessionUsage(
+  deps: RemoteDeps,
+  session: SessionRecord,
+  messages: SessionSnapshot["messages"],
+): Promise<RemoteUsage | null> {
+  const inputTokens = restoreRunSummaryFromMessages(messages)?.usage?.inputTokens;
+  if (typeof inputTokens !== "number" || !Number.isSafeInteger(inputTokens) || inputTokens <= 0) return null;
+  try {
+    const contextWindow = await deps.contextWindowTokens(session);
+    if (typeof contextWindow !== "number" || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return null;
+    return { inputTokens, contextWindow };
+  } catch {
+    return null;
+  }
 }
 
 /** 任务列表一次最多下发的条数：手机只渲染最近任务，避免整帧超限 */
@@ -720,15 +825,28 @@ export class RemoteBridge {
             /[\uDC00-\uDFFF]/.test(messages[end - 1]!.content[Number(rawOffset)] ?? "")))) {
           return respond(false, undefined, "invalid cursor");
         }
-        const snapshot = { session: safeSession(record.session), messages: [] as Array<{
-          id: string; role: string; content: string; createdAt: number; offset: number; totalLength: number;
-        }>, nextCursor: null as string | null };
+        // 老客户端只读 content：新增的 usage / parts 都是附加字段，不认识就忽略。
+        const snapshot: {
+          session: ReturnType<typeof safeSession>;
+          usage: RemoteUsage | null;
+          messages: Array<{
+            id: string; role: string; content: string; createdAt: number; offset: number; totalLength: number;
+            parts?: RemoteToolPart[];
+          }>;
+          nextCursor: string | null;
+        } = {
+          session: safeSession(record.session),
+          usage: await sessionUsage(this.deps, record.session, messages),
+          messages: [],
+          nextCursor: null,
+        };
         let index = end;
         let offset = rawOffset === undefined ? (index ? messages[index - 1]!.content.length : 0) : Number(rawOffset);
         while (index > 0 && end - index < 100) {
           const message = messages[index - 1]!;
+          const parts = safeToolParts(message.parts);
           const safe = { id: message.id, role: message.role, content: "", createdAt: message.createdAt,
-            offset: 0, totalLength: message.content.length };
+            offset: 0, totalLength: message.content.length, ...(parts ? { parts } : {}) };
           const candidate = (start: number) => {
             safe.offset = start;
             safe.content = message.content.slice(start, offset);

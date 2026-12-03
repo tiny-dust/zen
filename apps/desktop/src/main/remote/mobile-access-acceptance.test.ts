@@ -80,6 +80,7 @@ describe("移动设备两档权限独立验收（后端）", () => {
       runTaskNow,
       acceptTask,
       archiveSession,
+      contextWindowTokens: async () => null,
       connect: () => {
         const peer = new Peer();
         sink.push(peer);
@@ -164,7 +165,9 @@ describe("移动设备两档权限独立验收（后端）", () => {
     peer.receive({ type: "request", id: "list", action: "sessions.list" });
     expect(peer.sent.at(-1)).toMatchObject({ id: "list", ok: true });
     peer.receive({ type: "request", id: "get", action: "sessions.get", sessionId: "s1" });
-    expect(peer.sent.at(-1)).toMatchObject({ id: "get", ok: true, data: { messages: [{ content: "hello" }] } });
+    // sessions.get 要读真实模型窗口（异步），等回包到达再断言。
+    await vi.waitFor(() => expect(peer.sent.at(-1))
+      .toMatchObject({ id: "get", ok: true, data: { messages: [{ content: "hello" }] } }));
     peer.receive({ type: "request", id: "catalog", action: "catalog.list" });
     await vi.waitFor(() => expect(peer.sent.at(-1)).toMatchObject({ id: "catalog", ok: true }));
   });

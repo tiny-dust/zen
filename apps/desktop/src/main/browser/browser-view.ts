@@ -157,11 +157,15 @@ export class BrowserViewManager {
     const b = this.bounds;
     const show = this.wantVisible && this.dialogSuppress === 0 && b && b.width > 1 && b.height > 1;
     try {
-      // 画中画隐藏态：页面在后台运行，任何 bounds/可见性推送都不点亮视图
+      // 画中画隐藏态：面板还收着时保持后台运行、不点亮视图
       if (this.pipMode === "hidden") {
-        view.setVisible(false);
-        this.setStatus({ visible: false, pip: false, pipHidden: true });
-        return;
+        if (!this.wantVisible) {
+          view.setVisible(false);
+          this.setStatus({ visible: false, pip: false, pipHidden: true });
+          return;
+        }
+        // 面板重新展开：退出后台隐藏态，交回面板几何（否则视图永远停在隐藏态，页面加载了也看不见）
+        this.pipMode = "off";
       }
       // 画中画悬浮态：视图贴满悬浮窗顶栏下方区域，忽略面板 bounds 推送
       if (this.pipMode === "floating") {

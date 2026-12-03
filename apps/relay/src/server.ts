@@ -127,6 +127,44 @@ function pendingAsk(value: unknown): object | null {
     createdAt: ask.createdAt,
   } };
 }
+/** 字符串字段：非字符串或空串返回 undefined，超出上限截断（中继侧再收敛一次） */
+function shortText(value: unknown, max: number): string | undefined {
+  return typeof value === "string" && value ? value.slice(0, max) : undefined;
+}
+/**
+ * 会话快照里的工具段：只转发手机渲染需要的字段。
+ * 桌面已经过滤掉工具入参/输出与推理正文，这里再按白名单重建一次，防止旧桌面或异常响应把它们带出去。
+ */
+function sessionToolPart(value: unknown): Record<string, unknown> | null {
+  if (!object(value) || value.type !== "tool" || !validId(value.toolCallId) || typeof value.toolName !== "string" || !value.toolName) {
+    return null;
+  }
+  const delegate = object(value.delegate) ? {
+    name: shortText(value.delegate.name, 100) ?? "",
+    task: shortText(value.delegate.task, 200) ?? "",
+    status: shortText(value.delegate.status, 32) ?? "",
+    expert: shortText(value.delegate.expert, 100) ?? "",
+  } : null;
+  return {
+    type: "tool",
+    toolCallId: value.toolCallId,
+    toolName: value.toolName.slice(0, 100),
+    state: shortText(value.state, 32) ?? "",
+    ...(shortText(value.message, 120) ? { message: shortText(value.message, 120) } : {}),
+    ...(typeof value.percent === "number" && Number.isFinite(value.percent) ? { percent: value.percent } : {}),
+    ...(shortText(value.summary, 240) ? { summary: shortText(value.summary, 240) } : {}),
+    ...(shortText(value.error, 240) ? { error: shortText(value.error, 240) } : {}),
+    ...(delegate ? { delegate } : {}),
+  };
+}
+/** 上下文用量：真实 token 与真实窗口都必须是正整数，否则整块不下发 */
+function sessionUsage(value: unknown): object | null {
+  if (!object(value)) return null;
+  const { inputTokens, contextWindow } = value;
+  if (!Number.isSafeInteger(inputTokens) || (inputTokens as number) <= 0) return null;
+  if (!Number.isSafeInteger(contextWindow) || (contextWindow as number) <= 0) return null;
+  return { inputTokens, contextWindow };
+}
 function cursor(url: URL): string | null | undefined {
   const value = url.searchParams.get("cursor");
   return value === null ? undefined : value.length > 0 && value.length <= 512 ? value : null;
@@ -579,11 +617,17 @@ export async function createRelay(options: RelayOptions = {}) {
             if (!checkAuth()) return;
             if (!object(data) || !object(data.session) || !Array.isArray(data.messages)) throw new Error("invalid device response");
             const session = data.session;
+            const usage = sessionUsage(data.usage);
             json(res, 200, { session: { id: session.id, title: session.title, state: session.state ?? "idle" },
               messages: data.messages.filter((m: unknown) => object(m) && (m.role === "user" || m.role === "assistant"))
-                .map((m: Record<string, unknown>) => ({ id: m.id, role: m.role, content: m.content, createdAt: m.createdAt,
-                  ...(Number.isSafeInteger(m.offset) && Number.isSafeInteger(m.totalLength) ? { offset: m.offset, totalLength: m.totalLength } : {}),
-                })),
+                .map((m: Record<string, unknown>) => {
+                  const parts = Array.isArray(m.parts) ? m.parts.map(sessionToolPart).filter(object) : [];
+                  return { id: m.id, role: m.role, content: m.content, createdAt: m.createdAt,
+                    ...(Number.isSafeInteger(m.offset) && Number.isSafeInteger(m.totalLength) ? { offset: m.offset, totalLength: m.totalLength } : {}),
+                    ...(parts.length ? { parts } : {}) };
+                }),
+              // usage: null 表示桌面上没有真实数据，App 整块不渲染
+              usage,
               ...(typeof data.nextCursor === "string" ? { nextCursor: data.nextCursor } : {}) }); return;
           }
           // 归档：授权、副作用与「会话可见」判定都在桌面，中继只转发并保留桌面拒绝原因。

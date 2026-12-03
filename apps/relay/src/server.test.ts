@@ -263,10 +263,40 @@ test("Bearer sessions route RPC to the paired device and support cursors and cre
   assert.equal((await respond(a, next(a), { session: { id: "s2" } })).action, "sessions.create");
   assert.deepEqual(await (await creating).json(), { session: { id: "s2" } });
   const detail = fetch(f.url + "/api/sessions/s1?cursor=m2", { headers });
-  const request = await respond(a, next(a), { session: { id: "s1", title: "Hello", private: "SECRET" }, messages: [{ id: "m", role: "assistant", content: "hi", offset: 4, totalLength: 6, secret: "SECRET" }], nextCursor: "m3" });
+  const request = await respond(a, next(a), {
+    session: { id: "s1", title: "Hello", private: "SECRET" },
+    messages: [{
+      id: "m", role: "assistant", content: "hi", offset: 4, totalLength: 6, secret: "SECRET",
+      parts: [
+        { type: "tool", toolCallId: "c1", toolName: "spawnAgent", state: "ok",
+          args: { path: "/Users/secret" }, output: { content: "SECRET" }, summary: "已派发",
+          delegate: { name: "helper", task: "汇总日志", status: "running", expert: "专家", extra: "SECRET" } },
+        { type: "text", text: "hi" },
+        { type: "tool", toolCallId: "", toolName: "broken" },
+      ],
+    }],
+    usage: { inputTokens: 12_000, contextWindow: 128_000 },
+    nextCursor: "m3",
+  });
   assert.equal(request.cursor, "m2");
   assert.equal(request.sessionId, "s1");
-  assert.deepEqual(await (await detail).json(), { session: { id: "s1", title: "Hello", state: "idle" }, messages: [{ id: "m", role: "assistant", content: "hi", offset: 4, totalLength: 6 }], nextCursor: "m3" });
+  assert.deepEqual(await (await detail).json(), { session: { id: "s1", title: "Hello", state: "idle" },
+    messages: [{ id: "m", role: "assistant", content: "hi", offset: 4, totalLength: 6, parts: [
+      { type: "tool", toolCallId: "c1", toolName: "spawnAgent", state: "ok", summary: "已派发",
+        delegate: { name: "helper", task: "汇总日志", status: "running", expert: "专家" } },
+    ] }],
+    usage: { inputTokens: 12_000, contextWindow: 128_000 }, nextCursor: "m3" });
+  // 用量不合法（窗口为 0）时整块 null；工具段仍只按白名单重建，入参与输出不外泄。
+  const bare = fetch(f.url + "/api/sessions/s1", { headers });
+  await respond(a, next(a), { session: { id: "s1", title: "Hello" }, messages: [{
+    id: "m", role: "assistant", content: "hi",
+    parts: [{ type: "tool", toolCallId: "c1", toolName: "readFile", state: "ok",
+      args: { path: "/Users/secret" }, output: { content: "SECRET" } }],
+  }], usage: { inputTokens: 10, contextWindow: 0 } });
+  assert.deepEqual(await (await bare).json(), { session: { id: "s1", title: "Hello", state: "idle" },
+    messages: [{ id: "m", role: "assistant", content: "hi",
+      parts: [{ type: "tool", toolCallId: "c1", toolName: "readFile", state: "ok" }] }],
+    usage: null });
   const sending = post(f.url + "/api/sessions/s1/messages", { text: "hello" }, headers);
   assert.equal((await respond(a, next(a), {})).action, "message.send");
   assert.equal((await sending).status, 200);

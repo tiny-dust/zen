@@ -62,6 +62,7 @@ describe("RemoteBridge", () => {
   let runTaskNow: Mock<(id: string) => { ok: boolean; error?: string }>;
   let acceptTask: Mock<(id: string) => Task | null>;
   let archiveSession: Mock<(id: string) => void>;
+  let contextWindowTokens: Mock<() => Promise<number | null>>;
   const continueChat = vi.fn((_id: string, _text: string, send: (event: AgentStreamEvent) => void, onFinished: () => void) => {
     sendEvent = send;
     finish = onFinished;
@@ -98,6 +99,7 @@ describe("RemoteBridge", () => {
     runTaskNow = vi.fn(() => startResult);
     acceptTask = vi.fn(() => acceptResult);
     archiveSession = vi.fn();
+    contextWindowTokens = vi.fn(async () => null);
     connect = vi.fn((_url: string): WebSocket => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -113,6 +115,7 @@ describe("RemoteBridge", () => {
       },
       isBusy: () => busy, resolveAsk, continueChat, listCatalog, setSessionModel,
       listTasks, getTaskDetail, getTaskPlanState, runTaskNow, acceptTask, archiveSession,
+      contextWindowTokens,
     });
   });
   afterEach(async () => {
@@ -129,6 +132,18 @@ describe("RemoteBridge", () => {
     socket.open();
     socket.message({ type: "ready" });
     return socket;
+  }
+
+  /** sessions.get 现在要读真实模型窗口（异步），等回包到达后再断言。 */
+  async function requestSnapshot<T = { ok: boolean; data: Record<string, unknown> }>(
+    socket: FakeSocket,
+    frame: Record<string, unknown>,
+  ): Promise<T> {
+    socket.message(frame);
+    await vi.waitFor(() => {
+      expect(socket.sent.at(-1)).toMatchObject({ id: frame.id });
+    });
+    return socket.sent.at(-1) as T;
   }
 
   it("默认离线，密钥只落本地 0600 文件，禁用时不建连接", async () => {
@@ -202,8 +217,9 @@ describe("RemoteBridge", () => {
     socket.message({ type: "request", id: "list", action: "sessions.list" });
     expect(socket.sent.at(-1)).toMatchObject({ type: "response", id: "list", ok: true });
     expect(JSON.stringify(socket.sent.at(-1))).not.toContain("private draft");
-    socket.message({ type: "request", id: "get", action: "sessions.get", sessionId: "s1" });
-    const snapshot = socket.sent.at(-1);
+    const snapshot = await requestSnapshot(socket, {
+      type: "request", id: "get", action: "sessions.get", sessionId: "s1",
+    });
     expect(snapshot).toMatchObject({ id: "get", ok: true, data: { messages: [{ content: "hello" }] } });
     expect(JSON.stringify(snapshot)).not.toContain("NEVER_SEND");
     socket.message({ type: "request", id: "bad", action: "agent.approve", sessionId: "s1" });
@@ -264,8 +280,9 @@ describe("RemoteBridge", () => {
     const list = socket.sent.at(-1)!;
     expect(list.ok).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(list))).toBeLessThan(32_768);
-    socket.message({ type: "request", id: "get", action: "sessions.get", sessionId: "s1" });
-    const detail = socket.sent.at(-1)!;
+    const detail = await requestSnapshot<{ ok: boolean; data: { messages: Array<{ id: string }> } }>(socket, {
+      type: "request", id: "get", action: "sessions.get", sessionId: "s1",
+    });
     expect(detail.ok).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(detail))).toBeLessThan(32_768);
     expect((detail.data as { messages: Array<{ id: string }> }).messages.at(-1)?.id).toBe("m99");
@@ -285,8 +302,8 @@ describe("RemoteBridge", () => {
     let sawOld = false;
     const seen = new Set<string>();
     for (let page = 0; page < 100; page++) {
-      socket.message({ type: "request", id: `page${page}`, action: "sessions.get", sessionId: "s1", ...(cursor ? { cursor } : {}) });
-      const frame = socket.sent.at(-1)!;
+      const frame = await requestSnapshot(socket, { type: "request", id: `page${page}`,
+        action: "sessions.get", sessionId: "s1", ...(cursor ? { cursor } : {}) });
       expect(frame.ok).toBe(true);
       expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThan(32_768);
       expect(JSON.stringify(frame)).not.toContain("NEVER_SEND");
@@ -308,8 +325,9 @@ describe("RemoteBridge", () => {
     expect(reconstructed).toBe(long);
     expect(previousOffset).toBe(0);
     expect(sawOld).toBe(true);
-    socket.message({ type: "request", id: "legacy", action: "sessions.get", sessionId: "s1", cursor: "1" });
-    expect(socket.sent.at(-1)).toMatchObject({ ok: true, data: { messages: [{ id: "old", content: "早期提问" }] } });
+    const legacy = await requestSnapshot(socket, { type: "request", id: "legacy", action: "sessions.get",
+      sessionId: "s1", cursor: "1" });
+    expect(legacy).toMatchObject({ ok: true, data: { messages: [{ id: "old", content: "早期提问" }] } });
     socket.message({ type: "request", id: "invalid", action: "sessions.get", sessionId: "s1", cursor: "2:999999" });
     expect(socket.sent.at(-1)).toMatchObject({ id: "invalid", ok: false, error: "invalid cursor" });
   });
@@ -659,4 +677,97 @@ describe("RemoteBridge", () => {
     expect(runTaskNow).not.toHaveBeenCalled();
     expect(acceptTask).not.toHaveBeenCalled();
   });
+
+  /** 会话快照扩字段：parts（委派/工具摘要）与 usage（上下文占比）都来自落库真实数据 */
+  function withPartsMismatch() {
+    lookup = () => ({
+      session,
+      messages: [
+        { id: "u1", role: "user", content: "请派活", createdAt: 1 },
+        {
+          id: "m1", role: "assistant", content: "已派发", createdAt: 2,
+          meta: { run: { usage: { inputTokens: 12_000, outputTokens: 300 } } },
+          parts: [
+            { type: "text", text: "已派发" },
+            { type: "reasoning", text: "NEVER_SEND_REASONING" },
+            {
+              type: "tool", toolCallId: "c1", toolName: "spawnAgent", state: "ok",
+              args: { name: "helper", task: "汇总日志\n第二行含绝对路径 /Users/reynold/secret", expert: "e1" },
+              output: { id: "a1", name: "helper", status: "running", expert: { id: "e1", name: "后端专家" } },
+              summary: "子任务已派发",
+            },
+            {
+              type: "tool", toolCallId: "c2", toolName: "readFile", state: "ok",
+              args: { path: "/Users/reynold/private.txt" }, output: { content: "NEVER_SEND_OUTPUT" },
+              summary: "读取 1 个文件",
+            },
+          ],
+        },
+      ],
+      taskLists: [],
+    });
+  }
+
+  it("sessions.get 透传工具段与委派摘要，但不带工具入参/输出与推理正文", async () => {
+    withPartsMismatch();
+    const socket = await ready();
+    const frame = await requestSnapshot<{ ok: boolean; data: { messages: Array<Record<string, unknown>> } }>(
+      socket, { type: "request", id: "get", action: "sessions.get", sessionId: "s1" },
+    );
+    expect(frame.ok).toBe(true);
+    expect(frame.data.messages[0]).toEqual({ id: "u1", role: "user", content: "请派活", createdAt: 1,
+      offset: 0, totalLength: 3 });
+    const parts = frame.data.messages[1]!.parts as Array<Record<string, unknown>>;
+    expect(parts).toEqual([
+      expect.objectContaining({ type: "tool", toolCallId: "c1", toolName: "spawnAgent", state: "ok",
+        summary: "子任务已派发",
+        delegate: { name: "helper", task: "汇总日志", status: "running", expert: "后端专家" } }),
+      expect.objectContaining({ type: "tool", toolCallId: "c2", toolName: "readFile", state: "ok",
+        summary: "读取 1 个文件" }),
+    ]);
+    const wire = JSON.stringify(frame);
+    for (const leaked of ["NEVER_SEND_OUTPUT", "NEVER_SEND_REASONING", "/Users/reynold", "private.txt",
+      "\"args\"", "\"output\"", "reasoning"]) {
+      expect(wire).not.toContain(leaked);
+    }
+    // 老客户端只认 content/offset/totalLength：这些字段语义未变
+    expect(frame.data.messages[1]).toMatchObject({ id: "m1", role: "assistant", content: "已派发", offset: 0 });
+  });
+
+  it("usage 只下发真实 token 与真实窗口，任一缺失就是 null", async () => {
+    withPartsMismatch();
+    contextWindowTokens.mockResolvedValue(128_000);
+    const socket = await ready();
+    const read = (id: string) => requestSnapshot<{ data: { usage: unknown } }>(socket,
+      { type: "request", id, action: "sessions.get", sessionId: "s1" });
+    expect((await read("get")).data.usage).toEqual({ inputTokens: 12_000, contextWindow: 128_000 });
+    expect(contextWindowTokens).toHaveBeenCalledWith(expect.objectContaining({ id: "s1" }));
+
+    contextWindowTokens.mockResolvedValue(null);
+    expect((await read("no-window")).data.usage).toBeNull();
+
+    contextWindowTokens.mockRejectedValue(new Error("model db down"));
+    expect((await read("broken")).data.usage).toBeNull();
+  });
+
+  it("没有 run usage 时不下发 usage，也没有 parts 的老消息不带 parts 字段", async () => {
+    contextWindowTokens.mockResolvedValue(128_000);
+    const socket = await ready();
+    const data = (await requestSnapshot<{ data: { usage: unknown; messages: Array<Record<string, unknown>> } }>(
+      socket, { type: "request", id: "get", action: "sessions.get", sessionId: "s1" },
+    )).data;
+    expect(data.usage).toBeNull();
+    expect(data.messages[0]).not.toHaveProperty("parts");
+  });
+
+  it("只读设备仍能读快照字段，写动作依旧被拒", async () => {
+    withPartsMismatch();
+    const socket = await ready("view");
+    expect((await requestSnapshot(socket, { type: "request", id: "get", action: "sessions.get", sessionId: "s1" })).ok)
+      .toBe(true);
+    socket.message({ type: "request", id: "send", action: "message.send", sessionId: "s1", text: "hi" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "send", ok: false, error: "read-only" });
+    expect(continueChat).not.toHaveBeenCalled();
+  });
 });
+

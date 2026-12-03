@@ -23,7 +23,7 @@ import {
   restoreFileCheckpoint,
   undoTurnCheckpoints,
 } from "./session-checkpoints";
-import { initUserState, registerUserIpc } from "./user-ipc";
+import { initUserState, loadAppSettings, registerUserIpc } from "./user-ipc";
 import { registerThemeImageIpc } from "./theme-image";
 import { registerThemePackIpc } from "./theme-pack";
 import { registerUpdaterIpc } from "./updater";
@@ -34,6 +34,7 @@ import { isPetWindow } from "./pet-window";
 import { registerExternalSessionsIpc } from "./external-sessions-ipc";
 import { registerSideChatIpc, shutdownSideChatRuns } from "./side-chat-ipc";
 import { registerSessionIpc } from "./session-ipc";
+import { resolvePhaseModel } from "./session-mode";
 import { registerWorkflowIpc } from "./workflow-ipc";
 import { startGoalReminders, shutdownGoalReminders } from "./goal-reminders";
 import { resolveWorkspaceDir } from "./sandbox";
@@ -73,20 +74,50 @@ import {
   appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups, setSessionArchived, setSessionModel,
 } from "./workspace-db";
 import { acceptTask, getTaskDetail, getTaskPlanState, listTasks, runTaskNow } from "./tasks/service";
-import { listProviders } from "./model-db";
+import { getSelection, listProviders } from "./model-db";
 import { enabledMcpTools } from "./mcp-ipc";
 import { listSkills } from "@zen/skills";
 import { RemoteBridge } from "./remote/bridge";
 
 import type { AgentSession } from "@zen/agent-core";
+import { normalizeSessionMode } from "@zen/shared";
 import type {
   AgentRunRequest,
   AgentStreamEvent,
   AskUserAnswer,
+  SessionRecord,
   ToolApprovalDecision,
 } from "@zen/shared";
 
 const sessions = new Map<string, AgentSession>();
+
+/**
+ * 手机端「上下文 N%」要用的模型窗口：按桌面同一套阶段模型优先级解析
+ * （会话覆盖 → 全局阶段默认 → 全局选择），只读真实配置；解析不出已启用模型或窗口时返回 null，
+ * 手机端据此整块不渲染，不做估算。
+ */
+async function sessionContextWindow(session: SessionRecord): Promise<number | null> {
+  const [selection, appSettings, providers] = await Promise.all([
+    getSelection(),
+    // 设置读取失败不阻塞手机端：回落到会话模型，与 agent-runner 的降级一致。
+    loadAppSettings().catch(() => null),
+    listProviders(),
+  ]);
+  const picked = resolvePhaseModel(
+    session,
+    normalizeSessionMode(session.mode),
+    {
+      providerId: session.modelProviderId || selection.providerId,
+      modelId: session.modelId || selection.modelId,
+    },
+    appSettings ? { planModel: appSettings.planModel, actModel: appSettings.actModel } : undefined,
+  );
+  const provider = providers.find((item) => item.id === picked.providerId && item.enabled);
+  const model = provider?.models.find((item) => item.id === picked.modelId && item.enabled);
+  const window = model?.capabilities?.contextWindow;
+  return typeof window === "number" && Number.isSafeInteger(window) && window > 0 ? window : null;
+}
+
 const remote = new RemoteBridge({
   file: join(zenRoot(), "remote-device.json"),
   broadcast,
@@ -125,6 +156,8 @@ const remote = new RemoteBridge({
   acceptTask,
   // 手机只能归档；取消归档不在本批登记的动作里
   archiveSession: (id) => setSessionArchived(id, true),
+  // 手机端上下文占比：真实模型窗口，解析不出就 null（中继只转发数值，不转发模型配置）
+  contextWindowTokens: sessionContextWindow,
 });
 let mainWindow: BrowserWindow | null = null;
 
