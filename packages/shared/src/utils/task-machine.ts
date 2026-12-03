@@ -7,6 +7,7 @@ import type {
   TaskGrant,
   TaskUsage,
 } from "../types";
+import { planApprovalBlocker, planGateReason, planRunRequired, taskContractFingerprint } from "./task-plan";
 
 /**
  * 持续任务状态机（对齐 nomi `tasks/machine.go` 的转移表，按本仓契约裁剪）。
@@ -43,7 +44,21 @@ export type TaskMachineEvent =
   | { type: "ack"; at: number }
   | { type: "archive"; at: number }
   | { type: "unarchive"; at: number }
-  | { type: "restarted"; at: number };
+  | { type: "restarted"; at: number }
+  /** 规划 attempt 产出计划：任务转入「等批准」，不执行任何写入 */
+  | {
+      type: "plan_ready";
+      at: number;
+      gen: number;
+      attemptId: string;
+      markdown: string;
+      summary?: string;
+      usage?: TaskUsage;
+    }
+  /** 用户批准当前计划（expectedAttemptId = 前端看到的计划 attempt，迟到批准按失效拒绝） */
+  | { type: "approve_plan"; at: number; expectedAttemptId?: string }
+  /** 重做：结束态重新排队，换新代次、清空计划与锚会话 */
+  | { type: "redo"; at: number };
 
 /** 运行时需要执行的副作用（状态机自身只改数据） */
 export type TaskEffect =
@@ -92,6 +107,8 @@ const NON_RETRYABLE = new Set([
   "config_changed",
   "invalid_input",
   "cancelled",
+  // 规划 attempt 没有正文：重试只会再花一次成本，交给用户/编辑后重跑
+  "empty_plan",
 ]);
 
 export function isRetryableError(error: TaskError): boolean {
@@ -102,6 +119,49 @@ export function isRetryableError(error: TaskError): boolean {
 export function retryBackoffMs(retry: number): number {
   const n = Math.max(1, Math.floor(retry));
   return Math.min(2 ** n * 1_000, MAX_BACKOFF_MS);
+}
+
+/**
+ * 从 startId 出发沿 dependsOn 找环，返回环路径（如 a → b → a）；无环返回 null。
+ * 自引用会返回 [id, id]。纯函数：节点由调用方提供，可用来校验创建/编辑入参。
+ */
+export function dependencyCycle(
+  startId: string,
+  lookup: (id: string) => { id: string; dependsOn?: string[] } | null | undefined,
+): string[] | null {
+  const path: string[] = [];
+  const visiting = new Set<string>();
+
+  const visit = (id: string): string[] | null => {
+    const node = lookup(id);
+    if (!node) {
+      return null;
+    }
+    if (visiting.has(id)) {
+      return [...path.slice(path.indexOf(id)), id];
+    }
+    visiting.add(id);
+    path.push(id);
+    for (const dep of node.dependsOn ?? []) {
+      const cycle = visit(dep);
+      if (cycle) {
+        return cycle;
+      }
+    }
+    path.pop();
+    visiting.delete(id);
+    return null;
+  };
+
+  return visit(startId);
+}
+
+/** 未满足的前置任务：不存在（已删除）或不是 done（含已取消/失败）都算未满足 */
+export function unmetDependencies(
+  task: Pick<Task, "dependsOn">,
+  statusOf: (id: string) => TaskStatus | null,
+): string[] {
+  return (task.dependsOn ?? []).filter((id) => statusOf(id) !== "done");
 }
 
 function reject(
@@ -174,7 +234,10 @@ function giveUp(task: Task, at: number, error: TaskError, effects: TaskEffect[])
   return next;
 }
 
-/** 排队（清掉等待态；重试时 nextRunAt 已在调用处写好） */
+/**
+ * 排队（清掉等待态；重试时 nextRunAt 已在调用处写好）。
+ * 写型任务没有有效批准时一律排队成「规划 attempt」：没有计划可绕过的执行入口。
+ */
 function enqueue(
   task: Task,
   at: number,
@@ -182,7 +245,8 @@ function enqueue(
   cause: TaskAttemptCause,
   note?: string,
 ): Task {
-  effects.push({ kind: "enqueue", cause, note });
+  const effective: TaskAttemptCause = planRunRequired(task) ? "plan" : cause;
+  effects.push({ kind: "enqueue", cause: effective, note });
   return {
     ...task,
     status: "queued",
@@ -234,7 +298,8 @@ export function transition(
         ackedAt: undefined,
         updatedAt: event.at,
       };
-      return ok(next, attempt, [{ kind: "enqueue", cause: event.cause }]);
+      const effects: TaskEffect[] = [];
+      return ok(enqueue(next, event.at, effects, event.cause), attempt, effects);
     }
 
     case "slot_acquired": {
@@ -257,6 +322,17 @@ export function transition(
           updatedAt: event.at,
         };
         return ok(next, attempt, [{ kind: "deliver", what: "expired" }]);
+      }
+      // 执行 attempt 必须在有效批准下开始；规划 attempt 本身就是产出批准的前提
+      if (event.cause === "plan") {
+        if (!planRunRequired(task)) {
+          return reject(task, attempt, "plan_not_required");
+        }
+      } else {
+        const blocked = planGateReason(task, attempt);
+        if (blocked) {
+          return reject(task, attempt, blocked);
+        }
       }
       const gen = task.gen + 1;
       const next: Task = {
@@ -406,6 +482,10 @@ export function transition(
       if (event.gen !== undefined && event.gen !== task.gen) {
         return reject(task, attempt, "stale");
       }
+      const blocked = planGateReason(task, attempt);
+      if (blocked) {
+        return reject(task, attempt, blocked);
+      }
       const effects: TaskEffect[] = [];
       const accepted = copyAttempt(attempt);
       accepted.status = "succeeded";
@@ -419,6 +499,11 @@ export function transition(
       }
       if (event.gen !== undefined && event.gen !== task.gen) {
         return reject(task, attempt, "stale");
+      }
+      // 退回后会立刻重新排队执行：没有有效批准就不能再执行
+      const blocked = planGateReason(task, attempt);
+      if (blocked) {
+        return reject(task, attempt, blocked);
       }
       const effects: TaskEffect[] = [];
       const rejected = copyAttempt(attempt);
@@ -503,8 +588,97 @@ export function transition(
         nextRunAt: undefined,
         updatedAt: event.at,
       };
-      effects.push({ kind: "enqueue", cause: "resume" });
-      return ok(next, interrupted, effects);
+      // 已批准的写型任务重启后直接续跑；未批准 / 规划中的重新规划
+      return ok(enqueue(next, event.at, effects, "resume"), interrupted, effects);
+    }
+
+    case "plan_ready": {
+      if (task.status !== "running" || !attempt || attempt.gen !== event.gen) {
+        return reject(task, attempt, "stale");
+      }
+      if (attempt.id !== event.attemptId || attempt.cause !== "plan") {
+        return reject(task, attempt, "illegal");
+      }
+      const markdown = event.markdown.trim();
+      if (!markdown) {
+        return reject(task, attempt, "invalid");
+      }
+      const produced = copyAttempt(attempt);
+      produced.status = "waiting_user";
+      produced.endedAt = event.at;
+      produced.result = { summary: event.summary ?? markdown };
+      if (event.usage) {
+        produced.usage = event.usage;
+      }
+      const next: Task = {
+        ...task,
+        status: "waiting_user",
+        wait: { kind: "approval", resumeTo: "queued" },
+        plan: {
+          attemptId: attempt.id,
+          markdown,
+          gen: task.gen,
+          fingerprint: taskContractFingerprint(task),
+        },
+        retryCount: 0,
+        consecutiveFailures: 0,
+        lastError: undefined,
+        updatedAt: event.at,
+      };
+      return ok(next, produced, [{ kind: "release_slot", gen: event.gen }]);
+    }
+
+    case "approve_plan": {
+      const blocked = planApprovalBlocker(task, attempt, event.expectedAttemptId);
+      if (blocked) {
+        return reject(task, attempt, blocked);
+      }
+      const plan = task.plan;
+      if (!plan) {
+        return reject(task, attempt, "plan_missing");
+      }
+      if (plan.approvedAt !== undefined) {
+        // 重复批准不改时间，保持幂等
+        return ok(task, attempt, []);
+      }
+      const effects: TaskEffect[] = [];
+      const next: Task = {
+        ...task,
+        plan: { ...plan, approvedAt: event.at },
+        updatedAt: event.at,
+      };
+      // 批准后入队执行：计划已批准，不会又被转成规划 attempt
+      return ok(enqueue(next, event.at, effects, "resume"), attempt, effects);
+    }
+
+    case "redo": {
+      if (task.archivedAt !== undefined) {
+        return reject(task, attempt, "archived");
+      }
+      if (task.status !== "done" && task.status !== "failed" && task.status !== "cancelled") {
+        return reject(task, attempt, "illegal");
+      }
+      if (!task.enabled) {
+        return reject(task, attempt, "paused");
+      }
+      const effects: TaskEffect[] = [];
+      // 换新代次：旧计划、旧锚会话（及其 worktree）都不再属于这次重做
+      const next: Task = {
+        ...task,
+        status: "queued",
+        gen: task.gen + 1,
+        plan: undefined,
+        anchorSessionId: undefined,
+        retryCount: 0,
+        consecutiveFailures: 0,
+        lastError: undefined,
+        wait: undefined,
+        nextRunAt: undefined,
+        endedAt: undefined,
+        ackedAt: undefined,
+        updatedAt: event.at,
+      };
+      return ok(enqueue(next, event.at, effects, "redo"), attempt, effects);
     }
 
     default:

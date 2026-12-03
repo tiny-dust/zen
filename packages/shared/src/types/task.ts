@@ -77,12 +77,62 @@ export interface TaskUsage {
   outputTokens: number;
 }
 
+/**
+ * 执行计划：由某次规划 attempt 产出，用户批准后才允许执行/验收。
+ * `fingerprint` 是产出时的任务契约指纹（标题/目标/能力/模型/完成标准/依赖/验收/授权）：
+ * 契约一变，旧计划（含已批准的）即失效。`gen` 只约束「未批准」的计划：
+ * 代次变化（重启恢复、取消、重做）后未批准的计划作废，已批准的不会因重启/重试失效。
+ */
+export interface TaskPlan {
+  /** 产出计划的执行 id */
+  attemptId: string;
+  markdown: string;
+  /** 用户批准时刻；空 = 未批准 */
+  approvedAt?: number;
+  gen: number;
+  /** 契约指纹（旧数据没有该字段，按失效处理） */
+  fingerprint?: string;
+}
+
+/** 计划门禁缺口的可读原因（执行/验收/退回时拒绝用） */
+export type TaskPlanGateReason = "plan_missing" | "plan_stale" | "plan_not_approved";
+
+/** 批准被拒绝的可读原因 */
+export type TaskPlanApproveError = "plan_missing" | "stale" | "not_pending";
+
+/**
+ * 计划状态（tasks:plan-state 只读查询）：前端据此展示「不需要 / 生成中 / 待批准 / 已批准 / 失效」，
+ * 不自己从 task.plan 推断。
+ */
+export interface TaskPlanState {
+  /** 该任务是否必须先在有效批准下执行 */
+  needPlan: boolean;
+  status: "not_required" | "none" | "generating" | "pending" | "approved" | "stale";
+  /** 产出计划的执行 id（生成中时为当前规划 attempt） */
+  attemptId?: string;
+  markdown?: string;
+  approvedAt?: number;
+  /** 当前契约指纹：前端可用来判断展示的计划是否对应最新契约 */
+  contractFingerprint: string;
+  /** 需要计划但当前不能执行时的原因 */
+  blockedReason?: TaskPlanGateReason;
+}
+
 /** 一次执行（attempt）：任务的每次运行都留一条 */
 export interface TaskAttempt {
   id: string;
   taskId: string;
   gen: number;
-  cause: "manual" | "schedule" | "event" | "retry" | "resume" | "followup";
+  cause:
+    | "manual"
+    | "schedule"
+    | "event"
+    | "retry"
+    | "resume"
+    | "followup"
+    | "redo"
+    /** 规划 attempt：只读产出计划，不建 worktree、不执行写入 */
+    | "plan";
   status: "running" | "waiting_user" | "awaiting_accept" | "succeeded" | "failed" | "cancelled" | "interrupted" | "rejected";
   startedAt: number;
   endedAt?: number;
@@ -121,6 +171,8 @@ export interface Task {
   goal: string;
   /** 从对话派生的任务记住来源会话 */
   originConversationId?: string;
+  /** 前置任务：全部 done 才允许启动；被取消/删除都算未满足 */
+  dependsOn?: string[];
   trigger: TaskTrigger;
   executor: TaskExecutor;
   grant: TaskGrant;
@@ -129,6 +181,13 @@ export interface Task {
   acceptance: "auto" | "user";
   priority?: TaskPriority;
   category?: TaskCategory;
+  /** 本次执行计划（产出后需用户批准）；重做时清空 */
+  plan?: TaskPlan;
+  /**
+   * 任务锚会话：任务首次执行时创建，之后的重试 / 继续修改 / 重启恢复都复用它，
+   * 它同时也是任务 worktree 的归属会话；重做会换新锚会话（旧 worktree 保留）。
+   */
+  anchorSessionId?: string;
   status: TaskStatus;
   enabled: boolean;
   gen: number;
@@ -150,12 +209,16 @@ export interface Task {
 export interface TaskInput {
   title: string;
   goal: string;
+  /** 从对话派生的任务记住来源会话：运行时继承它的工作区（项目区任务会建 worktree） */
+  originConversationId?: string;
   trigger: TaskTrigger;
   executor: TaskExecutor;
   acceptance?: "auto" | "user";
   priority?: TaskPriority;
   category?: TaskCategory;
   budget?: { maxRetries?: number };
+  /** 前置任务：全部 done 才允许启动 */
+  dependsOn?: string[];
   /** 授权由渲染层按所选能力/目录/期限推导，主进程再逐项校验 */
   grant: Omit<TaskGrant, "grantedAt">;
 }

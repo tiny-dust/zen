@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { TASK_AUTO_PAUSE_AFTER_FAILURES, transition } from "./task-machine";
+import {
+  TASK_AUTO_PAUSE_AFTER_FAILURES,
+  dependencyCycle,
+  transition,
+  unmetDependencies,
+} from "./task-machine";
+import {
+  isPlanPending,
+  planGateReason,
+  planRunRequired,
+  taskContractFingerprint,
+  taskNeedsPlan,
+} from "./task-plan";
 
 import type { Task, TaskAttempt, TaskStatus } from "../types";
 
@@ -27,8 +39,8 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
-function runningTask(): { task: Task; attempt: TaskAttempt } {
-  const task = makeTask({ status: "running", gen: 1, lastAttemptId: "a1" });
+function runningTask(overrides: Partial<Task> = {}): { task: Task; attempt: TaskAttempt } {
+  const task = makeTask({ status: "running", gen: 1, lastAttemptId: "a1", ...overrides });
   const attempt: TaskAttempt = {
     id: "a1",
     taskId: "t1",
@@ -39,6 +51,30 @@ function runningTask(): { task: Task; attempt: TaskAttempt } {
     usage: { inputTokens: 0, outputTokens: 0 },
   };
   return { task, attempt };
+}
+
+/** 写型任务：工具含 file_write、授权等级 2 —— 必须先规划、批准后执行 */
+function makeWriteTask(overrides: Partial<Task> = {}): Task {
+  return makeTask({
+    executor: { kind: "agent", tools: ["read", "file_write"], model: null },
+    grant: { level: 2, paths: ["/repo"], grantedAt: 0 },
+    ...overrides,
+  });
+}
+
+/** 已批准且契约匹配的计划（执行 attempt 仍在跑） */
+function approvedTask(overrides: Partial<Task> = {}): Task {
+  const task = makeWriteTask({ status: "running", gen: 2, lastAttemptId: "run-1", ...overrides });
+  return {
+    ...task,
+    plan: {
+      attemptId: "plan-1",
+      markdown: "# 计划\n1. 改文件",
+      gen: 1,
+      approvedAt: AT - 1,
+      fingerprint: taskContractFingerprint(task),
+    },
+  };
 }
 
 describe("task-machine 触发与排队", () => {
@@ -330,5 +366,336 @@ describe("task-machine 人工操作与恢复", () => {
     const decided = transition(asking, null, { type: "decide", at: AT, input: "用 A 方案" });
     expect(decided.task.status).toBe("queued");
     expect(decided.effects).toEqual([{ kind: "enqueue", cause: "resume", note: "用 A 方案" }]);
+  });
+});
+
+describe("task-machine 依赖", () => {
+  const nodes = (list: Array<{ id: string; dependsOn?: string[] }>) => (id: string) =>
+    list.find((item) => item.id === id);
+
+  it("链式依赖无环；自引用与间接环都能找到", () => {
+    expect(
+      dependencyCycle("a", nodes([{ id: "a", dependsOn: ["b"] }, { id: "b", dependsOn: ["c"] }, { id: "c" }])),
+    ).toBeNull();
+    expect(dependencyCycle("a", nodes([{ id: "a", dependsOn: ["a"] }]))).toEqual(["a", "a"]);
+    expect(
+      dependencyCycle(
+        "a",
+        nodes([
+          { id: "a", dependsOn: ["b"] },
+          { id: "b", dependsOn: ["c"] },
+          { id: "c", dependsOn: ["a"] },
+        ]),
+      ),
+    ).toEqual(["a", "b", "c", "a"]);
+  });
+
+  it("未满足的依赖：非 done、已取消、已删除都算未满足", () => {
+    const statuses: Record<string, TaskStatus> = { done: "done", idle: "idle", cancelled: "cancelled" };
+    const statusOf = (id: string) => statuses[id] ?? null;
+    expect(unmetDependencies({ dependsOn: ["done"] }, statusOf)).toEqual([]);
+    expect(unmetDependencies({ dependsOn: ["idle", "cancelled", "gone"] }, statusOf)).toEqual([
+      "idle",
+      "cancelled",
+      "gone",
+    ]);
+    expect(unmetDependencies({}, statusOf)).toEqual([]);
+  });
+});
+
+describe("task-machine 写型任务先规划", () => {
+  it("判定：通知 / 只读 agent / 低授权不需要计划，写能力或高授权必须规划", () => {
+    expect(taskNeedsPlan({ kind: "notify", text: "喝水" }, { level: 0 })).toBe(false);
+    expect(taskNeedsPlan({ kind: "agent", tools: ["read", "web"] }, { level: 1 })).toBe(false);
+    expect(taskNeedsPlan({ kind: "agent", tools: ["read", "file_write"] }, { level: 1 })).toBe(true);
+    expect(taskNeedsPlan({ kind: "agent", tools: ["read", "shell"] }, { level: 1 })).toBe(true);
+    expect(taskNeedsPlan({ kind: "agent", tools: ["read"] }, { level: 2 })).toBe(true);
+  });
+
+  it("写型任务首次触发排队成规划 attempt（cause=plan）", () => {
+    const result = transition(makeWriteTask(), null, { type: "trigger", at: AT, cause: "manual" });
+    expect(result.ok).toBe(true);
+    expect(result.task.status).toBe("queued");
+    expect(result.effects).toEqual([{ kind: "enqueue", cause: "plan", note: undefined }]);
+  });
+
+  it("写型任务没有批准时，非规划 attempt 不能开始执行（plan_missing）", () => {
+    const queued = makeWriteTask({ status: "queued" });
+    const blocked = transition(queued, null, {
+      type: "slot_acquired",
+      at: AT,
+      attemptId: "run-1",
+      cause: "manual",
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.reason).toBe("plan_missing");
+
+    const plan = transition(queued, null, {
+      type: "slot_acquired",
+      at: AT,
+      attemptId: "plan-1",
+      cause: "plan",
+    });
+    expect(plan.ok).toBe(true);
+    expect(plan.attempt?.cause).toBe("plan");
+  });
+
+  it("规划产出计划：任务等批准，计划带契约指纹；空计划拒绝", () => {
+    const { task, attempt } = runningTask({
+      executor: { kind: "agent", tools: ["file_write"] },
+      grant: { level: 2, paths: [], grantedAt: 0 },
+    });
+    const planAttempt: TaskAttempt = { ...attempt, cause: "plan" };
+    const ready = transition(task, planAttempt, {
+      type: "plan_ready",
+      at: AT + 1,
+      gen: 1,
+      attemptId: "a1",
+      markdown: "  # 计划\n1. 改文件  ",
+    });
+    expect(ready.ok).toBe(true);
+    expect(ready.task.status).toBe("waiting_user");
+    expect(ready.task.wait).toEqual({ kind: "approval", resumeTo: "queued" });
+    expect(ready.task.plan).toMatchObject({
+      attemptId: "a1",
+      markdown: "# 计划\n1. 改文件",
+      gen: 1,
+      fingerprint: taskContractFingerprint(ready.task),
+    });
+    expect(ready.attempt?.status).toBe("waiting_user");
+    expect(ready.effects).toEqual([{ kind: "release_slot", gen: 1 }]);
+
+    expect(
+      transition(task, planAttempt, {
+        type: "plan_ready",
+        at: AT + 1,
+        gen: 1,
+        attemptId: "a1",
+        markdown: "   ",
+      }).reason,
+    ).toBe("invalid");
+    expect(
+      transition(task, attempt, {
+        type: "plan_ready",
+        at: AT + 1,
+        gen: 1,
+        attemptId: "a1",
+        markdown: "# 计划",
+      }).reason,
+    ).toBe("illegal");
+  });
+
+  it("批准：校验计划归属与契约，批准后入队执行；重复批准幂等", () => {
+    const waitingBase = makeWriteTask({ status: "waiting_user", gen: 1, lastAttemptId: "plan-1" });
+    const waiting: Task = {
+      ...waitingBase,
+      plan: {
+        attemptId: "plan-1",
+        markdown: "# 计划",
+        gen: 1,
+        fingerprint: taskContractFingerprint(waitingBase),
+      },
+      wait: { kind: "approval", resumeTo: "queued" },
+    };
+
+    expect(
+      transition(waiting, null, { type: "approve_plan", at: AT, expectedAttemptId: "plan-old" })
+        .reason,
+    ).toBe("stale");
+
+    const approved = transition(waiting, null, { type: "approve_plan", at: AT });
+    expect(approved.ok).toBe(true);
+    expect(approved.task.status).toBe("queued");
+    expect(approved.task.plan?.approvedAt).toBe(AT);
+    expect(approved.effects).toEqual([{ kind: "enqueue", cause: "resume", note: undefined }]);
+
+    const again = transition(approved.task, null, { type: "approve_plan", at: AT + 10 });
+    expect(again.ok).toBe(true);
+    expect(again.task.plan?.approvedAt).toBe(AT);
+    expect(again.effects).toEqual([]);
+
+    expect(transition(makeWriteTask(), null, { type: "approve_plan", at: AT }).reason).toBe(
+      "plan_missing",
+    );
+  });
+
+  it("已批准的计划放行执行；契约变化后失效", () => {
+    const approved = approvedTask();
+    expect(planRunRequired(approved)).toBe(false);
+    expect(planGateReason(approved, null)).toBeNull();
+    const queued = { ...approved, status: "queued" as const };
+    expect(
+      transition(queued, null, {
+        type: "slot_acquired",
+        at: AT,
+        attemptId: "run-2",
+        cause: "resume",
+      }).ok,
+    ).toBe(true);
+
+    const edited = { ...approved, status: "queued" as const, title: "改过的标题" };
+    expect(planRunRequired(edited)).toBe(true);
+    expect(planGateReason(edited, null)).toBe("plan_stale");
+    expect(
+      transition(edited, null, {
+        type: "slot_acquired",
+        at: AT,
+        attemptId: "run-2",
+        cause: "resume",
+      }).reason,
+    ).toBe("plan_stale");
+    // 契约变了：重新触发会重新规划
+    expect(
+      transition({ ...edited, status: "idle" }, null, { type: "trigger", at: AT, cause: "manual" })
+        .effects,
+    ).toEqual([{ kind: "enqueue", cause: "plan", note: undefined }]);
+  });
+
+  it("未批准计划拦住验收与退回；批准后放行", () => {
+    const pending = approvedTask({ status: "awaiting_accept", lastAttemptId: "run-1" });
+    const attempt: TaskAttempt = {
+      id: "run-1",
+      taskId: "t1",
+      gen: 2,
+      cause: "resume",
+      status: "awaiting_accept",
+      startedAt: AT,
+      usage: { inputTokens: 0, outputTokens: 0 },
+    };
+    const unapproved: Task = {
+      ...pending,
+      plan: { ...pending.plan!, approvedAt: undefined, gen: pending.gen },
+    };
+    expect(planGateReason(unapproved, attempt)).toBe("plan_not_approved");
+    expect(transition(unapproved, attempt, { type: "accept", at: AT }).reason).toBe(
+      "plan_not_approved",
+    );
+    expect(
+      transition(unapproved, attempt, { type: "reject", at: AT, feedback: "再改" }).reason,
+    ).toBe("plan_not_approved");
+
+    const approved = transition(pending, attempt, { type: "accept", at: AT });
+    expect(approved.ok).toBe(true);
+    expect(approved.task.status).toBe("done");
+  });
+
+  it("未批准计划的代次变化使其失效：isPlanPending 不再为真，也不能批准", () => {
+    const task = makeWriteTask({ gen: 3, lastAttemptId: "plan-1" });
+    const plan = {
+      attemptId: "plan-1",
+      markdown: "# 计划",
+      gen: 2,
+      fingerprint: taskContractFingerprint(task),
+    };
+    expect(isPlanPending({ ...task, plan }, null)).toBe(false);
+    expect(planGateReason({ ...task, plan }, null)).toBe("plan_stale");
+    expect(
+      transition(
+        { ...task, status: "waiting_user", plan, wait: { kind: "approval", resumeTo: "queued" } },
+        null,
+        { type: "approve_plan", at: AT },
+      ).reason,
+    ).toBe("stale");
+  });
+
+  it("产出计划的执行被中断：计划不能批准", () => {
+    const task = approvedTask({ status: "waiting_user", lastAttemptId: "plan-1" });
+    const planAttempt: TaskAttempt = {
+      id: "plan-1",
+      taskId: "t1",
+      gen: 2,
+      cause: "plan",
+      status: "interrupted",
+      startedAt: AT,
+      usage: { inputTokens: 0, outputTokens: 0 },
+    };
+    expect(transition(task, planAttempt, { type: "approve_plan", at: AT }).reason).toBe("stale");
+  });
+
+  it("重启：规划中的 attempt 标 interrupted 并重新规划；已批准的写型任务直接续跑", () => {
+    const planning = runningTask({
+      executor: { kind: "agent", tools: ["file_write"] },
+      grant: { level: 2, paths: [], grantedAt: 0 },
+    });
+    const restartedPlan = transition(
+      planning.task,
+      { ...planning.attempt, cause: "plan" },
+      { type: "restarted", at: AT },
+    );
+    expect(restartedPlan.attempt?.status).toBe("interrupted");
+    expect(restartedPlan.task.status).toBe("queued");
+    expect(restartedPlan.effects).toEqual([{ kind: "enqueue", cause: "plan", note: undefined }]);
+
+    const runningAttempt: TaskAttempt = {
+      id: "run-1",
+      taskId: "t1",
+      gen: 2,
+      cause: "resume",
+      status: "running",
+      startedAt: AT,
+      usage: { inputTokens: 0, outputTokens: 0 },
+    };
+    const restartedRun = transition(approvedTask(), runningAttempt, {
+      type: "restarted",
+      at: AT,
+    });
+    expect(restartedRun.task.status).toBe("queued");
+    expect(restartedRun.effects).toEqual([{ kind: "enqueue", cause: "resume", note: undefined }]);
+  });
+
+  it("规划失败：空计划属于不可重试错误，直接落 failed", () => {
+    const { task, attempt } = runningTask({
+      executor: { kind: "agent", tools: ["file_write"] },
+      grant: { level: 2, paths: [], grantedAt: 0 },
+    });
+    const failed = transition(
+      task,
+      { ...attempt, cause: "plan" },
+      {
+        type: "failed",
+        at: AT + 1,
+        gen: 1,
+        error: { code: "empty_plan", message: "模型没有产出计划正文" },
+      },
+    );
+    expect(failed.ok).toBe(true);
+    expect(failed.task.status).toBe("failed");
+    expect(failed.task.retryCount).toBe(0);
+    expect(failed.task.nextRunAt).toBeUndefined();
+  });
+});
+
+describe("task-machine 重做", () => {
+  it("done / failed / cancelled 可重做：换代次、清计划与锚会话", () => {
+    const done = makeTask({
+      status: "done",
+      gen: 3,
+      endedAt: AT,
+      anchorSessionId: "s1",
+      plan: { attemptId: "a1", markdown: "# 计划", gen: 3, approvedAt: AT },
+    });
+    const redone = transition(done, null, { type: "redo", at: AT + 1 });
+    expect(redone.task.status).toBe("queued");
+    expect(redone.task.gen).toBe(4);
+    expect(redone.task.plan).toBeUndefined();
+    expect(redone.task.anchorSessionId).toBeUndefined();
+    expect(redone.task.endedAt).toBeUndefined();
+    expect(redone.effects).toEqual([{ kind: "enqueue", cause: "redo" }]);
+
+    expect(transition(makeTask({ status: "failed" }), null, { type: "redo", at: AT }).ok).toBe(true);
+    expect(transition(makeTask({ status: "cancelled" }), null, { type: "redo", at: AT }).ok).toBe(true);
+  });
+
+  it("运行中 / 暂停 / 归档不能重做", () => {
+    expect(transition(makeTask({ status: "running" }), null, { type: "redo", at: AT }).reason).toBe(
+      "illegal",
+    );
+    expect(transition(makeTask({ status: "done", enabled: false }), null, {
+      type: "redo",
+      at: AT,
+    }).reason).toBe("paused");
+    expect(
+      transition(makeTask({ status: "done", archivedAt: AT }), null, { type: "redo", at: AT }).reason,
+    ).toBe("archived");
   });
 });

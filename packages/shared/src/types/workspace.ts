@@ -14,6 +14,23 @@ export interface Workspace {
   createdAt: number;
 }
 
+/** 外部 CLI 原生会话绑定的有效性：active 可续聊；stale = 上次续聊失败；invalid = cwd 已变化 */
+export type CliSessionBindingState = "active" | "stale" | "invalid";
+
+/** 厂商会话 ID 绑定：厂商 id + 产生它的 CLI + 当时的 cwd，三者任一不匹配都不复用 */
+export interface SessionCliBinding {
+  /** 厂商自己的会话 ID（claude --resume / codex exec resume） */
+  sessionId: string;
+  /** 产生这个 ID 的 CLI：不跨 CLI 复用 */
+  runtime: CliRuntimeId;
+  /** 产生时的 cwd：目录不同不能续聊 */
+  cwd: string;
+  state: CliSessionBindingState;
+}
+
+/** 按 CLI 分槽的续聊绑定：key 是产生该厂商会话的 CLI，槽位互不覆盖 */
+export type SessionCliBindingMap = Partial<Record<CliRuntimeId, SessionCliBinding>>;
+
 export interface SessionRecord {
   id: string;
   title: string;
@@ -44,6 +61,8 @@ export interface SessionRecord {
   goal?: SessionGoal | null;
   /** 会话底座：外部 CLI；null/缺省 = 走 API 模型（旧会话一律 API 路径） */
   runtimeCli?: CliRuntimeId | null;
+  /** 厂商会话绑定（原生续聊）；null/缺省 = 还没有可续聊的厂商会话 */
+  cliSession?: SessionCliBinding | null;
 }
 
 /** 一个会话独占的 Git worktree；path 是该项目在工作树内的实际工作目录。 */
