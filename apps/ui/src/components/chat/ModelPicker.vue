@@ -179,6 +179,41 @@ const actSlot = computed(() => resolvePhase("act"));
 /** 双模型展示只由会话的 P/A 开关决定：关闭时阶段配置保留但不生效 */
 const dualMode = computed(() => pairMode.value);
 
+/** 外部 CLI 会话：执行模型由 CLI 自己决定，输入框的 P/A 配置不代表实际执行 */
+const cliRuntime = computed(() => chatStore.sessionRuntimeCli);
+
+/** P/A 开关的状态说明：开启时列出两段生效模型，关闭时明确当前是单模型 */
+const pairModeStateText = computed(() => {
+  if (cliRuntime.value) {
+    return t("chat.model.pairModeExternal");
+  }
+  if (!pairMode.value) {
+    return t("chat.model.pairModeOffHint", {
+      model:
+        displayedModel.value?.model.name ||
+        displayedModel.value?.provider.name ||
+        t("chat.model.noModel"),
+    });
+  }
+  return t("chat.model.pairModeOnHint", {
+    plan: planSlot.value.label || t("chat.model.noModel"),
+    act: actSlot.value.label || t("chat.model.noModel"),
+  });
+});
+
+/** P/A 行是真正的双向开关：开启后进入配置 tab；关闭回落会话单模型（阶段配置保留） */
+async function togglePairMode() {
+  if (cliRuntime.value) {
+    return;
+  }
+  const next = !pairMode.value;
+  if (next) {
+    modelsStore.setAutoRoute(false);
+    activeTab.value = "phases";
+  }
+  await chatStore.setPairMode(next);
+}
+
 /** 触发器展示的模型：会话模式对应的阶段（plan 模式看计划模型，其余看执行模型） */
 const displayedModel = computed(() => {
   const selection = activeModelSelection.value;
@@ -508,19 +543,39 @@ defineExpose({
       <span v-if="!compact && autoRoute && !dualMode" class="shrink-0 text-[var(--color-accent)]" :title="triggerTitle">
         <Sparkles class="size-3" aria-hidden="true" />
       </span>
-      <!-- 单模型：一个名字；双模型：计划 → 执行，两个名字都要看得见 -->
-      <span v-if="!compact && dualMode" class="flex min-w-0 items-center gap-1 font-medium">
+      <!-- 双模型：P · / A · 各显示自己的模型（回退到全局默认或会话模型时标「默认」）；单模型：明确写「单模型」 -->
+      <span v-if="!compact && dualMode && !cliRuntime" class="flex min-w-0 items-center gap-1 font-medium">
         <span
-          class="max-w-[112px] truncate"
+          class="flex min-w-0 items-center gap-0.5"
           :class="currentPhase === 'plan' ? 'text-[var(--color-accent)]' : ''"
-        >{{ planSlot.label || t("chat.model.noModel") }}</span>
+        >
+          <span class="shrink-0 text-[10px] text-[var(--color-dim)]">{{ t("chat.model.phasePrefixPlan") }}</span>
+          <span class="max-w-[104px] truncate">{{ planSlot.label || t("chat.model.noModel") }}</span>
+          <span
+            v-if="planSlot.source !== 'override'"
+            class="shrink-0 rounded border border-[var(--color-line-strong)] px-1 text-[10px] font-normal text-[var(--color-mut)]"
+          >{{ t("chat.model.defaultTag") }}</span>
+        </span>
         <ArrowRight class="size-3 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
         <span
-          class="max-w-[112px] truncate"
+          class="flex min-w-0 items-center gap-0.5"
           :class="currentPhase === 'act' ? 'text-[var(--color-accent)]' : ''"
-        >{{ actSlot.label || t("chat.model.noModel") }}</span>
+        >
+          <span class="shrink-0 text-[10px] text-[var(--color-dim)]">{{ t("chat.model.phasePrefixAct") }}</span>
+          <span class="max-w-[104px] truncate">{{ actSlot.label || t("chat.model.noModel") }}</span>
+          <span
+            v-if="actSlot.source !== 'override'"
+            class="shrink-0 rounded border border-[var(--color-line-strong)] px-1 text-[10px] font-normal text-[var(--color-mut)]"
+          >{{ t("chat.model.defaultTag") }}</span>
+        </span>
       </span>
-      <span v-else-if="!compact" class="truncate font-medium">{{ displayedModel?.model.name || displayedModel?.provider.name || t("chat.model.noModel") }}</span>
+      <span v-else-if="!compact" class="flex min-w-0 items-center gap-1">
+        <span
+          class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]"
+          :title="cliRuntime ? t('chat.model.pairModeExternal') : t('chat.model.singleHint')"
+        >{{ cliRuntime ? t("chat.model.pairModeNa") : t("chat.model.singleTag") }}</span>
+        <span class="truncate font-medium">{{ displayedModel?.model.name || displayedModel?.provider.name || t("chat.model.noModel") }}</span>
+      </span>
       <svg
         v-if="!compact"
         class="size-3 shrink-0 text-[var(--color-mut)]"
@@ -553,6 +608,52 @@ defineExpose({
           @click="pickTab(tab.id)"
         >
           {{ tab.label }}
+        </Button>
+      </div>
+
+      <!-- P/A 开关：任何 tab、搜索中都不隐藏；关闭时明确写「单模型」，不再靠看不见的勾表达状态 -->
+      <div class="flex flex-none items-center gap-2 border-b border-[var(--color-line)] px-3 py-2">
+        <Button
+          variant="ghost"
+          class="flex min-h-[34px] w-full items-center justify-start gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] font-normal hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+          :class="
+            pairMode && !cliRuntime
+              ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+              : 'text-[var(--color-txt)]'
+          "
+          :disabled="Boolean(cliRuntime)"
+          :aria-pressed="pairMode && !cliRuntime"
+          :aria-label="t('chat.model.pairMode')"
+          :title="cliRuntime ? t('chat.model.pairModeExternal') : t('chat.model.pairModeHint')"
+          @click="togglePairMode"
+        >
+          <span
+            class="flex size-3.5 shrink-0 items-center justify-center rounded-full border"
+            :class="
+              pairMode
+                ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-composer-surface)]'
+                : 'border-[var(--color-line-strong)] text-transparent'
+            "
+            aria-hidden="true"
+          >
+            <Check class="size-2.5" />
+          </span>
+          <Layers class="size-3.5 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
+          <span class="flex min-w-0 flex-1 flex-col">
+            <span class="truncate">{{ t("chat.model.pairMode") }}</span>
+            <span class="w-full truncate text-[11px] font-normal leading-4 text-[var(--color-mut)]">
+              {{ pairModeStateText }}
+            </span>
+          </span>
+          <span class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]">
+            {{
+              cliRuntime
+                ? t("chat.model.pairModeNa")
+                : pairMode
+                  ? t("chat.model.pairModeOnTag")
+                  : t("chat.model.singleTag")
+            }}
+          </span>
         </Button>
       </div>
 
@@ -690,33 +791,6 @@ defineExpose({
               >
                 {{ t("model-routing.modelRouting.reasonPrefix") }}{{ routingReason }}
               </p>
-              <!-- P/A 选项：选中即本会话双模型（与「计划模式」无关），可直接在 tab 内配置 Plan / Act -->
-              <Button
-                v-if="!activePhase"
-                variant="ghost"
-                class="flex min-h-[40px] w-full items-center justify-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-normal hover:bg-[var(--color-menu-hover)]"
-                :class="
-                  pairMode
-                    ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
-                    : 'text-[var(--color-txt)]'
-                "
-                :aria-label="t('chat.model.pairMode')"
-                :title="t('chat.model.pairModeHint')"
-                @click="pickPairMode"
-              >
-                <Check
-                  class="size-3.5 shrink-0 text-[var(--color-accent)]"
-                  :class="pairMode ? '' : 'invisible'"
-                  aria-hidden="true"
-                />
-                <Layers class="size-3.5 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
-                <span class="flex min-w-0 flex-1 flex-col">
-                  <span class="truncate">{{ t("chat.model.pairMode") }}</span>
-                  <span class="w-full truncate text-[11px] font-normal leading-4 text-[var(--color-mut)]">
-                    {{ t("chat.model.pairModeSubtitle") }}
-                  </span>
-                </span>
-              </Button>
             </div>
             <Button
               v-for="item in filtered"

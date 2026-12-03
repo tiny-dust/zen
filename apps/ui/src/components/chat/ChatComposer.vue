@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { IconArrowUp as ArrowUp, IconCheck as Check, IconChevronDown as ChevronDown, IconPhotoPlus as ImagePlus, IconWorld as Globe, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconPlus as Plus, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconSitemap as Workflow, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
+import { IconArrowUp as ArrowUp, IconCheck as Check, IconChevronDown as ChevronDown, IconFolder as Folder, IconPhotoPlus as ImagePlus, IconWorld as Globe, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconPlus as Plus, IconRobot as Bot, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconUserCircle as UserCircle, IconSitemap as Workflow, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import FileIcon from "@/components/files/FileIcon.vue";
-import FileLabel from "@/components/files/FileLabel.vue";
 import ComposerEditor from "@/components/chat/ComposerEditor.vue";
 import ImageStudioDialog from "@/components/chat/ImageStudioDialog.vue";
 import AskUserCard from "@/components/chat/AskUserCard.vue";
@@ -28,6 +27,13 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useComposerFiles } from "@/composables/useComposerFiles";
 import { useComposerTriggers } from "@/composables/useComposerTriggers";
 import { useMediaQuery } from "@/composables/useMediaQuery";
@@ -38,10 +44,11 @@ import { SLASH_COMMANDS, type SlashCommandId } from "@/lib/slash-commands";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
+import { useSettingsStore } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { ComposerElementMark } from "@/lib/browser-element";
-import type { GeneratedImageRecord, ReasoningEffort } from "@zen/shared";
+import type { ChatGptAuthStatus, CliRuntimeId, GeneratedImageRecord, ReasoningEffort } from "@zen/shared";
 
 const { t } = useI18n();
 const emit = defineEmits<{ openWorkflow: [] }>();
@@ -299,6 +306,68 @@ const modelPickerRef = ref<PickerHandle | null>(null);
 const contextPickerRef = ref<PickerHandle | null>(null);
 const permissionPickerRef = ref<PickerHandle | null>(null);
 
+/** 会话底座：null = Zen 内置（API 模型），否则为本机 CLI；只展示真实探测到的 CLI */
+const cliRuntimes = ref<Array<{ id: CliRuntimeId; label: string; path: string | null }>>([]);
+
+onMounted(() => {
+  void window.zen?.agent
+    ?.cliRuntimes?.()
+    .then((list) => {
+      cliRuntimes.value = list;
+    })
+    .catch(() => undefined);
+});
+
+const baseName = computed(() => {
+  const runtime = chatStore.sessionRuntimeCli;
+  if (!runtime) {
+    return t("chat.composer.base.builtin");
+  }
+  return cliRuntimes.value.find((item) => item.id === runtime)?.label ?? runtime;
+});
+
+function onBaseChange(value: unknown) {
+  void chatStore.setSessionRuntimeCli(value === "builtin" ? null : (value as CliRuntimeId));
+}
+
+/** 账号：当前底座是已登录的 OAuth 供应商时才有可展示的账号（邮箱/套餐） */
+const accountStatus = ref<ChatGptAuthStatus | null>(null);
+const oauthProviderId = computed(() => {
+  const provider = effectiveModel.value?.provider;
+  if (chatStore.sessionRuntimeCli || provider?.authMode !== "chatgpt-oauth") {
+    return null;
+  }
+  return provider.id;
+});
+
+watch(
+  oauthProviderId,
+  async (providerId) => {
+    accountStatus.value = null;
+    if (!providerId) {
+      return;
+    }
+    try {
+      accountStatus.value = (await window.zen?.models?.chatgptStatus?.(providerId)) ?? null;
+    } catch {
+      accountStatus.value = null;
+    }
+  },
+  { immediate: true },
+);
+
+const accountLabel = computed(() => {
+  const status = accountStatus.value;
+  if (!status?.loggedIn) {
+    return "";
+  }
+  return status.email || status.planType || "";
+});
+
+function openAccountSettings() {
+  useSettingsStore().openSettings("models");
+}
+
 /** 这些面板在「更多选项」折叠里；先展开，等渲染出组件再开弹层 */
 async function openAdvancedPicker(target: typeof modelPickerRef) {
   advancedOpen.value = true;
@@ -329,7 +398,8 @@ function runSlashCommand(id: SlashCommandId) {
       modelPickerRef.value?.openPanel();
       break;
     case "mode":
-      void openAdvancedPicker(permissionPickerRef);
+      // 权限模式已常驻工具栏，直接开它的弹层（无需先展开高级选项）
+      permissionPickerRef.value?.openPanel();
       break;
   }
 }
@@ -630,12 +700,13 @@ function removeAttachment(id: string) {
         </div>
       </div>
 
+      <!-- 输入壳：细边框 + 圆角，聚焦或拖入文件时描边强调色 -->
       <div
-        class="rounded-2xl bg-[var(--color-composer-surface)] px-3 pb-2.5 pt-3 shadow-[var(--shadow-composer)]"
+        class="rounded-2xl border bg-[var(--color-composer-surface)] px-3 pb-2.5 pt-3 shadow-[var(--shadow-composer)] transition-colors focus-within:border-[color-mix(in_srgb,var(--color-accent)_45%,var(--color-line))]"
         :class="
           dragging
-            ? 'border border-[color-mix(in_srgb,var(--color-accent)_50%,var(--color-line))]'
-            : 'border border-transparent'
+            ? 'border-[color-mix(in_srgb,var(--color-accent)_50%,var(--color-line))]'
+            : 'border-[var(--color-line)]'
         "
         @dragenter="onDragEnter"
         @dragover="onDragOver"
@@ -687,8 +758,66 @@ function removeAttachment(id: string) {
 
         <!-- 核心发送操作常驻；模式、权限等会话设置按需展开。 -->
         <div ref="bottomBarEl" class="mt-2 flex flex-col gap-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-1">
+          <!-- 一行工具栏：左侧是「谁来执行」（底座 / 权限 / 账号）+ 附件入口，右侧是模型、辅助开关与发送 -->
+          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div class="flex min-w-0 flex-wrap items-center gap-1">
+              <!-- 会话底座：Zen 内置（API 模型）或本机已安装的 CLI；只列真实探测到的 CLI -->
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button
+                    variant="ghost"
+                    class="items-center rounded-lg text-[var(--color-txt-strong)] transition-colors hover:bg-[var(--color-menu-hover)]"
+                    :class="isCompactBar ? 'size-7 justify-center' : 'h-7 gap-1 px-1.5 text-[12px]'"
+                    :aria-label="t('chat.composer.base.label', { name: baseName })"
+                    :title="t('chat.composer.base.hint', { name: baseName })"
+                  >
+                    <Bot class="size-4 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+                    <span v-if="!isCompactBar" class="max-w-[120px] truncate font-medium">{{ baseName }}</span>
+                    <ChevronDown v-if="!isCompactBar" class="size-3 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" class="w-60">
+                  <DropdownMenuRadioGroup
+                    :model-value="chatStore.sessionRuntimeCli ?? 'builtin'"
+                    @update:model-value="onBaseChange"
+                  >
+                    <DropdownMenuRadioItem value="builtin" class="gap-2">
+                      {{ t("chat.composer.base.builtin") }}
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem
+                      v-for="runtime in cliRuntimes"
+                      :key="runtime.id"
+                      :value="runtime.id"
+                      :disabled="!runtime.path"
+                      class="gap-2"
+                    >
+                      <span class="min-w-0 flex-1 truncate">{{ runtime.label }}</span>
+                      <span v-if="!runtime.path" class="flex-none text-[11px] text-[var(--color-dim)]">
+                        {{ t("chat.model.cliNotInstalled") }}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <PermissionPicker ref="permissionPickerRef" :compact="isCompactBar" />
+
+              <!-- 账号：仅当当前底座是已登录的 OAuth 供应商时出现（邮箱/套餐取自真实登录态） -->
+              <Button
+                v-if="accountLabel"
+                variant="ghost"
+                class="items-center rounded-lg text-[var(--color-mut)] transition-colors hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)]"
+                :class="isCompactBar ? 'size-7 justify-center' : 'h-7 gap-1 px-2'"
+                :aria-label="t('chat.composer.account.label', { name: accountLabel })"
+                :title="t('chat.composer.account.hint', { name: accountLabel })"
+                @click="openAccountSettings"
+              >
+                <UserCircle class="size-4 flex-none" aria-hidden="true" />
+                <span v-if="!isCompactBar" class="max-w-[120px] truncate text-[11px] font-normal">{{ accountLabel }}</span>
+              </Button>
+
+              <span class="mx-0.5 h-4 w-px flex-none bg-[var(--color-line)]" aria-hidden="true" />
+
               <input ref="fileInputEl" type="file" multiple class="hidden" @change="onPickFiles" />
               <Button
                 variant="ghost"
@@ -850,7 +979,6 @@ function removeAttachment(id: string) {
                 <Workflow class="size-4" aria-hidden="true" />
                 <span v-if="!isCompactBar" class="text-[11px] font-normal">{{ t('chat.workflows') }}</span>
               </Button>
-              <PermissionPicker ref="permissionPickerRef" :compact="isCompactBar" />
               <ContextUsagePicker ref="contextPickerRef" :compact="isCompactBar" />
             </div>
           </div>
@@ -866,63 +994,110 @@ function removeAttachment(id: string) {
       <div
         v-if="triggers.open.value"
         ref="triggerListEl"
-        class="absolute inset-x-0 bottom-[calc(100%+6px)] z-20 max-h-[260px] overflow-auto rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] p-1.5 shadow-[var(--shadow-menu)]"
+        class="absolute inset-x-0 bottom-[calc(100%+6px)] z-20 flex max-h-[300px] flex-col overflow-hidden rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
         role="listbox"
         data-browser-overlay-geometry
         :aria-label="t('chat.triggerSuggestions')"
       >
-        <Button
-          v-for="(item, index) in triggers.items.value"
-          :key="item.label + item.desc"
-          variant="ghost"
-          class="flex w-full items-center justify-start gap-2 rounded-lg px-2.5 py-2 text-left font-normal"
-          :class="
-            index === triggers.active.value
-              ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
-              : 'text-[var(--color-txt)]'
-          "
-          role="option"
-          :aria-selected="index === triggers.active.value"
-          @mousedown.prevent
-          @mouseenter="triggers.active.value = index"
-          @click="triggers.apply(item)"
+        <!-- @ 菜单：智能体 / 文件 / 项目 三个分类（计数取当前过滤结果） -->
+        <div
+          v-if="triggers.kind.value === 'file'"
+          class="flex flex-none items-center gap-1 border-b border-[var(--color-line-soft)] px-2 py-1.5"
+          role="tablist"
+          :aria-label="t('chat.triggerSuggestions')"
         >
-          <FileLabel
-            v-if="item.icon === 'file' || item.icon === 'dir'"
-            :path="item.desc"
-            :kind="item.icon === 'dir' ? 'directory' : 'file'"
-            class="flex-1 text-[12px]"
-          />
-          <template v-else-if="item.icon === 'mcp'">
-            <Wrench class="size-3.5 shrink-0 text-[var(--color-mut)]" />
-            <span class="min-w-0 truncate text-[12px]">{{ item.label }}</span>
-            <span class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-dim)]">
-              {{ item.desc }}
-            </span>
-          </template>
-          <template v-else-if="item.icon === 'command'">
-            <Terminal class="size-3.5 shrink-0 text-[var(--color-mut)]" />
-            <span class="min-w-0 truncate text-[12px]">{{ item.label }}</span>
-            <span class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-dim)]">
-              {{ item.desc }}
-            </span>
-          </template>
-          <template v-else>
-            <Sparkles class="size-3.5 shrink-0 text-[var(--color-mut)]" />
-            <span class="min-w-0 truncate text-[12px]">{{ item.label }}</span>
-          </template>
-          <span
-            v-if="item.uploaded"
-            class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] leading-4 text-[var(--color-dim)]"
+          <button
+            v-for="category in triggers.categories.value"
+            :key="category.id"
+            type="button"
+            role="tab"
+            class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] transition-colors"
+            :class="
+              triggers.category.value === category.id
+                ? 'bg-[var(--color-menu-active)] font-semibold text-[var(--color-txt-strong)]'
+                : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'
+            "
+            :aria-selected="triggers.category.value === category.id"
+            @mousedown.prevent
+            @click="triggers.setCategory(category.id)"
           >
-            {{ t("chat.uploaded") }}
-          </span>
-          <span v-if="item.icon === 'skill'" class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-dim)]">
-            {{ item.desc }}
-          </span>
-        </Button>
-        <div v-if="!triggers.items.value.length" class="px-2.5 py-2 text-[12px] text-[var(--color-mut)]">
-          {{ triggers.kind.value === "mcp" ? t("chat.noMcpRunning") : t("chat.noMatch") }}
+            {{ t(`chat.trigger.category.${category.id}`) }}
+            <span class="rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] font-normal tabular-nums text-[var(--color-dim)]">
+              {{ category.count }}
+            </span>
+          </button>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-auto p-1.5">
+          <Button
+            v-for="(item, index) in triggers.items.value"
+            :key="item.label + item.desc"
+            variant="ghost"
+            class="flex w-full items-center justify-start gap-2 rounded-lg px-2 py-1.5 text-left font-normal"
+            :class="
+              index === triggers.active.value
+                ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+                : 'text-[var(--color-txt)]'
+            "
+            role="option"
+            :aria-selected="index === triggers.active.value"
+            @mousedown.prevent
+            @mouseenter="triggers.active.value = index"
+            @click="triggers.apply(item)"
+          >
+            <!-- 左侧图标：文件/目录用文件图标，专家与项目用语义图标 -->
+            <FileIcon
+              v-if="item.icon === 'file' || item.icon === 'dir'"
+              :path="item.label"
+              :kind="item.icon === 'dir' ? 'directory' : 'file'"
+              class="size-[18px] w-[18px] shrink-0"
+            />
+            <UsersGroup
+              v-else-if="item.icon === 'agent'"
+              class="size-[18px] shrink-0 text-[var(--color-accent)]"
+              aria-hidden="true"
+            />
+            <Folder
+              v-else-if="item.icon === 'project'"
+              class="size-[18px] shrink-0 text-[var(--color-mut)]"
+              aria-hidden="true"
+            />
+            <Wrench
+              v-else-if="item.icon === 'mcp'"
+              class="size-[18px] shrink-0 text-[var(--color-mut)]"
+              aria-hidden="true"
+            />
+            <Terminal
+              v-else-if="item.icon === 'command'"
+              class="size-[18px] shrink-0 text-[var(--color-mut)]"
+              aria-hidden="true"
+            />
+            <Sparkles v-else class="size-[18px] shrink-0 text-[var(--color-mut)]" aria-hidden="true" />
+            <span class="min-w-0 flex-none max-w-[45%] truncate text-[13px]">{{ item.label }}</span>
+            <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-dim)]">
+              {{ item.desc }}
+            </span>
+            <span
+              v-if="item.uploaded"
+              class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] leading-4 text-[var(--color-dim)]"
+            >
+              {{ t("chat.uploaded") }}
+            </span>
+          </Button>
+          <div v-if="!triggers.items.value.length" class="px-2.5 py-2 text-[12px] text-[var(--color-mut)]">
+            {{ triggers.kind.value === "mcp" ? t("chat.noMcpRunning") : t("chat.noMatch") }}
+          </div>
+        </div>
+
+        <!-- 快捷键提示：Tab 只在选中真实目录时出现（那时 Tab 确实是进入目录） -->
+        <div
+          class="flex flex-none flex-wrap items-center gap-x-2.5 gap-y-0.5 border-t border-[var(--color-line-soft)] px-2.5 py-1 text-[10px] text-[var(--color-dim)]"
+        >
+          <span>{{ t("chat.trigger.hint.select") }}</span>
+          <span v-if="triggers.kind.value === 'file'">{{ t("chat.trigger.hint.switchCategory") }}</span>
+          <span>{{ t("chat.trigger.hint.enter") }}</span>
+          <span v-if="triggers.activeIsDir.value">{{ t("chat.trigger.hint.tabDir") }}</span>
+          <span>{{ t("chat.trigger.hint.esc") }}</span>
         </div>
       </div>
 

@@ -184,7 +184,7 @@ const currentModelLabel = computed(() => {
 <style scoped>
 .remote-tools {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   overflow-x: auto;
   padding: 1px;
   scrollbar-width: none;
@@ -192,9 +192,10 @@ const currentModelLabel = computed(() => {
   overscroll-behavior-x: contain;
 }
 .remote-tools::-webkit-scrollbar { display: none; }
+/* 手机输入坞工具行：一行胶囊，44px 保持可点区域 */
 .remote-tools-chip {
-  min-height: 48px;
-  padding: 0 14px;
+  min-height: 44px;
+  padding: 0 12px;
   border: 1px solid var(--color-line);
   background: var(--color-np-btn-bg);
   color: var(--color-mut);

@@ -13,6 +13,8 @@ import {
 } from "@tabler/icons-vue";
 import { computed, nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from "vue";
 
+import zenLogo from "@/assets/agent-logos/zen.png";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -299,6 +301,16 @@ const workspaceName = computed(() => {
   if (id === "common") return "公共区";
   return remote.workspaces.value.find((workspace) => workspace.id === id)?.name ?? "工作区";
 });
+
+/** Agent 名只来自中继已下发的事实：助手消息固定是 Zen；项目名取会话所属工作区。 */
+const agentName = "Zen";
+const headerSubtitle = computed(() => {
+  if (view.value !== "conversation") return "";
+  const workspace = remote.workspaces.value.find(
+    (item) => item.id === (remote.selected.value?.workspaceId ?? "common"),
+  );
+  return workspace ? `${agentName} · ${workspace.name}` : agentName;
+});
 </script>
 
 <template>
@@ -310,6 +322,7 @@ const workspaceName = computed(() => {
         </Button>
         <div class="remote-title-group">
           <h1>{{ headerTitle }}</h1>
+          <p v-if="headerSubtitle" class="remote-head-sub">{{ headerSubtitle }}</p>
         </div>
       </div>
       <div class="remote-head-actions">
@@ -527,7 +540,12 @@ const workspaceName = computed(() => {
             </div>
             <div class="remote-timeline-body">
               <p v-if="!remote.messages.value.length" class="remote-empty">还没有消息。在下方输入并发送，继续这个会话。</p>
-              <div v-for="message in remote.messages.value" :key="message.id" class="remote-message" :class="{ 'remote-message--user': message.role === 'user' }">
+              <div
+                v-for="message in remote.messages.value"
+                :key="message.id"
+                class="remote-message"
+                :class="`remote-message--${message.role}`"
+              >
                 <template v-if="message.role === 'user'">
                   <div class="remote-bubble">
                     <MessageBody :content="message.content" role="user" />
@@ -536,7 +554,8 @@ const workspaceName = computed(() => {
                 </template>
                 <template v-else>
                   <span class="remote-message-label">
-                    Zen
+                    <img :src="zenLogo" alt="" class="remote-message-avatar" aria-hidden="true">
+                    <span class="remote-message-name">{{ agentName }}</span>
                     <span v-if="messageTime(message.createdAt)" class="remote-message-time">{{ messageTime(message.createdAt) }}</span>
                   </span>
                   <MessageBody
@@ -630,15 +649,17 @@ const workspaceName = computed(() => {
 
 <style scoped>
 .remote-shell { display: flex; flex-direction: column; width: 100%; min-height: 100%; height: 100dvh; background: var(--color-bg); color: var(--color-txt); }
-.remote-header { position: relative; z-index: var(--z-overlay); flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: max(8px, env(safe-area-inset-top)) 16px 8px; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
-.remote-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.remote-head-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+/* 会话头：返回 + 单行标题 + 副标题，底部一条发丝线 */
+.remote-header { position: relative; z-index: var(--z-overlay); flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; padding: max(6px, env(safe-area-inset-top)) 8px 6px 6px; border-bottom: 1px solid var(--color-line-soft); }
+.remote-heading { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; }
+.remote-head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 .remote-head-status { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; color: var(--color-mut); font-size: 11px; white-space: nowrap; }
 .remote-head-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
 .remote-head-status.is-offline { color: var(--color-danger-fg); }
 .remote-head-status.is-offline .remote-head-dot { background: var(--color-danger-fg); }
 .remote-title-group { min-width: 0; }
-.remote-title-group h1 { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 650; letter-spacing: -.02em; color: var(--color-txt-strong); }
+.remote-title-group h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 15px; font-weight: 600; line-height: 1.35; }
+.remote-head-sub { margin: 1px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-mut); font-size: 12px; line-height: 1.3; }
 .remote-update { display: flex; flex: none; align-items: center; gap: 8px; padding: 9px 18px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); font-size: 12px; }
 .remote-update-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; color: var(--color-mut); }
 .remote-update-text strong { color: var(--color-txt-strong); font-size: 13px; font-weight: 600; }
@@ -692,15 +713,19 @@ const workspaceName = computed(() => {
 
 /* 对话：单层滚动 + 底部统一操作坞 */
 .remote-conversation { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.remote-timeline { display: flex; flex: 1; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; width: 100%; padding: 16px max(16px, calc((100% - 720px) / 2)) 20px; overscroll-behavior: contain; }
+.remote-timeline { display: flex; flex: 1; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; width: 100%; padding: 12px max(12px, calc((100% - 720px) / 2)) 16px; overscroll-behavior: contain; }
 .remote-timeline-top { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.remote-timeline-body { display: flex; flex-direction: column; gap: 22px; width: 100%; }
+.remote-timeline-body { display: flex; flex-direction: column; gap: 12px; width: 100%; }
 .remote-generation { margin: 0; color: var(--color-mut); font-size: 12px; }
 .remote-message { align-self: flex-start; max-width: 100%; min-width: 0; }
-.remote-message-label { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; color: var(--color-mut); font-size: 11px; font-weight: 600; }
+.remote-message-label { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; color: var(--color-mut); font-size: 12px; font-weight: 500; }
+.remote-message-avatar { flex: none; width: 16px; height: 16px; border-radius: 999px; object-fit: cover; }
+.remote-message-name { color: var(--color-txt-strong); font-weight: 600; }
 .remote-message-time { color: var(--color-dim); font-weight: 400; font-family: var(--font-mono); }
-.remote-message--user { align-self: flex-end; max-width: min(86%, 540px); }
-.remote-bubble { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--color-side-sel); }
+/* 手机侧栏：用户消息右对齐浅底气泡，Agent 正文左对齐无壳 */
+.remote-message--user { align-self: flex-end; max-width: min(80%, 520px); }
+.remote-bubble { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: var(--radius-lg); background: var(--color-side-sel); }
+.remote-bubble :deep(.message-body__text) { font-size: 14px; line-height: 1.6; }
 .remote-bubble .remote-message-time { align-self: flex-end; color: var(--color-mut); font-size: 10px; }
 .remote-ask { display: flex; flex: none; flex-direction: column; gap: 10px; margin: 0 max(12px, calc((100% - 720px) / 2)) 8px; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
 .remote-ask-question { margin: 0; color: var(--color-txt-strong); font-size: 14px; line-height: 1.6; }
@@ -712,12 +737,13 @@ const workspaceName = computed(() => {
 .remote-ask-free :deep([data-slot="input"]) { min-height: 48px; }
 .remote-ask-free :deep([data-slot="button"]) { min-height: 48px; }
 .remote-dock-area { position: relative; flex: none; padding-top: 8px; }
-.remote-composer-wrap { width: 100%; padding: 0 max(12px, calc((100% - 720px) / 2)) max(8px, env(safe-area-inset-bottom)); }
-.remote-jump { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); min-height: 48px; padding: 0 16px; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-composer-surface); color: var(--color-txt-strong); font-size: 12px; white-space: nowrap; box-shadow: var(--shadow-composer); }
-.remote-dock { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--radius-shell); }
-.remote-composer { display: flex; align-items: flex-end; gap: 8px; padding-left: 8px; }
-.remote-composer :deep(textarea) { min-height: 48px; max-height: 160px; resize: none; padding: 12px 0; font-size: 16px; line-height: 1.5; color: var(--color-txt-strong); }
-.remote-send { flex: none; width: 48px; height: 48px; border-radius: 999px; background: var(--color-accent); color: var(--color-accent-fg); }
+/* 底部安全区：键盘弹出时输入坞仍贴着可视区底边（100dvh + safe-area） */
+.remote-composer-wrap { width: 100%; padding: 0 max(12px, calc((100% - 720px) / 2)) max(6px, env(safe-area-inset-bottom)); }
+.remote-jump { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); min-height: 44px; padding: 0 16px; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-composer-surface); color: var(--color-txt-strong); font-size: 12px; white-space: nowrap; box-shadow: var(--shadow-composer); }
+.remote-dock { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: var(--radius-shell); }
+.remote-composer { display: flex; align-items: flex-end; gap: 6px; padding-left: 4px; }
+.remote-composer :deep(textarea) { min-height: 44px; max-height: 140px; resize: none; padding: 10px 0; font-size: 16px; line-height: 1.45; color: var(--color-txt-strong); }
+.remote-send { flex: none; width: 44px; height: 44px; border-radius: 999px; background: var(--color-accent); color: var(--color-accent-fg); }
 .remote-send:hover { background: var(--color-accent); }
 .remote-send:disabled { background: var(--color-sunken); color: var(--color-dim); }
 .remote-disclaimer { margin: 8px 0 0; color: var(--color-dim); font-size: 11px; text-align: center; }

@@ -191,6 +191,33 @@ describe("ModelPicker P/A 二级 tab", () => {
     wrapper.unmount();
   });
 
+  it("P/A 开关始终可见（搜索过滤也不隐藏），关闭时明确写「单模型」", async () => {
+    const chat = useChatStore();
+    await chat.setPairMode(false);
+    const wrapper = mount(ModelPicker);
+    await wrapper.get("button").trigger("click");
+
+    const switchRow = () => wrapper.find('button[aria-label="P/A 双模型"]');
+    expect(switchRow().exists()).toBe(true);
+    expect(switchRow().text()).toContain("单模型");
+    expect(switchRow().text()).toContain("Reasoner");
+
+    // 输错关键词把模型列表过滤空，开关本身不能被一起藏掉
+    await wrapper.get('input[type="search"]').setValue("zzzz");
+    expect(switchRow().exists()).toBe(true);
+
+    await switchRow().trigger("click");
+    await flushPromises();
+    expect(chat.pairMode).toBe(true);
+    expect(switchRow().text()).toContain("已开启");
+    // 触发器标出两段：P · / A ·，且来源是回落时标「默认」
+    const trigger = wrapper.get("button[aria-label^='计划 ']");
+    expect(trigger.text()).toContain("P ·");
+    expect(trigger.text()).toContain("A ·");
+    expect(trigger.text()).toContain("默认");
+    wrapper.unmount();
+  });
+
   it("模型 tab 选单个模型会退出 P/A 并关闭弹层", async () => {
     const chat = useChatStore();
     const wrapper = mount(ModelPicker);

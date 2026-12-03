@@ -275,3 +275,46 @@ describe("remote app pairing and conversation", () => {
     expect(wrapper.find(".remote-pair-form").exists()).toBe(true);
   });
 });
+
+describe("remote app mobile chat layout", () => {
+  async function openConversation(messages: object[]) {
+    pages.set("/api/sessions/s1", { session, messages });
+    const wrapper = await mountPaired();
+    await wrapper.get(".remote-session").trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  it("keeps user text in a right-aligned bubble and assistant text bare with a name row", async () => {
+    const wrapper = await openConversation([
+      { id: "u1", role: "user", content: "帮我看看这段" },
+      { id: "a1", role: "assistant", content: "看过了" },
+    ]);
+
+    const user = wrapper.get(".remote-message--user");
+    expect(user.get(".remote-bubble").text()).toContain("帮我看看这段");
+
+    const assistant = wrapper.get(".remote-message--assistant");
+    expect(assistant.find(".remote-bubble").exists()).toBe(false);
+    expect(assistant.find(".remote-message-label img").exists()).toBe(true);
+    expect(assistant.get(".remote-message-name").text()).toBe("Zen");
+    expect(assistant.text()).toContain("看过了");
+  });
+
+  it("shows the agent and project subtitle, and never fabricates a context percentage", async () => {
+    const wrapper = await openConversation([{ id: "a1", role: "assistant", content: "看过了" }]);
+
+    expect(wrapper.get(".remote-head-sub").text()).toBe("Zen · 公共区");
+    // 中继不下发上下文占用：头部不得出现任何百分比
+    expect(wrapper.get(".remote-header").text()).not.toMatch(/\d+\s*%/);
+  });
+
+  it("enables the send button only once the draft has content", async () => {
+    const wrapper = await openConversation([{ id: "a1", role: "assistant", content: "看过了" }]);
+    const send = () => wrapper.get('[aria-label="发送消息"]');
+
+    expect(send().attributes("disabled")).toBeDefined();
+    await wrapper.get("#remote-draft").setValue("你好");
+    expect(send().attributes("disabled")).toBeUndefined();
+  });
+});

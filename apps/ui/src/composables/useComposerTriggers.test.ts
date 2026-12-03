@@ -66,7 +66,7 @@ beforeEach(() => {
   vi.stubGlobal("zen", {
     agent: { listSkills: vi.fn().mockResolvedValue([]) },
     mcp: { list: vi.fn().mockResolvedValue([]) },
-    workspace: { listFiles },
+    workspace: { listFiles, list: vi.fn().mockResolvedValue([]), readDir: vi.fn().mockResolvedValue([]) },
   });
   triggers = useComposerTriggers({
     caret: () => caretAt,
@@ -217,5 +217,113 @@ describe("useComposerTriggers # MCP 工具菜单", () => {
     await vi.waitFor(() => {
       expect(listFiles).toHaveBeenCalled();
     });
+  });
+});
+
+describe("useComposerTriggers @ 菜单分类", () => {
+  /** 覆盖 zen 上的 workspace / experts 桩：分类计数要真实数据 */
+  function stubZen(patch: Record<string, unknown>) {
+    Object.assign(window.zen as unknown as Record<string, unknown>, patch);
+  }
+
+  function press(key: string) {
+    return triggers.onKeydown({ key, preventDefault: vi.fn() } as unknown as KeyboardEvent);
+  }
+
+  it("@ 菜单按真实数据出三类计数，默认停在文件分类", async () => {
+    listFiles.mockResolvedValue([
+      { name: "a.ts", path: "src/a.ts", isDir: false },
+      { name: "src", path: "src", isDir: true },
+    ]);
+    stubZen({
+      workspace: {
+        listFiles,
+        list: vi.fn().mockResolvedValue([
+          {
+            id: "w1",
+            name: "zen",
+            kind: "workspace",
+            path: "/repo/zen",
+            archived: false,
+            pinned: false,
+            sessions: [],
+          },
+        ]),
+        readDir: vi.fn().mockResolvedValue([]),
+      },
+      experts: {
+        list: vi.fn().mockResolvedValue([
+          { id: "e1", name: "前端专家", scope: "界面与交互", instructions: "", enabled: true },
+          { id: "e2", name: "测试专家", scope: "独立验收", instructions: "", enabled: true },
+          { id: "e3", name: "停用专家", scope: "不列出来", instructions: "", enabled: false },
+        ]),
+      },
+    });
+
+    type("@");
+    expect(triggers.category.value).toBe("file");
+    await vi.waitFor(() => {
+      expect(triggers.categories.value).toEqual([
+        { id: "agent", count: 2 },
+        { id: "file", count: 2 },
+        { id: "project", count: 1 },
+      ]);
+    });
+  });
+
+  it("左右键切换分类，智能体项 Enter 插入 @名称 引用", async () => {
+    stubZen({
+      experts: {
+        list: vi.fn().mockResolvedValue([
+          { id: "e1", name: "前端专家", scope: "界面与交互", instructions: "", enabled: true },
+        ]),
+      },
+    });
+
+    type("@");
+    expect(press("ArrowLeft")).toBe(true);
+    expect(triggers.category.value).toBe("agent");
+    await vi.waitFor(() => {
+      expect(triggers.items.value.map((item) => item.label)).toEqual(["前端专家"]);
+    });
+
+    expect(press("Enter")).toBe(true);
+    expect(value).toBe("@前端专家 ");
+    expect(triggers.open.value).toBe(false);
+
+    // 分类顺序固定为 智能体 → 文件 → 项目，左右键循环
+    type("@");
+    expect(press("ArrowRight")).toBe(true);
+    expect(triggers.category.value).toBe("project");
+    expect(press("ArrowRight")).toBe(true);
+    expect(triggers.category.value).toBe("agent");
+    expect(press("ArrowLeft")).toBe(true);
+    expect(triggers.category.value).toBe("project");
+  });
+
+  it("只有真实目录项才提示 Tab 打开文件夹，Tab 进入该目录", async () => {
+    const readDir = vi.fn().mockResolvedValue([{ name: "index.ts", isDir: false }]);
+    listFiles.mockResolvedValue([
+      { name: "src", path: "src", isDir: true },
+      { name: "a.ts", path: "src/a.ts", isDir: false },
+    ]);
+    stubZen({ workspace: { listFiles, list: vi.fn().mockResolvedValue([]), readDir } });
+
+    type("@");
+    await vi.waitFor(() => {
+      expect(triggers.items.value).toHaveLength(2);
+    });
+    expect(triggers.activeItem.value?.icon).toBe("dir");
+    expect(triggers.activeIsDir.value).toBe(true);
+
+    expect(press("Tab")).toBe(true);
+    await vi.waitFor(() => {
+      expect(triggers.browsePath.value).toBe("src");
+    });
+    expect(readDir).toHaveBeenCalledWith(undefined, "src");
+    // 钻进目录后首条是「上一级」，它不是目录本身，不再提示 Tab
+    expect(triggers.items.value[0]?.up).toBe(true);
+    expect(triggers.items.value.map((item) => item.label)).toContain("index.ts");
+    expect(triggers.activeIsDir.value).toBe(false);
   });
 });

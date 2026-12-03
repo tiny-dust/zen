@@ -5,12 +5,14 @@ import { BUILTIN_SKILLS } from "@zen/shared";
 import { i18n } from "@/locales";
 import { findSlashCommand, matchSlashCommands, type SlashCommandId } from "@/lib/slash-commands";
 import { useAgentStore } from "@/stores/agent";
+import { useExpertsStore } from "@/stores/experts";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 export interface TriggerItem {
   insert: string;
   label: string;
   desc: string;
-  icon: "skill" | "file" | "dir" | "mcp" | "command";
+  icon: "skill" | "file" | "dir" | "mcp" | "command" | "agent" | "project";
   /** 本地斜杠命令：选中即执行，不插入正文 */
   commandId?: SlashCommandId;
   /** 技能条目附加信息（文件类无） */
@@ -21,7 +23,14 @@ export interface TriggerItem {
   uploaded?: UploadedFileRef;
   /** MCP 工具条目：所属服务名 */
   serverName?: string;
+  /** 目录钻取的「上一级」条目：Tab/Enter 都只回退层级，不插入正文 */
+  up?: boolean;
 }
+
+/** @ 菜单的三个分类：智能体（专家）/ 文件 / 项目（工作区） */
+export type TriggerCategory = "agent" | "file" | "project";
+
+const CATEGORY_ORDER: TriggerCategory[] = ["agent", "file", "project"];
 
 /** 本会话上传过的文件（当前 composer 附件 + 已发送消息附件），path 唯一 */
 export interface UploadedFileRef {
@@ -105,6 +114,15 @@ export function useComposerTriggers(options: {
   const tokenStart = ref(0);
 
   const agentStore = useAgentStore();
+  const expertStore = useExpertsStore();
+  const workspaceStore = useWorkspaceStore();
+
+  /** @ 菜单当前分类（只影响 @/$ 文件触发；/ 与 # 仍是单一列表） */
+  const category = ref<TriggerCategory>("file");
+  /** 目录钻取：正在浏览的相对目录（null = 工作区根） */
+  const browsePath = ref<string | null>(null);
+  /** 钻取后当前目录的单层条目 */
+  const dirEntries = ref<WorkspaceFile[]>([]);
 
   const skillItems = computed<TriggerItem[]>(() => {
     // 扫描到的真实技能优先；无扫描结果时回退到内置占位
@@ -176,9 +194,14 @@ export function useComposerTriggers(options: {
     ).slice(0, 30),
   );
 
+  /**
+   * 文件分类：根目录给工作区文件树（含本会话已上传文件，置顶）；
+   * 钻取到子目录后只给该目录的单层条目，另加一条「上一级」。
+   */
   const fileItems = computed<TriggerItem[]>(() => {
+    const browsing = browsePath.value !== null;
     // 本会话上传过的文件（当前附件 + 历史消息附件）置顶；同 path 只保留已上传条目
-    const uploaded = options.uploadedFiles?.() ?? [];
+    const uploaded = browsing ? [] : (options.uploadedFiles?.() ?? []);
     const uploadedPaths = new Set(uploaded.map((file) => file.path));
     const uploadedEntries = uploaded.map((file) => ({
       haystack: `${file.name} ${file.path}`,
@@ -191,7 +214,7 @@ export function useComposerTriggers(options: {
       },
     }));
     // 工作区文件全量参与打分（上限 4000 量级，逐键计算可接受），避免头部截断漏掉深目录文件
-    const treeEntries = files.value
+    const treeEntries = (browsing ? dirEntries.value : files.value)
       .filter((file) => !uploadedPaths.has(file.path))
       .map((file) => ({
         // 文件名在前：文件名命中排在纯路径命中之前
@@ -201,14 +224,74 @@ export function useComposerTriggers(options: {
           label: file.name,
           desc: file.path,
           icon: file.isDir ? ("dir" as const) : ("file" as const),
+          dir: file.isDir ? file.path : undefined,
         },
       }));
+    // 「上一级」不参与模糊过滤：钻进去后始终留一个回退入口
+    const upEntry: TriggerItem[] = browsing
+      ? [
+          {
+            insert: "",
+            label: i18n.global.t("chat.trigger.up"),
+            desc: browsePath.value ?? "",
+            icon: "dir" as const,
+            up: true,
+          },
+        ]
+      : [];
     // 已上传置顶（组内仍按模糊打分），工作区文件树跟在后面
     return [
+      ...upEntry,
       ...rankByQuery(uploadedEntries, query.value),
       ...rankByQuery(treeEntries, query.value),
     ].slice(0, 30);
   });
+
+  /** 智能体分类：专家配置（启用中的），说明用擅长领域 */
+  const agentItems = computed<TriggerItem[]>(() =>
+    rankByQuery(
+      expertStore.enabled.map((expert) => ({
+        haystack: `${expert.name} ${expert.scope}`,
+        value: {
+          insert: `@${expert.name} `,
+          label: expert.name,
+          desc: expert.scope,
+          icon: "agent" as const,
+          id: expert.id,
+        },
+      })),
+      query.value,
+    ).slice(0, 30),
+  );
+
+  /** 项目分类：工作区分组（已归档的不列），说明用工作区目录 */
+  const projectItems = computed<TriggerItem[]>(() =>
+    rankByQuery(
+      workspaceStore.groups
+        .filter((group) => group.kind === "workspace" && !group.archived)
+        .map((group) => ({
+          haystack: `${group.name} ${group.path ?? ""}`,
+          value: {
+            insert: `@${group.name} `,
+            label: group.name,
+            desc: group.path ?? "",
+            icon: "project" as const,
+          },
+        })),
+      query.value,
+    ).slice(0, 30),
+  );
+
+  const categoryItems = computed<Record<TriggerCategory, TriggerItem[]>>(() => ({
+    agent: agentItems.value,
+    file: fileItems.value,
+    project: projectItems.value,
+  }));
+
+  /** 分类 tab 的计数：与该分类当前（按输入过滤后的）条目数一致 */
+  const categories = computed(() =>
+    CATEGORY_ORDER.map((id) => ({ id, count: categoryItems.value[id].length })),
+  );
 
   const items = computed<TriggerItem[]>(() => {
     if (kind.value === "skill") {
@@ -221,10 +304,15 @@ export function useComposerTriggers(options: {
     if (kind.value === "mcp") {
       return mcpItems.value;
     }
-    return fileItems.value;
+    return categoryItems.value[category.value];
   });
 
   const activeItem = computed(() => items.value[active.value] ?? null);
+
+  /** 选中项是（真实）目录：只有这时提示「Tab 打开文件夹」 */
+  const activeIsDir = computed(
+    () => activeItem.value?.icon === "dir" && !activeItem.value?.up,
+  );
 
   /**
    * 文件弹层打开时的输入中 token 范围（tokenStart..光标）：
@@ -288,11 +376,20 @@ export function useComposerTriggers(options: {
       : token.startsWith("#")
         ? "mcp"
         : "file";
+    // 新开一次 @ 菜单：回到「文件」分类与工作区根目录，不沿用上次的浏览位置
+    if (kind.value === "file" && !open.value) {
+      category.value = "file";
+      browsePath.value = null;
+      dirEntries.value = [];
+    }
     query.value = token.slice(1);
     active.value = 0;
 
     if (kind.value === "file") {
       void ensureFiles();
+      // 分类 tab 的计数要真实：打开时把专家与工作区数据一起备好（各自有加载缓存）
+      void ensureCategoryData("agent");
+      void ensureCategoryData("project");
     }
     open.value = true;
   }
@@ -301,6 +398,76 @@ export function useComposerTriggers(options: {
     open.value = false;
     query.value = "";
     active.value = 0;
+    browsePath.value = null;
+    dirEntries.value = [];
+  }
+
+  /** 切分类时按需拉数据：专家配置 / 工作区分组 / 工作区文件 */
+  function ensureCategoryData(next: TriggerCategory): void {
+    if (next === "agent") {
+      void expertStore.load();
+      return;
+    }
+    if (next === "project") {
+      if (!workspaceStore.groups.length) {
+        void workspaceStore.refresh();
+      }
+      return;
+    }
+    void ensureFiles();
+  }
+
+  /** 切到指定分类（tab 点击） */
+  function setCategory(next: TriggerCategory): void {
+    category.value = next;
+    active.value = 0;
+    ensureCategoryData(next);
+  }
+
+  /** 左右方向键按固定顺序循环切分类 */
+  function switchCategory(delta: number): void {
+    const index = CATEGORY_ORDER.indexOf(category.value);
+    const next =
+      CATEGORY_ORDER[(index + delta + CATEGORY_ORDER.length) % CATEGORY_ORDER.length] ?? "file";
+    setCategory(next);
+  }
+
+  /** 相对目录的上一级；已在根目录时返回空串 */
+  function parentPath(rel: string | null): string {
+    if (!rel) {
+      return "";
+    }
+    return rel.split("/").slice(0, -1).join("/");
+  }
+
+  /**
+   * 目录钻取：读该目录的单层条目后替换列表；「上一级」回退一层。
+   * 目录读不到（权限/已删除）时留在原层，不把列表清空。
+   */
+  async function enterDir(item: TriggerItem): Promise<void> {
+    const zen = window.zen;
+    if (!zen) {
+      return;
+    }
+    const target = item.up ? parentPath(browsePath.value) : (item.dir ?? "");
+    if (!item.up && !target) {
+      return;
+    }
+    try {
+      const entries = await zen.workspace.readDir(options.rootPath?.(), target);
+      if (!entries) {
+        return;
+      }
+      browsePath.value = target || null;
+      dirEntries.value = entries.map((entry) => ({
+        name: entry.name,
+        path: target ? `${target}/${entry.name}` : entry.name,
+        isDir: entry.isDir,
+      }));
+      active.value = 0;
+    } catch {
+      // 读目录失败：保持当前层级
+    }
   }
 
   function move(delta: number): void {
@@ -314,6 +481,11 @@ export function useComposerTriggers(options: {
     const target = item ?? activeItem.value;
     if (!open.value || !target) {
       return false;
+    }
+    // 「上一级」只回退层级，不插入正文
+    if (target.up) {
+      void enterDir(target);
+      return true;
     }
     // 已上传文件先登记为 composer 附件：`$名称` 绑定到附件才是附件 token，
     // 发送时随消息带 attachmentRefs（含 path），Agent 才能打开工作区外的文件
@@ -360,9 +532,21 @@ export function useComposerTriggers(options: {
       close();
       return true;
     }
+    // @ 菜单：左右键切分类（其它触发类型不抢占光标移动）
+    if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && kind.value === "file") {
+      event.preventDefault();
+      switchCategory(event.key === "ArrowRight" ? 1 : -1);
+      return true;
+    }
     if (event.key === "Tab") {
       // Tab 只补全：本地命令补成 `/名字 ` 不执行；技能/文件/MCP 仍按原逻辑落 token
       const target = activeItem.value;
+      // 文件分类的目录项：Tab 是进入目录（菜单提示与行为一致）
+      if (kind.value === "file" && target && (target.up || target.icon === "dir")) {
+        event.preventDefault();
+        void enterDir(target);
+        return true;
+      }
       const command = target?.commandId ? findSlashCommand(target.commandId) : undefined;
       if (command) {
         event.preventDefault();
@@ -404,6 +588,12 @@ export function useComposerTriggers(options: {
     items,
     active,
     activeItem,
+    category,
+    categories,
+    activeIsDir,
+    browsePath,
+    setCategory,
+    switchCategory,
     evaluate,
     close,
     move,

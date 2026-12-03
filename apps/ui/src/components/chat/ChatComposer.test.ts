@@ -219,7 +219,10 @@ describe("ChatComposer 发送交互", () => {
 
     await wrapper.get('button[aria-controls="composer-advanced-options"]').trigger("click");
     const button = wrapper.get('button[aria-label="工作流"]');
-    expect(button.element.nextElementSibling?.tagName.toLowerCase()).toBe("permission-picker-stub");
+    // 断言语义而非相邻结构：工作流入口在高级区里可见、可访问、点击即抛事件
+    // （窄底栏只留图标，文案走 aria-label / title）
+    expect(button.attributes("title")).toBe("工作流");
+    expect(button.attributes("aria-label")).toBe("工作流");
     await button.trigger("click");
     expect(wrapper.emitted("openWorkflow")).toHaveLength(1);
 
@@ -326,6 +329,30 @@ describe("ChatComposer 发送交互", () => {
 
     await wrapper.get(".composer-editor").trigger("keydown", { key: "Enter" });
     expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("工具栏常驻底座与权限入口；没有登录账号时不渲染账号入口", async () => {
+    const wrapper = composer();
+    await flushPromises();
+
+    // 默认底座是 Zen 内置（API 模型），按钮上给出真实名称
+    expect(wrapper.get('button[aria-label="底座：Zen 内置"]')).toBeTruthy();
+    // 权限模式从高级区提到常驻工具栏，只出现一次
+    expect(wrapper.findAll("permission-picker-stub")).toHaveLength(1);
+    // 未登录（stub 返回 loggedIn:false）时没有账号入口
+    expect(wrapper.find('button[aria-label^="账号"]').exists()).toBe(false);
+
+    // 换成已登录 OAuth 供应商：账号入口按真实邮箱出现
+    chatgptStatus.mockResolvedValue({ loggedIn: true, email: "dev@example.com", expiresAt: 0 });
+    useModelsStore().providers = [
+      {
+        id: "p1", name: "Test account", protocol: "openai-responses", baseUrl: "", enabled: true,
+        authMode: "chatgpt-oauth", hasApiKey: false, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+        models: [{ id: "m1", name: "Test model", enabled: true }],
+      },
+    ];
+    await flushPromises();
+    expect(wrapper.get('button[aria-label="账号：dev@example.com"]')).toBeTruthy();
   });
 
   it.each(["/", "#"])("输入 %s 唤起建议列表时，仅与浏览器相交才隐藏视图", async (trigger) => {
