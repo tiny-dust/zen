@@ -74,6 +74,7 @@ import type {
   GitSyncResult,
   WorktreeListResult,
   WorktreeRemoveResult,
+  LarkChannelMessage,
   LarkLoginEvent,
   LarkStatus,
   McpServerConfig,
@@ -833,6 +834,8 @@ export interface ZenApi {
     /** 设置页发送测试问询卡片（验证卡片按钮回调链路） */
     testAskCard(): Promise<{ ok: boolean; error?: string }>;
     onLoginEvent(handler: (event: LarkLoginEvent) => void): () => void;
+    /** 入站群消息（顶部渠道浮层展示用；不含任何指令执行语义） */
+    onChannelMessage(handler: (message: LarkChannelMessage) => void): () => void;
   };
   remote: {
     getConfig(): Promise<RemoteStatus>;

@@ -25,6 +25,7 @@ import { currentLocale, mainT } from "../i18n";
 import { getSession, listWorkspaceGroups } from "../workspace-db";
 import { invalidateLarkAuthCache, peekLarkAuthSnapshot, readLarkAuthSnapshot } from "./auth";
 import { invalidateLarkCliPathCache, npmExecutionEnv, resolveLarkCliPath, resolveNpmPath } from "./cli";
+import { fetchChatNames } from "./chat-names";
 import { collectSessionSummaries, LarkGateway, mapRunStateToLarkState } from "./gateway";
 import type { LarkChatStartResult, SessionRunState } from "./gateway";
 import { cancelLarkLogin, shutdownLarkLogin, startLarkLogin } from "./login";
@@ -199,6 +200,9 @@ export function registerLarkIpc(
     onStateChange: () => broadcastLarkChanged(),
     listProjects: listProjectSummaries,
     saveQuickCommands: persistQuickCommands,
+    // 群消息 → 桌面顶部渠道浮层（只展示；群名解析失败时退化为只显示正文）
+    listChatNames: fetchChatNames,
+    onChannelMessage: (message) => broadcastFn?.("lark:channel-message", message),
     startChat: async (workspacePath, message) => {
       if (!deps.startChat) {
         return { ok: false, error: mainT(await currentLocale(), "lark.ipc.noStartChat") };

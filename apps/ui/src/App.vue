@@ -10,6 +10,7 @@ import ChatComposer from "@/components/chat/ChatComposer.vue";
 import ChatTimeline from "@/components/chat/ChatTimeline.vue";
 import WorkbenchPages from "@/components/layout/WorkbenchPages.vue";
 import TerminalPanel from "@/components/bottom/TerminalPanel.vue";
+import ChannelActivity from "@/components/channel/ChannelActivity.vue";
 import InfoPopup from "@/components/layout/InfoPopup.vue";
 import RightPanel from "@/components/right/RightPanel.vue";
 import SessionInfoPanel from "@/components/session/SessionInfoPanel.vue";
@@ -418,6 +419,7 @@ function onPanelDragEnd(dragging: boolean) {
     </div>
 
     <InfoPopup />
+    <ChannelActivity />
     <Toaster />
   </div>
 </template>
