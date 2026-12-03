@@ -13,6 +13,7 @@ import type {
   ErrorReportPayload,
   ErrorReportRecord,
   ExpertProfile,
+  ExpertTeam,
   ExternalSessionTrace,
   ExternalSessionsResult,
   ExternalClientCapability,
@@ -505,6 +506,11 @@ export interface ZenApi {
     list(): Promise<ExpertProfile[]>;
     save(experts: ExpertProfile[]): Promise<ExpertProfile[]>;
     templates(): Promise<ExpertProfile[]>;
+  };
+  teams: {
+    list(): Promise<ExpertTeam[]>;
+    save(teams: ExpertTeam[]): Promise<ExpertTeam[]>;
+    delete(id: string): Promise<ExpertTeam[]>;
   };
   memory: {
     /** 对话记忆（对照 Nomi）：摘要 / 事实 / 档案 / 设置，与设备备注各自独立 */
