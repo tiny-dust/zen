@@ -114,7 +114,9 @@ export interface PhaseModelInfo {
   source?: "override" | "default" | "fallback";
 }
 
-export type AgentStreamEvent =
+type AgentStreamEventBody =
+  /** run 开始：渲染层据此锁定本轮 run，之后其它 run 的输出一律忽略 */
+  | { type: "run_start"; sessionId: string }
   | { type: "delta"; sessionId: string; text: string }
   | { type: "reasoning_delta"; sessionId: string; text: string }
   | { type: "reasoning_end"; sessionId: string; durationMs: number }
@@ -261,3 +263,9 @@ export type AgentStreamEvent =
   | { type: "sub_agent_retry_started"; sessionId: string }
   /** 插入 run 结束后原 run 从 checkpoint 恢复：渲染层回到正常 running 语义 */
   | { type: "original_resumed"; sessionId: string };
+
+/**
+ * 事件携带的 run 标识：渲染层据此丢弃上一轮迟到的输出，
+ * 避免旧回复被追加到新问询下。旧主进程不带该字段，保持向后兼容。
+ */
+export type AgentStreamEvent = AgentStreamEventBody & { runId?: string };

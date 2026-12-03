@@ -57,6 +57,108 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
+describe("createChatEventGateway run 归属", () => {
+  it("上一轮迟到的输出不会追加到新问询的回复里", async () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+
+    // 上一轮：用户问 + 助手在跑
+    ctx.messages.value.push(
+      { id: "u1", role: "user", content: "上一轮的问题", createdAt: 1 } as ChatMessage,
+      { id: "a1", role: "assistant", content: "上一轮的回复", createdAt: 2 } as ChatMessage,
+    );
+    gateway.handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-old" } as never);
+
+    // 新一轮：用户发新问询，新 run 先出第一段
+    ctx.messages.value.push({ id: "u2", role: "user", content: "新问题", createdAt: 3 } as ChatMessage);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "新回答", runId: "run-new" } as never);
+
+    // 旧 run 的迟到输出：必须被丢弃，不能变成新问询的回答
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "旧回答", runId: "run-old" } as never);
+    // delta 合批后由定时器冲刷
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const reply = ctx.messages.value.at(-1);
+    expect(reply?.role).toBe("assistant");
+    expect(reply?.content).toBe("新回答");
+    expect(ctx.messages.value.some((item) => item.content.includes("旧回答"))).toBe(false);
+  });
+
+  it("新 run 声明后，旧 run 的输出先到也不会被收下", async () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    ctx.messages.value.push({ id: "u2", role: "user", content: "换图标改名", createdAt: 5 } as ChatMessage);
+
+    // 新 run 先声明身份，旧 run 的残留输出随后到达
+    gateway.handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-new" } as never);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "上一轮的计划正文", runId: "run-old" } as never);
+    gateway.handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-old" } as never);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(ctx.messages.value.some((item) => item.content.includes("上一轮的计划正文"))).toBe(false);
+    // 旧 run 的 done 也不能把运行态标成空闲
+    expect(ctx.messages.value.filter((item) => item.role === "assistant")).toHaveLength(0);
+  });
+
+  it("18:31 场景：上一轮计划不会挂到带图的新问题下", async () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    // 上一轮：手机/浏览器计划的提问与回复
+    ctx.messages.value.push(
+      { id: "u-old", role: "user", content: "手机只读、浏览器空白怎么修", createdAt: 100 } as ChatMessage,
+      { id: "a-old", role: "assistant", content: "这批优先修两处功能回归…", createdAt: 101 } as ChatMessage,
+    );
+    // 新一轮：带图换图标改名（附件随这条用户消息）
+    ctx.messages.value.push({
+      id: "u-new",
+      role: "user",
+      content: "apk 和本机软件 icon 换成这张图，并改成英文名",
+      createdAt: 200,
+      meta: { attachments: [{ name: "logo.png", path: "/tmp/logo.png" }] },
+    } as ChatMessage);
+
+    // 上一轮迟到的收尾 + 新一轮起跑
+    gateway.handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-old" } as never);
+    gateway.handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-new" } as never);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "上一轮计划迟到的一段", runId: "run-old" } as never);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "改名为 Vela 并替换图标", runId: "run-new" } as never);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const index = (id: string) => ctx.messages.value.findIndex((item) => item.id === id);
+    expect(index("u-new")).toBeGreaterThan(index("a-old"));
+    const last = ctx.messages.value.at(-1);
+    expect(last?.role).toBe("assistant");
+    expect(last?.content).toContain("Vela");
+    expect(last?.content).not.toContain("上一轮计划迟到");
+    // 附件仍属于新一轮的用户消息，没有被旧内容顶走
+    expect((ctx.messages.value[index("u-new")]?.meta as { attachments?: unknown[] })?.attachments).toHaveLength(1);
+  });
+
+  it("同一 run 内 P→A 切段的事件都保留", async () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    ctx.messages.value.push({ id: "u1", role: "user", content: "规划后执行", createdAt: 1 } as ChatMessage);
+    gateway.handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" } as never);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "计划：", runId: "run-1" } as never);
+    gateway.handleStreamEvent({ type: "phase_start", sessionId: "s1", phase: "act" } as never);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "执行：", runId: "run-1" } as never);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const texts = ctx.messages.value.map((item) => item.content).join("|");
+    expect(texts).toContain("计划：");
+    expect(texts).toContain("执行：");
+  });
+
+  it("不带 runId 的事件（旧主进程）照常消费", async () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    ctx.messages.value.push({ id: "u1", role: "user", content: "问", createdAt: 1 } as ChatMessage);
+    gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "答" } as never);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(ctx.messages.value.at(-1)?.content).toBe("答");
+  });
+});
+
 describe("createChatEventGateway usage", () => {
   it("辅助请求的用量只进会话累计，不覆盖上次请求的上下文占用与气泡用量", () => {
     const ctx = contextOf();

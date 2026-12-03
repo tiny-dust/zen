@@ -121,6 +121,8 @@ export function rewriteSubAgentPanelEvent(
 const PLAN_READ_TOOLS = new Set([
   "readFile", "listDir", "searchFiles", "loadSkill", "readMemory", "askUser",
   "browserStatus", "browserSnapshot", "browserExtract", "browserConsole", "browserPerformance",
+  // 派发/汇总本身不写盘：子 Agent 继承 planReadOnly，读写工具在子会话里同样被拦
+  "spawnAgent", "waitForAgents", "collectAgentResults",
 ]);
 
 /** 卡死的流（不感知 abort 的工具/锁等待）给出 paused 反馈前的宽限 */
@@ -373,8 +375,10 @@ export class AgentSession {
       },
     };
 
+    // 计划模式也要能派专家：只读限制由 PLAN_READ_TOOLS 在工具层强制执行，
+    // 子 Agent 继承同一个 planReadOnly，写操作照样被拒。
     this.orchestrator =
-      config.multiAgent === false || config.planReadOnly
+      config.multiAgent === false
         ? null
         : new MultiAgentOrchestrator({
             parentSessionId: config.sessionId,

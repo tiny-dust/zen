@@ -218,6 +218,8 @@ function scheduleReplySuggestion(input: {
 interface PhaseRunOptions {
   /** 强制会话模式：计划段固定为 plan（只读） */
   forcedMode?: SessionMode;
+  /** 同一次用户请求的阶段共享同一个 run 标识（外层声明一次即可） */
+  runId?: string;
   /** 计划段：成功 done 只落库、不推给渲染层（run 还没结束） */
   suppressDoneToUi?: boolean;
   /** 收集本段正文（计划文本） */
@@ -612,6 +614,13 @@ async function runAgentSinglePhase(
   };
   let collectedText = "";
   let phaseDoneReason: AgentDoneReason | undefined;
+  /** 本次 run 的标识：随事件下发，渲染层据此丢弃上一轮迟到的输出 */
+  const runId = phase.runId ?? randomUUID();
+  // 先声明本轮身份：哪怕上一轮还有输出在飞，渲染层也能立刻判定归属。
+  // 多阶段（P/A）由外层统一声明一次，各阶段只带自己的 runId 复用。
+  if (phase.runId === undefined) {
+    options.send?.({ type: "run_start", sessionId: request.sessionId, runId });
+  }
   const emitTo = (streamEvent: AgentStreamEvent) => {
     if (phase.collectText && streamEvent.type === "delta") {
       collectedText += streamEvent.text;
@@ -639,6 +648,7 @@ async function runAgentSinglePhase(
       send?.(streamEvent);
       return;
     }
+    streamEvent = { ...streamEvent, runId };
     if (streamEvent.type === "usage") {
       if (usageProviderId && usageModelId && usageAccountKey !== null) {
         try {
@@ -864,6 +874,7 @@ async function runAgentSinglePhase(
           autoPlan: request.autoPlan,
         })
       ) {
+        // P/A 两阶段共用本函数开头声明的同一个 run 标识（不再重复声明）
         // 两段各自的实际模型：与内层 run 用同一解析函数，事件里带的就是真正传给请求的那份
         const planModel = await describePhaseModel(
           resolvePhaseModelWithSource(phaseSession!, "plan", fallback, phaseDefaults),
@@ -871,24 +882,26 @@ async function runAgentSinglePhase(
         const actModel = await describePhaseModel(
           resolvePhaseModelWithSource(phaseSession!, runMode, fallback, phaseDefaults),
         );
-        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "plan", model: planModel });
+        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "plan", model: planModel, runId });
         const planRun = await runAgentSinglePhase(request, options, {
           forcedMode: "plan",
           suppressDoneToUi: true,
           collectText: true,
           phase: "plan",
           phaseModel: planModel,
+          runId,
         });
         const planText = (planRun.text ?? "").trim();
         // 计划段失败/取消/暂停/无正文：不再进入执行段
         if (!planRun.ok || !planText || (planRun.doneReason && planRun.doneReason !== "stop")) {
           return planRun;
         }
-        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel });
+        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel, runId });
         return runAgentSinglePhase(request, options, {
           planContext: planText,
           phase: "act",
           phaseModel: actModel,
+          runId,
         });
       }
     }
@@ -945,7 +958,8 @@ async function runAgentSinglePhase(
           return notes.map((note) => ({ text: note.text, category: note.category }));
         },
       },
-      multiAgent: runMode !== "plan",
+      // 计划阶段同样允许派专家：子 Agent 继承 planReadOnly，写操作在工具层被拒
+      multiAgent: true,
       skills,
       skillRouter,
       skillExtraPaths: agentSettings.skillExtraPaths,

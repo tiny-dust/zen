@@ -573,7 +573,7 @@ process.on("unhandledRejection", (reason: unknown) => {
 
 // dev 与生产 app 名称区分（dev 为 Zen Dev），避免安装生产包时与开发包混淆
 const isDevRenderer = Boolean(process.env.ELECTRON_RENDERER_URL);
-app.setName(isDevRenderer ? "Zen Dev" : "Zen");
+app.setName(isDevRenderer ? "Vela Dev" : "Vela");
 process.title = isDevRenderer ? "Zen Dev" : "Zen";
 // 品牌名改了，但 userData 保持原路径，避免已有登录态/数据库/设置丢失
 app.setPath("userData", join(app.getPath("appData"), "@zen/desktop"));

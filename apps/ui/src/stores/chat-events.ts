@@ -416,12 +416,47 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     }
   }
 
+  /**
+   * 本会话当前 run 标识。第一件带 runId 的事件确立归属；此后只有同一 run 的事件
+   * 会被消费，上一轮迟到的输出（旧 run）直接丢弃——否则它会作为「本轮回复」显示。
+   * 不带 runId 的事件（旧主进程、子会话透传）照旧放行。
+   */
+  let activeRunId: string | null = null;
+
+  function belongsToActiveRun(event: AgentStreamEvent): boolean {
+    const runId = event.runId;
+    if (runId) {
+      if (activeRunId === null) {
+        activeRunId = runId;
+      } else if (runId !== activeRunId) {
+        return false;
+      }
+    }
+    // 本 run 收尾后才允许下一轮接管；先判归属再清空，避免把收尾事件算到下一位
+    if (event.type === "done" || event.type === "error") {
+      if (!runId || runId === activeRunId) {
+        activeRunId = null;
+      }
+    }
+    return true;
+  }
+
   function handleStreamEvent(event: AgentStreamEvent): void {
+    // run 起跑声明：直接锁定本轮身份，之后其它 run（上一轮迟到）的事件全部丢弃
+    if (event.type === "run_start") {
+      if (event.sessionId === ctx.sessionId.value) {
+        activeRunId = event.runId ?? null;
+      }
+      return;
+    }
     if (event.type === "usage" && !event.sessionId.includes("::")) {
       ctx.onUsage?.(event.sessionId, event.inputTokens, event.outputTokens);
     }
     if (event.sessionId !== ctx.sessionId.value) {
       handleBackgroundEvent(event);
+      return;
+    }
+    if (!belongsToActiveRun(event)) {
       return;
     }
 

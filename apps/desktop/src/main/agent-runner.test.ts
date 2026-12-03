@@ -402,6 +402,15 @@ describe("自动两阶段（P/A 双模型）", () => {
     );
 
     expect(result.ok).toBe(true);
+    // 起跑即声明 run 身份，且本轮所有事件共用同一个 runId（渲染层据此丢弃旧 run 的输出）
+    const runStarts = events.filter((event) => event.type === "run_start");
+    expect(runStarts.length).toBeGreaterThan(0);
+    // 以最后一次声明为准：其后所有事件必须同属这一轮（渲染层按此丢弃旧 run 的输出）
+    const runId = runStarts.at(-1)?.runId;
+    expect(typeof runId).toBe("string");
+    const afterDeclare = events.slice(events.lastIndexOf(runStarts.at(-1)!));
+    expect(afterDeclare.length).toBeGreaterThan(1);
+    expect(afterDeclare.every((event) => event.runId === runId)).toBe(true);
     // 两段都跑了：计划段 + 执行段各一次 phase_start，且各用自己的模型
     const phaseStarts = events.filter(
       (event): event is Extract<AgentStreamEvent, { type: "phase_start" }> =>
