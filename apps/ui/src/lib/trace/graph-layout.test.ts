@@ -167,6 +167,20 @@ describe("buildGraphLayout", () => {
     expect(horizontal[0]!.d).toContain(" C ");
   });
 
+  it("无限横排：列数等于轮次数时所有轮次同一行，不换行", () => {
+    const doc = buildTraceDocument(threeTurnFixture());
+    const layout = buildGraphLayout(doc, { ...baseOptions, columns: doc.rootTurnIds.length });
+
+    const ys = new Set(layout.groups.map((group) => group.y));
+    expect(ys.size).toBe(1);
+    // 每轮都在前一轮右侧，宽度随轮次数增长
+    const xs = layout.groups.map((group) => group.x);
+    expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    expect(new Set(xs).size).toBe(layout.groups.length);
+    const maxRight = Math.max(...layout.groups.map((group) => group.x + group.width));
+    expect(layout.width).toBeGreaterThanOrEqual(maxRight);
+  });
+
   it("多列：列数不够时换行，第二行从第一列重新开始", () => {
     const doc = buildTraceDocument(threeTurnFixture());
     const layout = buildGraphLayout(doc, { ...baseOptions, columns: 2 });

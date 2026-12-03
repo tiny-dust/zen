@@ -60,18 +60,15 @@ const viewHeight = ref(0);
 let dragStart: { x: number; y: number; panX: number; panY: number } | null = null;
 let resizeObserver: ResizeObserver | null = null;
 
-/** 一张轮次卡片的最小可读宽度（节点 + 左右留白） */
-const TURN_CARD_W = GRAPH_METRICS.NODE_W + GRAPH_METRICS.PAD_X * 2;
-
 /**
- * 每行排几列：按轨迹视口宽度算，最多 3 列；窄了自动回落 2 列 / 1 列。
- * 列数变了会重新适应画布（结构变了，旧视角没意义）。
+ * 每轮对话各占一列，全部横排在同一条时间线上：列数 = 实际可见轮次数，不设上限、不换行。
+ * 超出视口的部分靠画布横向拖动/缩放浏览（与视口宽度无关，缩窄窗口不会把轮次挤到下一行）。
  */
 const columns = computed(() => {
-  const width = viewWidth.value || 860;
-  const usable = width - 32 + GRAPH_METRICS.TURN_GAP_X;
-  const per = TURN_CARD_W + GRAPH_METRICS.TURN_GAP_X;
-  return Math.max(1, Math.min(GRAPH_METRICS.MAX_COLS, Math.floor(usable / per)));
+  const total = props.filter.active
+    ? props.filter.visibleTurnIds.size
+    : props.doc.rootTurnIds.length;
+  return Math.max(1, total);
 });
 
 const layout = computed(() =>
