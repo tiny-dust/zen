@@ -6,6 +6,7 @@ import type {
   AskUserOption,
   AskUserOptionPriority,
   AskUserQuestionEvent,
+  LarkChannelMessage,
   LarkGatewayState,
   LarkProjectSummary,
   LarkQuickCommand,
@@ -102,6 +103,64 @@ export function isHandleableLarkEvent(
   return (
     record.senderType === "user" && record.messageType === "text" && record.chatType === "p2p"
   );
+}
+
+/**
+ * 桌面渠道浮层的展示准入：群聊里用户身份发的、正文非空的消息。
+ * 与 isHandleableLarkEvent 严格分离——群消息只做展示提示，永不进入指令管线。
+ */
+export function isChannelDisplayRecord(record: LarkEventRecord): boolean {
+  return (
+    record.chatType === "group" &&
+    record.senderType === "user" &&
+    record.messageType !== "system" &&
+    record.content.trim().length > 0
+  );
+}
+
+/**
+ * 入站记录 → 浮层展示数据（纯函数，便于测试）。
+ * 发送者名事件载荷里没有（open_id only），不臆造：只有群名 + 正文。
+ */
+export function buildChannelMessage(
+  record: LarkEventRecord,
+  chatName: string | null,
+  at = Date.now(),
+): LarkChannelMessage {
+  return {
+    id: record.messageId,
+    chatId: record.chatId,
+    chatName: chatName && chatName.trim() ? chatName.trim() : null,
+    text: record.content.trim(),
+    at,
+  };
+}
+
+/**
+ * `lark-cli im +chat-list --format json` 输出 → chat_id → 群名。
+ * 兼容 { data: { chats } } 与 { chats } 两种包裹；缺字段的项直接跳过。
+ */
+export function parseChatListNames(payload: unknown): Map<string, string> {
+  const names = new Map<string, string>();
+  const pickArray = (value: unknown): unknown[] => {
+    if (!isPlainObject(value)) {
+      return [];
+    }
+    const data = isPlainObject(value.data) ? value.data : undefined;
+    const chats = data?.chats ?? value.chats;
+    return Array.isArray(chats) ? chats : [];
+  };
+  for (const item of pickArray(payload)) {
+    if (!isPlainObject(item)) {
+      continue;
+    }
+    const chatId = item.chat_id;
+    const name = item.name;
+    if (typeof chatId === "string" && chatId && typeof name === "string" && name.trim()) {
+      names.set(chatId, name.trim());
+    }
+  }
+  return names;
 }
 
 /** message_id 去重表（保留最近 limit 条，FIFO 淘汰） */
@@ -1409,6 +1468,10 @@ export interface LarkGatewayDeps {
   commitProject?: (projectPath: string, message: string) => Promise<CommitResult>;
   /** 飞书会话 done 后读取最终助手回复（做完成推送摘要） */
   finalAssistantReply?: (sessionId: string) => string | null;
+  /** 群名解析：默认 lark-cli im +chat-list（bot 所在群）；失败返回空表，不阻断展示 */
+  listChatNames?: (cliPath: string) => Promise<Map<string, string>>;
+  /** 群消息展示回调（ipc 层广播 lark:channel-message；不解指令、不回消息） */
+  onChannelMessage?: (message: LarkChannelMessage) => void;
   /** 替身注入点：默认 spawn lark-cli event consume（eventKey 区分消息/卡片回调两个常驻通道） */
   spawnEvents?: (cliPath: string, eventKey: string) => import("node:child_process").ChildProcess;
   /** 替身注入点：默认 execFile im +messages-send；cardJson 非空时走 interactive 卡片；返回 message_id */
@@ -1572,7 +1635,53 @@ export class LarkGateway {
   /** 锁被其他实例占用（ipc 层据此定时重试：持锁实例退出后自动接管） */
   private lockBlocked = false;
 
+  /** chat_id → 群名（懒加载一次；失败保持空表，浮层只显示正文） */
+  private readonly chatNames = new Map<string, string>();
+  private chatNamesLoading: Promise<void> | null = null;
+  private chatNamesLoaded = false;
+
   constructor(private readonly deps: LarkGatewayDeps) {}
+
+  /**
+   * 群消息 → 桌面浮层（只展示，不执行指令、不回消息）。
+   * 同 message_id 只推一次；群名解析不阻塞展示，解析失败就退化为「群消息 + 正文」。
+   */
+  private emitChannelMessage(record: LarkEventRecord): void {
+    const onMessage = this.deps.onChannelMessage;
+    if (!onMessage || !this.deduper.firstSeen(record.messageId)) {
+      return;
+    }
+    void this.ensureChatNames().then(() => {
+      onMessage(buildChannelMessage(record, this.chatNames.get(record.chatId) ?? null));
+    });
+  }
+
+  /** 群名清单懒加载（每个网关生命周期最多一次；失败不重试，避免每条消息都打 CLI） */
+  private ensureChatNames(): Promise<void> {
+    if (this.chatNamesLoaded) {
+      return Promise.resolve();
+    }
+    if (this.chatNamesLoading) {
+      return this.chatNamesLoading;
+    }
+    const cliPath = this.cliPath;
+    if (!cliPath) {
+      this.chatNamesLoaded = true;
+      return Promise.resolve();
+    }
+    this.chatNamesLoading = (this.deps.listChatNames?.(cliPath) ?? Promise.resolve(new Map()))
+      .then((names) => {
+        for (const [chatId, name] of names) {
+          this.chatNames.set(chatId, name);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.chatNamesLoaded = true;
+        this.chatNamesLoading = null;
+      });
+    return this.chatNamesLoading;
+  }
 
   snapshot(): { state: LarkGatewayState; gatewayError: string | null; lockBlocked: boolean } {
     return { state: this.state, gatewayError: this.gatewayError, lockBlocked: this.lockBlocked };
@@ -1871,7 +1980,12 @@ export class LarkGateway {
       return;
     }
     if (!isHandleableLarkEvent(record, this.allowedOpenId)) {
-      this.maybeReplyUnauthorized(record);
+      // 群聊/@ 消息只推桌面浮层（展示），绝不进入指令管线；其余仍走原有忽略/无权限提示
+      if (isChannelDisplayRecord(record)) {
+        this.emitChannelMessage(record);
+      } else {
+        this.maybeReplyUnauthorized(record);
+      }
       return;
     }
     if (!this.deduper.firstSeen(record.messageId)) {

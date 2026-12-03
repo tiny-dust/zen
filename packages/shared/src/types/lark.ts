@@ -74,6 +74,23 @@ export interface LarkStatus {
   settings: LarkBridgeSettings;
 }
 
+/**
+ * 飞书入站群消息（桌面顶部渠道浮层的展示数据，主进程 lark:channel-message 推送）。
+ * 只读展示：不参与指令执行；群名可能缺失（bot 无 im:chat:read 或读取失败时为 null）。
+ */
+export interface LarkChannelMessage {
+  /** 消息 id（去重键） */
+  id: string;
+  /** 群 chat_id（飞书内定位用，界面不直接展示） */
+  chatId: string;
+  /** 群名；未解析到为 null */
+  chatName: string | null;
+  /** 已把 @提及 解析为显示名的可读文本 */
+  text: string;
+  /** 收到时间（epoch ms） */
+  at: number;
+}
+
 /** 飞书登录流程事件（主进程 lark:login-event 推送，device flow 各阶段） */
 export type LarkLoginEvent =
   | { status: "url"; url: string; expiresInSeconds: number }
