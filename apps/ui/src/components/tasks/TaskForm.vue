@@ -34,13 +34,24 @@ import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { Task, TaskCategory, TaskInput, TaskPriority, TaskToolClass, TaskTrigger } from "@zen/shared";
+import type { TaskPrefill } from "@/lib/tasks";
 
 /**
  * 新建任务：表单 → 授权确认卡 → create。
  * 授权范围由所选能力/目录/期限在渲染层推导，主进程再逐项校验；
  * 确认卡是唯一提交入口，避免「点创建才发现给了 shell 权限」。
+ *
+ * prefill 只回填标题/目标/来源会话（如群聊结论转任务），触发方式仍是 manual：
+ * 打开表单不等于创建，更不等于启动。
  */
-const props = defineProps<{ open: boolean }>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    /** 打开时的预填内容；不传 = 空白表单 */
+    prefill?: TaskPrefill | null;
+  }>(),
+  { prefill: null },
+);
 
 const emit = defineEmits<{
   "update:open": [value: boolean];
@@ -115,13 +126,26 @@ const workspaceOptions = computed(() =>
   groups.value.filter((group) => !group.archived && group.kind === "workspace" && group.path),
 );
 
+/** 预填只覆盖标题/目标/来源会话；其余字段（含触发方式）保持 emptyForm 的默认值 */
+function prefillForm(): Partial<ReturnType<typeof emptyForm>> {
+  const prefill = props.prefill;
+  if (!prefill) {
+    return {};
+  }
+  return {
+    ...(prefill.title ? { title: prefill.title } : {}),
+    ...(prefill.goal ? { goal: prefill.goal } : {}),
+    ...(prefill.originSessionId ? { originSessionId: prefill.originSessionId } : {}),
+  };
+}
+
 watch(
   () => props.open,
   (open) => {
     if (!open) {
       return;
     }
-    Object.assign(form, emptyForm());
+    Object.assign(form, emptyForm(), prefillForm());
     step.value = "form";
     error.value = "";
     void workspaceStore.refresh();

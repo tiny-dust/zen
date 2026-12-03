@@ -25,6 +25,17 @@ export interface TaskText {
   params?: Record<string, string | number>;
 }
 
+/**
+ * 新建任务的预填内容（如群聊结论转任务）。
+ * 只填字段，不创建、不启动：触发方式仍是表单默认的 manual。
+ */
+export interface TaskPrefill {
+  title?: string;
+  goal?: string;
+  /** 来源会话（继承其工作区/项目）；空 = 公共区 */
+  originSessionId?: string;
+}
+
 /** 看板四列的顺序（与 nomi 一致：待开始 → 进行中 → 待处理 → 已结束） */
 export const TASK_STAGES: TaskStage[] = ["todo", "in_progress", "needs_you", "done"];
 
