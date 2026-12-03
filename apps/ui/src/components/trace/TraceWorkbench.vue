@@ -9,7 +9,7 @@ import {
   IconX as X,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Badge } from "@/components/ui/badge";
@@ -18,10 +18,13 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { buildTraceDocument } from "@/lib/trace/document";
 import { formatDuration, formatTokens } from "@/lib/trace/format";
+import { ALL_GROUP_ID, buildTraceGroups } from "@/lib/trace/groups";
 import { filterTraceDocument, type TraceKindFilter } from "@/lib/trace/queries";
+import { useAgentsStore } from "@/stores/agents";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
 
+import TraceAgentGroups from "./TraceAgentGroups.vue";
 import TraceGraph from "./TraceGraph.vue";
 import TraceInspector from "./TraceInspector.vue";
 import TraceRawView from "./TraceRawView.vue";
@@ -61,9 +64,48 @@ const doc = computed(() => {
   return buildTraceDocument(messages.value);
 });
 
-const filterResult = computed(() =>
-  filterTraceDocument(doc.value, { query: appliedQuery.value, kind: kindFilter.value }),
+/**
+ * Agent 分组：全部 / 主 Agent / 每个真实执行过的子 Agent（专家）实例。
+ * 归属只认真实 id（spawnAgent 结果 id + Agents 面板节点），缺归属的旧轨迹不建组。
+ */
+const agentsStore = useAgentsStore();
+const { nodes: agentNodes } = storeToRefs(agentsStore);
+
+const groupsResult = computed(() => buildTraceGroups({ doc: doc.value, agents: agentNodes.value }));
+
+const activeGroupId = ref<string>(ALL_GROUP_ID);
+
+/** 选中的分组决定整个视图（KPI / 筛选 / 图 / 时间线 / 检查器）看哪份轨迹 */
+const scopedDoc = computed(
+  () => groupsResult.value.docsByGroup[activeGroupId.value] ?? groupsResult.value.mainDoc,
 );
+
+const filterResult = computed(() =>
+  filterTraceDocument(scopedDoc.value, { query: appliedQuery.value, kind: kindFilter.value }),
+);
+
+/** 分组变了（切换 / 实例消失）：清掉不属于当前分组的选中项与匹配游标 */
+watch(
+  () => groupsResult.value.groups.map((group) => group.id).join("|"),
+  () => {
+    if (!groupsResult.value.docsByGroup[activeGroupId.value]) {
+      activeGroupId.value = ALL_GROUP_ID;
+    }
+    matchCursor.value = 0;
+    if (selectedId.value && !scopedDoc.value.nodesById[selectedId.value]) {
+      selectedId.value = null;
+    }
+  },
+);
+
+function selectGroup(id: string) {
+  if (id === activeGroupId.value) {
+    return;
+  }
+  activeGroupId.value = id;
+  matchCursor.value = 0;
+  selectedId.value = null;
+}
 
 /**
  * 宽屏查看：轨迹图按轮次横排，需要足够宽度才排得出多列。
@@ -105,7 +147,7 @@ const tabs = computed<Array<{ value: TraceView; label: string }>>(() => [
 ]);
 
 const chips = computed(() => {
-  const stats = doc.value.stats;
+  const stats = scopedDoc.value.stats;
   return [
     { value: "all" as TraceKindFilter, label: t("trace.filterAll"), count: undefined, danger: false },
     {
@@ -139,7 +181,7 @@ const chips = computed(() => {
 });
 
 const startLabel = computed(() =>
-  doc.value.from ? new Date(doc.value.from).toLocaleTimeString() : "",
+  scopedDoc.value.from ? new Date(scopedDoc.value.from).toLocaleTimeString() : "",
 );
 
 function select(id: string | null) {
@@ -150,7 +192,7 @@ function select(id: string | null) {
 }
 
 function applyFilterReset(nextQuery: string, nextKind: TraceKindFilter) {
-  const result = filterTraceDocument(doc.value, { query: nextQuery, kind: nextKind });
+  const result = filterTraceDocument(scopedDoc.value, { query: nextQuery, kind: nextKind });
   matchCursor.value = 0;
   if (result.active && result.orderedMatches.length > 0) {
     const first = result.orderedMatches[0] ?? null;
@@ -197,7 +239,7 @@ function jumpMatch(dir: -1 | 1) {
 function stepSelection(dir: -1 | 1) {
   const pool = filterResult.value.active
     ? filterResult.value.orderedMatches
-    : doc.value.orderedNodeIds;
+    : scopedDoc.value.orderedNodeIds;
   if (!pool.length) {
     return;
   }
@@ -247,28 +289,29 @@ function onSearchKeydown(event: KeyboardEvent) {
       </span>
       <span class="kpi-item">
         <span class="kpi-label">{{ t("trace.elapsed") }}</span>
-        <span class="kpi-value">{{ formatDuration(doc.to - doc.from) || "0ms" }}</span>
+        <span class="kpi-value">{{ formatDuration(scopedDoc.to - scopedDoc.from) || "0ms" }}</span>
       </span>
       <span class="kpi-item">
         <span class="kpi-label">{{ t("trace.turns") }}</span>
-        <span class="kpi-value">{{ doc.stats.turns }}</span>
+        <span class="kpi-value">{{ scopedDoc.stats.turns }}</span>
       </span>
       <span class="kpi-item">
         <span class="kpi-label">{{ t("trace.thinkingCount") }}</span>
-        <span class="kpi-value">{{ doc.stats.thinkingCount }}</span>
+        <span class="kpi-value">{{ scopedDoc.stats.thinkingCount }}</span>
       </span>
       <span class="kpi-item">
         <span class="kpi-label">{{ t("trace.toolCalls") }}</span>
-        <span class="kpi-value">{{ doc.stats.toolCount }}</span>
+        <span class="kpi-value">{{ scopedDoc.stats.toolCount }}</span>
       </span>
-      <span v-if="doc.stats.failedCount > 0" class="kpi-item" data-danger="true">
+      <span v-if="scopedDoc.stats.failedCount > 0" class="kpi-item" data-danger="true">
         <span class="kpi-label">{{ t("trace.failedCalls") }}</span>
-        <span class="kpi-value">{{ doc.stats.failedCount }}</span>
+        <span class="kpi-value">{{ scopedDoc.stats.failedCount }}</span>
       </span>
-      <span v-if="doc.stats.inputTokens > 0" class="kpi-item">
+      <span v-if="scopedDoc.stats.inputTokens > 0" class="kpi-item">
         <span class="kpi-label">{{ t("trace.tokens") }}</span>
         <span class="kpi-value">
-          {{ formatTokens(doc.stats.inputTokens) }} / {{ formatTokens(doc.stats.outputTokens) }}
+          {{ formatTokens(scopedDoc.stats.inputTokens) }} /
+          {{ formatTokens(scopedDoc.stats.outputTokens) }}
         </span>
       </span>
     </div>
@@ -302,6 +345,12 @@ function onSearchKeydown(event: KeyboardEvent) {
         <component :is="wide ? Minimize : Maximize" />
       </Button>
     </div>
+
+    <TraceAgentGroups
+      :groups="groupsResult.groups"
+      :active-id="activeGroupId"
+      @select="selectGroup"
+    />
 
     <div v-if="splitActive" class="filter-bar">
       <div class="search-box">
@@ -376,7 +425,7 @@ function onSearchKeydown(event: KeyboardEvent) {
       <div class="main-pane">
         <TraceGraph
           v-if="view === 'graph'"
-          :doc="doc"
+          :doc="scopedDoc"
           :filter="filterResult"
           :search-query="appliedQuery"
           :selected-id="selectedId"
@@ -386,7 +435,7 @@ function onSearchKeydown(event: KeyboardEvent) {
         />
         <TraceTimeline
           v-else-if="view === 'timeline'"
-          :doc="doc"
+          :doc="scopedDoc"
           :filter="filterResult"
           :search-query="appliedQuery"
           :selected-id="selectedId"
@@ -395,7 +444,7 @@ function onSearchKeydown(event: KeyboardEvent) {
         />
         <TraceThinkingView
           v-else-if="view === 'thinking'"
-          :doc="doc"
+          :doc="scopedDoc"
           :filter="filterResult"
           :search-query="appliedQuery"
           :selected-id="selectedId"
@@ -419,7 +468,7 @@ function onSearchKeydown(event: KeyboardEvent) {
 
       <TraceInspector
         v-if="splitActive && inspectorOpen"
-        :doc="doc"
+        :doc="scopedDoc"
         :selected-id="selectedId"
         @select="select"
         @step="stepSelection"

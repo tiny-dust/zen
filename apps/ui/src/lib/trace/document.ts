@@ -78,7 +78,8 @@ export interface TraceTurn {
 export interface TraceLane {
   id: string;
   name: string;
-  kind: "main";
+  /** main：主 Agent；subagent：某个子 Agent（专家）执行实例 */
+  kind: "main" | "subagent";
   status: TraceNodeStatus;
   stepCount: number;
   durationMs?: number;

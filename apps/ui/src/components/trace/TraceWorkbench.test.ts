@@ -1,7 +1,9 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChatMessage, ChatMessagePart } from "@zen/shared";
+import type { AgentNodeState, ChatMessage, ChatMessagePart } from "@zen/shared";
+
+import { useAgentsStore } from "@/stores/agents";
 
 import TraceWorkbench from "./TraceWorkbench.vue";
 
@@ -144,6 +146,215 @@ describe("TraceWorkbench", () => {
     const chips = wrapper.findAll(".filter-chip").map((chip) => chip.text());
     expect(chips.some((text) => text.includes("仅看失败"))).toBe(false);
     expect(chips.some((text) => text.includes("慢步骤"))).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("没有子 Agent 时分组只有「全部」和「主 Agent」", () => {
+    setMessages(fixture());
+    const wrapper = mount(TraceWorkbench);
+
+    const names = wrapper.findAll(".group-chip .group-name").map((item) => item.text());
+    expect(names).toEqual(["全部", "主 Agent"]);
+    wrapper.unmount();
+  });
+});
+
+/** 子 Agent 场景：主轨迹里两条 spawnAgent + Agents 面板里的真实节点与 transcript */
+function spawnPart(id: string, args: Record<string, unknown>, output: Record<string, unknown>): ChatMessagePart {
+  return { type: "tool", toolCallId: id, toolName: "spawnAgent", state: "ok", args, output };
+}
+
+function delegateMessages(): ChatMessage[] {
+  return [
+    { id: "u1", role: "user", content: "并行改两个文件", createdAt: 1_000 },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "派发完成",
+      createdAt: 1_000,
+      parts: [
+        { type: "reasoning", text: "分成两个子任务", ms: 600 },
+        spawnPart(
+          "c1",
+          { name: "前端", task: "改 a.vue" },
+          { id: "sub-1", name: "前端", status: "done", expert: { id: "expert-fe", name: "前端专家" } },
+        ),
+        spawnPart("c2", { name: "后端", task: "改 b.ts" }, { id: "sub-2", name: "后端", status: "error" }),
+      ],
+      meta: { run: { startedAt: 1_000, endedAt: 20_000, status: "idle" } },
+    },
+  ];
+}
+
+function agentNode(overrides: Partial<AgentNodeState> & { id: string }): AgentNodeState {
+  return {
+    sessionId: "s1",
+    parentId: null,
+    name: "子任务",
+    task: "",
+    status: "done",
+    dependsOn: [],
+    attempts: 0,
+    maxAttempts: 1,
+    log: [],
+    ...overrides,
+  };
+}
+
+function setAgents(nodes: AgentNodeState[]) {
+  const store = useAgentsStore();
+  store.ensureSession("s1");
+  store.applySnapshot({ sessionId: "s1", agents: nodes, concurrency: { limit: 2, running: 0 } });
+}
+
+describe("TraceWorkbench Agent 分组", () => {
+  it("分组列出全部 / 主 Agent / 每个执行实例，状态与计数来自真实数据", async () => {
+    setMessages(delegateMessages());
+    setAgents([
+      agentNode({
+        id: "sub-1",
+        name: "前端",
+        task: "改 a.vue",
+        expert: { id: "expert-fe", name: "前端专家" },
+        startedAt: 2_000,
+        endedAt: 12_000,
+        result: "样式改完",
+        transcript: [
+          { id: "e1", t: 3_000, kind: "reasoning", text: "先看现有样式" },
+          { id: "e2", t: 4_000, kind: "tool", text: "readFile", toolName: "readFile", args: { path: "src/a.vue" }, state: "ok" },
+        ],
+      }),
+      agentNode({
+        id: "sub-2",
+        name: "后端",
+        status: "error",
+        error: "编译失败",
+        transcript: [
+          { id: "e3", t: 5_000, kind: "tool", text: "editFile", toolName: "editFile", args: { path: "src/b.ts" }, state: "ok" },
+        ],
+      }),
+    ]);
+
+    const wrapper = mount(TraceWorkbench);
+    await wrapper.vm.$nextTick();
+
+    const names = wrapper.findAll(".group-chip .group-name").map((item) => item.text());
+    expect(names).toEqual(["全部", "主 Agent", "前端专家", "后端"]);
+
+    const chips = wrapper.findAll(".group-chip");
+    expect(chips[0]?.attributes("aria-pressed")).toBe("true");
+    // 状态点：前端完成、后端失败
+    expect(chips[2]?.attributes("data-status")).toBe("done");
+    expect(chips[3]?.attributes("data-status")).toBe("error");
+    // 全部 = 主 Agent 的 2 个 spawn + 两个实例各自的 1 个工具
+    expect(wrapper.get(".kpi-strip").text()).toMatch(/工具调用\s*4/);
+    wrapper.unmount();
+  });
+
+  it("切换分组后只显示该实例的条目，KPI 与摘要跟着变", async () => {
+    setMessages(delegateMessages());
+    setAgents([
+      agentNode({
+        id: "sub-1",
+        name: "前端",
+        task: "改 a.vue",
+        expert: { id: "expert-fe", name: "前端专家" },
+        startedAt: 2_000,
+        endedAt: 12_000,
+        result: "样式改完",
+        transcript: [
+          { id: "e1", t: 3_000, kind: "tool", text: "readFile", toolName: "readFile", args: { path: "src/a.vue" }, state: "ok" },
+        ],
+      }),
+      agentNode({
+        id: "sub-2",
+        name: "后端",
+        status: "error",
+        error: "编译失败",
+        transcript: [
+          { id: "e3", t: 5_000, kind: "tool", text: "editFile", toolName: "editFile", args: { path: "src/b.ts" }, state: "ok" },
+        ],
+      }),
+    ]);
+
+    const wrapper = mount(TraceWorkbench);
+    await wrapper.vm.$nextTick();
+
+    const chip = (label: string) =>
+      wrapper.findAll(".group-chip").find((item) => item.text().includes(label))!;
+
+    // 主 Agent：只有主轨迹的两个 spawnAgent
+    await chip("主 Agent").trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".kpi-strip").text()).toMatch(/工具调用\s*2/);
+    const mainTitles = wrapper.findAll(".node-title").map((item) => item.text()).join(" ");
+    expect(mainTitles).toContain("派发子任务");
+    expect(mainTitles).not.toContain("src/a.vue");
+    expect(mainTitles).not.toContain("src/b.ts");
+
+    // 前端实例：只含自己的 readFile
+    await chip("前端专家").trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".kpi-strip").text()).toMatch(/工具调用\s*1/);
+    const feTitles = wrapper.findAll(".node-title").map((item) => item.text()).join(" ");
+    expect(feTitles).toContain("src/a.vue");
+    expect(feTitles).not.toContain("src/b.ts");
+    // 摘要：任务 + 状态 + 结果
+    const summary = wrapper.get(".group-summary").text();
+    expect(summary).toContain("改 a.vue");
+    expect(summary).toContain("完成");
+    expect(summary).toContain("样式改完");
+
+    // 后端实例：失败状态与错误文案
+    await chip("后端").trigger("click");
+    await wrapper.vm.$nextTick();
+    const failedSummary = wrapper.get(".group-summary").text();
+    expect(failedSummary).toContain("失败");
+    expect(failedSummary).toContain("编译失败");
+    const beTitles = wrapper.findAll(".node-title").map((item) => item.text()).join(" ");
+    expect(beTitles).toContain("src/b.ts");
+    expect(beTitles).not.toContain("src/a.vue");
+
+    // 切回全部：两个实例的条目都在
+    await chip("全部").trigger("click");
+    await wrapper.vm.$nextTick();
+    const allTitles = wrapper.findAll(".node-title").map((item) => item.text()).join(" ");
+    expect(allTitles).toContain("src/a.vue");
+    expect(allTitles).toContain("src/b.ts");
+    wrapper.unmount();
+  });
+
+  it("取消的实例显示「已取消」，缺 agent id 的派发不建组", async () => {
+    setMessages([
+      { id: "u1", role: "user", content: "跑一下", createdAt: 1_000 },
+      {
+        id: "a1",
+        role: "assistant",
+        content: "",
+        createdAt: 1_000,
+        parts: [
+          spawnPart("c1", { name: "取消", task: "x" }, { id: "sub-9", name: "取消", status: "cancelled" }),
+          // 旧轨迹：没有 output.id，不能猜是谁执行的
+          spawnPart("c2", { name: "无归属", task: "y" }, {}),
+        ],
+        meta: { run: { startedAt: 1_000, endedAt: 20_000, status: "idle" } },
+      },
+    ]);
+    setAgents([agentNode({ id: "sub-9", name: "取消", status: "cancelled", error: "主会话已取消" })]);
+
+    const wrapper = mount(TraceWorkbench);
+    await wrapper.vm.$nextTick();
+
+    const names = wrapper.findAll(".group-chip .group-name").map((item) => item.text());
+    expect(names).toEqual(["全部", "主 Agent", "取消"]);
+
+    const cancelled = wrapper.findAll(".group-chip").find((item) => item.text().includes("取消"))!;
+    await cancelled.trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".group-summary").text()).toContain("已取消");
+    expect(wrapper.get(".group-summary").text()).toContain("主会话已取消");
+    // 空实例：明确提示没有可回放的条目，而不是假装有执行过程
+    expect(wrapper.get(".group-summary").text()).toContain("没有可回放的执行条目");
     wrapper.unmount();
   });
 });
