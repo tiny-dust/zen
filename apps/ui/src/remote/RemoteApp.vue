@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   IconAlertTriangle as AlertTriangle,
+  IconArchive as Archive,
   IconArrowLeft as ArrowLeft,
   IconArrowUp as ArrowUp,
   IconBell as Bell,
@@ -21,9 +22,11 @@ import { pinToBottom } from "./scroll";
 import RemoteAskInbox from "./RemoteAskInbox.vue";
 import RemoteComposerTools from "./RemoteComposerTools.vue";
 import RemoteTabBar from "./RemoteTabBar.vue";
+import RemoteTasks from "./RemoteTasks.vue";
 import { pairingStore } from "./pairingStore";
 import { appUpdate, checkAppUpdate, installAppUpdate, postponeUpdate } from "./appUpdate";
 import { clearAsk, notifyAsk, notifyAskActions, notifyGranted, notifyPermission, onNotifyAction } from "./notify";
+import { remoteCopy } from "./copy";
 import { relayOrigin, useRemote } from "./useRemote";
 
 const remote = useRemote(pairingStore);
@@ -179,17 +182,47 @@ onMounted(async () => {
   onUnmounted(off);
 });
 
-const tab = shallowRef<"common" | "workspace" | "asks" | "settings">("common");
+const tab = shallowRef<"common" | "workspace" | "tasks" | "asks" | "settings">("common");
 const tabs = computed(() => [
   { id: "common", label: "公共区" },
   { id: "workspace", label: "工作区" },
+  { id: "tasks", label: remoteCopy.tasks.tab },
   { id: "asks", label: "问询", badge: remote.asks.value.length },
   { id: "settings", label: "设置" },
 ]);
 
+/** 归档入口走会话详情的确认条：选中会话后才出现，只读设备不显示。 */
+const archiveConfirm = shallowRef(false);
+
 watch(tab, (next) => {
   if (next === "common") remote.workspaceId.value = "common";
+  // 进入任务页才拉任务列表；离开时收起详情，避免下次进来看见上次的任务。
+  if (next === "tasks") void remote.refreshTasks();
+  else remote.leaveTask();
+  archiveConfirm.value = false;
 });
+
+/** 任务详情借用会话页的返回按钮与标题，不新增一层导航。 */
+const taskDetailOpen = computed(() => view.value === "sessions" && tab.value === "tasks" && Boolean(remote.taskSelectedId.value));
+const showBack = computed(() => view.value === "conversation" || taskDetailOpen.value);
+const headerTitle = computed(() => {
+  if (view.value === "pair") return "连接设备";
+  if (taskDetailOpen.value) return remote.taskDetail.value?.task.title || remoteCopy.tasks.detailTitle;
+  if (view.value === "conversation") return remote.selected.value?.title || "会话";
+  return remote.deviceName.value || "会话";
+});
+
+function goBack() {
+  if (taskDetailOpen.value) remote.leaveTask();
+  else remote.leaveSession();
+}
+
+async function archiveCurrent() {
+  const id = remote.selectedId.value;
+  if (!id) return;
+  // 成功后服务端已移除会话，这里只负责收起确认条；失败保持页面与确认条。
+  if (await remote.archiveSession(id)) archiveConfirm.value = false;
+}
 
 const inboxItems = computed(() => remote.asks.value.map((ask) => ({
   askId: ask.askId,
@@ -272,22 +305,68 @@ const workspaceName = computed(() => {
   <div class="remote-shell">
     <header class="remote-header remote-glass">
       <div class="remote-heading">
-        <Button v-if="view === 'conversation'" variant="ghost" size="icon-lg" aria-label="返回会话列表" @click="remote.leaveSession">
+        <Button v-if="showBack" variant="ghost" size="icon-lg" :aria-label="taskDetailOpen ? remoteCopy.tasks.back : '返回会话列表'" @click="goBack">
           <ArrowLeft />
         </Button>
         <div class="remote-title-group">
-          <h1>{{ view === 'conversation' ? remote.selected.value?.title || '会话' : view === 'pair' ? '连接设备' : remote.deviceName.value || '会话' }}</h1>
+          <h1>{{ headerTitle }}</h1>
         </div>
       </div>
       <div class="remote-head-actions">
         <span v-if="view !== 'pair'" class="remote-head-status" :class="{ 'is-offline': !remote.online.value }" role="status" aria-live="polite">
           <span class="remote-head-dot" aria-hidden="true"></span>{{ statusLabel }}
         </span>
+        <!-- 归档入口只给可写设备的会话详情，只读设备看不到。 -->
+        <Button
+          v-if="view === 'conversation' && !remote.readOnly.value"
+          variant="ghost"
+          size="icon-lg"
+          :aria-label="remoteCopy.archive.action"
+          :disabled="remote.busy.value"
+          @click="archiveConfirm = true"
+        >
+          <Archive />
+        </Button>
         <Button v-if="view !== 'pair'" variant="ghost" size="icon-lg" aria-label="刷新连接" :disabled="remote.loading.value" @click="remote.start">
           <RefreshCw />
         </Button>
       </div>
     </header>
+
+    <div
+      v-if="view !== 'pair' && remote.readOnly.value"
+      class="flex flex-none items-center gap-2 border-b border-[var(--color-line-soft)] bg-[var(--color-side-sel)] px-4 py-2 text-[12px] text-[var(--color-mut)]"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="inline-block size-1.5 flex-none rounded-full bg-[var(--color-accent)]" aria-hidden="true"></span>
+      <span>{{ remoteCopy.app.readOnlyBanner }}</span>
+    </div>
+    <div
+      v-if="view !== 'pair' && remote.accessNotice.value"
+      class="flex flex-none items-center gap-2 bg-[var(--color-danger-bg)] px-4 py-2 text-[12px] text-[var(--color-danger-fg)]"
+      role="alert"
+    >
+      <span>{{ remote.accessNotice.value }}</span>
+    </div>
+
+    <div
+      v-if="view === 'conversation' && archiveConfirm"
+      class="remote-archive"
+      role="alertdialog"
+      aria-labelledby="remote-archive-title"
+      aria-describedby="remote-archive-body"
+    >
+      <div class="remote-archive-copy">
+        <p id="remote-archive-title" class="remote-archive-title">{{ remoteCopy.archive.confirmTitle }}</p>
+        <p class="remote-archive-name">{{ remote.selected.value?.title || '未命名会话' }}</p>
+        <p id="remote-archive-body" class="remote-archive-body">{{ remoteCopy.archive.confirmBody }}</p>
+      </div>
+      <div class="remote-archive-actions">
+        <Button size="sm" :disabled="remote.busy.value" @click="archiveCurrent">{{ remoteCopy.archive.confirm }}</Button>
+        <Button variant="ghost" size="sm" :disabled="remote.busy.value" @click="archiveConfirm = false">{{ remoteCopy.archive.cancel }}</Button>
+      </div>
+    </div>
 
     <div v-if="appUpdate.next.value" class="remote-update" role="alert">
       <div class="remote-update-text">
@@ -331,6 +410,7 @@ const workspaceName = computed(() => {
           <RemoteAskInbox
             :asks="inboxItems"
             :busy="remote.busy.value"
+            :read-only="remote.readOnly.value"
             @answer="answerFromInbox"
             @open="openAskSession"
           />
@@ -375,6 +455,24 @@ const workspaceName = computed(() => {
           </article>
         </section>
 
+        <section v-else-if="view === 'sessions' && tab === 'tasks'" class="remote-tasks-page" aria-label="任务">
+          <RemoteTasks
+            :tasks="remote.tasks.value"
+            :detail="remote.taskDetail.value"
+            :selected-id="remote.taskSelectedId.value"
+            :loading="remote.tasksLoading.value"
+            :busy="remote.taskBusy.value"
+            :error="remote.taskError.value"
+            :online="remote.online.value"
+            :read-only="remote.readOnly.value"
+            @refresh="remote.refreshTasks"
+            @open="remote.openTask"
+            @back="remote.leaveTask"
+            @start="remote.startTask"
+            @accept="remote.acceptTask"
+          />
+        </section>
+
         <section v-else-if="view === 'sessions' && (tab === 'common' || tab === 'workspace')" class="remote-sessions" aria-label="会话列表">
           <div class="remote-context">
             <div class="remote-context-copy">
@@ -382,7 +480,7 @@ const workspaceName = computed(() => {
               <h2 class="remote-context-title">{{ workspaceName }}</h2>
               <p class="remote-context-meta">{{ remote.visibleSessions.value.length }} 个会话 · {{ statusLabel }}</p>
             </div>
-            <Button class="remote-new-session" size="lg" :disabled="!remote.online.value || remote.busy.value" @click="remote.createSession">
+            <Button v-if="!remote.readOnly.value" class="remote-new-session" size="lg" :disabled="!remote.online.value || remote.busy.value" @click="remote.createSession">
               <Plus aria-hidden="true" />
               <span>新建会话</span>
             </Button>
@@ -458,27 +556,41 @@ const workspaceName = computed(() => {
 
             <section v-if="remote.currentAsk.value" class="remote-ask" aria-label="Agent 提问">
               <p class="remote-ask-question">{{ remote.currentAsk.value.question }}</p>
-              <div v-if="remote.currentAsk.value.options.length" class="remote-ask-options">
-                <Button
-                  v-for="option in remote.currentAsk.value.options"
-                  :key="option"
-                  variant="outline"
-                  size="sm"
-                  class="remote-ask-option"
-                  :aria-pressed="remote.currentAsk.value.multiple ? askSelected.includes(option) : undefined"
-                  :class="{ 'is-picked': remote.currentAsk.value.multiple && askSelected.includes(option) }"
-                  :disabled="remote.busy.value"
-                  @click="answerOption(option)"
-                >{{ option }}</Button>
-                <Button v-if="remote.currentAsk.value.multiple" size="sm" class="remote-ask-submit" :disabled="remote.busy.value || !askSelected.length" @click="submitAsk">提交</Button>
-              </div>
-              <form v-if="remote.currentAsk.value.allowFreeText" class="remote-ask-free" @submit.prevent="submitAsk">
-                <Input v-model="askReply" placeholder="输入你的回答…" :disabled="remote.busy.value" enterkeyhint="send" />
-                <Button type="submit" size="sm" :disabled="remote.busy.value || !askReply.trim()">发送</Button>
-              </form>
+              <!-- 只读：能看审批内容，但不给回答入口。 -->
+              <template v-if="remote.readOnly.value">
+                <div v-if="remote.currentAsk.value.options.length" class="remote-ask-options">
+                  <span
+                    v-for="option in remote.currentAsk.value.options"
+                    :key="option"
+                    class="inline-flex min-h-9 max-w-full items-center rounded-full border border-[var(--color-line)] px-3 py-1 text-[13px] text-[var(--color-mut)]"
+                  >{{ option }}</span>
+                </div>
+                <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ remoteCopy.app.readOnlyAsk }}</p>
+              </template>
+              <template v-else>
+                <div v-if="remote.currentAsk.value.options.length" class="remote-ask-options">
+                  <Button
+                    v-for="option in remote.currentAsk.value.options"
+                    :key="option"
+                    variant="outline"
+                    size="sm"
+                    class="remote-ask-option"
+                    :aria-pressed="remote.currentAsk.value.multiple ? askSelected.includes(option) : undefined"
+                    :class="{ 'is-picked': remote.currentAsk.value.multiple && askSelected.includes(option) }"
+                    :disabled="remote.busy.value"
+                    @click="answerOption(option)"
+                  >{{ option }}</Button>
+                  <Button v-if="remote.currentAsk.value.multiple" size="sm" class="remote-ask-submit" :disabled="remote.busy.value || !askSelected.length" @click="submitAsk">提交</Button>
+                </div>
+                <form v-if="remote.currentAsk.value.allowFreeText" class="remote-ask-free" @submit.prevent="submitAsk">
+                  <Input v-model="askReply" placeholder="输入你的回答…" :disabled="remote.busy.value" enterkeyhint="send" />
+                  <Button type="submit" size="sm" :disabled="remote.busy.value || !askReply.trim()">发送</Button>
+                </form>
+              </template>
             </section>
 
-            <form class="remote-composer-wrap" @submit.prevent="send">
+            <p v-if="remote.readOnly.value" class="remote-composer-wrap m-0 py-3 text-center text-[12px] text-[var(--color-mut)]">{{ remoteCopy.app.readOnlyComposer }}</p>
+            <form v-else class="remote-composer-wrap" @submit.prevent="send">
               <div class="remote-dock remote-glass remote-glass--strong">
                 <RemoteComposerTools
                   :skills="remote.catalog.value.skills"
@@ -565,6 +677,18 @@ const workspaceName = computed(() => {
 .remote-session-time { font-family: var(--font-mono); }
 .remote-session-chevron { flex: none; width: 18px; height: 18px; color: var(--color-dim); }
 .remote-empty { margin: 16px 0; padding: 40px 18px; border: 1px dashed var(--color-line); border-radius: var(--radius-lg); color: var(--color-mut); text-align: center; font-size: 13px; }
+
+/* 任务页：容器只负责撑满，列表与详情由 RemoteTasks 自己滚动 */
+.remote-tasks-page { display: flex; flex: 1; min-height: 0; }
+
+/* 会话归档：确认条占一行，失败时保持页面不动 */
+.remote-archive { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); }
+.remote-archive-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.remote-archive-title { margin: 0; color: var(--color-txt-strong); font-size: 13px; font-weight: 600; }
+.remote-archive-name { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 13px; }
+.remote-archive-body { margin: 0; color: var(--color-mut); font-size: 12px; }
+.remote-archive-actions { display: flex; flex: none; gap: 8px; }
+.remote-archive-actions :deep([data-slot="button"]) { min-height: 40px; }
 
 /* 对话：单层滚动 + 底部统一操作坞 */
 .remote-conversation { display: flex; flex: 1; flex-direction: column; min-height: 0; }

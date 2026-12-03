@@ -15,7 +15,8 @@ interface RemoteAsk {
   multiple: boolean;
 }
 
-const props = defineProps<{ asks: RemoteAsk[]; busy: boolean }>();
+/** readOnly：只读设备能看问询内容与打开会话，但不出现回答入口。 */
+const props = defineProps<{ asks: RemoteAsk[]; busy: boolean; readOnly?: boolean }>();
 
 const emit = defineEmits<{
   answer: [payload: { askId: string; answer: string | string[] }];
@@ -72,7 +73,14 @@ function submitReply(ask: RemoteAsk) {
           </Button>
         </div>
         <p class="remote-inbox-question">{{ ask.question }}</p>
-        <div v-if="ask.options.length" class="remote-inbox-options">
+        <div v-if="props.readOnly && ask.options.length" class="remote-inbox-options">
+          <span
+            v-for="option in ask.options"
+            :key="option"
+            class="inline-flex min-h-9 max-w-full items-center rounded-full border border-[var(--color-line)] px-3 py-1 text-[13px] text-[var(--color-mut)]"
+          >{{ option }}</span>
+        </div>
+        <div v-if="ask.options.length && !props.readOnly" class="remote-inbox-options">
           <Button
             v-for="option in ask.options"
             :key="option"
@@ -89,7 +97,7 @@ function submitReply(ask: RemoteAsk) {
           </Button>
           <Button v-if="ask.multiple" size="sm" class="remote-inbox-submit" :disabled="props.busy || !selectionOf(ask.askId).length" @click="submitSelection(ask)">提交</Button>
         </div>
-        <form v-if="ask.allowFreeText" class="remote-inbox-free" @submit.prevent="submitReply(ask)">
+        <form v-if="ask.allowFreeText && !props.readOnly" class="remote-inbox-free" @submit.prevent="submitReply(ask)">
           <Input
             :model-value="replies[ask.askId] ?? ''"
             aria-label="回答"

@@ -56,7 +56,8 @@ async function fetchResponse(url: string, options?: RequestInit) {
     return options.body === JSON.stringify({ code }) ? response(200, device) : response(403);
   }
   if (headers.get("Authorization") !== bearer.Authorization) return response(401);
-  if (path === "/api/status") return response(200, { paired: true, online: true, deviceId: statusDeviceId });
+  // 手机档位由桌面声明：这组用例覆盖可写设备，档位随状态帧下发。
+  if (path === "/api/status") return response(200, { paired: true, online: true, deviceId: statusDeviceId, access: "operate" });
   if (path === "/api/logout" && options?.method === "POST") return response(204);
   if (path === "/api/sessions" && options?.method === "POST") return response(200, { session });
   if (pages.has(path)) return response(200, pages.get(path));

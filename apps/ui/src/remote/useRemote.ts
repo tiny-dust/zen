@@ -1,11 +1,16 @@
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 
+import { remoteCopy } from "./copy";
+
 type Pairing = { origin: string; deviceId: string; deviceName: string; token: string };
 type PairingStore = {
   load: () => Promise<Pairing | null>;
   save: (pairing: Pairing) => Promise<void>;
   remove: () => Promise<void>;
 };
+
+/** 手机档位：view 只读，operate 允许写操作；null 表示尚未拿到桌面声明（按只读处理）。 */
+export type RemoteAccess = "view" | "operate";
 
 export function relayOrigin(value: string) {
   const input = value.trim();
@@ -43,9 +48,84 @@ export type RemoteAsk = {
   multiple: boolean;
 };
 
+/** 任务列表项：中继只回标题/状态/更新时间，不含授权与 worktree 细节。 */
+export type RemoteTaskSummary = { id: string; title: string; status: string; updatedAt?: number };
+export type RemotePlanStatus = "not_required" | "none" | "generating" | "pending" | "approved" | "stale";
+export type RemotePlanGateReason = "plan_missing" | "plan_stale" | "plan_not_approved";
+/** 计划状态由桌面判定，手机只读它决定文案，不从任务字段自行推断。 */
+export type RemotePlanState = { needPlan: boolean; status: RemotePlanStatus; blockedReason?: RemotePlanGateReason };
+export type RemoteTaskDetail = {
+  task: {
+    id: string;
+    title: string;
+    goal: string;
+    status: string;
+    acceptance: string;
+    dependsOn: string[];
+    archived: boolean;
+    createdAt?: number;
+    updatedAt?: number;
+    lastError?: string;
+  };
+  planState: RemotePlanState | null;
+};
+
+function readTaskSummary(value: unknown): RemoteTaskSummary | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id) return null;
+  return {
+    id: raw.id,
+    title: typeof raw.title === "string" ? raw.title : "",
+    status: typeof raw.status === "string" ? raw.status : "idle",
+    ...(typeof raw.updatedAt === "number" ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+function readPlanState(value: unknown): RemotePlanState | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const status = raw.status;
+  if (status !== "not_required" && status !== "none" && status !== "generating" &&
+    status !== "pending" && status !== "approved" && status !== "stale") return null;
+  const reason = raw.blockedReason;
+  const blockedReason = reason === "plan_missing" || reason === "plan_stale" || reason === "plan_not_approved"
+    ? reason
+    : undefined;
+  return { needPlan: raw.needPlan === true, status, ...(blockedReason ? { blockedReason } : {}) };
+}
+
+function readTaskDetail(value: unknown): RemoteTaskDetail | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (!raw.task || typeof raw.task !== "object") return null;
+  const task = raw.task as Record<string, unknown>;
+  if (typeof task.id !== "string" || !task.id) return null;
+  return {
+    task: {
+      id: task.id,
+      title: typeof task.title === "string" ? task.title : "",
+      goal: typeof task.goal === "string" ? task.goal : "",
+      status: typeof task.status === "string" ? task.status : "idle",
+      acceptance: typeof task.acceptance === "string" ? task.acceptance : "",
+      dependsOn: Array.isArray(task.dependsOn) ? task.dependsOn.filter((id): id is string => typeof id === "string") : [],
+      archived: task.archived === true,
+      ...(typeof task.createdAt === "number" ? { createdAt: task.createdAt } : {}),
+      ...(typeof task.updatedAt === "number" ? { updatedAt: task.updatedAt } : {}),
+      ...(typeof task.lastError === "string" && task.lastError ? { lastError: task.lastError } : {}),
+    },
+    planState: readPlanState(raw.planState),
+  };
+}
+
 class RequestError extends Error {
-  constructor(public readonly status: number) {
-    super(status === 401 || status === 403 ? "配对已失效，请重新配对。" : `请求失败（${status}），请稍后重试。`);
+  /** code 来自中继错误体：只读设备返回 read-only，与配对失效（401）区分。 */
+  constructor(public readonly status: number, public readonly code?: string) {
+    super(status === 403 && code === "read-only"
+      ? "此设备只有只读权限，请在桌面端授予操作权限。"
+      : status === 401 || status === 403
+        ? "配对已失效，请重新配对。"
+        : `请求失败（${status}），请稍后重试。`);
   }
 }
 
@@ -66,7 +146,14 @@ async function callRelay<T>(origin: string, path: string, token?: string, body?:
   } catch {
     throw new Error("无法连接远程服务，请检查网络后重试。");
   }
-  if (!response.ok) throw new RequestError(response.status);
+  if (!response.ok) {
+    // 只读拒绝带错误体 { code: "read-only" }，其余 403 仍按配对失效文案，不清本机配对。
+    const body: unknown = await response.json().catch(() => undefined);
+    const code = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
+      ? (body as { error: string }).error
+      : undefined;
+    throw new RequestError(response.status, code);
+  }
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
@@ -105,6 +192,11 @@ export function useRemote(store: PairingStore) {
   const loading = shallowRef(true);
   const busy = shallowRef(false);
   const error = shallowRef("");
+  /** 桌面声明的手机档位；未知（还没连上过 / 中继较旧）一律按只读渲染。 */
+  const access = shallowRef<RemoteAccess | null>(null);
+  const readOnly = computed(() => access.value !== "operate");
+  /** 中继按桌面档位变更主动断开（1008）后的内联提示，重连拿到最新状态即清除。 */
+  const accessNotice = shallowRef("");
   const sessions = shallowRef<Session[]>([]);
   const workspaces = shallowRef<Workspace[]>([]);
   const workspaceId = shallowRef("common");
@@ -117,6 +209,13 @@ export function useRemote(store: PairingStore) {
   const generationStatus = shallowRef("");
   const connected = shallowRef(false);
   const selected = computed(() => sessions.value.find((session) => session.id === selectedId.value) ?? selectedSession.value);
+  /** 任务页：列表与详情都以中继返回为准，操作成功后回读，不在本地推断状态。 */
+  const tasks = shallowRef<RemoteTaskSummary[]>([]);
+  const tasksLoading = shallowRef(false);
+  const taskSelectedId = shallowRef<string | null>(null);
+  const taskDetail = shallowRef<RemoteTaskDetail | null>(null);
+  const taskBusy = shallowRef(false);
+  const taskError = shallowRef("");
 
   let socket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -127,7 +226,12 @@ export function useRemote(store: PairingStore) {
   let syncing = false;
   let syncAgain: WebSocket | null = null;
   let olderLoading = false;
-  const visibleSessions = computed(() => sessions.value.filter((session) => (session.workspaceId ?? "common") === workspaceId.value));
+  // 归档会话中继仍会下发（桌面列表不过滤），手机侧必须先剔除，否则归档后刷新/重连会重现
+  const visibleSessions = computed(() =>
+    sessions.value.filter(
+      (session) => (session.workspaceId ?? "common") === workspaceId.value && session.state !== "archived",
+    ),
+  );
 
   function request<T = void>(path: string, body?: object): Promise<T> {
     const current = pairing.value;
@@ -143,6 +247,8 @@ export function useRemote(store: PairingStore) {
     pairing.value = null;
     online.value = false;
     connected.value = false;
+    access.value = null;
+    accessNotice.value = "";
     sessions.value = [];
     workspaces.value = [];
     workspaceId.value = "common";
@@ -152,6 +258,10 @@ export function useRemote(store: PairingStore) {
     olderCursor.value = null;
     generating.value = false;
     generationStatus.value = "";
+    tasks.value = [];
+    taskSelectedId.value = null;
+    taskDetail.value = null;
+    taskError.value = "";
     pendingEvents = null;
     clearTimeout(reconnectTimer);
     const previous = socket;
@@ -159,22 +269,44 @@ export function useRemote(store: PairingStore) {
     previous?.close();
   }
 
-  function fail(cause: unknown) {
-    if (disposed || (cause instanceof DOMException && cause.name === "AbortError")) return;
-    error.value = cause instanceof Error ? cause.message : "操作失败，请重试。";
+  let forgetting: Promise<void> | null = null;
+
+  function isAbort(cause: unknown) {
+    return disposed || (cause instanceof DOMException && cause.name === "AbortError");
+  }
+
+  /** 只读拒绝只降级本机渲染，不动配对、不跳页（服务端才是权限来源）。 */
+  function downgrade(cause: unknown) {
+    if (cause instanceof RequestError && cause.code === "read-only") access.value = "view";
     if (cause instanceof RequestError && cause.status === 401 && pairing.value && !forgetting) {
       forgetting = store.remove().catch(() => { error.value = "无法清除本机配对记录。"; }).finally(() => { forgetting = null; });
       clearSession();
     }
   }
 
-  let forgetting: Promise<void> | null = null;
+  /** 409 的 error 是桌面给出的门禁原文（前置任务未完成 / plan_not_approved…），按需原样透出。 */
+  function failureText(cause: unknown, serverReason = false) {
+    if (serverReason && cause instanceof RequestError && cause.status === 409 && cause.code) {
+      // 桌面回的是机器码：已知计划门禁翻译成人话，未知码原样透出便于排查
+      const gates = remoteCopy.tasks.gate as Record<string, string>;
+      return gates[cause.code] ?? cause.code;
+    }
+    return cause instanceof Error ? cause.message : "操作失败，请重试。";
+  }
+
+  function fail(cause: unknown) {
+    if (isAbort(cause)) return;
+    error.value = failureText(cause);
+    downgrade(cause);
+  }
+
   async function refreshStatus(current = pairing.value) {
     if (!current) return;
-    const status = await request<{ online: boolean; paired: boolean; deviceId?: string }>("/api/status");
+    const status = await request<{ online: boolean; paired: boolean; deviceId?: string; access?: unknown }>("/api/status");
     if (disposed || current !== pairing.value) return;
     if (!status.paired || status.deviceId !== current.deviceId) throw new RequestError(401);
     online.value = status.online === true;
+    if (status.access === "view" || status.access === "operate") access.value = status.access;
   }
 
   async function refreshSessions() {
@@ -353,6 +485,12 @@ export function useRemote(store: PairingStore) {
           const firstStatus = !connected.value;
           const wasOnline = online.value;
           online.value = frame.online === true;
+          // 桌面档位随状态帧下发；重连后按最新档位渲染，切回可写时清掉「权限已变更」提示。
+          const nextAccess = (frame as { access?: unknown }).access;
+          if (nextAccess === "view" || nextAccess === "operate") {
+            access.value = nextAccess;
+            accessNotice.value = "";
+          }
           connected.value = true;
           if (firstStatus) subscribe(selectedId.value);
           if (online.value && (firstStatus || !wasOnline)) void syncSnapshot(current);
@@ -372,11 +510,13 @@ export function useRemote(store: PairingStore) {
         // A malformed frame cannot update the UI; reconnect restores the snapshot.
       }
     };
-    current.onclose = () => {
+    current.onclose = (event) => {
       if (socket !== current) return;
       socket = null;
       connected.value = false;
       pendingEvents = null;
+      // 1008：中继按桌面档位变更（或撤销）主动断开。配对仍有效，提示后自动重连按新档位渲染。
+      if (event?.code === 1008) accessNotice.value = remoteCopy.app.accessChanged;
       if (!disposed && paired.value) {
         void refreshStatus().catch(fail);
         reconnectTimer = setTimeout(connect, 2000);
@@ -402,7 +542,7 @@ export function useRemote(store: PairingStore) {
 
   async function setModel(providerId: string, modelId: string): Promise<boolean> {
     const id = selectedId.value;
-    if (!id || busy.value) return false;
+    if (!id || busy.value || readOnly.value) return false;
     busy.value = true;
     error.value = "";
     try {
@@ -504,7 +644,7 @@ export function useRemote(store: PairingStore) {
   }
 
   async function createSession() {
-    if (!paired.value || !online.value || busy.value) return;
+    if (!paired.value || !online.value || busy.value || readOnly.value) return;
     busy.value = true;
     error.value = "";
     try {
@@ -520,11 +660,11 @@ export function useRemote(store: PairingStore) {
     }
   }
 
-  /** 每个会话独立的草稿，切换会话或返回列表都不会丢字。 */
+  /** 每个会话独立的草稿，切换会话或返回列表都不会丢字。只读设备不落草稿。 */
   const drafts = shallowRef<Record<string, string>>({});
   function setDraft(text: string) {
     const id = selectedId.value;
-    if (!id) return;
+    if (!id || readOnly.value) return;
     drafts.value = { ...drafts.value, [id]: text };
   }
   function clearDraft(id = selectedId.value) {
@@ -559,7 +699,7 @@ export function useRemote(store: PairingStore) {
 
   async function answerAsk(answer: string | string[], askId = currentAsk.value?.askId): Promise<boolean> {
     const ask = asks.value.find((item) => item.askId === askId);
-    if (!ask || busy.value) return false;
+    if (!ask || busy.value || readOnly.value) return false;
     busy.value = true;
     error.value = "";
     try {
@@ -579,7 +719,7 @@ export function useRemote(store: PairingStore) {
 
   async function send(text: string): Promise<boolean> {
     const id = selectedId.value;
-    if (!id || !paired.value || !online.value || !text.trim() || busy.value) return false;
+    if (!id || !paired.value || !online.value || !text.trim() || busy.value || readOnly.value) return false;
     busy.value = true;
     error.value = "";
     try {
@@ -595,6 +735,94 @@ export function useRemote(store: PairingStore) {
     }
   }
 
+  /** 归档会话：桌面确认后才从列表移除；失败不动列表，也不离开当前会话。 */
+  async function archiveSession(id = selectedId.value): Promise<boolean> {
+    if (!id || busy.value || readOnly.value || !online.value) return false;
+    busy.value = true;
+    error.value = "";
+    try {
+      await request(`/api/sessions/${encodeURIComponent(id)}/archive`, {});
+      sessions.value = sessions.value.filter((session) => session.id !== id);
+      if (selectedId.value === id) leaveSession();
+      return true;
+    } catch (cause) {
+      fail(cause);
+      if (cause instanceof RequestError && cause.status === 400) error.value = remoteCopy.archive.unavailable;
+      return false;
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  function taskFail(cause: unknown) {
+    if (isAbort(cause)) return;
+    taskError.value = failureText(cause, true);
+    downgrade(cause);
+  }
+
+  async function refreshTasks() {
+    if (!pairing.value) return;
+    tasksLoading.value = true;
+    taskError.value = "";
+    try {
+      const data = await request<{ tasks?: unknown[] }>("/api/tasks");
+      tasks.value = (Array.isArray(data.tasks) ? data.tasks : [])
+        .map(readTaskSummary)
+        .filter((task): task is RemoteTaskSummary => task !== null);
+    } catch (cause) {
+      taskFail(cause);
+    } finally {
+      tasksLoading.value = false;
+    }
+  }
+
+  function leaveTask() {
+    taskSelectedId.value = null;
+    taskDetail.value = null;
+    taskError.value = "";
+  }
+
+  async function openTask(id: string) {
+    taskSelectedId.value = id;
+    taskDetail.value = null;
+    taskError.value = "";
+    await refreshTaskDetail(id);
+  }
+
+  async function refreshTaskDetail(id = taskSelectedId.value) {
+    if (!id) return;
+    try {
+      const data = await request<unknown>(`/api/tasks/${encodeURIComponent(id)}`);
+      if (taskSelectedId.value !== id) return;
+      const detail = readTaskDetail(data);
+      if (!detail) throw new Error(remoteCopy.tasks.unavailable);
+      taskDetail.value = detail;
+      taskError.value = "";
+    } catch (cause) {
+      if (taskSelectedId.value !== id) return;
+      taskFail(cause);
+    }
+  }
+
+  /** 启动/验收：门禁与授权都在桌面判定，失败原样展示服务端原因，成功后再回读详情。 */
+  async function runTaskAction(id: string, action: "start" | "accept"): Promise<boolean> {
+    if (taskBusy.value || readOnly.value || !online.value) return false;
+    taskBusy.value = true;
+    taskError.value = "";
+    try {
+      // 中继的任务动作没有请求体，空对象只是为了走 POST。
+      await request(`/api/tasks/${encodeURIComponent(id)}/${action}`, {});
+      await refreshTaskDetail(id);
+      void refreshTasks();
+      return true;
+    } catch (cause) {
+      taskFail(cause);
+      return false;
+    } finally {
+      taskBusy.value = false;
+    }
+  }
+
   onMounted(start);
   onUnmounted(() => {
     disposed = true;
@@ -603,7 +831,12 @@ export function useRemote(store: PairingStore) {
 
   return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, sessions, visibleSessions, workspaces, workspaceId, selected, selectedId,
     messages, olderCursor, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
+    access, readOnly, accessNotice,
     drafts, setDraft, clearDraft,
     asks, currentAsk, answerAsk, catalog, refreshCatalog, setModel, refreshAsks,
-    leaveSession, selectSession, loadOlder, createSession, send };
+    leaveSession, selectSession, loadOlder, createSession, send, archiveSession,
+    tasks, tasksLoading, taskSelectedId, taskDetail, taskBusy, taskError,
+    refreshTasks, openTask, leaveTask, refreshTaskDetail,
+    startTask: (id: string) => runTaskAction(id, "start"),
+    acceptTask: (id: string) => runTaskAction(id, "accept") };
 }

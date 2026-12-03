@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconDevices as MonitorSmartphone } from "@tabler/icons-vue";
-import { onMounted, onUnmounted, shallowRef } from "vue";
+import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -92,6 +92,24 @@ async function requestCode() {
   }
 }
 
+const accessLabel = computed(() => config.value?.access === "operate"
+  ? t("remote.access.operate")
+  : t("remote.access.view"));
+
+/** 降级会由中继断开手机现有连接；这里只切档位，不动尚未保存的中继地址/设备名。 */
+async function setAccess(operate: boolean) {
+  if (!window.zen?.remote || pending.value) return;
+  pending.value = true;
+  error.value = "";
+  try {
+    updateStatus(await window.zen.remote.setAccess(operate ? "operate" : "view"));
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : t("remote.access.failed");
+  } finally {
+    pending.value = false;
+  }
+}
+
 async function revoke() {
   if (!window.zen?.remote || pending.value) return;
   pending.value = true;
@@ -130,6 +148,25 @@ async function revoke() {
         <span class="text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.status", { value: t(`settings.remote.states.${config?.status ?? 'disabled'}`) }) }}</span>
       </div>
       <Switch :model-value="config?.enabled ?? false" :disabled="pending || !config" :aria-label="t('settings.remote.enable')" @update:model-value="(value) => saveConfig(value === true)" />
+    </div>
+    <div v-if="config?.enabled" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-1">
+          <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
+            {{ t("remote.access.title") }}
+            <span class="ml-1 text-[11px] font-normal text-[var(--color-mut)]">{{ accessLabel }}</span>
+          </span>
+          <span id="remote-access-hint" class="text-[11px] text-[var(--color-mut)]">{{ t("remote.access.readOnlyHint") }}</span>
+        </div>
+        <Switch
+          :model-value="config?.access === 'operate'"
+          :disabled="pending || !config"
+          :aria-label="t('remote.access.switchLabel')"
+          aria-describedby="remote-access-hint"
+          @update:model-value="(value) => setAccess(value === true)"
+        />
+      </div>
+      <span class="text-[11px] text-[var(--color-mut)]">{{ t("remote.access.downgradeHint") }}</span>
     </div>
     <div v-if="config?.enabled" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
       <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.pairTitle") }}</span>

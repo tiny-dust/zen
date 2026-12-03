@@ -1,0 +1,227 @@
+<script setup lang="ts">
+import { IconChevronRight as ChevronRight, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { computed, shallowRef, useTemplateRef } from "vue";
+
+import { Button } from "@/components/ui/button";
+import { remoteCopy } from "./copy";
+import type { RemotePlanState, RemoteTaskDetail, RemoteTaskSummary } from "./useRemote";
+
+/**
+ * 任务页：列表与详情都只渲染中继（最终来自桌面）返回的结果。
+ * 只读设备能看计划状态，但不出现启动/验收入口；操作门禁始终以服务端 409 原文为准。
+ */
+const props = defineProps<{
+  tasks: RemoteTaskSummary[];
+  detail: RemoteTaskDetail | null;
+  selectedId: string | null;
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  online: boolean;
+  readOnly: boolean;
+}>();
+
+const emit = defineEmits<{
+  refresh: [];
+  open: [id: string];
+  back: [];
+  start: [id: string];
+  accept: [id: string];
+}>();
+
+const copy = remoteCopy.tasks;
+const detailTask = computed(() => props.detail?.task ?? null);
+const planState = computed<RemotePlanState | null>(() => props.detail?.planState ?? null);
+const awaitingAccept = computed(() => detailTask.value?.status === "awaiting_accept");
+const actionLabel = computed(() => (awaitingAccept.value ? copy.accept : copy.start));
+const actionBusyLabel = computed(() => (awaitingAccept.value ? copy.accepting : copy.starting));
+/** 进入规划阶段：计划还没批准，不能显示成「已开始执行」。 */
+const planning = computed(() => planState.value?.status === "pending" || planState.value?.status === "generating");
+
+function statusText(status: string) {
+  return (copy.status as Record<string, string>)[status] ?? status;
+}
+
+function planText(state: RemotePlanState | null) {
+  return state ? copy.plan[state.status] : "—";
+}
+
+function gateText(state: RemotePlanState | null) {
+  const reason = state?.blockedReason;
+  return reason ? copy.gate[reason] : "";
+}
+
+function timeText(value?: number) {
+  if (typeof value !== "number") return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function runAction() {
+  const task = detailTask.value;
+  if (!task || props.busy) return;
+  if (awaitingAccept.value) emit("accept", task.id);
+  else emit("start", task.id);
+}
+
+// 下拉刷新：只在列表顶部起手，松手超过阈值才发请求，避免滚动时误触。
+const threshold = 56;
+const scroller = useTemplateRef<HTMLElement>("scroller");
+const pull = shallowRef(0);
+let startY: number | null = null;
+
+function onTouchStart(event: TouchEvent) {
+  if (props.selectedId || (scroller.value?.scrollTop ?? 0) > 0) return;
+  startY = event.touches[0]?.clientY ?? null;
+}
+
+function onTouchMove(event: TouchEvent) {
+  if (startY === null) return;
+  const y = event.touches[0]?.clientY ?? startY;
+  pull.value = Math.min(Math.max(y - startY, 0), 72);
+}
+
+function onTouchEnd() {
+  const triggered = pull.value >= threshold;
+  startY = null;
+  pull.value = 0;
+  if (triggered && !props.busy && !props.loading) emit("refresh");
+}
+</script>
+
+<template>
+  <div
+    v-if="!selectedId"
+    ref="scroller"
+    class="remote-tasks"
+    aria-label="任务列表"
+    @touchstart.passive="onTouchStart"
+    @touchmove.passive="onTouchMove"
+    @touchend="onTouchEnd"
+    @touchcancel="onTouchEnd"
+  >
+    <div class="remote-pull" :style="{ height: `${pull}px` }" aria-hidden="true">
+      <span v-if="pull > 0">{{ pull >= threshold ? copy.release : copy.pull }}</span>
+    </div>
+
+    <div class="remote-context">
+      <div class="remote-context-copy">
+        <p class="remote-context-eyebrow">{{ copy.eyebrow }}</p>
+        <h2 class="remote-context-title">{{ copy.listTitle }}</h2>
+        <p class="remote-context-meta">{{ copy.count.replace("{n}", String(tasks.length)) }}</p>
+      </div>
+      <Button variant="ghost" size="icon-lg" :aria-label="copy.refresh" :disabled="loading || busy" @click="emit('refresh')">
+        <RefreshCw aria-hidden="true" />
+      </Button>
+    </div>
+
+    <p v-if="error" class="remote-tasks-error" role="alert">{{ error }}</p>
+
+    <p v-if="loading && !tasks.length" class="remote-empty" role="status">{{ copy.loading }}</p>
+    <div v-else-if="!tasks.length" class="remote-empty">
+      <p class="remote-tasks-empty-title">{{ online ? copy.empty : copy.offline }}</p>
+      <p v-if="online" class="remote-tasks-empty-hint">{{ copy.emptyHint }}</p>
+    </div>
+    <ul v-else class="remote-task-list">
+      <li v-for="task in tasks" :key="task.id">
+        <Button variant="ghost" class="remote-task" @click="emit('open', task.id)">
+          <span class="remote-task-copy">
+            <span class="remote-task-title">{{ task.title || copy.untitled }}</span>
+            <span class="remote-task-meta">
+              <span class="remote-task-status">{{ statusText(task.status) }}</span>
+              <template v-if="timeText(task.updatedAt)">
+                <span aria-hidden="true">·</span>
+                <span class="remote-task-time">{{ timeText(task.updatedAt) }}</span>
+              </template>
+            </span>
+          </span>
+          <ChevronRight class="remote-task-chevron" aria-hidden="true" />
+        </Button>
+      </li>
+    </ul>
+  </div>
+
+  <div v-else class="remote-tasks remote-task-detail" aria-label="任务详情">
+    <p v-if="error" class="remote-tasks-error" role="alert">{{ error }}</p>
+
+    <p v-if="!detailTask" class="remote-empty" role="status">{{ loading ? copy.loading : copy.unavailable }}</p>
+
+    <template v-else>
+      <header class="remote-task-detail-head">
+        <p class="remote-context-eyebrow">{{ copy.detailTitle }}</p>
+        <h2 class="remote-task-detail-title">{{ detailTask.title || copy.untitled }}</h2>
+        <div class="remote-task-badges">
+          <span class="remote-task-badge">{{ statusText(detailTask.status) }}</span>
+          <span class="remote-task-badge">{{ copy.planLabel }}：{{ planText(planState) }}</span>
+        </div>
+      </header>
+
+      <p v-if="gateText(planState)" class="remote-task-gate" role="status">{{ gateText(planState) }}</p>
+      <p v-if="planning" class="remote-task-gate" role="status">{{ copy.pendingHint }}</p>
+      <p v-if="detailTask.dependsOn.length" class="remote-task-note">{{ copy.dependsHint }}</p>
+
+      <dl class="remote-task-facts">
+        <div>
+          <dt>{{ copy.goalLabel }}</dt>
+          <dd>{{ detailTask.goal || copy.noGoal }}</dd>
+        </div>
+        <div>
+          <dt>{{ copy.acceptanceLabel }}</dt>
+          <dd>{{ detailTask.acceptance === "auto" ? copy.acceptanceAuto : copy.acceptanceUser }}</dd>
+        </div>
+        <div v-if="timeText(detailTask.updatedAt)">
+          <dt>{{ copy.updated }}</dt>
+          <dd class="remote-task-time">{{ timeText(detailTask.updatedAt) }}</dd>
+        </div>
+      </dl>
+
+      <p v-if="readOnly" class="remote-task-readonly">{{ copy.readOnly }}</p>
+      <div v-else class="remote-task-actions">
+        <Button size="lg" class="remote-task-action" :disabled="busy || !online" @click="runAction">
+          {{ busy ? actionBusyLabel : actionLabel }}
+        </Button>
+      </div>
+    </template>
+
+    <Button variant="ghost" class="remote-task-back" @click="emit('back')">{{ copy.back }}</Button>
+  </div>
+</template>
+
+<style scoped>
+.remote-tasks { display: flex; flex: 1; flex-direction: column; gap: 12px; overflow: auto; min-height: 0; width: 100%; max-width: 720px; margin: 0 auto; padding: 16px 16px calc(112px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+.remote-pull { display: flex; flex: none; align-items: flex-end; justify-content: center; overflow: hidden; color: var(--color-mut); font-size: 12px; transition: height var(--motion-fast) var(--ease-out); }
+/* 语境区与空态沿用会话列表的观感，样式随组件自带，不依赖父组件的 scoped 规则 */
+.remote-context { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-context-copy { min-width: 0; }
+.remote-context-eyebrow { margin: 0 0 4px; color: var(--color-mut); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+.remote-context-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 20px; font-weight: 650; letter-spacing: -.02em; }
+.remote-context-meta { margin: 6px 0 0; color: var(--color-mut); font-size: 12px; }
+.remote-empty { margin: 16px 0; padding: 40px 18px; border: 1px dashed var(--color-line); border-radius: var(--radius-lg); color: var(--color-mut); text-align: center; font-size: 13px; }
+.remote-tasks-error { margin: 0; padding: 10px 14px; border: 1px solid var(--color-danger-fg); border-radius: var(--radius-lg); background: var(--color-danger-bg); color: var(--color-danger-fg); font-size: 13px; line-height: 1.6; }
+.remote-tasks-empty-title { margin: 0; color: var(--color-txt-strong); font-size: 14px; font-weight: 550; }
+.remote-tasks-empty-hint { margin: 8px 0 0; color: var(--color-mut); font-size: 12px; line-height: 1.6; }
+.remote-task-list { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.remote-task { width: 100%; height: auto; min-height: 72px; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); text-align: left; white-space: normal; }
+.remote-task:hover { border-color: var(--color-line-strong); background: var(--color-side-hover); }
+.remote-task:active { background: var(--color-menu-active); }
+.remote-task-copy { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.remote-task-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
+.remote-task-meta { display: flex; align-items: center; gap: 6px; color: var(--color-mut); font-size: 12px; font-weight: 400; }
+.remote-task-status { color: var(--color-mut); }
+.remote-task-time { font-family: var(--font-mono); }
+.remote-task-chevron { flex: none; width: 18px; height: 18px; color: var(--color-dim); }
+.remote-task-detail-head { display: flex; flex-direction: column; gap: 6px; }
+.remote-task-detail-title { margin: 0; color: var(--color-txt-strong); font-size: 19px; font-weight: 650; letter-spacing: -.02em; line-height: 1.4; }
+.remote-task-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-task-badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 10px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-mut); font-size: 12px; }
+.remote-task-gate { margin: 0; padding: 10px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); color: var(--color-txt-strong); font-size: 13px; line-height: 1.6; }
+.remote-task-note { margin: 0; color: var(--color-mut); font-size: 12px; }
+.remote-task-facts { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 14px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-task-facts dt { margin: 0 0 4px; color: var(--color-mut); font-size: 11px; font-weight: 600; letter-spacing: .06em; }
+.remote-task-facts dd { margin: 0; color: var(--color-txt-strong); font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.remote-task-readonly { margin: 0; color: var(--color-mut); font-size: 12px; line-height: 1.6; }
+.remote-task-actions { display: flex; gap: 8px; }
+.remote-task-action { min-height: 48px; }
+.remote-task-back { align-self: flex-start; color: var(--color-mut); font-size: 12px; }
+</style>

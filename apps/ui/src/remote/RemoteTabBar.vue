@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconFolders as Folders, IconGlobe as Globe, IconMessageQuestion as MessageQuestion, IconSettings as Settings } from "@tabler/icons-vue";
+import { IconChecklist as Checklist, IconFolders as Folders, IconGlobe as Globe, IconMessageQuestion as MessageQuestion, IconSettings as Settings } from "@tabler/icons-vue";
 import type { Component } from "vue";
 
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +16,7 @@ const icons: Record<string, Component> = {
   common: Globe,
   workspace: Folders,
   workspaces: Folders,
+  tasks: Checklist,
   asks: MessageQuestion,
   settings: Settings,
 };
