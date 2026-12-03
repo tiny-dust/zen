@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { IconChevronRight as ChevronRight, IconListCheck as ListChecks, IconLoader2 as Loader2 } from "@tabler/icons-vue";
+import { IconChevronRight as ChevronRight, IconLoader2 as Loader2 } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { useChatStore } from "@/stores/chat";
 import { toolsExpandedByDefault, useTranscriptView } from "@/stores/transcript-view";
 
-import DelegateCard from "@/components/chat/DelegateCard.vue";
+import DelegationGroup from "@/components/chat/DelegationGroup.vue";
+import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { summarizeTools } from "@/components/chat/message-groups";
 import ToolCallRow from "@/components/chat/ToolCallRow.vue";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
 import type { ToolPart } from "@/components/chat/tool-part";
 
-const props = defineProps<{ tools: ToolPart[] }>();
+const props = defineProps<{ tools: ToolPart[]; fresh?: boolean }>();
 const { t } = useI18n();
 const chatStore = useChatStore();
 const { view } = useTranscriptView(() => chatStore.sessionId);
@@ -30,18 +31,25 @@ watch(
  * 按出现顺序切段：委派前后的工具步骤各自成组，不再把委派卡整体提到最前面。
  */
 type ToolSegment =
-  | { kind: "delegate"; key: string; tool: ToolPart }
+  | { kind: "delegates"; key: string; tools: ToolPart[] }
   | { kind: "steps"; key: string; tools: ToolPart[]; summary: ReturnType<typeof summarizeTools> };
 
-/** 先按顺序切出段落，再算每组摘要（摘要依赖该组最终的工具集合） */
+/**
+ * 先按顺序切出段落，再算每组摘要（摘要依赖该组最终的工具集合）。
+ * 连续的委派合并成一个扇出：共享同一个主会话核心与连线，普通工具/正文仍在原位分段。
+ */
 const segments = computed<ToolSegment[]>(() => {
-  const list: Array<Omit<Extract<ToolSegment, { kind: "steps" }>, "summary"> | Extract<ToolSegment, { kind: "delegate" }>> = [];
+  const list: Array<Omit<Extract<ToolSegment, { kind: "steps" }>, "summary"> | Extract<ToolSegment, { kind: "delegates" }>> = [];
   for (const tool of props.tools) {
+    const last = list[list.length - 1];
     if (tool.toolName === "spawnAgent") {
-      list.push({ kind: "delegate", key: tool.toolCallId, tool });
+      if (last?.kind === "delegates") {
+        last.tools.push(tool);
+        continue;
+      }
+      list.push({ kind: "delegates", key: tool.toolCallId, tools: [tool] });
       continue;
     }
-    const last = list[list.length - 1];
     if (last?.kind === "steps") {
       last.tools.push(tool);
       continue;
@@ -57,7 +65,11 @@ const segments = computed<ToolSegment[]>(() => {
 <template>
   <div class="tool-group">
     <template v-for="segment in segments" :key="segment.key">
-      <DelegateCard v-if="segment.kind === 'delegate'" :part="segment.tool" />
+      <DelegationGroup
+        v-if="segment.kind === 'delegates'"
+        :parts="segment.tools"
+        :fresh="fresh"
+      />
       <Collapsible v-else v-model:open="open" class="tool-group-steps">
         <CollapsibleTrigger
           class="tool-group-trigger"
@@ -69,7 +81,7 @@ const segments = computed<ToolSegment[]>(() => {
         >
           <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
           <Loader2 v-if="segment.summary.active" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-          <ListChecks v-else class="size-3.5 shrink-0" aria-hidden="true" />
+          <FeatureIcon v-else name="tool" class="size-3.5 shrink-0" />
           <span class="tool-group-label">{{ segment.summary.label }}</span>
           <span
             v-for="status in segment.summary.states"

@@ -36,6 +36,46 @@ describe("ToolCallGroup", () => {
     wrapper.unmount();
   });
 
+  it("merges consecutive delegations into one fan-out and keeps plain tools in place", () => {
+    const spawn = (id: string): ToolPart => ({
+      type: "tool",
+      toolCallId: id,
+      toolName: "spawnAgent",
+      state: "ok",
+      args: { name: `${id} 专家`, task: `任务 ${id}` },
+      output: { id, status: "running" },
+    });
+    const wrapper = mount(ToolCallGroup, {
+      props: { tools: [spawn("a"), spawn("b"), terminal, spawn("c")] },
+    });
+    // 两段连续委派 → 两个扇出，各一个主会话核心；三张专家卡
+    expect(wrapper.findAll(".delegation-core")).toHaveLength(2);
+    expect(wrapper.findAll("[data-delegation-card]")).toHaveLength(3);
+    // 中间的普通工具仍按原位置单独成组
+    expect(wrapper.findAll(".tool-group-trigger")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("passes fresh through to delegation cards", () => {
+    const wrapper = mount(ToolCallGroup, {
+      props: {
+        tools: [
+          {
+            type: "tool",
+            toolCallId: "spawn-a",
+            toolName: "spawnAgent",
+            state: "ok",
+            args: { name: "前端专家", task: "对齐视觉" },
+            output: { id: "a", status: "running" },
+          },
+        ],
+        fresh: true,
+      },
+    });
+    expect(wrapper.get("[data-delegation-card]").attributes("data-fresh")).toBe("true");
+    wrapper.unmount();
+  });
+
   it("keeps the user's disclosure choice while tools stream into the group", async () => {
     const wrapper = mount(ToolCallGroup, { props: { tools: [{ ...terminal, state: "running" }] } });
     await wrapper.get(".tool-group-trigger").trigger("click");
