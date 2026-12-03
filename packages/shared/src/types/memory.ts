@@ -212,3 +212,45 @@ export interface MemoryRecallHit {
   text: string;
   score: number;
 }
+
+// ---------------------------------------------------------------------------
+// 对话记忆 / 用户档案整固（预览 → 审阅 → 确认写回）
+// ---------------------------------------------------------------------------
+
+/**
+ * 对话摘要整固预览：只合并/改写 title + summary。
+ * 不新增条目、不跨会话合并、置顶条目原样保留、任何条目都不会凭空消失。
+ */
+export interface EpisodeConsolidationResult {
+  /** 模型调用 / 输出校验失败时为 false；此时绝不动原始数据 */
+  ok: boolean;
+  error?: string;
+  before: MemoryEpisode[];
+  after: MemoryEpisode[];
+  /** 合并来源：after 条目 id → 被并入的 before 条目 id（界面据此标注「合并」） */
+  merged?: Record<string, string[]>;
+  /** 有变化的条数（改写 + 被合并），0 表示无需整固 */
+  changedCount: number;
+}
+
+/** 应用对话摘要整固：只写 title / summary，其它字段以磁盘现状为准 */
+export interface EpisodeConsolidationApplyResult {
+  ok: boolean;
+  error?: string;
+  episodes: MemoryEpisode[];
+}
+
+/** 用户档案整固预览：纯文本整理，不落盘 */
+export interface PersonaConsolidationResult {
+  ok: boolean;
+  error?: string;
+  before: string;
+  after: string;
+}
+
+/** 应用用户档案整固：长度/非空校验 + 原子写回；expected 与磁盘不一致时拒绝覆盖 */
+export interface PersonaConsolidationApplyResult {
+  ok: boolean;
+  error?: string;
+  persona: string;
+}
