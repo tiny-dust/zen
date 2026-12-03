@@ -4,12 +4,16 @@ import { MEMORY_CATEGORIES } from "@zen/shared";
 import type {
   ConversationMemoryList,
   ConversationMemoryState,
+  EpisodeConsolidationApplyResult,
+  EpisodeConsolidationResult,
   MemoryCategory,
   MemoryConsolidationResult,
   MemoryIngestResult,
   MemoryNote,
   MemoryScope,
   MemoryView,
+  PersonaConsolidationApplyResult,
+  PersonaConsolidationResult,
 } from "@zen/shared";
 
 import {
@@ -23,7 +27,11 @@ import {
   toMemoryView,
 } from "./memory";
 import {
+  applyEpisodeConsolidation,
+  applyPersonaConsolidation,
   clearConversationMemory,
+  consolidateEpisodes,
+  consolidatePersona,
   exportConversationMemory,
   ingestConversationMemory,
   listConversationMemory,
@@ -262,6 +270,38 @@ export function registerMemoryIpc(): void {
   ipcMain.handle("memory:conv-clear", async (): Promise<ConversationMemoryList> => {
     return clearConversationMemory();
   });
+
+  // -------------------------------------------------------------------------
+  // AI 整固（对话摘要 / 用户档案）：预览只算 diff 不落盘，确认后才写回。
+  // 入参一律按 unknown 校验，非法值或模型失败都返回 {ok:false}（不 reject）。
+  // -------------------------------------------------------------------------
+  ipcMain.handle(
+    "memory:episodes:consolidate-preview",
+    async (_event, providerId: unknown, modelId: unknown): Promise<EpisodeConsolidationResult> => {
+      return consolidateEpisodes(providerId, modelId);
+    },
+  );
+
+  ipcMain.handle(
+    "memory:episodes:consolidate-apply",
+    async (_event, after: unknown): Promise<EpisodeConsolidationApplyResult> => {
+      return applyEpisodeConsolidation(after);
+    },
+  );
+
+  ipcMain.handle(
+    "memory:persona:consolidate-preview",
+    async (_event, providerId: unknown, modelId: unknown): Promise<PersonaConsolidationResult> => {
+      return consolidatePersona(providerId, modelId);
+    },
+  );
+
+  ipcMain.handle(
+    "memory:persona:consolidate-apply",
+    async (_event, text: unknown, expected: unknown): Promise<PersonaConsolidationApplyResult> => {
+      return applyPersonaConsolidation(text, expected);
+    },
+  );
 }
 
 /** 广播对话记忆变更（自动摘要完成 / 手改 / 设置变更后刷新界面） */

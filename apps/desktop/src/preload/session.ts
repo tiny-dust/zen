@@ -15,6 +15,10 @@ import { syncBrowserScope } from "./browser";
 
 export const sessionApi = {
   session: {
+    /** 会话实际根目录：绑定工作区时是工作树/工作区，公共区是会话缓存目录 */
+    root(id: string): Promise<string | null> {
+      return ipcRenderer.invoke("session:root", id);
+    },
     worktree(id: string): Promise<SessionWorktree | null> {
       return ipcRenderer.invoke("session:worktree", id);
     },

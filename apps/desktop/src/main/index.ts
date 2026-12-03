@@ -419,6 +419,11 @@ function registerIpc(): void {
     return sessionCacheDir(sessionId);
   }
 
+  // 公共区会话没有工作区：文件写在会话缓存目录，右侧文件面板需要同一个基准
+  ipcMain.handle("session:root", (_event, sessionId: unknown) =>
+    typeof sessionId === "string" && sessionId.trim() ? checkpointWorkspaceRoot(sessionId) : null,
+  );
+
   ipcMain.handle(
     "agent:checkpoints:restore",
     async (_event, sessionId: string, checkpointId: string) => {

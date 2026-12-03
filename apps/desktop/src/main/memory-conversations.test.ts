@@ -4,7 +4,14 @@
 // 3. 事实去重：归一化完全相同或字符级重合度 ≥ 0.85 都跳过；
 // 4. 召回：本地词法打分（CJK 2-gram + 拉丁词），pinned 优先，注入文本 ≤ 1200 字；
 // 5. clear 只清对话记忆，设备/习惯备注不动；autoSummarize 有节流。
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,19 +24,28 @@ const state = vi.hoisted(() => ({
     providerId: "provider-1",
     modelId: "model-1",
   })),
+  listProviders: vi.fn(),
 }));
 
 vi.mock("./zen-dir", () => ({ zenMemoryDir: () => state.dir }));
 vi.mock("./model-api", () => ({ completeOnce: state.completeOnce }));
-vi.mock("./model-db", () => ({ getSelection: state.getSelection }));
+vi.mock("./model-db", () => ({
+  getSelection: state.getSelection,
+  listProviders: state.listProviders,
+}));
 
 import {
   DEFAULT_CONVERSATION_MEMORY_SETTINGS,
+  applyEpisodeConsolidation,
+  applyPersonaConsolidation,
   clearConversationMemory,
+  consolidateEpisodes,
+  consolidatePersona,
   ingestConversationMemory,
   listConversationMemory,
   maybeAutoIngest,
   readConversationMemoryState,
+  readConversationPersona,
   readConversationSettings,
   recallConversationMemory,
   renderRecallBlock,
@@ -90,6 +106,10 @@ beforeEach(() => {
   state.completeOnce.mockReset();
   state.getSelection.mockReset();
   state.getSelection.mockResolvedValue({ providerId: "provider-1", modelId: "model-1" });
+  state.listProviders.mockReset();
+  state.listProviders.mockResolvedValue([
+    { id: "provider-1", enabled: true, models: [{ id: "model-1", enabled: true }] },
+  ]);
   resetConversationMemoryRuntimeState();
 });
 
@@ -463,5 +483,296 @@ describe("清空与自动摘要节流", () => {
     // 非法 kind 不写入
     const after = await upsertConversationFact({ text: "非法", kind: "unknown" });
     expect(after.facts).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AI 整固：预览只算不写；确认后才写回；模型/校验失败绝不改原始数据。
+// ---------------------------------------------------------------------------
+
+function episode(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "ep-1",
+    sessionId: "s1",
+    workspaceId: "w1",
+    title: "端口排查",
+    summary: "排查 8080 占用。",
+    keywords: [],
+    messageCount: 4,
+    pinned: false,
+    edited: false,
+    createdAt: 100,
+    updatedAt: 300,
+    ...overrides,
+  };
+}
+
+/** 两条同会话（可合并）+ 一条其它会话的置顶条目 */
+function seedEpisodes(): void {
+  writeJson("episodes.json", [
+    episode(),
+    episode({ id: "ep-2", title: "端口冲突", summary: "8080 被占用，改用 8081。", createdAt: 200, updatedAt: 200 }),
+    episode({
+      id: "ep-3",
+      sessionId: "s2",
+      title: "依赖升级",
+      summary: "升级 vite 到 6。",
+      pinned: true,
+      createdAt: 300,
+      updatedAt: 100,
+    }),
+  ]);
+}
+
+function readEpisodesFromDisk(): Array<Record<string, unknown>> {
+  return JSON.parse(readFileSync(file("episodes.json"), "utf8")) as Array<Record<string, unknown>>;
+}
+
+describe("对话摘要整固（consolidateEpisodes / applyEpisodeConsolidation）", () => {
+  it("合并同会话重复项：返回 merged 来源、changedCount，且不落盘", async () => {
+    seedEpisodes();
+    state.completeOnce.mockResolvedValue(
+      JSON.stringify([
+        { id: "ep-1", title: "端口排查", summary: "排查 8080 占用并改用 8081。", mergedFrom: ["ep-2"] },
+        { id: "ep-3", title: "依赖升级", summary: "升级 vite 到 6。", mergedFrom: [] },
+      ]),
+    );
+
+    const result = await consolidateEpisodes("provider-1", "model-1");
+
+    expect(result.ok).toBe(true);
+    // 输出保持输入顺序（置顶在前、更新时间倒序）
+    expect(result.after.map((item) => item.id)).toEqual(["ep-3", "ep-1"]);
+    expect(result.merged).toEqual({ "ep-1": ["ep-2"] });
+    expect(result.changedCount).toBeGreaterThan(0);
+    // 预览不落盘
+    expect(readEpisodesFromDisk()).toHaveLength(3);
+    expect(state.completeOnce).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reasoningEffort: "lowest", providerId: "provider-1", modelId: "model-1" }),
+    );
+  });
+
+  it("不跨会话合并：合并来源属于别的 sessionId 时整批拒绝，不落盘", async () => {
+    writeJson("episodes.json", [
+      episode(),
+      episode({ id: "ep-other", sessionId: "s2", title: "依赖升级", summary: "升级 vite。", updatedAt: 200 }),
+    ]);
+    state.completeOnce.mockResolvedValue(
+      JSON.stringify([{ id: "ep-1", title: "端口排查", summary: "跨会话合并", mergedFrom: ["ep-other"] }]),
+    );
+    const before = readFileSync(file("episodes.json"), "utf8");
+
+    const result = await consolidateEpisodes("provider-1", "model-1");
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("跨会话");
+    expect(readFileSync(file("episodes.json"), "utf8")).toBe(before);
+  });
+
+  it("置顶条目不能被删除、不能作为合并目标，也不能被改写", async () => {
+    seedEpisodes();
+    const before = readFileSync(file("episodes.json"), "utf8");
+
+    // 删除置顶：输出只保留 ep-1（ep-2 与 ep-3 都消失）
+    state.completeOnce.mockResolvedValue(
+      JSON.stringify([{ id: "ep-1", title: "端口排查", summary: "排查 8080 占用。", mergedFrom: ["ep-2"] }]),
+    );
+    let result = await consolidateEpisodes("provider-1", "model-1");
+    expect(result.ok).toBe(false);
+    expect(readFileSync(file("episodes.json"), "utf8")).toBe(before);
+
+    // 把置顶条目并入普通条目
+    state.completeOnce.mockResolvedValue(
+      JSON.stringify([
+        { id: "ep-2", title: "端口冲突", summary: "合并置顶", mergedFrom: ["ep-1", "ep-3"] },
+      ]),
+    );
+    result = await consolidateEpisodes("provider-1", "model-1");
+    expect(result.ok).toBe(false);
+    expect(readFileSync(file("episodes.json"), "utf8")).toBe(before);
+
+    // 改写置顶条目文本：接受但保持原文（apply 侧同样只写非置顶条目）
+    state.completeOnce.mockResolvedValue(
+      JSON.stringify([
+        { id: "ep-1", title: "端口排查", summary: "排查 8080 占用。", mergedFrom: ["ep-2"] },
+        { id: "ep-3", title: "被改写", summary: "被改写", mergedFrom: [] },
+      ]),
+    );
+    result = await consolidateEpisodes("provider-1", "model-1");
+    expect(result.ok).toBe(true);
+    const pinned = result.after.find((item) => item.id === "ep-3");
+    expect(pinned?.title).toBe("依赖升级");
+    expect(pinned?.summary).toBe("升级 vite 到 6。");
+  });
+
+  it("非法输出（未知 id / 重复 id / 丢弃条目）整批拒绝", async () => {
+    seedEpisodes();
+    const before = readFileSync(file("episodes.json"), "utf8");
+    const outputs = [
+      // 未知 id
+      JSON.stringify([{ id: "ghost", title: "x", summary: "y", mergedFrom: [] }]),
+      // 重复 id
+      JSON.stringify([
+        { id: "ep-1", title: "x", summary: "y", mergedFrom: [] },
+        { id: "ep-1", title: "x", summary: "y", mergedFrom: [] },
+        { id: "ep-2", title: "x", summary: "y", mergedFrom: [] },
+        { id: "ep-3", title: "x", summary: "y", mergedFrom: [] },
+      ]),
+      // 丢弃条目：ep-2 既没保留也没被合并
+      JSON.stringify([
+        { id: "ep-1", title: "x", summary: "y", mergedFrom: [] },
+        { id: "ep-3", title: "x", summary: "y", mergedFrom: [] },
+      ]),
+    ];
+    for (const output of outputs) {
+      state.completeOnce.mockResolvedValue(output);
+      const result = await consolidateEpisodes("provider-1", "model-1");
+      expect(result.ok).toBe(false);
+      expect(result.error).toBeTruthy();
+      expect(readFileSync(file("episodes.json"), "utf8")).toBe(before);
+    }
+  });
+
+  it("模型失败 / 空输出 / 不可解析：ok:false 且不落盘", async () => {
+    seedEpisodes();
+    const before = readFileSync(file("episodes.json"), "utf8");
+    for (const mock of [
+      () => state.completeOnce.mockRejectedValue(new Error("网络超时")),
+      () => state.completeOnce.mockResolvedValue(""),
+      () => state.completeOnce.mockResolvedValue("这不是 JSON"),
+      () => state.completeOnce.mockResolvedValue("[]"),
+    ]) {
+      state.completeOnce.mockReset();
+      mock();
+      const result = await consolidateEpisodes("provider-1", "model-1");
+      expect(result.ok).toBe(false);
+      expect(readFileSync(file("episodes.json"), "utf8")).toBe(before);
+    }
+  });
+
+  it("未启用或未选择的模型不发起请求", async () => {
+    seedEpisodes();
+    expect((await consolidateEpisodes("", "model-1")).ok).toBe(false);
+    expect((await consolidateEpisodes("provider-1", "missing")).ok).toBe(false);
+    state.listProviders.mockResolvedValue([
+      { id: "provider-1", enabled: false, models: [{ id: "model-1", enabled: true }] },
+    ]);
+    expect((await consolidateEpisodes("provider-1", "model-1")).ok).toBe(false);
+    expect(state.completeOnce).not.toHaveBeenCalled();
+  });
+
+  it("apply 只写 title/summary：其它字段以磁盘现状为准，置顶原样保留，原子写", async () => {
+    writeJson("episodes.json", [
+      episode({ id: "ep-1", createdAt: 100, sessionId: "s1", keywords: ["端口"] }),
+      episode({ id: "ep-pin", title: "置顶标题", summary: "置顶摘要", pinned: true, updatedAt: 200 }),
+    ]);
+
+    const result = await applyEpisodeConsolidation([
+      { id: "ep-pin", title: "被改写", summary: "被改写", sessionId: "hack", createdAt: 999 },
+      { id: "ep-1", title: "新标题", summary: "新摘要", sessionId: "hack", createdAt: 999, keywords: [] },
+    ]);
+
+    expect(result.ok).toBe(true);
+    const disk = readEpisodesFromDisk();
+    const changed = disk.find((item) => item.id === "ep-1");
+    expect(changed?.["title"]).toBe("新标题");
+    expect(changed?.["summary"]).toBe("新摘要");
+    // 其它字段以磁盘现状为准（不信任入参）
+    expect(changed?.["sessionId"]).toBe("s1");
+    expect(changed?.["createdAt"]).toBe(100);
+    expect(changed?.["keywords"]).toEqual(["端口"]);
+    const pinned = disk.find((item) => item.id === "ep-pin");
+    expect(pinned?.["title"]).toBe("置顶标题");
+    expect(pinned?.["summary"]).toBe("置顶摘要");
+    // 原子写：目录里不留临时文件
+    expect(readdirSync(state.dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("apply 拒绝未知 id / 重复 id / 删除置顶条目", async () => {
+    seedEpisodes();
+    const before = readFileSync(file("episodes.json"), "utf8");
+
+    expect((await applyEpisodeConsolidation([{ id: "ghost", title: "x", summary: "y" }])).ok).toBe(false);
+    expect(
+      (await applyEpisodeConsolidation([
+        { id: "ep-1", title: "x", summary: "y" },
+        { id: "ep-1", title: "x", summary: "y" },
+      ])).ok,
+    ).toBe(false);
+    // after 里缺少置顶条目 = 删除，拒绝
+    expect(
+      (await applyEpisodeConsolidation([
+        { id: "ep-1", title: "x", summary: "y" },
+        { id: "ep-2", title: "x", summary: "y" },
+      ])).ok,
+    ).toBe(false);
+    expect((await applyEpisodeConsolidation("bogus")).ok).toBe(false);
+    expect(readFileSync(file("episodes.json"), "utf8")).toBe(before);
+  });
+});
+
+describe("用户档案整固（consolidatePersona / applyPersonaConsolidation）", () => {
+  it("去重精简成功：返回 before/after 且不落盘", async () => {
+    writeFileSync(file("persona.md"), "我是后端工程师。\n我是后端工程师。\n偏好小步提交。", "utf8");
+    state.completeOnce.mockResolvedValue("我是后端工程师；偏好小步提交。");
+
+    const result = await consolidatePersona("provider-1", "model-1");
+
+    expect(result.ok).toBe(true);
+    expect(result.before).toContain("偏好小步提交");
+    expect(result.after).toBe("我是后端工程师；偏好小步提交。");
+    expect(readFileSync(file("persona.md"), "utf8")).toContain("我是后端工程师。\n我是后端工程师。");
+  });
+
+  it("输出超长（可能补写了事实）整批拒绝，不落盘", async () => {
+    writeFileSync(file("persona.md"), "我是后端工程师。", "utf8");
+    state.completeOnce.mockResolvedValue("字".repeat(8001));
+
+    const result = await consolidatePersona("provider-1", "model-1");
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("上限");
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("我是后端工程师。");
+  });
+
+  it("模型失败 / 空输出：ok:false，不落盘", async () => {
+    writeFileSync(file("persona.md"), "我是后端工程师。", "utf8");
+    for (const mock of [
+      () => state.completeOnce.mockRejectedValue(new Error("超时")),
+      () => state.completeOnce.mockResolvedValue("   "),
+    ]) {
+      state.completeOnce.mockReset();
+      mock();
+      const result = await consolidatePersona("provider-1", "model-1");
+      expect(result.ok).toBe(false);
+      expect(readFileSync(file("persona.md"), "utf8")).toBe("我是后端工程师。");
+    }
+  });
+
+  it("apply 校验非空与长度，正常时原子写回", async () => {
+    writeFileSync(file("persona.md"), "旧档案", "utf8");
+
+    expect((await applyPersonaConsolidation("   ")).ok).toBe(false);
+    expect((await applyPersonaConsolidation("字".repeat(8001))).ok).toBe(false);
+    expect((await applyPersonaConsolidation(123)).ok).toBe(false);
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("旧档案");
+
+    const applied = await applyPersonaConsolidation("  新档案  ");
+    expect(applied.ok).toBe(true);
+    expect(applied.persona).toBe("新档案");
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("新档案");
+    expect(await readConversationPersona()).toBe("新档案");
+  });
+
+  it("expected 与磁盘不一致时拒绝覆盖（档案已变更，请重新生成）", async () => {
+    writeFileSync(file("persona.md"), "磁盘上的新档案", "utf8");
+
+    const result = await applyPersonaConsolidation("整固后的档案", "预览时的旧档案");
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("档案已变更");
+    expect(result.persona).toBe("磁盘上的新档案");
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("磁盘上的新档案");
   });
 });

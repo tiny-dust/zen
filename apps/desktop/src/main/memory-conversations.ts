@@ -8,6 +8,8 @@ import type {
   ConversationMemorySettings,
   ConversationMemoryState,
   ConversationMemoryStats,
+  EpisodeConsolidationApplyResult,
+  EpisodeConsolidationResult,
   MemoryEpisode,
   MemoryFact,
   MemoryFactKind,
@@ -15,10 +17,12 @@ import type {
   MemoryIngestResult,
   MemoryModelRef,
   MemoryRecallHit,
+  PersonaConsolidationApplyResult,
+  PersonaConsolidationResult,
 } from "@zen/shared";
 
 import { completeOnce } from "./model-api";
-import { getSelection } from "./model-db";
+import { getSelection, listProviders } from "./model-db";
 import { zenMemoryDir } from "./zen-dir";
 
 /**
@@ -1125,5 +1129,465 @@ export async function clearConversationMemory(): Promise<ConversationMemoryList>
     return { episodes: [], facts: [] };
   } catch {
     return listConversationMemory();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI 整固：会话摘要（合并/改写，不删除）与用户档案（去重/精简）
+// 与 memory.ts 的备注整固同款：预览只算 diff 不落盘，用户确认后才原子写回；
+// 模型失败 / 输出不合法一律整批拒绝，绝不动原始数据。
+// ---------------------------------------------------------------------------
+
+/** 整固输出的 token 预算：一批 6000 字符改写后仍装得下 */
+const CONSOLIDATE_MAX_TOKENS = 8192;
+/** 单批送模型的正文上限（字符）；超过就切批，避免输出被模型上限截断 */
+const CONSOLIDATE_BATCH_CHARS = 6000;
+
+const EPISODE_CONSOLIDATE_SYSTEM_PROMPT = [
+  "你是对话记忆整理助手。输入是若干条会话摘要（JSON 数组，字段 id/sessionId/title/summary/pinned）。",
+  "请合并同一个会话内语义重复的条目、改写啰嗦表述；合并时保留信息量更大的那条作为目标，把它的摘要补全。",
+  '只输出 JSON 数组，每条形如 {"id":string,"title":string,"summary":string,"mergedFrom":string[]}。',
+  "id 必须沿用输入中要保留的条目 id，不得新增条目；mergedFrom 填被并入该条目的其它条目 id（没有合并时给空数组）。",
+  "不同 sessionId 的条目不得合并；pinned=true 的条目必须原样保留（id/title/summary 都不改），也不能作为合并目标。",
+  "输入中的每个 id 必须出现在输出的 id 或某个 mergedFrom 中，不得丢弃任何条目。",
+  "title ≤ 30 字、summary ≤ 600 字；不得编造输入中不存在的事实。",
+  "输出必须以 [ 开头、以 ] 结尾，是单个完整可直接解析的 JSON 数组；禁止任何解释、前缀、后缀或 Markdown 围栏，绝不截断。",
+].join("");
+
+const PERSONA_CONSOLIDATE_SYSTEM_PROMPT = [
+  "你是用户档案整理助手。输入是用户自己写的档案全文。",
+  "请去重、归类、精简表述：合并语义重复的句子，把同类信息排在一起，删掉重复与空话。",
+  `约束：不得补写输入中不存在的事实；不得删除明确的偏好、约束、身份与项目背景；输出纯文本，不超过 ${PERSONA_LIMIT} 字。`,
+  "保留用户原有的措辞风格，不要输出 Markdown 代码块、标题或任何解释，只输出整理后的档案正文。",
+].join("");
+
+/** 整固模型必须是已启用供应商下的已启用模型；否则不发起请求 */
+async function usableConsolidationModel(
+  providerId: unknown,
+  modelId: unknown,
+): Promise<{ providerId: string; modelId: string } | null> {
+  if (typeof providerId !== "string" || !providerId.trim()) {
+    return null;
+  }
+  if (typeof modelId !== "string" || !modelId.trim()) {
+    return null;
+  }
+  try {
+    const provider = (await listProviders()).find(
+      (item) => item.id === providerId && item.enabled,
+    );
+    if (!provider?.models.some((model) => model.enabled && model.id === modelId)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return { providerId, modelId };
+}
+
+/** 按正文长度切批（保持原顺序，单条超限也独占一批） */
+function splitEpisodesIntoBatches(episodes: MemoryEpisode[]): MemoryEpisode[][] {
+  const batches: MemoryEpisode[][] = [];
+  let current: MemoryEpisode[] = [];
+  let chars = 0;
+  for (const episode of episodes) {
+    const size = episode.title.length + episode.summary.length;
+    if (current.length && chars + size > CONSOLIDATE_BATCH_CHARS) {
+      batches.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(episode);
+    chars += size;
+  }
+  if (current.length) {
+    batches.push(current);
+  }
+  return batches;
+}
+
+function truncatedOutputError(length: number): Error {
+  return new Error(
+    `模型输出不是完整 JSON（收到 ${length} 字符，疑似被输出预算截断）。可重试一次，或换用非推理/轻量模型`,
+  );
+}
+
+interface EpisodeConsolidationDraft {
+  id: string;
+  title: string;
+  summary: string;
+  mergedFrom: string[];
+}
+
+/** 解析模型输出：必须是单个完整 JSON 数组；截断/不可解析统一抛错（调用方不落盘） */
+function parseEpisodeDrafts(raw: string): EpisodeConsolidationDraft[] {
+  const text = raw.trim();
+  const start = text.indexOf("[");
+  if (start < 0) {
+    throw truncatedOutputError(text.length);
+  }
+  const slice = sliceBalancedJson(text, start);
+  if (!slice) {
+    throw truncatedOutputError(text.length);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(slice);
+  } catch {
+    throw new Error("模型输出不是可解析的 JSON，请重试或换用其它模型");
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error("模型输出不是 JSON 数组，请重试或换用其它模型");
+  }
+  return parsed.map((item) => {
+    const rawItem = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<
+      string,
+      unknown
+    >;
+    return {
+      id: typeof rawItem["id"] === "string" ? rawItem["id"].trim() : "",
+      title:
+        typeof rawItem["title"] === "string"
+          ? rawItem["title"].trim().slice(0, TITLE_LIMIT)
+          : "",
+      summary:
+        typeof rawItem["summary"] === "string"
+          ? rawItem["summary"].trim().slice(0, SUMMARY_LIMIT)
+          : "",
+      mergedFrom: Array.isArray(rawItem["mergedFrom"])
+        ? rawItem["mergedFrom"]
+            .filter((value): value is string => typeof value === "string")
+            .map((value) => value.trim())
+            .filter(Boolean)
+        : [],
+    };
+  });
+}
+
+interface EpisodeBatchResult {
+  items: MemoryEpisode[];
+  merged: Record<string, string[]>;
+}
+
+/**
+ * 校验并落成一批整固结果。任何一条不合法就整批拒绝：
+ * - 只能引用输入里已有的 id（不新增）；同一 id 不能重复出现
+ * - mergedFrom 必须是同 sessionId、非置顶、未被重复引用的条目
+ * - 输入的每条都必须被保留或被某个保留项吸收（不删除）
+ * - 置顶条目原样保留（apply 侧同样只写非置顶条目，两侧行为一致）
+ */
+function buildEpisodeBatch(
+  batch: MemoryEpisode[],
+  drafts: EpisodeConsolidationDraft[],
+): EpisodeBatchResult {
+  const byId = new Map(batch.map((episode) => [episode.id, episode]));
+  if (!drafts.length) {
+    throw new Error("模型未返回任何条目");
+  }
+  const kept = new Map<string, EpisodeConsolidationDraft>();
+  const mergedAway = new Set<string>();
+  for (const draft of drafts) {
+    const base = draft.id ? byId.get(draft.id) : undefined;
+    if (!base) {
+      throw new Error("模型输出引用了不存在的条目，已整批放弃");
+    }
+    if (kept.has(draft.id)) {
+      throw new Error("模型输出了重复条目，已整批放弃");
+    }
+    if (!draft.title || !draft.summary) {
+      throw new Error("模型输出缺少标题或摘要，已整批放弃");
+    }
+    if (base.pinned && draft.mergedFrom.length) {
+      throw new Error("置顶条目不能作为合并目标，已整批放弃");
+    }
+    for (const sourceId of draft.mergedFrom) {
+      const source = byId.get(sourceId);
+      if (!source || sourceId === draft.id) {
+        throw new Error("模型输出引用了不存在的合并来源，已整批放弃");
+      }
+      if (source.pinned) {
+        throw new Error("模型试图合并置顶条目，已整批放弃");
+      }
+      if (source.sessionId !== base.sessionId) {
+        throw new Error("模型试图跨会话合并，已整批放弃");
+      }
+      if (mergedAway.has(sourceId)) {
+        throw new Error("合并来源被重复引用，已整批放弃");
+      }
+      mergedAway.add(sourceId);
+    }
+    kept.set(draft.id, draft);
+  }
+  for (const episode of batch) {
+    if (!kept.has(episode.id) && !mergedAway.has(episode.id)) {
+      throw new Error("模型丢弃了条目，已整批放弃");
+    }
+  }
+  for (const id of mergedAway) {
+    if (kept.has(id)) {
+      throw new Error("条目同时被保留与合并，已整批放弃");
+    }
+  }
+  const merged: Record<string, string[]> = {};
+  const items: MemoryEpisode[] = [];
+  // 按输入原顺序输出：与 limitEpisodes 的顺序一致，diff 展示更稳定
+  for (const episode of batch) {
+    const draft = kept.get(episode.id);
+    if (!draft) {
+      continue;
+    }
+    if (draft.mergedFrom.length) {
+      merged[episode.id] = draft.mergedFrom;
+    }
+    items.push({
+      ...episode,
+      title: episode.pinned ? episode.title : draft.title,
+      summary: episode.pinned ? episode.summary : draft.summary,
+    });
+  }
+  return { items, merged };
+}
+
+/** 变化条数：被合并掉的 + title/summary 被改写的 */
+function countEpisodeChanges(before: MemoryEpisode[], after: MemoryEpisode[]): number {
+  const beforeById = new Map(before.map((episode) => [episode.id, episode]));
+  const afterIds = new Set(after.map((episode) => episode.id));
+  let changed = before.filter((episode) => !afterIds.has(episode.id)).length;
+  for (const episode of after) {
+    const original = beforeById.get(episode.id);
+    if (original && (original.title !== episode.title || original.summary !== episode.summary)) {
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+/**
+ * 会话摘要整固预览：模型合并同一会话内的重复摘要、改写啰嗦表述。
+ * 只算不写——落盘必须走 applyEpisodeConsolidation（用户确认之后）。
+ * 模型失败 / JSON 不可解析 / 输出违反「不删除、不跨会话合并、不改置顶」→ {ok:false}，原样保留数据。
+ */
+export async function consolidateEpisodes(
+  providerId: unknown,
+  modelId: unknown,
+): Promise<EpisodeConsolidationResult> {
+  const model = await usableConsolidationModel(providerId, modelId);
+  if (!model) {
+    return { ok: false, before: [], after: [], changedCount: 0, error: "请选择已启用的整固模型" };
+  }
+  const before = await readEpisodes();
+  const unchanged: EpisodeConsolidationResult = {
+    ok: true,
+    before,
+    after: before,
+    changedCount: 0,
+  };
+  if (!before.length) {
+    return unchanged;
+  }
+  try {
+    const after: MemoryEpisode[] = [];
+    const merged: Record<string, string[]> = {};
+    for (const batch of splitEpisodesIntoBatches(before)) {
+      const payload = batch.map(({ id, sessionId, title, summary, pinned }) => ({
+        id,
+        sessionId,
+        title,
+        summary,
+        pinned,
+      }));
+      const raw = await completeOnce(
+        `以下是待整理的会话摘要（JSON 数组）。请合并同一会话内的重复项、改写啰嗦表述，输出整固后的同 schema JSON 数组。\n\n${JSON.stringify(payload)}`,
+        {
+          maxTokens: CONSOLIDATE_MAX_TOKENS,
+          // 结构改写任务：降到最低推理档，避免思考吃掉输出预算导致 JSON 被截断
+          reasoningEffort: "lowest",
+          timeoutMs: 180_000,
+          system: EPISODE_CONSOLIDATE_SYSTEM_PROMPT,
+          providerId: model.providerId,
+          modelId: model.modelId,
+        },
+      );
+      const part = buildEpisodeBatch(batch, parseEpisodeDrafts(raw));
+      after.push(...part.items);
+      Object.assign(merged, part.merged);
+    }
+    return {
+      ok: true,
+      before,
+      after,
+      changedCount: countEpisodeChanges(before, after),
+      ...(Object.keys(merged).length ? { merged } : {}),
+    };
+  } catch (error) {
+    return {
+      ...unchanged,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * 应用会话摘要整固：入参是预览确认过的 after 列表，按 id 只更新 title / summary，
+ * 其它字段（sessionId/createdAt/keywords/pinned 等）以磁盘现状为准，置顶条目原样保留。
+ * 磁盘上已消失的条目或置顶条目被丢弃时拒绝写回（提示重新生成），绝不静默丢数据。
+ */
+export async function applyEpisodeConsolidation(
+  after: unknown,
+): Promise<EpisodeConsolidationApplyResult> {
+  const current = await readEpisodes();
+  if (!Array.isArray(after)) {
+    return { ok: false, episodes: current, error: "invalid episodes" };
+  }
+  const byId = new Map(current.map((episode) => [episode.id, episode]));
+  const seen = new Set<string>();
+  const next: MemoryEpisode[] = [];
+  for (const item of after) {
+    const raw = (item && typeof item === "object" ? item : {}) as Partial<MemoryEpisode>;
+    const id = typeof raw.id === "string" ? raw.id : "";
+    const base = id ? byId.get(id) : undefined;
+    if (!base) {
+      return { ok: false, episodes: current, error: "条目已变更，请重新生成整固预览" };
+    }
+    if (seen.has(id)) {
+      return { ok: false, episodes: current, error: "整固结果条目重复，请重新生成" };
+    }
+    seen.add(id);
+    const title = typeof raw.title === "string" ? raw.title.trim().slice(0, TITLE_LIMIT) : "";
+    const summary = typeof raw.summary === "string" ? raw.summary.trim().slice(0, SUMMARY_LIMIT) : "";
+    next.push({
+      ...base,
+      title: base.pinned ? base.title : title || base.title,
+      summary: base.pinned ? base.summary : summary || base.summary,
+    });
+  }
+  // 置顶条目永不因整固消失（合并只允许发生在非置顶条目上）
+  for (const episode of current) {
+    if (episode.pinned && !seen.has(episode.id)) {
+      return { ok: false, episodes: current, error: "置顶条目不能被删除，已放弃写回" };
+    }
+  }
+  const same =
+    next.length === current.length &&
+    next.every((episode, index) => {
+      const original = current[index];
+      return (
+        !!original &&
+        original.id === episode.id &&
+        original.title === episode.title &&
+        original.summary === episode.summary
+      );
+    });
+  if (same) {
+    return { ok: true, episodes: current };
+  }
+  try {
+    await writeJsonAtomic(episodesFile(), next);
+    notifyChanged();
+    return { ok: true, episodes: next };
+  } catch (error) {
+    return {
+      ok: false,
+      episodes: current,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** 模型偶尔会用 Markdown 围栏包住正文：剥掉围栏，其余原样保留 */
+function cleanPersonaOutput(raw: string): string {
+  const text = raw.trim();
+  const fenced = text.match(/^```[a-z]*\r?\n([\s\S]*?)\r?\n```$/i);
+  return (fenced ? fenced[1] ?? "" : text).trim();
+}
+
+/**
+ * 用户档案整固预览：去重、归类、精简表述。
+ * 只算不写；模型失败 / 空输出 / 超出档案长度上限都整批拒绝，不落盘。
+ */
+export async function consolidatePersona(
+  providerId: unknown,
+  modelId: unknown,
+): Promise<PersonaConsolidationResult> {
+  const model = await usableConsolidationModel(providerId, modelId);
+  const before = await readPersona();
+  if (!model) {
+    return { ok: false, before, after: before, error: "请选择已启用的整固模型" };
+  }
+  if (!before.trim()) {
+    return { ok: true, before, after: before };
+  }
+  try {
+    const raw = await completeOnce(
+      `以下是用户档案全文，请整理后原样返回整理结果：\n\n${before}`,
+      {
+        maxTokens: CONSOLIDATE_MAX_TOKENS,
+        // 文本改写任务：同样降到最低推理档，避免输出预算被思考吃掉
+        reasoningEffort: "lowest",
+        timeoutMs: 180_000,
+        system: PERSONA_CONSOLIDATE_SYSTEM_PROMPT,
+        providerId: model.providerId,
+        modelId: model.modelId,
+      },
+    );
+    const after = cleanPersonaOutput(raw);
+    if (!after) {
+      return { ok: false, before, after: before, error: "模型未返回整理后的档案" };
+    }
+    if (after.length > PERSONA_LIMIT) {
+      return {
+        ok: false,
+        before,
+        after: before,
+        error: `整理结果超过档案上限（${PERSONA_LIMIT} 字），可能补写了未经确认的信息，已放弃本次整固`,
+      };
+    }
+    return { ok: true, before, after };
+  } catch (error) {
+    return {
+      ok: false,
+      before,
+      after: before,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * 应用用户档案整固：非空 + 长度校验后原子写回。
+ * expected 为预览时的原文：磁盘已被改动时拒绝覆盖（提示重新生成）。
+ */
+export async function applyPersonaConsolidation(
+  text: unknown,
+  expected?: unknown,
+): Promise<PersonaConsolidationApplyResult> {
+  const current = await readPersona();
+  if (typeof text !== "string") {
+    return { ok: false, persona: current, error: "invalid persona" };
+  }
+  const next = text.trim();
+  if (!next) {
+    return { ok: false, persona: current, error: "用户档案不能为空" };
+  }
+  if (next.length > PERSONA_LIMIT) {
+    return { ok: false, persona: current, error: `用户档案不能超过 ${PERSONA_LIMIT} 字` };
+  }
+  if (typeof expected === "string" && expected.trim() !== current.trim()) {
+    return { ok: false, persona: current, error: "档案已变更，请重新生成" };
+  }
+  if (next === current.trim()) {
+    return { ok: true, persona: current };
+  }
+  try {
+    await writeTextAtomic(personaFile(), next);
+    notifyChanged();
+    return { ok: true, persona: next };
+  } catch (error) {
+    return {
+      ok: false,
+      persona: current,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }

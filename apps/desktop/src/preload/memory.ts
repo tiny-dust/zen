@@ -4,13 +4,18 @@ import type {
   ConversationMemoryList,
   ConversationMemorySettings,
   ConversationMemoryState,
+  EpisodeConsolidationApplyResult,
+  EpisodeConsolidationResult,
   MemoryCategory,
   MemoryConsolidationResult,
+  MemoryEpisode,
   MemoryNote,
   MemoryScope,
   MemoryIngestMessage,
   MemoryIngestResult,
   MemoryView,
+  PersonaConsolidationApplyResult,
+  PersonaConsolidationResult,
 } from "@zen/shared";
 
 export const memoryApi = {
@@ -93,6 +98,31 @@ export const memoryApi = {
       /** 清空对话摘要与事实（保 persona 与设备备注） */
       clear(): Promise<ConversationMemoryList> {
         return ipcRenderer.invoke("memory:conv-clear");
+      },
+      /** 对话摘要整固预览：只算 diff 不落盘；失败返回 {ok:false, error} */
+      consolidateEpisodesPreview(
+        providerId: string,
+        modelId: string,
+      ): Promise<EpisodeConsolidationResult> {
+        return ipcRenderer.invoke("memory:episodes:consolidate-preview", providerId, modelId);
+      },
+      /** 应用对话摘要整固：按 id 只写 title/summary，其它字段以磁盘为准 */
+      applyEpisodesConsolidation(after: MemoryEpisode[]): Promise<EpisodeConsolidationApplyResult> {
+        return ipcRenderer.invoke("memory:episodes:consolidate-apply", after);
+      },
+      /** 用户档案整固预览：纯文本整理，不落盘 */
+      consolidatePersonaPreview(
+        providerId: string,
+        modelId: string,
+      ): Promise<PersonaConsolidationResult> {
+        return ipcRenderer.invoke("memory:persona:consolidate-preview", providerId, modelId);
+      },
+      /** 应用用户档案整固：expected 为预览时原文，磁盘已变更时拒绝覆盖 */
+      applyPersonaConsolidation(
+        text: string,
+        expected?: string,
+      ): Promise<PersonaConsolidationApplyResult> {
+        return ipcRenderer.invoke("memory:persona:consolidate-apply", text, expected);
       },
       /** 数据变化广播（自动摘要完成、设置变更后刷新） */
       onChanged(handler: () => void): () => void {
