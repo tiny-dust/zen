@@ -9,6 +9,7 @@ import type {
   BrowserAgentBridge,
   CuaAgentBridge,
   ExpertProfile,
+  ExpertTeam,
   MemoryCategory,
   PermissionMode,
   ProviderProtocol,
@@ -141,6 +142,11 @@ export interface AgentSessionConfig {
   /** 专家模式：本轮要求主 Agent 按专家分工并验收（仅影响提示词，不放宽权限） */
   expertMode?: boolean;
   /**
+   * 专家团队（用户域配置）：成员引用 experts 的 id，仅用于提示词里的团队名单；
+   * 派活仍由主 Agent 走 spawnAgent，不建独立执行引擎、不改权限与并发上限。
+   */
+  teams?: ExpertTeam[];
+  /**
    * 共享资源锁（写/终端/浏览器互斥）。子 Agent 必须传入父会话同一实例，
    * 否则互斥失效（各自 new ResourceLock）。
    */
@@ -208,7 +214,7 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
     );
   }
   if (config.multiAgent !== false) {
-    parts.push(multiAgentInstructions(config.experts, config.expertMode));
+    parts.push(multiAgentInstructions(config.experts, config.expertMode, config.teams));
   }
   if (config.memoryContext?.trim()) {
     parts.push(config.memoryContext.trim());

@@ -12,6 +12,7 @@ export * from "./mcp";
 export * from "./mcp-presets";
 export * from "./prompts";
 export * from "./multi-agent";
+export * from "./team";
 export * from "./user";
 export * from "./workspace";
 export * from "./cli-runtime";

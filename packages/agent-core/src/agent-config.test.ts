@@ -105,4 +105,35 @@ describe("buildInstructions", () => {
     expect(text).toContain("当前工作目录：/tmp/zen-workspace");
     expect(text).toContain("今天的日期：");
   });
+
+  it("团队名单进系统提示；无团队时整段不出现且与旧配置逐字相同", () => {
+    const experts = [
+      { id: "expert-fe", name: "前端专家", scope: "页面实现", instructions: "", enabled: true },
+      { id: "expert-be", name: "后端专家", scope: "接口实现", instructions: "", enabled: true },
+    ];
+    const withTeams =
+      buildInstructions(
+        baseConfig({
+          experts,
+          expertMode: true,
+          teams: [
+            {
+              id: "team-1",
+              name: "研发小组",
+              memberIds: ["expert-fe", "expert-be"],
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        }),
+      ) ?? "";
+    expect(withTeams).toContain("【专家团队】");
+    expect(withTeams).toContain("研发小组（2 人）：前端专家（页面实现）、后端专家（接口实现）");
+
+    // 团队为空：与不传 teams 的输出逐字相同（不产生任何多余提示文本）
+    const legacy = buildInstructions(baseConfig({ experts, expertMode: true })) ?? "";
+    const emptyTeams = buildInstructions(baseConfig({ experts, expertMode: true, teams: [] })) ?? "";
+    expect(emptyTeams).toBe(legacy);
+    expect(legacy).not.toContain("【专家团队】");
+  });
 });

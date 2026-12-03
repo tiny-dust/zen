@@ -50,6 +50,7 @@ import {
 } from "./browser/service";
 import { registerCacheIpc } from "./cache-ipc";
 import { registerExpertIpc } from "./expert-ipc";
+import { registerTeamIpc } from "./team-ipc";
 import { registerFaviconIpc } from "./favicons";
 import { registerSkillsMarketIpc } from "./skills-market";
 import { registerTerminalIpc } from "./terminal/ipc";
@@ -587,6 +588,8 @@ app.whenReady().then(() => {
   registerMcpIpc();
   registerCacheIpc();
   registerExpertIpc();
+  // 专家团队：具名成员集合（成员引用专家 id），派活仍由主 Agent 走 spawnAgent
+  registerTeamIpc();
   // 站点图标（浏览器历史 / 网络来源）：主进程抓取 + 缓存，渲染层只拿 data URL
   registerFaviconIpc();
   registerSkillsMarketIpc();

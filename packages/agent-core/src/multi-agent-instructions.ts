@@ -1,7 +1,39 @@
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertProfile, ExpertTeam } from "@zen/shared";
 
-/** 主会话 system prompt 附加的多 Agent 约定（experts：已启用专家清单，空则不注入专家段） */
-export function multiAgentInstructions(experts?: ExpertProfile[], expertMode = false): string {
+/**
+ * 团队名单：只渲染能在已启用专家里解析到成员的团队（成员被删除/停用后整队不展示）。
+ * 成员描述取「适用任务」的第一句并截断，避免整段提示词被团队配置撑大。
+ */
+function teamRosterLines(teams: ExpertTeam[], enabled: ExpertProfile[]): string[] {
+  const byId = new Map(enabled.map((expert) => [expert.id, expert]));
+  const lines: string[] = [];
+  for (const team of teams) {
+    const members = team.memberIds
+      .map((id) => byId.get(id))
+      .filter((expert): expert is ExpertProfile => Boolean(expert));
+    if (members.length < 2) {
+      continue;
+    }
+    const roster = members
+      .map((expert) => {
+        const brief = (expert.scope || "未填写适用任务").split(/[；;。\n]/)[0]!.slice(0, 40);
+        return `${expert.name}（${brief}）`;
+      })
+      .join("、");
+    lines.push(`- ${team.name}（${members.length} 人）：${roster}`);
+    if (team.instructions?.trim()) {
+      lines.push(`  团队指令：${team.instructions.trim().slice(0, 800)}`);
+    }
+  }
+  return lines;
+}
+
+/** 主会话 system prompt 附加的多 Agent 约定（experts：已启用专家清单，空则不注入专家段；teams 空则整段不注入） */
+export function multiAgentInstructions(
+  experts?: ExpertProfile[],
+  expertMode = false,
+  teams?: ExpertTeam[],
+): string {
   const lines = [
     "【多 Agent 协作】",
     "- 复杂可并行任务可用 spawnAgent 拆分；用 dependsOn 表达依赖；用 waitForAgents 等待完成；用 collectAgentResults 汇总。",
@@ -21,6 +53,16 @@ export function multiAgentInstructions(experts?: ExpertProfile[], expertMode = f
       "- 按任务领域选择专家；跨领域任务可拆成多个子任务分别指定不同专家；",
       "- 没有合适专家时直接用通用子 Agent；简单任务不必拆分，也不要为了用专家而硬拆。",
       "- 专家只提供角色指令，工具与权限仍继承当前会话，不能绕过审批或扩大访问范围。",
+    );
+  }
+  // 团队段只列成员可解析的团队；没有任何团队时不追加一行（保证无团队提示词与旧版逐字相同）
+  const teamLines = teamRosterLines(teams ?? [], enabled);
+  if (teamLines.length) {
+    lines.push(
+      "【专家团队】用户已定义以下团队（成员即上面的专家）：",
+      ...teamLines,
+      "- 按团队分工派活仍用 spawnAgent（expert 传成员 id 或名称），用 dependsOn 表达成员间依赖；",
+      "- 团队只是成员集合：不扩大权限、不建独立 worktree、不改变并发上限与审批归属。",
     );
   }
   if (expertMode) {

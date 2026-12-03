@@ -28,6 +28,7 @@ import { servicesApi } from "./services";
 import { skillsApi } from "./skills";
 import { syncApi } from "./sync";
 import { systemAbilitiesApi } from "./system-abilities";
+import { teamsApi } from "./teams";
 import { terminalApi } from "./terminal";
 import { updatesApi } from "./updates";
 import { workspaceApi } from "./workspace";
@@ -54,6 +55,7 @@ const zen = {
   ...mcpApi,
   ...memoryApi,
   ...expertsApi,
+  ...teamsApi,
   ...errorsApi,
   ...externalSessionsApi,
   ...syncApi,
