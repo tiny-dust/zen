@@ -106,6 +106,20 @@ describe("createCompressionDomain.prepareCompression", () => {
     expect((cards[0]?.meta as { output?: string }).output).toContain("[压缩焦点] 保留压缩焦点的验收路径");
   });
 
+  it("末尾不是用户消息时，摘要卡仍插在本轮问询之前，不落到通知后面", () => {
+    const list = conversation();
+    // 末尾追加一条系统通知 / 插入消息：旧实现在 length-1 处插入，会把卡片放到问询之后
+    list.push({ id: "notice", role: "system", content: "已切换模型", createdAt: 11 } as ChatMessage);
+    const { domain } = domainOf(list, { forceCompress: true });
+    const { compression } = domain.prepareCompression();
+    expect(compression.compressed).toBe(true);
+
+    const cardIndex = list.findIndex((item) => item.role === "tool");
+    const askIndex = list.findIndex((item) => item.id === "q");
+    expect(cardIndex).toBeGreaterThanOrEqual(0);
+    expect(cardIndex).toBeLessThan(askIndex);
+  });
+
   it("已有摘要卡也会持续折叠（防全量历史回灌）", () => {
     const list = conversation();
     list.splice(list.length - 1, 0, {

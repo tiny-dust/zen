@@ -88,8 +88,16 @@ export function createCompressionDomain(options: CompressionDomainOptions) {
         output: summary,
       },
     };
-    // 插到本轮问询（最后一条 user 消息）之前，时序与「发送前折叠」一致
-    const insertAt = messages.value.length ? messages.value.length - 1 : 0;
+    // 插到本轮问询（最后一条 user 消息）之前，时序与「发送前折叠」一致。
+    // 不能直接用「长度-1」：末尾可能是插入消息、系统通知或已存在的助手气泡，
+    // 那样压缩卡会落到它们之后，看起来像顺序错乱。
+    let insertAt = messages.value.length;
+    for (let index = messages.value.length - 1; index >= 0; index -= 1) {
+      if (messages.value[index]?.role === "user") {
+        insertAt = index;
+        break;
+      }
+    }
     messages.value.splice(insertAt, 0, message);
     if (zen) {
       void zen.session.appendMessage(sessionId.value, message);

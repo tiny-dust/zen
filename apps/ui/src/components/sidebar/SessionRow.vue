@@ -140,7 +140,7 @@ function onPeek(event: Event) {
       class="h-full flex min-w-0 flex-1 items-center px-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
       @click.stop="batchMode ? emit('toggle-select') : emit('open')"
     >
-      <span :class="titleCls">{{ session.title }}</span>
+      <span :class="titleCls" data-session-title :title="session.title">{{ session.title }}</span>
     </Button>
 
     <!-- 需要操作：文字 tag 比图标更醒目（askUser 问询 / 工具审批等待） -->

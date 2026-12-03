@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconPlayerPause as Pause, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap } from "@tabler/icons-vue";
+import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconPlayerPause as Pause, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap, IconCopy as Copy, IconDownload as Download, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 

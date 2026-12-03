@@ -42,6 +42,7 @@ export default {
     moreOptions: "更多选项",
     expertMode: "专家模式",
     expertModeHint: "开启后主 Agent 拆解任务，把开发工作交给对应专家子 Agent；只影响之后发出的任务",
+    expertModePlanHint: "当前是计划模式：先出派发计划，批准执行后才会真正派子 Agent",
     expertModeOn: "专家模式已开启",
     /* 生图 + 素材库弹层 */
     imageStudio: {
@@ -546,6 +547,7 @@ export default {
     moreOptions: "More options",
     expertMode: "Expert mode",
     expertModeHint: "Main agent splits the task and hands implementation to expert sub-agents; applies to later messages only",
+    expertModePlanHint: "Plan mode: the dispatch plan comes first; sub-agents start after you approve",
     expertModeOn: "Expert mode on",
     /* Image generation + library dialog */
     imageStudio: {

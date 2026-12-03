@@ -885,7 +885,11 @@ function removeAttachment(id: string) {
                 "
                 :aria-pressed="chatStore.expertMode"
                 :aria-label="chatStore.expertMode ? t('chat.expertModeOn') : t('chat.expertMode')"
-                :title="t('chat.expertModeHint')"
+                :title="
+                  chatStore.expertMode && sessionMode === 'plan'
+                    ? t('chat.expertModePlanHint')
+                    : t('chat.expertModeHint')
+                "
                 @click="chatStore.setExpertMode(!chatStore.expertMode)"
               >
                 <UsersGroup class="size-3.5" aria-hidden="true" />
