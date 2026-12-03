@@ -26,6 +26,13 @@ export default {
     renameWorkspace: "重命名工作区",
     renameWorkspaceDesc: "只改侧栏显示名，不影响磁盘目录。",
     workspaceNameLabel: "工作区名称",
+    // 会话分区头（标题 + 常显的搜索 / 筛选 / 新建）
+    sessions: "会话",
+    filter: "筛选",
+    filterAll: "全部",
+    filterDone: "已完成",
+    filterFailed: "失败",
+    filterEmpty: "没有符合筛选条件的会话",
     // 会话搜索（侧栏）
     searchSessions: "搜索会话",
     searchResults: "搜索结果",
@@ -252,6 +259,13 @@ export default {
     renameWorkspace: "Rename workspace",
     renameWorkspaceDesc: "Only changes the sidebar name; the folder on disk is not affected.",
     workspaceNameLabel: "Workspace name",
+    // Session section header (title + always-visible search / filter / new)
+    sessions: "Sessions",
+    filter: "Filter",
+    filterAll: "All",
+    filterDone: "Completed",
+    filterFailed: "Failed",
+    filterEmpty: "No sessions match this filter",
     // Session search (sidebar)
     searchSessions: "Search sessions",
     searchResults: "Search results",

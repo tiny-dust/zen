@@ -66,10 +66,11 @@ const zenMock = {
   agent: { onEvent: () => () => undefined, getSettings: async () => ({}), promptPresets: async () => [], listSkills: async () => [], sandboxDir: async () => "" },
 };
 
+/** 行内第一个 span 已改为行首图标，标题统一用 data-session-title 定位 */
 function activeTitles(wrapper: ReturnType<typeof mount>): string[] {
   return wrapper
     .findAll('[aria-current="true"]')
-    .map((row) => row.find("span").text());
+    .map((row) => row.find("[data-session-title]").text());
 }
 
 /** 选中底色 class：才是真实视觉高亮（aria-current 响应式正常不代表 class 正常） */
@@ -77,7 +78,7 @@ function selRowTitles(wrapper: ReturnType<typeof mount>): string[] {
   return wrapper
     .findAll(".group\\/session")
     .filter((row) => row.classes().includes("bg-[var(--color-side-sel)]"))
-    .map((row) => row.find("span").text());
+    .map((row) => row.find("[data-session-title]").text());
 }
 
 describe("AppSidebar 会话激活高亮", () => {
@@ -125,8 +126,8 @@ describe("AppSidebar 会话激活高亮", () => {
     expect(activeTitles(wrapper)).toEqual(["已完成的会话 A"]);
     expect(selRowTitles(wrapper)).toEqual(["已完成的会话 A"]);
 
-    // 手动点击会话 B
-    const rowB = wrapper.findAll("button").find((btn) => btn.text() === "会话 B");
+    // 手动点击会话 B（按钮里现在还有第二行状态·时间，用前缀匹配标题）
+    const rowB = wrapper.findAll("button").find((btn) => btn.text().startsWith("会话 B"));
     expect(rowB).toBeTruthy();
     await rowB!.element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await flushPromises();

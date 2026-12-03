@@ -2,6 +2,7 @@
   import {
     IconArchive as Archive,
     IconChevronDown as ChevronDown,
+    IconFilter as Filter,
     IconFolder as FolderClosed,
     IconLoader2 as LoaderCircle,
     IconPlus as Plus,
@@ -85,7 +86,9 @@
   );
 
   function sessionsOf(group: WorkspaceGroup): SessionRecord[] {
-    return sortSessionsByActivity(group.sessions.filter((item) => !item.archived));
+    return sortSessionsByActivity(
+      group.sessions.filter((item) => !item.archived && matchesFilter(item)),
+    );
   }
 
   /** 会话搜索：防抖 200ms 查询；有词时会话区切换为结果列表（搜索结果行 = 标题 + 所属组名小字） */
@@ -140,6 +143,53 @@
     clearTimeout(searchTimer);
     searchSeq += 1;
   });
+
+  // ---------- 会话分区头：搜索 / 筛选 / 新建三个常显入口 ----------
+  /** 搜索框默认展开（保持原有「进来就能搜」），图标按钮只负责收起/展开 */
+  const searchOpen = ref(true);
+
+  function toggleSearch() {
+    searchOpen.value = !searchOpen.value;
+    // 收起时清空关键词，否则结果列表会顶掉会话分区却看不到搜索框
+    if (!searchOpen.value) {
+      searchQuery.value = "";
+    }
+  }
+
+  /** 会话筛选：只按真实运行态过滤（进行中 / 待确认 / 已完成 / 失败），没有状态数据的会话在「全部」里 */
+  type SessionFilter = "all" | "running" | "needs_action" | "done" | "error";
+  const statusFilter = ref<SessionFilter>("all");
+  const filterOpen = ref(false);
+  const filterOptions = computed<{ value: SessionFilter; label: string }[]>(() => [
+    { value: "all", label: t("sidebar.filterAll") },
+    { value: "running", label: t("sidebar.running") },
+    { value: "needs_action", label: t("sidebar.pendingConfirm") },
+    { value: "done", label: t("sidebar.filterDone") },
+    { value: "error", label: t("sidebar.filterFailed") },
+  ]);
+  const filterActive = computed(() => statusFilter.value !== "all");
+
+  function matchesFilter(session: SessionRecord): boolean {
+    return statusFilter.value === "all" || (statusById.value[session.id] ?? "idle") === statusFilter.value;
+  }
+
+  function setFilter(value: SessionFilter) {
+    statusFilter.value = value;
+  }
+
+  /** 筛选后可见会话数：为 0 时给一句空态，避免只剩区块头 */
+  const visibleSessionCount = computed(() =>
+    groups.value.reduce(
+      (total, group) =>
+        total + group.sessions.filter((item) => !item.archived && matchesFilter(item)).length,
+      0,
+    ),
+  );
+
+  /** 分区头「新建」：在当前工作区新建会话（兜底公共区） */
+  function onNewSessionHeader() {
+    void onNewSessionIn(workspaceStore.activeId || "common");
+  }
 
   function groupOpen(id: string): boolean {
     return !workspaceStore.isCollapsed(id);
@@ -503,13 +553,53 @@
 
 <template>
   <aside class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" :aria-label="t('sidebar.sidebar')">
-    <div class="flex h-11 flex-none items-center px-2">
+    <!-- 会话分区头（对齐 Antumi）：标题 + 搜索 / 筛选 / 新建三个常显图标入口 -->
+    <div class="flex h-9 flex-none items-center gap-0.5 px-2">
+      <h2 class="min-w-0 flex-1 truncate px-1 text-[12px] font-semibold text-[var(--color-txt-strong)]">
+        {{ t("sidebar.sessions") }}
+      </h2>
+      <Button variant="ghost" size="icon-sm" data-section-action="search"
+        class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+        :aria-label="t('sidebar.searchSessions')" :title="t('sidebar.searchSessions')" :aria-expanded="searchOpen"
+        aria-controls="sidebar-session-search" @click="toggleSearch">
+        <Search class="size-3.5" aria-hidden="true" />
+      </Button>
+      <Button variant="ghost" size="icon-sm" data-section-action="filter"
+        class="size-6 flex-none hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+        :class="filterActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-mut)]'"
+        :aria-label="t('sidebar.filter')" :title="t('sidebar.filter')" :aria-expanded="filterOpen"
+        aria-controls="sidebar-session-filter" @click="filterOpen = !filterOpen">
+        <Filter class="size-3.5" aria-hidden="true" />
+      </Button>
+      <Button variant="ghost" size="icon-sm" data-section-action="new-session"
+        class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+        :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click="onNewSessionHeader">
+        <Plus class="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
+
+    <!-- 筛选面板：只列真实运行态，点选即过滤下方会话 -->
+    <div v-if="filterOpen" id="sidebar-session-filter" role="group" :aria-label="t('sidebar.filter')"
+      class="flex flex-wrap items-center gap-1 px-2 pb-1">
+      <Button v-for="option in filterOptions" :key="option.value" variant="ghost" size="xs"
+        class="h-6 flex-none rounded-full px-2 text-[11px]"
+        :class="statusFilter === option.value
+          ? 'bg-[var(--color-side-sel)] text-[var(--color-txt-strong)]'
+          : 'text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]'"
+        :aria-pressed="statusFilter === option.value" @click="setFilter(option.value)">
+        {{ option.label }}
+      </Button>
+    </div>
+
+    <!-- 搜索框：默认展开；收起后由分区头的搜索图标重新打开 -->
+    <div v-if="searchOpen" class="flex flex-none items-center px-2 pb-1">
       <div class="relative min-w-0 flex-1">
         <Search
           class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-mut)]"
           aria-hidden="true" />
-        <Input v-model="searchQuery" class="h-8 pl-8 text-[13px]" :aria-label="t('sidebar.searchSessions')"
-          :placeholder="t('sidebar.searchSessions')" @keydown.esc="onSearchEsc" />
+        <Input id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
+          :aria-label="t('sidebar.searchSessions')" :placeholder="t('sidebar.searchSessions')"
+          @keydown.esc="onSearchEsc" />
       </div>
     </div>
 
@@ -546,6 +636,11 @@
       </template>
 
       <template v-else>
+        <!-- 筛选无结果：不编造占位会话，直接说明当前筛选下没有会话 -->
+        <p v-if="filterActive && !visibleSessionCount" class="px-2.5 pt-1 text-[12px] text-[var(--color-dim)]">
+          {{ t("sidebar.filterEmpty") }}
+        </p>
+
         <!-- 公共区：组头即区块头（variant=zone），点击折叠/展开其下会话 -->
         <ProjectSessionGroup v-if="commonGroup" variant="zone" :group="commonGroup" :sessions="sessionsOf(commonGroup)"
           :open="groupOpen(commonGroup.id)" :expanded="workspaceStore.expanded.has(commonGroup.id)"
@@ -560,7 +655,7 @@
         <!-- 工作区：区块头（可折叠）+ 各项目目录（几何与公共区区块头对齐：h-8 / hover 面同缩进） -->
         <section class="flex flex-col">
           <div class="px-2">
-            <div
+            <div data-level="zone"
               class="group/zone flex h-8 items-center gap-2 rounded-sm pr-1 transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)]">
               <Button variant="ghost"
                 class="h-full flex min-w-0 flex-1 items-center gap-2 px-1.5 text-left font-normal hover:bg-transparent dark:hover:bg-transparent aria-expanded:bg-transparent"
@@ -573,6 +668,10 @@
                   {{ t("sidebar.workspaces") }}
                 </span>
               </Button>
+              <!-- 数量：与公共区区块头的计数同级同位 -->
+              <span v-if="workspaceGroups.length" data-zone-count class="flex-none text-[11px] font-normal text-[var(--color-dim)]">
+                {{ workspaceGroups.length }}
+              </span>
               <!-- 折叠态运行汇总：区块折叠时组内仍有会话在跑 -->
               <span v-if="zoneRunningCount"
                 class="flex flex-none items-center gap-1 rounded-full bg-[var(--color-side-chip)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--color-accent)]"
@@ -588,9 +687,9 @@
                 <Server class="size-3 shrink-0" aria-hidden="true" />
                 <span v-if="zoneTerminalCount > 1" class="font-[family-name:var(--font-mono)]">{{ zoneTerminalCount }}</span>
               </span>
-              <!-- 悬浮快捷操作：新建工作区 -->
-              <Button variant="ghost" size="icon-sm"
-                class="size-5 text-[var(--color-dim)] opacity-0 transition-opacity duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)] focus-visible:opacity-100 group-hover/zone:opacity-100 dark:hover:text-[var(--color-txt-strong)]"
+              <!-- 新建工作区：常显入口（不等悬停），与公共区区块头的新建会话同级 -->
+              <Button variant="ghost" size="icon-sm" data-row-action="new-workspace"
+                class="size-5 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
                 :aria-label="t('sidebar.newWorkspace')" :title="t('sidebar.newWorkspace')" @click.stop="workspaceStore.create()">
                 <Plus class="size-3.5" aria-hidden="true" />
               </Button>
@@ -600,8 +699,8 @@
             </div>
           </div>
 
-          <!-- 目录列表：左侧竖线导轨 + 目录行（可折叠）+ 目录内会话 -->
-          <div v-if="workspacesZoneOpen" class="mt-0.5 ml-2 flex flex-col gap-0.5 pl-1">
+          <!-- 目录列表：项目行自带缩进（子级），目录内会话再深一级 -->
+          <div v-if="workspacesZoneOpen" class="mt-0.5 flex flex-col gap-0.5">
             <p v-if="!workspaceGroups.length" class="px-2 py-1 text-[12px] text-[var(--color-dim)]">
               {{ t("sidebar.noWorkspaces") }}
             </p>
@@ -624,7 +723,7 @@
 
         <section class="flex flex-col">
           <div class="px-2">
-            <div
+            <div data-level="zone"
               class="group/zone flex h-8 items-center gap-2 rounded-sm pr-1 transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)]">
               <Button variant="ghost"
                 class="h-full flex min-w-0 flex-1 items-center gap-2 px-1.5 text-left font-normal hover:bg-transparent dark:hover:bg-transparent aria-expanded:bg-transparent"

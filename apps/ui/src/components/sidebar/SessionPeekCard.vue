@@ -3,6 +3,8 @@ import { IconFolder as Folder } from "@tabler/icons-vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { relativeTimeLabel } from "@/lib/relative-time";
+
 import type { SessionRecord } from "@zen/shared";
 
 /**
@@ -39,14 +41,10 @@ const style = computed(() => ({
   left: `${Math.max(8, Math.min(props.left, window.innerWidth - 340))}px`,
 }));
 
-/** 相对时间：与 nomi 详情卡一致，最近用「刚刚 / N 分钟前」，久了用天数 */
-const relativeTime = computed(() => {
-  const diff = Date.now() - (props.session.updatedAt || props.session.createdAt);
-  if (diff < 60_000) return t("sidebar.justNow");
-  if (diff < 3_600_000) return t("sidebar.minutesAgo", { n: Math.floor(diff / 60_000) });
-  if (diff < 86_400_000) return t("sidebar.hoursAgo", { n: Math.floor(diff / 3_600_000) });
-  return t("sidebar.daysAgo", { n: Math.floor(diff / 86_400_000) });
-});
+/** 相对时间：与侧栏会话行同源（刚刚 / N 分钟前 / N 小时前 / N 天前） */
+const relativeTime = computed(() =>
+  relativeTimeLabel(props.session.updatedAt || props.session.createdAt, t),
+);
 
 watch(
   () => props.editing,
