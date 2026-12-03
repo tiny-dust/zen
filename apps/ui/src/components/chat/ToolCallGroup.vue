@@ -25,32 +25,66 @@ watch(
     open.value = next;
   },
 );
-// 委派里程碑单独成卡（不折叠），其余工具仍收在同一折叠组里；两组各自保持原时间顺序
-const delegateTools = computed(() => props.tools.filter((tool) => tool.toolName === "spawnAgent"));
-const stepTools = computed(() => props.tools.filter((tool) => tool.toolName !== "spawnAgent"));
-const summary = computed(() => summarizeTools(stepTools.value));
+/**
+ * 委派里程碑单独成卡（不折叠），其余工具按原顺序收进折叠组。
+ * 按出现顺序切段：委派前后的工具步骤各自成组，不再把委派卡整体提到最前面。
+ */
+type ToolSegment =
+  | { kind: "delegate"; key: string; tool: ToolPart }
+  | { kind: "steps"; key: string; tools: ToolPart[]; summary: ReturnType<typeof summarizeTools> };
+
+/** 先按顺序切出段落，再算每组摘要（摘要依赖该组最终的工具集合） */
+const segments = computed<ToolSegment[]>(() => {
+  const list: Array<Omit<Extract<ToolSegment, { kind: "steps" }>, "summary"> | Extract<ToolSegment, { kind: "delegate" }>> = [];
+  for (const tool of props.tools) {
+    if (tool.toolName === "spawnAgent") {
+      list.push({ kind: "delegate", key: tool.toolCallId, tool });
+      continue;
+    }
+    const last = list[list.length - 1];
+    if (last?.kind === "steps") {
+      last.tools.push(tool);
+      continue;
+    }
+    list.push({ kind: "steps", key: tool.toolCallId, tools: [tool] });
+  }
+  return list.map((segment) =>
+    segment.kind === "steps" ? { ...segment, summary: summarizeTools(segment.tools) } : segment,
+  );
+});
 </script>
 
 <template>
   <div class="tool-group">
-    <DelegateCard v-for="tool in delegateTools" :key="tool.toolCallId" :part="tool" />
-    <Collapsible v-if="stepTools.length" v-model:open="open" class="tool-group-steps">
-      <CollapsibleTrigger
-        class="tool-group-trigger"
-        :aria-label="open ? t('chat.tool.collapseRecords', { label: summary.label }) : t('chat.tool.expandRecords', { label: summary.label })"
-      >
-        <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
-        <Loader2 v-if="summary.active" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-        <ListChecks v-else class="size-3.5 shrink-0" aria-hidden="true" />
-        <span class="tool-group-label">{{ summary.label }}</span>
-        <span v-for="status in summary.states" :key="status.state" class="tool-group-state" :data-state="status.state">
-          {{ status.label }}
-        </span>
-      </CollapsibleTrigger>
-      <CollapsibleContent class="tool-group-content">
-        <ToolCallRow v-for="tool in stepTools" :key="tool.toolCallId" :part="tool" />
-      </CollapsibleContent>
-    </Collapsible>
+    <template v-for="segment in segments" :key="segment.key">
+      <DelegateCard v-if="segment.kind === 'delegate'" :part="segment.tool" />
+      <Collapsible v-else v-model:open="open" class="tool-group-steps">
+        <CollapsibleTrigger
+          class="tool-group-trigger"
+          :aria-label="
+            open
+              ? t('chat.tool.collapseRecords', { label: segment.summary.label })
+              : t('chat.tool.expandRecords', { label: segment.summary.label })
+          "
+        >
+          <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
+          <Loader2 v-if="segment.summary.active" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          <ListChecks v-else class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="tool-group-label">{{ segment.summary.label }}</span>
+          <span
+            v-for="status in segment.summary.states"
+            :key="status.state"
+            class="tool-group-state"
+            :data-state="status.state"
+          >
+            {{ status.label }}
+          </span>
+        </CollapsibleTrigger>
+        <CollapsibleContent class="tool-group-content">
+          <ToolCallRow v-for="tool in segment.tools" :key="tool.toolCallId" :part="tool" />
+        </CollapsibleContent>
+      </Collapsible>
+    </template>
   </div>
 </template>
 

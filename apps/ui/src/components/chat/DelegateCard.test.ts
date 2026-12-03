@@ -2,8 +2,10 @@ import { mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 import DelegateCard from "@/components/chat/DelegateCard.vue";
+import { useAgentsStore } from "@/stores/agents";
 
 import type { ToolPart } from "@/components/chat/tool-part";
+import type { AgentNode } from "@/stores/agents";
 
 const ensureTab = vi.hoisted(() => vi.fn());
 vi.mock("@/stores/right-panel", () => ({ useRightPanelStore: () => ({ ensureTab }) }));
@@ -40,6 +42,55 @@ describe("DelegateCard 委派卡", () => {
     });
     expect(wrapper.text()).toContain("等待回答");
     expect(wrapper.find(".delegate-expert").text()).toBe("前端");
+    wrapper.unmount();
+  });
+
+  it("没有实时节点时：不显示派发时间、耗时与模型，无结果则不渲染结果区", () => {
+    const wrapper = mount(DelegateCard, {
+      props: {
+        part: part({
+          output: { id: "a1", name: "前端专家", status: "queued", expert: { id: "e1", name: "前端" } },
+        }),
+      },
+    });
+    expect(wrapper.find(".delegate-expert").text()).toBe("前端");
+    expect(wrapper.find(".delegate-origin-time").exists()).toBe(false);
+    expect(wrapper.find(".delegate-duration").exists()).toBe(false);
+    expect(wrapper.find(".delegate-model").exists()).toBe(false);
+    expect(wrapper.find(".delegate-result").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("有实时节点时：派发时间、实际模型、耗时与结果首行照实渲染", () => {
+    const startedAt = new Date(2026, 0, 2, 9, 5).getTime();
+    const node: AgentNode = {
+      id: "a1",
+      sessionId: "s1",
+      parentId: null,
+      name: "前端专家",
+      task: "对齐消息列表视觉",
+      status: "done",
+      dependsOn: [],
+      attempts: 1,
+      maxAttempts: 2,
+      startedAt,
+      endedAt: startedAt + 65_000,
+      result: "样式已对齐\n窄屏也补了",
+      log: [],
+      expert: { id: "e1", name: "前端", model: "claude-sonnet-4" },
+    };
+    useAgentsStore().nodes = [node];
+
+    const wrapper = mount(DelegateCard, {
+      props: { part: part({ output: { id: "a1", name: "前端专家", status: "queued" } }) },
+    });
+    // 状态跟实时节点走：派发时结果是 queued，但节点已完成
+    expect(wrapper.text()).toContain("已完成");
+    expect(wrapper.get(".delegate-origin-time").text()).toBe("09:05 派发");
+    expect(wrapper.get(".delegate-model").text()).toBe("claude-sonnet-4");
+    expect(wrapper.get(".delegate-duration").text()).toBe("1 分 05 秒");
+    // 只显示结果首行，多行以省略号提示详情里有全文
+    expect(wrapper.get(".delegate-result-text").text()).toBe("样式已对齐…");
     wrapper.unmount();
   });
 

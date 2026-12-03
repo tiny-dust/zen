@@ -342,6 +342,15 @@ const headModel = computed(() => {
   return props.streaming ? chatStore.effectiveModel?.model.name ?? "" : "";
 });
 
+/**
+ * 该条消息属于 P/A 哪一段：只认主进程随 phase_start / 消息 meta 落下的记录。
+ * 旧消息没有这段记录时不补猜标签。
+ */
+const headPhase = computed<"plan" | "act" | null>(() => {
+  const meta = props.message.meta as { phase?: unknown } | undefined;
+  return meta?.phase === "plan" || meta?.phase === "act" ? meta.phase : null;
+});
+
 const copied = ref(false);
 
 /** 流式运行时长：每秒跳动的已运行时间，让用户知道回复仍在进行 */
@@ -669,6 +678,13 @@ async function ocrAttachment(path: string) {
       <img :src="zenLogo" alt="" class="size-[18px] flex-none rounded-full object-cover" aria-hidden="true">
       <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("chat.bubble.assistantName") }}</span>
       <span class="flex min-w-0 items-center gap-1 text-[12px] text-[var(--color-mut)]">
+        <span
+          v-if="headPhase"
+          class="flex-none rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] leading-4"
+          :title="headPhase === 'plan' ? t('chat.bubble.phasePlanHint') : t('chat.bubble.phaseActHint')"
+        >
+          {{ headPhase === "plan" ? t("chat.bubble.phasePlanTag") : t("chat.bubble.phaseActTag") }}
+        </span>
         <template v-if="headModel"><span class="truncate">{{ headModel }}</span><span aria-hidden="true">·</span></template>
         <time
           class="flex-none"

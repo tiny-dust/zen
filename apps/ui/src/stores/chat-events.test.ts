@@ -153,6 +153,37 @@ describe("createChatEventGateway phase_start", () => {
     expect(ctx.messages.value[0].parts?.[0]).toMatchObject({ toolName: "readFile" });
     expect(ctx.messages.value[1].parts?.[0]).toMatchObject({ toolName: "editFile" });
   });
+
+  it("把该段实际模型写进新气泡 meta（旧事件没带模型时不标）", () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    gateway.handleStreamEvent({
+      type: "phase_start",
+      sessionId: "s1",
+      phase: "plan",
+      model: { providerId: "p-plan", modelId: "m-plan", label: "Planner", source: "override" },
+    });
+    gateway.handleStreamEvent({
+      type: "tool_start",
+      sessionId: "s1",
+      toolCallId: "t1",
+      toolName: "readFile",
+      args: { path: "a.vue" },
+    });
+    gateway.handleStreamEvent({ type: "phase_start", sessionId: "s1", phase: "act" });
+    gateway.handleStreamEvent({
+      type: "tool_start",
+      sessionId: "s1",
+      toolCallId: "t2",
+      toolName: "editFile",
+      args: { path: "a.vue" },
+    });
+
+    expect(ctx.messages.value[0].meta).toMatchObject({ phase: "plan", model: "Planner" });
+    // 旧事件（或没有模型信息）只标阶段，不臆测模型名
+    expect(ctx.messages.value[1].meta).toMatchObject({ phase: "act" });
+    expect((ctx.messages.value[1].meta as { model?: string }).model).toBeUndefined();
+  });
 });
 
 describe("createChatEventGateway context_overflow", () => {

@@ -147,6 +147,11 @@ export function createChatEventGateway(ctx: ChatEventContext) {
   /** 流式助手消息：无助手消息时先建一条空的（模型不输出正文直接调工具时也需要） */
   /** 原 run 恢复后另起新助手气泡：原 run 的续跑输出不并进插入 run 的回复气泡 */
   let breakAssistantBubble = false;
+  /**
+   * 当前阶段的模型标记：phase_start 只说明「要进入哪一段」，
+   * 该段的气泡随后才创建，所以先记下来，建新气泡时写进 meta。
+   */
+  let pendingPhaseMeta: { phase: "plan" | "act"; model?: string } | null = null;
 
   function ensureAssistantMessage(): ChatMessage {
     let last = breakAssistantBubble ? undefined : lastAssistantOf(ctx.messages.value);
@@ -158,7 +163,11 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         content: "",
         parts: [],
         createdAt: Date.now(),
+        ...(pendingPhaseMeta
+          ? { meta: { phase: pendingPhaseMeta.phase, ...(pendingPhaseMeta.model ? { model: pendingPhaseMeta.model } : {}) } }
+          : {}),
       };
+      pendingPhaseMeta = null;
       ctx.messages.value.push(message);
       last = message;
     }
@@ -597,8 +606,10 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.currentStep.value = event.step;
         break;
       case "phase_start": {
-        // 两阶段管线进入下一段：断开回复气泡，执行段不并进规划段的回复
+        // 两阶段管线进入下一段：断开回复气泡，执行段不并进规划段的回复。
+        // 该段实际模型随事件下发（主进程选模结果），标到这一段的助手气泡上
         breakAssistantBubble = true;
+        pendingPhaseMeta = { phase: event.phase, model: event.model?.label };
         ctx.phase.value = "thinking";
         break;
       }

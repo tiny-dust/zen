@@ -108,6 +108,22 @@ export default {
     uploaded: "已上传",
     noMcpRunning: "没有运行中的 MCP 服务（侧栏 MCP 弹窗可配置）",
     noMatch: "无匹配项",
+    /* @ 建议菜单：分类、提示行与目录钻取 */
+    trigger: {
+      up: "上一级",
+      category: {
+        agent: "智能体",
+        file: "文件",
+        project: "项目",
+      },
+      hint: {
+        select: "↑↓ 选择",
+        switchCategory: "←→ 切换分类",
+        enter: "Enter 引用",
+        esc: "Esc 关闭",
+        tabDir: "Tab 打开文件夹",
+      },
+    },
 
     /* 工具审批卡 */
     approval: {
@@ -261,6 +277,16 @@ export default {
       followGlobalUnset: "未设置全局默认，沿用会话模型",
       globalDefault: "全局默认",
       providerModel: "{provider} / {model}",
+      singleTag: "单模型",
+      singleHint: "当前只用会话模型；点开可开启 P/A 双模型",
+      pairModeOnTag: "已开启",
+      pairModeOnHint: "计划 {plan} / 执行 {act}",
+      pairModeOffHint: "当前单模型：{model}",
+      pairModeExternal: "外部 CLI 会话由命令行自己选模型，P/A 不适用",
+      pairModeNa: "P/A 不适用",
+      phasePrefixPlan: "P ·",
+      phasePrefixAct: "A ·",
+      defaultTag: "默认",
     },
 
     /* 系统提示词 */
@@ -327,6 +353,16 @@ export default {
     composer: {
       elementRefs: "已引用的页面元素",
       elementReveal: "点击在右栏定位该元素的源码",
+      /* 底栏：会话底座与账号（只在有真实数据时出现） */
+      base: {
+        label: "底座：{name}",
+        hint: "本会话底座：{name}，点击切换",
+        builtin: "Zen 内置",
+      },
+      account: {
+        label: "账号：{name}",
+        hint: "当前账号：{name}，打开模型与账号设置",
+      },
     },
 
     /* 本会话技能/MCP 调用 tag */
@@ -411,12 +447,20 @@ export default {
       minutesSeconds: "{m} 分 {s} 秒",
       elementRevealSource: "点击定位源码文件",
       assistantName: "Zen",
+      phasePlanTag: "P · 计划",
+      phaseActTag: "A · 执行",
+      phasePlanHint: "本段由计划模型执行（模型名取自实际请求）",
+      phaseActHint: "本段由执行模型执行（模型名取自实际请求）",
     },
 
     /* 委派（子 Agent）卡：只呈现 spawnAgent 已有的入参/结果字段 */
     delegate: {
       title: "委派智能体",
       detail: "详情",
+      mainSession: "主会话",
+      dispatchedAt: "{time} 派发",
+      result: "执行结果",
+      duration: "耗时",
       status: {
         spawning: "派发中",
         queued: "排队中",
@@ -560,6 +604,22 @@ export default {
     uploaded: "Uploaded",
     noMcpRunning: "No running MCP services (configure in the MCP panel in the sidebar)",
     noMatch: "No matches",
+    /* @ suggestion menu: categories, hint row and directory drilling */
+    trigger: {
+      up: "Parent folder",
+      category: {
+        agent: "Agents",
+        file: "Files",
+        project: "Projects",
+      },
+      hint: {
+        select: "↑↓ Select",
+        switchCategory: "←→ Switch category",
+        enter: "Enter to reference",
+        esc: "Esc to close",
+        tabDir: "Tab to open folder",
+      },
+    },
 
     /* Tool approval */
     approval: {
@@ -714,6 +774,16 @@ export default {
       followGlobalUnset: "No global default — using the session model",
       globalDefault: "Global default",
       providerModel: "{provider} / {model}",
+      singleTag: "Single model",
+      singleHint: "Only the session model is used; open to turn on P/A dual model",
+      pairModeOnTag: "On",
+      pairModeOnHint: "Plan {plan} / Act {act}",
+      pairModeOffHint: "Single model: {model}",
+      pairModeExternal: "The external CLI picks its own model — P/A doesn't apply",
+      pairModeNa: "P/A N/A",
+      phasePrefixPlan: "P ·",
+      phasePrefixAct: "A ·",
+      defaultTag: "default",
     },
 
     /* System prompt */
@@ -782,6 +852,16 @@ export default {
     composer: {
       elementRefs: "Referenced page elements",
       elementReveal: "Click to reveal this element's source in the right panel",
+      /* Bottom bar: session runtime and account (shown only with real data) */
+      base: {
+        label: "Runtime: {name}",
+        hint: "Session runtime: {name}. Click to switch",
+        builtin: "Zen built-in",
+      },
+      account: {
+        label: "Account: {name}",
+        hint: "Signed in as {name}. Open model and account settings",
+      },
     },
 
     /* Session skill/MCP usage tags */
@@ -868,12 +948,20 @@ export default {
       minutesSeconds: "{m}m {s}s",
       elementRevealSource: "Click to open the source file",
       assistantName: "Zen",
+      phasePlanTag: "P · Plan",
+      phaseActTag: "A · Act",
+      phasePlanHint: "This segment ran on the Plan model (name taken from the actual request)",
+      phaseActHint: "This segment ran on the Act model (name taken from the actual request)",
     },
 
     /* Delegated (sub-agent) card: renders only fields already carried by spawnAgent */
     delegate: {
       title: "Delegated agent",
       detail: "Details",
+      mainSession: "Main session",
+      dispatchedAt: "Dispatched {time}",
+      result: "Result",
+      duration: "Duration",
       status: {
         spawning: "Dispatching",
         queued: "Queued",

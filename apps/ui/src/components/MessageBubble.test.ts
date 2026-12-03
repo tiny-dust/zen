@@ -399,3 +399,32 @@ describe("会话详细程度对思考块的影响", () => {
     wrapper.unmount();
   });
 });
+
+describe("MessageBubble 阶段归属标注", () => {
+  it("meta 带 phase/model 时显示 P · 计划 与实际模型名", () => {
+    const wrapper = mountMessage({
+      id: "phase-plan",
+      role: "assistant",
+      content: "计划正文",
+      createdAt: 1,
+      meta: { phase: "plan", model: "Planner" },
+      parts: [{ type: "text", text: "计划正文" }],
+    });
+    expect(wrapper.text()).toContain("P · 计划");
+    expect(wrapper.text()).toContain("Planner");
+    wrapper.unmount();
+  });
+
+  it("旧消息没有阶段记录时不补标签", () => {
+    const wrapper = mountMessage({
+      id: "legacy",
+      role: "assistant",
+      content: "旧回复",
+      createdAt: 1,
+      parts: [{ type: "text", text: "旧回复" }],
+    });
+    expect(wrapper.text()).not.toContain("P · 计划");
+    expect(wrapper.text()).not.toContain("A · 执行");
+    wrapper.unmount();
+  });
+});
