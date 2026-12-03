@@ -82,10 +82,34 @@ function emptyForm() {
     acceptance: "user" as "auto" | "user",
     priority: "medium" as TaskPriority,
     category: "coding" as TaskCategory,
+    /** 来源会话：空 = 公共区执行；选了就映射成 originConversationId（继承其工作区/项目） */
+    originSessionId: "",
   };
 }
 
 const form = reactive(emptyForm());
+
+/** 可选来源：未归档工作区里的未归档会话（按工作区分组展示，选项值即会话 id） */
+const sessionOptions = computed(() =>
+  groups.value
+    .filter((group) => !group.archived)
+    .flatMap((group) =>
+      group.sessions
+        .filter((session) => !session.archived)
+        .map((session) => ({
+          id: session.id,
+          label: `${group.name} · ${session.title || session.id}`,
+        })),
+    ),
+);
+
+/** reka SelectItem 不接受空字符串值：公共区用哨兵，写回表单时归一成 "" */
+const originChoice = computed<string>({
+  get: () => form.originSessionId || "__none__",
+  set: (value) => {
+    form.originSessionId = value === "__none__" ? "" : value;
+  },
+});
 
 const workspaceOptions = computed(() =>
   groups.value.filter((group) => !group.archived && group.kind === "workspace" && group.path),
@@ -223,6 +247,8 @@ function buildInput(): { input: TaskInput } | { error: string } {
     input: {
       title,
       goal,
+      /** 空 = 公共区执行（后端按「无来源」处理，不建 worktree） */
+      originConversationId: form.originSessionId || undefined,
       trigger: buildTrigger(),
       executor,
       acceptance: form.acceptance,
@@ -310,6 +336,31 @@ const preview = computed(() => {
             <div class="flex flex-col gap-1">
               <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.goal") }}</Label>
               <Textarea v-model="form.goal" class="min-h-24 text-[13px]" :placeholder="t('tasks.form.goalPlaceholder')" />
+            </div>
+          </section>
+
+          <section class="flex flex-col gap-2" data-testid="task-form-group-source">
+            <p class="m-0 text-[11px] font-medium text-[var(--color-mut)]">{{ t("tasks.form.groupSource") }}</p>
+            <div class="flex flex-col gap-1">
+              <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.origin") }}</Label>
+              <Select v-model="originChoice">
+                <SelectTrigger size="sm" class="w-full text-[13px]" data-testid="task-form-origin">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">{{ t("tasks.form.originNone") }}</SelectItem>
+                  <SelectItem v-for="session in sessionOptions" :key="session.id" :value="session.id">
+                    {{ session.label }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <p
+                v-if="!form.originSessionId"
+                class="m-0 text-[10px] leading-normal text-[var(--color-dim)]"
+                data-testid="task-form-origin-hint"
+              >
+                {{ t("tasks.form.originHint") }}
+              </p>
             </div>
           </section>
 

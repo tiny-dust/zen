@@ -14,9 +14,11 @@ function buttonByText(wrapper: VueWrapper, text: string) {
   return button!;
 }
 
+let workspaceGroups: unknown[] = [];
+
 async function mountForm(open = true): Promise<VueWrapper> {
   vi.stubGlobal("zen", {
-    workspace: { list: vi.fn().mockResolvedValue([]) },
+    workspace: { list: vi.fn().mockResolvedValue(workspaceGroups) },
     task: { create: vi.fn() },
     agent: { setSettings: vi.fn() },
   });
@@ -50,6 +52,7 @@ async function mountForm(open = true): Promise<VueWrapper> {
 beforeEach(() => {
   pinia = createPinia();
   setActivePinia(pinia);
+  workspaceGroups = [];
 });
 
 afterEach(() => {
@@ -118,6 +121,44 @@ describe("TaskForm 必填校验", () => {
     await buttonByText(wrapper, "下一步").trigger("click");
     expect(wrapper.find('[data-testid="task-form-error"]').text()).toContain("请填写目标");
     expect(wrapper.find('[data-testid="task-form-create"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("TaskForm 来源会话", () => {
+  it("列出会话作为来源；未选择时提示公共区不建 worktree", async () => {
+    workspaceGroups = [
+      {
+        id: "w1",
+        name: "zen",
+        path: "/repo/zen",
+        kind: "workspace",
+        pinned: false,
+        archived: false,
+        createdAt: 1,
+        sessions: [
+          {
+            id: "s1",
+            title: "接入任务流水线",
+            workspaceId: "w1",
+            draft: "",
+            pinned: false,
+            archived: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      },
+    ];
+    // 来源列表在「打开」时刷新：先以关闭态挂载再打开，才能拿到工作区分组
+    const wrapper = await mountForm(false);
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="task-form-group-source"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("zen · 接入任务流水线");
+    expect(wrapper.text()).toContain("公共区（不建 worktree）");
+    expect(wrapper.get('[data-testid="task-form-origin-hint"]').text()).toContain("不建 worktree");
     wrapper.unmount();
   });
 });

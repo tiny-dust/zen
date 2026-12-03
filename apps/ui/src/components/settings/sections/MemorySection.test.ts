@@ -75,6 +75,8 @@ function createConversationBridge(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const mergeNotesIntoFacts = vi.fn().mockResolvedValue({ episodes: [episode], facts: [fact] });
+
 function stubZen(
   conversations: Record<string, unknown>,
   memoryExtra: Record<string, unknown> = {},
@@ -83,6 +85,7 @@ function stubZen(
     models: { list: vi.fn().mockResolvedValue([provider]) },
     memory: {
       ...memoryExtra,
+      mergeNotesIntoFacts: mergeNotesIntoFacts,
       get: vi.fn().mockResolvedValue({
         user: { notes: [note] },
         device: { groups: [], tools: {}, collectedAt: 1, platform: "darwin", arch: "arm64", home: "/tmp", shell: "/bin/zsh", locale: "zh-CN", timezone: "Asia/Shanghai" },
@@ -123,11 +126,12 @@ describe("MemorySection long-term memory tabs", () => {
     expect(wrapper.text()).toContain("Kickoff");
     expect(wrapper.text()).toContain("Discussed the migration plan");
 
-    // 个人习惯与设备备注按类型并入「关于我」；自动采集的设备快照不再单独展示
+    // 用户习惯 / 设备备注逐条并入「关于我」的事实列表，不再保留独立卡片
     await openTab(wrapper, "facts");
-    expect(wrapper.text()).toContain("设备备注");
-    expect(wrapper.text()).toContain("用户习惯");
+    expect(wrapper.text()).not.toContain("设备备注");
+    expect(wrapper.text()).not.toContain("用户习惯");
     expect(wrapper.text()).not.toContain("设备环境快照");
+    expect(mergeNotesIntoFacts).toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -274,40 +278,37 @@ describe("MemorySection long-term memory tabs", () => {
 describe("MemorySection consolidation model selection", () => {
   it("waits for a model choice before requesting a preview", async () => {
     const list = vi.fn().mockResolvedValue([provider, { ...provider, id: "provider-2", name: "Second Provider" }]);
-    const consolidatePreview = vi.fn().mockResolvedValue({
-      ok: true,
-      before: [note],
-      after: [note],
-      changedCount: 0,
-    });
+    const consolidatePersonaPreview = vi.fn().mockResolvedValue({ ok: true, before: "旧档案", after: "新档案" });
     vi.stubGlobal("zen", {
       models: { list },
       memory: {
         get: vi.fn().mockResolvedValue({ user: { notes: [note] }, device: { groups: [] } }),
-        consolidatePreview,
+        mergeNotesIntoFacts: vi.fn().mockResolvedValue({ episodes: [episode], facts: [fact] }),
+        conversations: {
+          ...createConversationBridge(),
+          consolidatePersonaPreview,
+        },
       },
     });
     const wrapper = await mountSection();
 
-    await openTab(wrapper, "facts");
-
-    await wrapper.findAll("button").filter((button) => button.text().trim() === "整固")[1]!.trigger("click");
+    await openTab(wrapper, "persona");
+    await wrapper.get('[data-testid="mem-persona-consolidate"]').trigger("click");
     await flushPromises();
     expect(list).toHaveBeenCalledOnce();
-    expect(consolidatePreview).not.toHaveBeenCalled();
+    expect(consolidatePersonaPreview).not.toHaveBeenCalled();
 
     const preview = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "生成预览")!;
     expect(preview.disabled).toBe(true);
-    // 整固弹窗里的模型选择（按 trigger id 定位，别依赖页面上的 Select 顺序）
     const modelSelect = wrapper
       .findAllComponents(Select)
-      .find((component) => component.find("#consolidate-model").exists())!;
+      .find((component) => component.find("#conv-consolidate-model").exists())!;
     modelSelect.vm.$emit("update:modelValue", JSON.stringify(["provider-2", "model-1"]));
     await flushPromises();
     expect(preview.disabled).toBe(false);
     preview.click();
     await flushPromises();
-    expect(consolidatePreview).toHaveBeenCalledWith("user", "provider-2", "model-1");
+    expect(consolidatePersonaPreview).toHaveBeenCalledWith("provider-2", "model-1");
     wrapper.unmount();
   });
 });

@@ -10,14 +10,19 @@ import {
   grantLevelOf,
   groupOf,
   needsYou,
+  planApprovable,
+  planGateText,
+  planSummary,
+  planVisible,
   resultSummary,
+  runBlocker,
   stageOf,
   statusLabel,
   toolLabel,
   triggerLabel,
 } from "@/lib/tasks";
 
-import type { Task } from "@zen/shared";
+import type { Task, TaskPlanState } from "@zen/shared";
 
 function taskFixture(patch: Partial<Task> = {}): Task {
   return {
@@ -143,5 +148,74 @@ describe("lib/tasks 时间与摘要", () => {
   it("resultSummary 回落到最近错误信息", () => {
     expect(resultSummary(taskFixture(), "  做完了 ")).toBe("做完了");
     expect(resultSummary(taskFixture({ lastError: { code: "x", message: "崩了" } }))).toBe("崩了");
+  });
+});
+
+// ---------- 计划状态（后端 planState 驱动） ----------
+
+function planStateFixture(patch: Partial<TaskPlanState> = {}): TaskPlanState {
+  return { needPlan: true, status: "pending", contractFingerprint: "fp", ...patch };
+}
+
+describe("lib/tasks 计划状态映射", () => {
+  it("not_required / 未取到状态不占位；其余状态都展示计划区", () => {
+    expect(planVisible(null)).toBe(false);
+    expect(planVisible(undefined)).toBe(false);
+    expect(planVisible(planStateFixture({ status: "not_required" }))).toBe(false);
+    for (const status of ["none", "generating", "pending", "approved", "stale"] as const) {
+      expect(planVisible(planStateFixture({ status }))).toBe(true);
+    }
+  });
+
+  it("只有 pending 且拿到 attempt 才可批准", () => {
+    expect(planApprovable(planStateFixture({ status: "pending", attemptId: "a1" }))).toBe(true);
+    expect(planApprovable(planStateFixture({ status: "pending" }))).toBe(false);
+    expect(planApprovable(planStateFixture({ status: "approved", attemptId: "a1" }))).toBe(false);
+    expect(planApprovable(planStateFixture({ status: "stale", attemptId: "a1" }))).toBe(false);
+    expect(planApprovable(null)).toBe(false);
+  });
+
+  it("计划摘要取正文第一行非空内容", () => {
+    expect(planSummary(planStateFixture({ markdown: "\n# 计划\n1. 先看代码" }))).toBe("# 计划");
+    expect(planSummary(planStateFixture())).toBe("");
+    expect(planSummary(null)).toBe("");
+  });
+
+  it("blockedReason 原样映射成文案键，不额外造规则", () => {
+    expect(planGateText("plan_missing")).toEqual({ key: "tasks.gate.planMissing" });
+    expect(planGateText("plan_stale")).toEqual({ key: "tasks.gate.planStale" });
+    expect(planGateText("plan_not_approved")).toEqual({ key: "tasks.gate.plan" });
+    expect(planGateText(undefined)).toBeNull();
+  });
+});
+
+describe("lib/tasks 运行门禁", () => {
+  it("归档 / 暂停 / 依赖未完成 / 依赖成环照常拦住运行", () => {
+    expect(runBlocker(taskFixture({ archivedAt: 1 }), [])).toEqual({ kind: "archived" });
+    expect(runBlocker(taskFixture({ enabled: false }), [])).toEqual({ kind: "paused" });
+
+    const missing = taskFixture({ dependsOn: ["gone"] });
+    expect(runBlocker(missing, [missing])).toEqual({ kind: "dependencies", ids: ["gone"] });
+
+    const a = taskFixture({ id: "a", dependsOn: ["b"] });
+    const b = taskFixture({ id: "b", dependsOn: ["a"] });
+    expect(runBlocker(a, [a, b])?.kind).toBe("cycle");
+  });
+
+  it("已批准计划不因代次增长被误判：运行只按归档/暂停/依赖拦", () => {
+    // 执行后 gen 增长（gen 5 > plan.gen 1）的已批准计划，旧前端 currentPlan 会判失效
+    const task = taskFixture({
+      gen: 5,
+      plan: { attemptId: "a1", markdown: "# 计划", gen: 1, approvedAt: 1, fingerprint: "fp" },
+    });
+    expect(runBlocker(task, [task])).toBeNull();
+  });
+
+  it("未批准计划不再由前端拦运行（写型任务首跑就是规划）", () => {
+    const task = taskFixture({
+      status: "idle",
+      plan: { attemptId: "a1", markdown: "# 计划", gen: 1, fingerprint: "fp" },
+    });
+    expect(runBlocker(task, [task])).toBeNull();
   });
 });

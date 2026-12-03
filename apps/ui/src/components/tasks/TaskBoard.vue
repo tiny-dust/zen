@@ -5,18 +5,23 @@ import { useI18n } from "vue-i18n";
 import TaskCard from "./TaskCard.vue";
 import { TASK_STAGES, stageOf } from "@/lib/tasks";
 
-import type { Task, TaskStage } from "@zen/shared";
+import type { Task, TaskPlanState, TaskStage } from "@zen/shared";
 
 /** 看板视图：四列固定顺序，列内卡片与列表同构（摘要收紧到一行） */
 const props = defineProps<{
   tasks: Task[];
   selectedId: string | null;
+  /** 全量任务（未按阶段/搜索过滤）：依赖门禁需要完整列表 */
+  allTasks?: Task[];
+  /** 计划状态（主进程 tasks:plan-state）：卡片计划条只读它 */
+  planStates?: Record<string, TaskPlanState>;
 }>();
 
 const emit = defineEmits<{
   open: [task: Task];
   run: [task: Task];
   pause: [task: Task];
+  approvePlan: [task: Task];
 }>();
 
 const { t } = useI18n();
@@ -51,9 +56,12 @@ const columns = computed(() => {
           :task="task"
           compact
           :selected="task.id === selectedId"
+          :all-tasks="allTasks"
+          :plan-state="planStates?.[task.id] ?? null"
           @open="emit('open', task)"
           @run="emit('run', task)"
           @pause="emit('pause', task)"
+          @approve-plan="emit('approvePlan', task)"
         />
         <p v-if="!column.tasks.length" class="m-0 px-1 py-4 text-center text-[11px] text-[var(--color-mut)]">
           {{ t("tasks.emptyStage") }}

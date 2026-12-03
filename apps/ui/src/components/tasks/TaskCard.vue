@@ -3,6 +3,8 @@ import {
   IconArrowRight as ArrowRight,
   IconBell as Bell,
   IconCalendarClock as CalendarClock,
+  IconCheck as Check,
+  IconFileText as FileText,
   IconPlayerPause as Pause,
   IconPlayerPlay as Play,
   IconRobot as Bot,
@@ -12,15 +14,19 @@ import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
 import {
+  blockerText,
   executorLabel,
   fmtTime,
+  planApprovable,
+  planSummary,
   resultSummary,
+  runBlocker,
   stageOf,
   statusLabel,
   triggerLabel,
 } from "@/lib/tasks";
 
-import type { Task, TaskStage } from "@zen/shared";
+import type { Task, TaskPlanState, TaskStage } from "@zen/shared";
 
 /**
  * 任务卡片（列表与看板共用）：标题、状态点+文案、执行者、触发器/下次运行、最近结果，
@@ -31,17 +37,61 @@ const props = defineProps<{
   selected?: boolean;
   /** 看板列内更窄：摘要只留一行 */
   compact?: boolean;
+  /** 全量任务：依赖门禁与前置任务名需要完整列表（卡片拿到的 tasks 已按阶段/搜索过滤） */
+  allTasks?: Task[];
+  /** 计划状态（主进程 tasks:plan-state）：卡片条只读它，不按 plan.gen 推断 */
+  planState?: TaskPlanState | null;
 }>();
 
 const emit = defineEmits<{
   open: [];
   run: [];
   pause: [];
+  approvePlan: [];
 }>();
 
 const { t } = useI18n();
 
 const stage = computed<TaskStage>(() => stageOf(props.task.status));
+
+/** 运行门禁：与后端 startBlocker + 计划门禁同源，按钮禁用并给出原因 */
+const blocker = computed(() =>
+  runBlocker(props.task, props.allTasks ?? [props.task]),
+);
+
+const runBlockedReason = computed(() => {
+  if (!blocker.value) {
+    return "";
+  }
+  const text = blockerText(blocker.value, titleOf);
+  return t(text.key, text.params ?? {});
+});
+
+function titleOf(id: string): string {
+  return (props.allTasks ?? []).find((item) => item.id === id)?.title ?? id;
+}
+
+/** 计划条：状态来自后端 planState；not_required / 尚未取到时不占位 */
+const planStrip = computed(() => {
+  const state = props.planState;
+  return state && state.status !== "not_required" ? state : null;
+});
+const planLabelKey = computed(() => {
+  const status = planStrip.value?.status;
+  if (status === "generating") {
+    return "tasks.card.planGenerating";
+  }
+  if (status === "pending") {
+    return "tasks.card.planPending";
+  }
+  if (status === "approved") {
+    return "tasks.card.planApproved";
+  }
+  return status === "stale" ? "tasks.card.planStale" : "";
+});
+/** 批准按钮只在待批准时可用，且必须能拿到产出计划的 attempt */
+const canApprovePlan = computed(() => planApprovable(planStrip.value));
+const planPreview = computed(() => planSummary(planStrip.value));
 
 const STAGE_DOT: Record<TaskStage, string> = {
   todo: "bg-[var(--color-dim)]",
@@ -153,14 +203,40 @@ function onQuick(): void {
         variant="ghost"
         size="icon-xs"
         class="flex-none text-[var(--color-icon)]"
-        :title="quickLabel"
-        :aria-label="quickLabel"
+        :disabled="quickAction === 'run' && !!blocker"
+        :title="quickAction === 'run' && runBlockedReason ? runBlockedReason : quickLabel"
+        :aria-label="quickAction === 'run' && runBlockedReason ? runBlockedReason : quickLabel"
         :data-testid="`task-quick-${task.id}`"
         @click="onQuick"
       >
         <Play v-if="quickAction === 'run'" class="size-3.5" aria-hidden="true" />
         <Pause v-else-if="quickAction === 'pause'" class="size-3.5" aria-hidden="true" />
         <ArrowRight v-else class="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
+
+    <div
+      v-if="planStrip"
+      class="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] px-1.5 py-1"
+      :data-testid="`task-plan-${task.id}`"
+      :data-plan-status="planStrip.status"
+      :aria-busy="planStrip.status === 'generating'"
+    >
+      <FileText class="size-3 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate text-[10px] text-[var(--color-txt)]" :title="planPreview">
+        {{ t(planLabelKey) }}<template v-if="planPreview && planStrip.status === 'pending'"> · {{ planPreview }}</template>
+      </span>
+      <Button
+        v-if="canApprovePlan"
+        variant="ghost"
+        size="icon-xs"
+        class="size-4 flex-none text-[var(--color-icon)]"
+        :title="t('tasks.card.approvePlan')"
+        :aria-label="t('tasks.card.approvePlan')"
+        :data-testid="`task-approve-plan-${task.id}`"
+        @click.stop="emit('approvePlan')"
+      >
+        <Check class="size-3" aria-hidden="true" />
       </Button>
     </div>
 

@@ -1,9 +1,13 @@
+import { dependencyCycle, unmetDependencies } from "@zen/shared";
+
 import type {
   ScheduledTaskSchedule,
   Task,
   TaskAttempt,
   TaskExecutor,
   TaskGrant,
+  TaskPlanGateReason,
+  TaskPlanState,
   TaskStage,
   TaskStatus,
   TaskToolClass,
@@ -209,4 +213,111 @@ export function fmtDuration(ms: number): string {
 export function resultSummary(task: Task, summary?: string | null): string {
   const text = (summary ?? "").trim();
   return text || task.lastError?.message?.trim() || "";
+}
+
+// ---------- 计划状态 / 依赖门禁 / 重做 ----------
+
+/**
+ * 计划状态一律以后端 tasks:plan-state 为准（TaskPlanState），前端不再从 task.plan.gen 推断：
+ * 已批准的计划不会因执行后代次增长而失效，契约变更的失效也只有后端契约指纹说得清。
+ */
+
+/** 计划区可见：不需要计划（只读/通知）或还没取到状态时不占位 */
+export function planVisible(state: TaskPlanState | null | undefined): boolean {
+  return Boolean(state && state.status !== "not_required");
+}
+
+/** 可批准：只有待批准，且拿到了产出计划的 attempt（批准时回传它做迟到校验） */
+export function planApprovable(state: TaskPlanState | null | undefined): boolean {
+  return state?.status === "pending" && Boolean(state.attemptId);
+}
+
+/** 计划摘要：计划正文去掉空行后的第一行（卡片一行展示用） */
+export function planSummary(state: TaskPlanState | null | undefined): string {
+  const markdown = state?.markdown ?? "";
+  return markdown.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+}
+
+/** 后端门禁原因 → 文案键（验收/退回禁用时直接透出，不在前端复述规则） */
+export function planGateText(reason: TaskPlanGateReason | undefined): TaskText | null {
+  if (reason === "plan_missing") {
+    return { key: "tasks.gate.planMissing" };
+  }
+  if (reason === "plan_stale") {
+    return { key: "tasks.gate.planStale" };
+  }
+  if (reason === "plan_not_approved") {
+    return { key: "tasks.gate.plan" };
+  }
+  return null;
+}
+
+export type TaskBlockerKind = "archived" | "paused" | "cycle" | "dependencies";
+
+export interface TaskBlocker {
+  kind: TaskBlockerKind;
+  /** dependencies：未完成（含已删除）的前置任务 id */
+  ids?: string[];
+  /** cycle：环路径上的任务 id，首尾相同 */
+  path?: string[];
+}
+
+/**
+ * 运行前置检查：与主进程 startBlocker 同源（归档 → 暂停 → 依赖）。
+ * 计划不在这里拦：写型任务没有有效批准时，「运行」本身就会先跑一次只读规划，
+ * 计划门禁只作用于真正的写入执行 / 验收 / 退回（原因由后端 blockedReason 给出）。
+ */
+export function runBlocker(task: Task, tasks: Task[]): TaskBlocker | null {
+  if (task.archivedAt) {
+    return { kind: "archived" };
+  }
+  if (!task.enabled) {
+    return { kind: "paused" };
+  }
+  if (task.dependsOn?.length) {
+    const byId = new Map(tasks.map((item) => [item.id, item]));
+    const cycle = dependencyCycle(task.id, (id) => byId.get(id) ?? null);
+    if (cycle) {
+      return { kind: "cycle", path: cycle };
+    }
+    const unmet = unmetDependencies(task, (id) => byId.get(id)?.status ?? null);
+    if (unmet.length) {
+      return { kind: "dependencies", ids: unmet };
+    }
+  }
+  return null;
+}
+
+/** 门禁文案键（组件用 t(text.key, text.params) 渲染；任务名缺失时回退 id） */
+export function blockerText(blocker: TaskBlocker, titleOf: (id: string) => string): TaskText {
+  if (blocker.kind === "cycle") {
+    return {
+      key: "tasks.gate.cycle",
+      params: { path: (blocker.path ?? []).map(titleOf).join(" → ") },
+    };
+  }
+  if (blocker.kind === "dependencies") {
+    return {
+      key: "tasks.gate.dependencies",
+      params: { tasks: (blocker.ids ?? []).map(titleOf).join(", ") },
+    };
+  }
+  return { key: blocker.kind === "paused" ? "tasks.gate.paused" : "tasks.gate.archived" };
+}
+
+/** 可重做：结束态、未归档、未暂停（后端 redo 只接受 done / failed / cancelled） */
+export function canRedo(task: Task): boolean {
+  return (
+    !task.archivedAt &&
+    task.enabled &&
+    (task.status === "done" || task.status === "failed" || task.status === "cancelled")
+  );
+}
+
+/**
+ * 验收中要重做：后端 redo 不接受 awaiting_accept，需先 cancel（进入 cancelled）再 redo。
+ * 两步都走既有接口，重做会换新代次、清空计划与锚会话。
+ */
+export function redoViaCancel(task: Task): boolean {
+  return !task.archivedAt && task.enabled && task.status === "awaiting_accept";
 }

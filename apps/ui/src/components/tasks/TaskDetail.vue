@@ -6,6 +6,7 @@ import {
   IconArrowBackUp as SendBack,
   IconCheck as Check,
   IconExternalLink as ExternalLink,
+  IconGitBranch as GitBranch,
   IconPlayerPause as Pause,
   IconPlayerPlay as Play,
   IconShield as Shield,
@@ -16,8 +17,10 @@ import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import TaskPlanPanel from "@/components/tasks/TaskPlanPanel.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -31,17 +34,25 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   attemptStatusLabel,
+  blockerText,
   canArchive,
+  canRedo,
   executorLabel,
   fmtDuration,
   fmtTime,
   grantLevelLabel,
+  planGateText,
+  planVisible,
+  redoViaCancel,
+  runBlocker,
   stageOf,
   statusLabel,
   toolLabel,
   triggerLabel,
 } from "@/lib/tasks";
 import { openSessionById } from "@/lib/open-session";
+import { useGitStore } from "@/stores/git";
+import { useRightPanelStore } from "@/stores/right-panel";
 import { useTasksStore } from "@/stores/tasks";
 
 import type { Task } from "@zen/shared";
@@ -55,7 +66,8 @@ const emit = defineEmits<{
 }>();
 
 const store = useTasksStore();
-const { selected, selectedAttempts, selectedJournal, selectedQueue } = storeToRefs(store);
+const { selected, selectedAttempts, selectedJournal, selectedQueue, selectedPlanState } =
+  storeToRefs(store);
 const { t } = useI18n();
 
 const tab = ref("progress");
@@ -68,6 +80,8 @@ const saved = ref(false);
 const revokeOpen = ref(false);
 
 const task = computed(() => selected.value);
+/** 任务锚会话（worktree 归属会话）：空串 = 还没执行过 */
+const anchorSessionId = computed(() => task.value?.anchorSessionId ?? "");
 
 const drafts = reactive({ title: "", goal: "", doneWhen: "" });
 
@@ -303,6 +317,139 @@ function durationOf(startedAt: number, endedAt?: number): string {
 }
 
 const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : false));
+
+// ---------- 计划状态 / 依赖门禁 / 重做 ----------
+
+/** 计划状态来自主进程（store.selectedPlanState），前端不按 plan.gen 推断 */
+const planState = computed(() => selectedPlanState.value);
+
+/** 等待类型：approval 显示计划卡，input 保持答复框，grant 沿用答复框 */
+const waitKind = computed(() => task.value?.wait?.kind ?? null);
+
+/** 验收 / 退回的门禁原因直接用后端 blockedReason 透出，不在前端复述规则 */
+const planBlockedReason = computed(() => {
+  const text = planGateText(planState.value?.blockedReason);
+  return text ? t(text.key, text.params ?? {}) : "";
+});
+
+/** 计划区常驻位：等待批准时计划卡在横幅里，not_required / 未取到状态不占位 */
+const planSectionVisible = computed(
+  () => waitKind.value !== "approval" && planVisible(planState.value),
+);
+
+/** 换任务时补取一次计划状态（选中即取，卡片/详情都以主进程为准） */
+watch(
+  () => task.value?.id,
+  (id) => {
+    if (id) {
+      void store.refreshPlanState(id);
+    }
+  },
+  { immediate: true },
+);
+
+function titleOf(id: string): string {
+  return store.tasks.find((item) => item.id === id)?.title ?? id;
+}
+
+/** 归档 / 暂停 / 依赖：与主进程 startBlocker 同源，按钮禁用并说明原因 */
+const runBlockerInfo = computed(() =>
+  task.value ? runBlocker(task.value, store.tasks) : null,
+);
+
+const runBlockedReason = computed(() => {
+  if (!runBlockerInfo.value) {
+    return "";
+  }
+  const text = blockerText(runBlockerInfo.value, titleOf);
+  return t(text.key, text.params ?? {});
+});
+
+/** 重做入口：结束态直接可重做；验收中先取消再重做（后端 redo 只接受结束态） */
+const redoState = computed<"ok" | "blocked" | null>(() => {
+  const current = task.value;
+  if (!current) {
+    return null;
+  }
+  const terminal =
+    current.status === "done" || current.status === "failed" || current.status === "cancelled";
+  if (!terminal && !redoViaCancel(current)) {
+    return null;
+  }
+  return canRedo(current) || redoViaCancel(current) ? "ok" : "blocked";
+});
+
+const redoBlockedReason = computed(() => {
+  const current = task.value;
+  if (!current || redoState.value !== "blocked") {
+    return "";
+  }
+  return t(current.archivedAt ? "tasks.gate.archived" : "tasks.gate.paused");
+});
+
+function approvePlan(): void {
+  const id = task.value?.id;
+  if (id) {
+    void act(() => store.approvePlan(id));
+  }
+}
+
+function redoTask(): void {
+  const id = task.value?.id;
+  if (id) {
+    void act(() => store.redo(id));
+  }
+}
+
+/** 复用右侧 Git 面板看任务 worktree 的改动：切到任务会话（worktree 归属会话）后打开 Git tab */
+async function openWorktree(sessionId: string): Promise<void> {
+  actionError.value = "";
+  const opened = await openSessionById(sessionId);
+  if (!opened) {
+    actionError.value = t("tasks.detail.sessionMissing");
+    return;
+  }
+  useRightPanelStore().ensureTab("git");
+  const gitStore = useGitStore();
+  try {
+    const worktree = await window.zen?.session?.worktree?.(sessionId);
+    if (worktree?.path) {
+      await gitStore.selectRepository(worktree.path);
+    } else {
+      await gitStore.refreshRepositories();
+    }
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+// ---------- 前置任务编辑 ----------
+
+/** 可选前置任务：排除自己与已归档任务；成环由后端在启动时拒绝，这里只避免自依赖 */
+const dependencyOptions = computed(() =>
+  store.tasks
+    .filter((item) => item.id !== task.value?.id && !item.archivedAt)
+    .sort((a, b) => a.title.localeCompare(b.title)),
+);
+
+const dependencyDraft = ref<string[]>([]);
+
+watch(
+  () => [task.value?.id, task.value?.updatedAt] as const,
+  () => {
+    dependencyDraft.value = [...(task.value?.dependsOn ?? [])];
+  },
+  { immediate: true },
+);
+
+function toggleDependency(id: string): void {
+  const next = dependencyDraft.value.includes(id)
+    ? dependencyDraft.value.filter((item) => item !== id)
+    : [...dependencyDraft.value, id];
+  dependencyDraft.value = next;
+  // 空数组 = 清空：update 的 JSON 序列化会丢掉 undefined，必须显式传 []
+  void save({ dependsOn: next });
+}
 </script>
 
 <template>
@@ -356,6 +503,29 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
           {{ t(triggerLabel(task.trigger).key, triggerLabel(task.trigger).params ?? {}) }}
         </dd>
       </dl>
+      <div v-if="anchorSessionId" class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button
+          variant="link"
+          size="xs"
+          class="h-auto px-0 text-[11px]"
+          data-testid="task-anchor-session"
+          @click="openSession(anchorSessionId)"
+        >
+          {{ t("tasks.detail.openAnchorSession") }}<ExternalLink class="size-3" aria-hidden="true" />
+        </Button>
+        <Button
+          variant="link"
+          size="xs"
+          class="h-auto px-0 text-[11px]"
+          data-testid="task-open-worktree"
+          @click="openWorktree(anchorSessionId)"
+        >
+          <GitBranch class="size-3" aria-hidden="true" />{{ t("tasks.detail.openWorktree") }}
+        </Button>
+      </div>
+      <p v-if="task.dependsOn?.length" class="m-0 text-[11px] break-words text-[var(--color-mut)]" data-testid="task-deps-summary">
+        {{ t("tasks.depend.summary", { tasks: task.dependsOn.map(titleOf).join(", ") }) }}
+      </p>
       <p v-if="selectedQueue" class="m-0 text-[11px] text-[var(--color-mut)]">
         {{ t("tasks.detail.queue", {
           position: selectedQueue.position,
@@ -375,11 +545,21 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
             {{ t("tasks.banner.waitingTitle") }}
           </div>
           <p v-if="waitHint" class="m-0 text-[11px] text-[var(--color-mut)]">{{ waitHint }}</p>
-          <Textarea v-model="reply" class="min-h-16 text-[12px]" :placeholder="t('tasks.banner.waitingPlaceholder')" />
-          <div class="flex items-center gap-1.5">
-            <Button size="sm" data-testid="task-reply-submit" @click="submitReply">{{ t("tasks.banner.submit") }}</Button>
-            <Button variant="ghost" size="sm" @click="giveUp">{{ t("tasks.banner.giveUp") }}</Button>
-          </div>
+          <!-- wait.kind=approval：展示计划卡，不走答复框 -->
+          <template v-if="waitKind === 'approval'">
+            <TaskPlanPanel :state="planState" @approve="approvePlan" />
+          </template>
+          <template v-else>
+            <Textarea v-model="reply" class="min-h-16 text-[12px]" :placeholder="t('tasks.banner.waitingPlaceholder')" />
+            <div class="flex items-center gap-1.5">
+              <Button size="sm" data-testid="task-reply-submit" @click="submitReply">
+                {{ t("tasks.banner.submit") }}
+              </Button>
+              <Button variant="ghost" size="sm" @click="giveUp">
+                {{ t("tasks.banner.giveUp") }}
+              </Button>
+            </div>
+          </template>
         </template>
 
         <template v-else-if="banner === 'accept'">
@@ -391,10 +571,38 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
           <p v-if="latestSummary" class="m-0 line-clamp-3 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] p-2 text-[11px] text-[var(--color-txt)]">
             {{ latestSummary }}
           </p>
-          <div v-if="!rejectOpen" class="flex items-center gap-1.5">
-            <Button size="sm" data-testid="task-accept" @click="accept">{{ t("tasks.banner.accept") }}</Button>
-            <Button variant="outline" size="sm" @click="rejectOpen = true">
+          <p v-if="planBlockedReason" class="m-0 text-[11px] text-[var(--color-mut)]" data-testid="task-accept-plan-blocked">
+            {{ planBlockedReason }}
+          </p>
+          <div v-if="!rejectOpen" class="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              :disabled="Boolean(planBlockedReason)"
+              :title="planBlockedReason"
+              data-testid="task-accept"
+              @click="accept"
+            >
+              {{ t("tasks.banner.accept") }}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              :disabled="Boolean(planBlockedReason)"
+              :title="planBlockedReason"
+              data-testid="task-followup"
+              @click="rejectOpen = true"
+            >
               <SendBack class="size-3.5" aria-hidden="true" />{{ t("tasks.banner.reject") }}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              :disabled="redoState === 'blocked'"
+              :title="redoBlockedReason"
+              data-testid="task-redo-button"
+              @click="redoTask"
+            >
+              {{ t("tasks.actions.redo") }}
             </Button>
           </div>
           <template v-else>
@@ -418,7 +626,15 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
           <p v-if="failureText" class="m-0 text-[11px] break-words text-[var(--color-mut)]">{{ failureText }}</p>
           <div class="flex items-center gap-1.5">
             <Button v-if="!task.ackedAt" variant="outline" size="sm" @click="ack">{{ t("tasks.banner.ack") }}</Button>
-            <Button size="sm" @click="runNow">{{ t("tasks.banner.run") }}</Button>
+            <Button
+              size="sm"
+              :disabled="!!runBlockerInfo"
+              :title="runBlockedReason"
+              data-testid="task-run"
+              @click="runNow"
+            >
+              {{ t("tasks.banner.run") }}
+            </Button>
           </div>
         </template>
 
@@ -428,7 +644,14 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
             {{ t("tasks.banner.idleTitle") }}
           </div>
           <div class="flex items-center gap-1.5">
-            <Button v-if="banner === 'idle' || task.status === 'needs_reconcile'" size="sm" @click="runNow">
+            <Button
+              v-if="banner === 'idle' || task.status === 'needs_reconcile'"
+              size="sm"
+              :disabled="!!runBlockerInfo"
+              :title="runBlockedReason"
+              data-testid="task-run"
+              @click="runNow"
+            >
               {{ t("tasks.banner.run") }}
             </Button>
             <Button variant="outline" size="sm" @click="pause">
@@ -439,6 +662,43 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
             </Button>
           </div>
         </template>
+        <p
+          v-if="runBlockedReason && (banner === 'idle' || banner === 'failed')"
+          class="m-0 text-[11px] break-words text-[var(--color-mut)]"
+          data-testid="task-run-blocked"
+        >
+          {{ runBlockedReason }}
+        </p>
+      </section>
+
+      <!-- 执行计划：未在等待批准横幅里展示时常驻在动作区下方（not_required 不占位） -->
+      <section
+        v-if="planSectionVisible"
+        class="flex flex-none border-b border-[var(--color-line-soft)] px-4 py-3"
+      >
+        <TaskPlanPanel :state="planState" class="w-full" @approve="approvePlan" />
+      </section>
+
+      <!-- 重做：结束态可重做；验收中会先取消这一次再重做 -->
+      <!-- 验收中的重做按钮在验收横幅里，这里只给结束态，避免同一按钮出现两次 -->
+      <section
+        v-if="redoState && banner !== 'accept'"
+        class="flex flex-none items-center gap-2 border-b border-[var(--color-line-soft)] px-4 py-2"
+        data-testid="task-redo"
+      >
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="redoState === 'blocked'"
+          :title="redoBlockedReason"
+          data-testid="task-redo-button"
+          @click="redoTask"
+        >
+          {{ t("tasks.actions.redo") }}
+        </Button>
+        <span class="text-[10px] text-[var(--color-mut)]">
+          {{ redoState === "blocked" ? redoBlockedReason : t("tasks.actions.redoHint") }}
+        </span>
       </section>
 
       <p v-if="actionError" class="m-0 flex-none bg-[var(--color-danger-bg)] px-4 py-2 text-[11px] text-[var(--color-danger-fg)]">
@@ -560,6 +820,32 @@ const canArchiveNow = computed(() => (task.value ? canArchive(task.value) : fals
               <Button size="sm" :disabled="saving" @click="saveRules">{{ t("tasks.detail.save") }}</Button>
               <span v-if="saved" class="text-[11px] text-[var(--color-ok)]">{{ t("tasks.detail.saved") }}</span>
             </div>
+          </section>
+
+          <Separator />
+
+          <section class="flex flex-col gap-1.5" data-testid="task-deps-editor">
+            <h4 class="m-0 flex items-center gap-1 text-[11px] font-medium text-[var(--color-mut)]">
+              <GitBranch class="size-3.5" aria-hidden="true" />{{ t("tasks.depend.title") }}
+            </h4>
+            <p v-if="!dependencyOptions.length" class="m-0 text-[11px] text-[var(--color-dim)]">
+              {{ t("tasks.depend.none") }}
+            </p>
+            <div v-else class="flex max-h-40 flex-col gap-1 overflow-y-auto">
+              <label
+                v-for="item in dependencyOptions"
+                :key="item.id"
+                class="flex min-w-0 items-center gap-1.5 text-[12px] text-[var(--color-txt)]"
+              >
+                <Checkbox
+                  :model-value="dependencyDraft.includes(item.id)"
+                  @update:model-value="toggleDependency(item.id)"
+                />
+                <span class="min-w-0 truncate">{{ item.title }}</span>
+                <span class="flex-none text-[10px] text-[var(--color-dim)]">{{ t(statusLabel(item.status).key) }}</span>
+              </label>
+            </div>
+            <p class="m-0 text-[10px] leading-normal text-[var(--color-dim)]">{{ t("tasks.depend.hint") }}</p>
           </section>
 
           <Separator />

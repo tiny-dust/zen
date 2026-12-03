@@ -7,6 +7,7 @@ import type {
   AgentStreamEvent,
   AppSettings,
   AskUserAnswer,
+  CliRuntimeId,
   AuthState,
   ErrorReportAnalysis,
   ErrorReportPayload,
@@ -20,6 +21,8 @@ import type {
   ExternalRunStarted,
   SideChatListResult,
   SideChatModelRef,
+  SessionCliBinding,
+  SessionCliBindingMap,
   SideChatRecord,
   SideChatStreamEvent,
   OcrResult,
@@ -112,6 +115,7 @@ import type {
   TaskInput,
   TaskJournalEntry,
   TaskListResult,
+  TaskPlanState,
   TaskQueueInfo,
   TaskStreamEvent,
   SessionRecord,
@@ -435,7 +439,7 @@ export interface ZenApi {
     pickDirectory(): Promise<string | null>;
     promptPresets(): Promise<PromptPreset[]>;
     /** 外部 CLI 探测：path 为 null 表示本机未安装 */
-    cliRuntimes(): Promise<Array<{ id: "claude" | "codex"; label: string; command: string; path: string | null }>>;
+    cliRuntimes(): Promise<Array<{ id: CliRuntimeId; label: string; command: string; path: string | null; structured: boolean }>>;
     sandboxDir(): Promise<string>;
     rebuildSandbox(projectPath: string): Promise<{ ok: boolean; dir?: string; error?: string }>;
     /** 网络搜索供应商 Key 配置状态（masked 为脱敏预览，仅设置页展示用） */
@@ -546,6 +550,7 @@ export interface ZenApi {
     get(): Promise<MemoryView>;
     /** 按分类读取备注正文（category 缺省 = 该域全部） */
     notes(scope: MemoryScope, category?: MemoryCategory): Promise<MemoryNote[]>;
+    mergeNotesIntoFacts(): Promise<ConversationMemoryList>;
     addNote(scope: MemoryScope, text: string, category?: MemoryCategory): Promise<MemoryView>;
     removeNote(scope: MemoryScope, id: string): Promise<MemoryView>;
     collect(): Promise<MemoryView>;
@@ -617,6 +622,12 @@ export interface ZenApi {
     setPairMode(id: string, enabled: boolean): Promise<void>;
     /** 会话底座：null = API 模型；'claude'/'codex' = 本机外部 CLI（未安装时 main 侧忽略） */
     setRuntimeCli(id: string, runtimeCli: string | null): Promise<void>;
+    /** 外部 CLI 续聊绑定（只读，按 CLI 取槽位）：null = 该底座还没绑定 */
+    getCliBinding(id: string, runtime: CliRuntimeId): Promise<SessionCliBinding | null>;
+    /** 该会话全部 CLI 槽位（key = 产生厂商会话的 CLI）；空对象 = 都没有绑定 */
+    listCliBindings(id: string): Promise<SessionCliBindingMap>;
+    /** 清除续聊绑定：传 runtime 只清该底座，不传清空全部 */
+    clearCliBinding(id: string, runtime?: CliRuntimeId): Promise<void>;
     /** 会话模式（interactive/plan/autopilot）；plan 批准后 main 自动切回 interactive */
     setMode(id: string, mode: SessionMode): Promise<void>;
     /** 会话目标（Goals 目标模式）；null 表示清除目标 */
@@ -820,6 +831,12 @@ export interface ZenApi {
     resume(id: string): Promise<Task | null>;
     cancel(id: string): Promise<Task | null>;
     accept(id: string): Promise<Task | null>;
+    /** 批准当前计划：未批准前不能执行、不能验收；expectedAttemptId 对不上按 stale 拒绝 */
+    approvePlan(id: string, expectedAttemptId?: string): Promise<Task | { error: string } | null>;
+    /** 计划状态（生成中 / 待批准 / 已批准 / 失效）：只读，前端不自己推断 */
+    planState(id: string): Promise<TaskPlanState | null>;
+    /** 重做：结束态重新排队，换新锚会话与新 worktree（旧 worktree 保留） */
+    redo(id: string): Promise<Task | null>;
     reject(id: string, feedback: string): Promise<Task | null>;
     archive(id: string): Promise<Task | null>;
     unarchive(id: string): Promise<Task | null>;

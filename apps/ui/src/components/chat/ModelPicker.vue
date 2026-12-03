@@ -5,6 +5,8 @@ import { classes } from "rattail";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { isResumableCliRuntime, type CliRuntimeId, type SessionCliBinding } from "@zen/shared";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import VendorLogo from "@/components/brand/VendorLogo.vue";
@@ -20,7 +22,9 @@ defineProps<{
 const { t } = useI18n();
 const chatStore = useChatStore();
 /** 本机外部 CLI 探测结果；未安装的只展示状态，不可选中 */
-const cliRuntimes = ref<Array<{ id: "claude" | "codex"; label: string; path: string | null }>>([]);
+const cliRuntimes = ref<Array<{ id: CliRuntimeId; label: string; path: string | null }>>([]);
+/** 当前会话的厂商续聊绑定：stale/invalid 时给出重置入口，否则会话会被永久卡住 */
+const cliBinding = ref<SessionCliBinding | null>(null);
 const modelsStore = useModelsStore();
 const settingsStore = useSettingsStore();
 const { providers, autoRoute, lastRouting } = storeToRefs(modelsStore);
@@ -33,11 +37,31 @@ const query = ref("");
 /** 模型 / 计划+执行 / 子代理 / 外部 agent 共用同一个弹层；计划与执行在同一 tab 内切换 */
 const activeTab = ref<"model" | "phases" | "sub" | "external">("model");
 
+/**
+ * 读取当前底座的续聊槽位：绑定按 CLI 分槽（claude / codex 各存一份），
+ * 这里只展示当前 runtime 那一槽，切底座后再刷新。
+ */
+async function loadCliBinding(): Promise<void> {
+  const runtime = chatStore.sessionRuntimeCli;
+  if (!runtime) {
+    cliBinding.value = null;
+    return;
+  }
+  await window.zen?.session
+    ?.getCliBinding?.(chatStore.sessionId, runtime)
+    .then((binding) => {
+      cliBinding.value = binding;
+    })
+    .catch(() => undefined);
+}
+
 // 外部 agent tab 首次打开时探测本机 CLI（只读探测，不安装、不改配置）
 watch(
   activeTab,
   (tab) => {
-    if (tab !== "external" || cliRuntimes.value.length) return;
+    if (tab !== "external") return;
+    void loadCliBinding();
+    if (cliRuntimes.value.length) return;
     void window.zen?.agent
       .cliRuntimes?.()
       .then((list) => {
@@ -48,8 +72,38 @@ watch(
   { immediate: true },
 );
 
+// 切换会话：槽位属于会话，必须重新读，否则会显示上一个会话的绑定
+watch(
+  () => chatStore.sessionId,
+  () => {
+    if (activeTab.value === "external") void loadCliBinding();
+  },
+);
+
+// 切换底座：展示新底座自己的槽位状态（旧绑定不会被覆盖或挪用）
+watch(
+  () => chatStore.sessionRuntimeCli,
+  () => {
+    if (activeTab.value === "external") void loadCliBinding();
+  },
+);
+
+/** 当前底座是否支持原生续聊：只有 claude / codex，其余底座每条消息都是新会话 */
+const currentRuntimeResumable = computed(
+  () => !chatStore.sessionRuntimeCli || isResumableCliRuntime(chatStore.sessionRuntimeCli),
+);
+
 /** 选中即切会话底座；再点一次回到 API 模型 */
-function toggleRuntime(id: "claude" | "codex") {
+/** 清除厂商续聊绑定：续聊失败（stale/invalid）后必须能重来，否则会话会被永久卡住 */
+async function resetCliBinding() {
+  const zen = window.zen;
+  if (!zen) return;
+  // 只清当前底座那一槽：另一个 CLI 的绑定保持可续聊
+  await zen.session.clearCliBinding(chatStore.sessionId, chatStore.sessionRuntimeCli ?? undefined);
+  cliBinding.value = null;
+}
+
+function toggleRuntime(id: CliRuntimeId) {
   void chatStore.setSessionRuntimeCli(chatStore.sessionRuntimeCli === id ? null : id);
 }
 /** 「计划 / 执行」tab 内当前正在编辑的阶段 */
@@ -726,6 +780,34 @@ defineExpose({
             {{ t("chat.model.cliNotInstalled") }}
           </span>
         </Button>
+        <p
+          v-if="chatStore.sessionRuntimeCli && !currentRuntimeResumable"
+          class="m-0 px-3 pt-2 pb-0 text-[11px] leading-relaxed text-[var(--color-mut)]"
+        >
+          {{ t("chat.model.cliNoResumeHint") }}
+        </p>
+        <div
+          v-if="cliBinding && cliBinding.runtime === chatStore.sessionRuntimeCli"
+          class="flex items-center justify-between gap-2 px-3 pt-2"
+        >
+          <span class="min-w-0 text-[11px] leading-relaxed text-[var(--color-mut)]">
+            {{
+              cliBinding.state === "active"
+                ? t("chat.model.cliBindingActive")
+                : cliBinding.state === "stale"
+                  ? t("chat.model.cliBindingStale")
+                  : t("chat.model.cliBindingInvalid")
+            }}
+          </span>
+          <button
+            v-if="cliBinding.state !== 'active'"
+            type="button"
+            class="shrink-0 cursor-pointer rounded border-0 bg-transparent p-0 text-[11px] text-[var(--color-accent)] underline"
+            @click="resetCliBinding"
+          >
+            {{ t("chat.model.cliBindingReset") }}
+          </button>
+        </div>
         <p class="m-0 px-3 py-3 text-[11px] leading-relaxed text-[var(--color-mut)]">
           {{ t("chat.model.cliHint") }}
         </p>

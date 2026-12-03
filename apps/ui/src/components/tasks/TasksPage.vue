@@ -21,7 +21,7 @@ import type { Task, TaskStage } from "@zen/shared";
  */
 
 const store = useTasksStore();
-const { tasks, selectedId, error } = storeToRefs(store);
+const { tasks, selectedId, error, planStates } = storeToRefs(store);
 const { t } = useI18n();
 
 type StageFilter = TaskStage | "all";
@@ -93,6 +93,10 @@ function runNow(task: Task): void {
 
 function pause(task: Task): void {
   void act(() => store.pause(task.id));
+}
+
+function approvePlan(task: Task): void {
+  void act(() => store.approvePlan(task.id));
 }
 
 function setArchived(next: boolean): void {
@@ -199,19 +203,25 @@ function onCreated(task: Task): void {
         <TaskBoard
           v-if="view === 'board'"
           :tasks="visible"
+          :all-tasks="tasks"
           :selected-id="selectedId"
+          :plan-states="planStates"
           @open="open"
           @run="runNow"
           @pause="pause"
+          @approve-plan="approvePlan"
         />
         <TaskList
           v-else
           :tasks="visible"
+          :all-tasks="tasks"
           :selected-id="selectedId"
           :empty-text="emptyText"
+          :plan-states="planStates"
           @open="open"
           @run="runNow"
           @pause="pause"
+          @approve-plan="approvePlan"
         />
       </div>
 

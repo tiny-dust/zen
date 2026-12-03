@@ -585,13 +585,6 @@ const previewError = ref("");
 const previewBusy = ref(false);
 const applyBusy = ref(false);
 
-const deviceTools = computed(() => Object.entries(memory.value?.device?.tools ?? {}));
-/** 设备备注分类索引（不含正文） */
-const deviceGroups = computed(() => memory.value?.device?.groups ?? []);
-const deviceTotal = computed(() =>
-  deviceGroups.value.reduce((sum, group) => sum + group.count, 0),
-);
-const userNoteList = computed(() => memory.value?.user?.notes ?? []);
 const consolidateScopeLabel = computed(() =>
   consolidateScope.value === "user"
     ? t("settings.agent.userHabits")
@@ -638,15 +631,6 @@ async function loadMemory() {
 }
 
 /** 展开/收起某类设备备注：展开时才按需读取该类正文 */
-async function toggleCategory(category: MemoryCategory) {
-  if (expandedCategory.value === category) {
-    expandedCategory.value = null;
-    categoryNotes.value = [];
-    return;
-  }
-  expandedCategory.value = category;
-  await loadCategory(category);
-}
 
 async function loadCategory(category: MemoryCategory) {
   const zen = window.zen;
@@ -1069,6 +1053,11 @@ onMounted(() => {
     convError.value = errText(error);
   });
   void refreshConversations();
+  // 一次性把「用户习惯 / 设备备注」逐条并入事实列表（幂等；服务端搬完才删源）
+  void window.zen?.memory
+    .mergeNotesIntoFacts()
+    .then(() => refreshConversations())
+    .catch(() => undefined);
   void loadPersona().catch((error: unknown) => {
     convError.value = errText(error);
   });
@@ -1161,7 +1150,7 @@ onUnmounted(() => {
         <TabsTrigger value="facts" data-testid="mem-tab-facts" class="text-[12px]">
           {{ t("memory.tabs.facts") }}
           <span class="rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-mut)]">
-            {{ convStats.facts + deviceTotal + userNoteList.length }}
+            {{ convStats.facts }}
           </span>
         </TabsTrigger>
         <TabsTrigger value="persona" data-testid="mem-tab-persona" class="text-[12px]">
@@ -1411,182 +1400,6 @@ onUnmounted(() => {
             </div>
           </li>
         </ul>
-
-        <!-- 个人习惯与开发环境备注：原「设备与习惯」按类型并入这里 -->
-        <!-- 设备备注：分类索引（数量 + 摘要），展开某类才读取正文 -->
-        <div class="overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-set-card)]">
-          <header class="flex flex-wrap items-center gap-2 border-b border-[var(--color-line-soft)] px-3 py-2">
-            <span class="min-w-0 flex-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
-              {{ t("settings.agent.deviceNotes") }}
-            </span>
-            <span class="flex-none text-[11px] tabular-nums text-[var(--color-dim)]">
-              {{ t("settings.agent.deviceNotesCount", { count: deviceTotal, categories: deviceGroups.length }) }}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              :disabled="previewBusy || !deviceTotal"
-              @click="startConsolidate('device')"
-            >
-              <Sparkles :size="13" data-icon="inline-start" />{{ t("settings.agent.consolidate") }}
-            </Button>
-          </header>
-
-          <p class="m-0 px-3 pb-1 pt-2 text-[11px] leading-relaxed text-[var(--color-mut)]">
-            {{ t("settings.agent.deviceNotesIndexHint") }}
-          </p>
-
-          <p v-if="!deviceGroups.length" class="m-0 px-3 py-1.5 text-[11px] text-[var(--color-dim)]">
-            {{ t("settings.agent.deviceNotesEmpty") }}
-          </p>
-          <div v-else class="flex flex-col px-2 pb-1">
-            <div v-for="group in deviceGroups" :key="group.category" class="flex flex-col">
-              <Button
-                variant="ghost"
-                class="h-auto min-h-8 w-full items-center justify-start gap-2 rounded-[var(--radius-sm)] px-1 py-1 text-left font-normal hover:bg-[var(--color-menu-hover)] dark:hover:bg-[var(--color-menu-hover)]"
-                :aria-expanded="expandedCategory === group.category"
-                @click="toggleCategory(group.category)"
-              >
-                <ChevronDown
-                  v-if="expandedCategory === group.category"
-                  class="size-3.5 flex-none text-[var(--color-mut)]"
-                  aria-hidden="true"
-                />
-                <ChevronRight v-else class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-                <span class="flex-none text-[12px] font-medium text-[var(--color-txt-strong)]">
-                  {{ CATEGORY_LABELS[group.category] }}
-                </span>
-                <span class="inline-flex h-4 flex-none items-center rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-mut)]">
-                  {{ group.count }}
-                </span>
-                <span class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-dim)]">
-                  {{ group.previews[0] }}{{ group.count > 1 ? " …" : "" }}
-                </span>
-              </Button>
-              <div
-                v-if="expandedCategory === group.category"
-                class="ml-[18px] flex flex-col gap-0.5 border-l border-[var(--color-line-soft)] pb-1.5 pl-2"
-              >
-                <p v-if="categoryLoading" class="m-0 flex items-center gap-1.5 px-1 py-1 text-[11px] text-[var(--color-dim)]">
-                  <Loader2 class="size-3 animate-spin" aria-hidden="true" />
-                  {{ t("settings.agent.notesLoading") }}
-                </p>
-                <div
-                  v-for="note in categoryNotes"
-                  v-else
-                  :key="note.id"
-                  class="group/note flex items-start gap-2 rounded-[var(--radius-sm)] px-1 py-0.5 text-[11px] text-[var(--color-txt)] hover:bg-[var(--color-menu-hover)]"
-                >
-                  <span class="mt-1 size-1 flex-none rounded-full bg-[var(--color-dim)]" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 break-words leading-snug">{{ note.text }}</span>
-                  <DangerIconButton
-                    :label="t('settings.agent.deleteDeviceNoteAria')"
-                    class="opacity-0 group-hover/note:opacity-100"
-                    @click="pendingDelete = { scope: 'device', id: note.id, text: note.text }"
-                  >
-                    <X :size="13" />
-                  </DangerIconButton>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-1.5 border-t border-[var(--color-line-soft)] px-3 py-2">
-            <Select v-model="draftCategory">
-              <SelectTrigger size="sm" class="h-8 w-[92px] flex-none text-[12px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem v-for="category in MEMORY_CATEGORIES" :key="category" :value="category">
-                    {{ CATEGORY_LABELS[category] }}
-                  </SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <Input
-              v-model="noteDrafts.device"
-              variant="ghost"
-              class="h-8 min-w-0 flex-1 basis-[160px] text-[12px]"
-              :placeholder="t('settings.agent.deviceNotePlaceholder')"
-              @keydown.enter.prevent="addNote('device')"
-            />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
-              :aria-label="t('settings.agent.addDeviceNoteAria')"
-              :disabled="!noteDrafts.device.trim()"
-              @click="addNote('device')"
-            >
-              <Plus :size="14" />
-            </Button>
-          </div>
-        </div>
-
-        <!-- 用户习惯：数量少且总是随会话注入，保持平铺列表 -->
-        <div class="overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-set-card)]">
-          <header class="flex flex-wrap items-center gap-2 border-b border-[var(--color-line-soft)] px-3 py-2">
-            <span class="min-w-0 flex-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
-              {{ t("settings.agent.userHabits") }}
-            </span>
-            <span class="flex-none text-[11px] tabular-nums text-[var(--color-dim)]">
-              {{ t("settings.agent.consolidateStats", noteStats(userNoteList)) }}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              :disabled="previewBusy || !userNoteList.length"
-              @click="startConsolidate('user')"
-            >
-              <Sparkles :size="13" data-icon="inline-start" />{{ t("settings.agent.consolidate") }}
-            </Button>
-          </header>
-
-          <p class="m-0 px-3 pt-2 text-[11px] leading-relaxed text-[var(--color-mut)]">
-            {{ t("settings.agent.userHabitsHint") }}
-          </p>
-          <p v-if="!userNoteList.length" class="m-0 px-3 py-1.5 text-[11px] text-[var(--color-dim)]">
-            {{ t("settings.agent.userHabitsEmpty") }}
-          </p>
-          <ul v-else class="m-0 flex list-none flex-col gap-0.5 px-3 py-1.5">
-            <li
-              v-for="note in userNoteList"
-              :key="note.id"
-              class="group/note flex items-start gap-2 rounded-[var(--radius-sm)] py-0.5 pl-1 pr-0.5 text-[11px] text-[var(--color-txt)] hover:bg-[var(--color-menu-hover)]"
-            >
-              <span class="mt-1 size-1 flex-none rounded-full bg-[var(--color-dim)]" aria-hidden="true" />
-              <span class="min-w-0 flex-1 break-words leading-snug">{{ note.text }}</span>
-              <DangerIconButton
-                :label="t('settings.agent.deleteUserNoteAria')"
-                class="opacity-0 group-hover/note:opacity-100"
-                @click="pendingDelete = { scope: 'user', id: note.id, text: note.text }"
-              >
-                <X :size="13" />
-              </DangerIconButton>
-            </li>
-          </ul>
-
-          <div class="flex flex-wrap items-center gap-1.5 border-t border-[var(--color-line-soft)] px-3 py-2">
-            <Input
-              v-model="noteDrafts.user"
-              variant="ghost"
-              class="h-8 min-w-0 flex-1 basis-[160px] text-[12px]"
-              :placeholder="t('settings.agent.userNotePlaceholder')"
-              @keydown.enter.prevent="addNote('user')"
-            />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
-              :aria-label="t('settings.agent.addUserNoteAria')"
-              :disabled="!noteDrafts.user.trim()"
-              @click="addNote('user')"
-            >
-              <Plus :size="14" />
-            </Button>
-          </div>
-        </div>
 
       </TabsContent>
 

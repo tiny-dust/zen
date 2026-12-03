@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
+import { i18n } from "@/locales";
 import type { ZenApi } from "@/types/zen-api";
 import type {
   Task,
@@ -8,6 +9,7 @@ import type {
   TaskInput,
   TaskJournalEntry,
   TaskListResult,
+  TaskPlanState,
   TaskQueueInfo,
   TaskStreamEvent,
 } from "@zen/shared";
@@ -35,6 +37,8 @@ export const useTasksStore = defineStore("tasks", () => {
   const selectedId = ref<string | null>(null);
   const attempts = ref<TaskAttempt[]>([]);
   const journal = ref<TaskJournalEntry[]>([]);
+  /** 计划状态缓存：键为任务 id，值为主进程 tasks:plan-state 的原始结果（前端不推断） */
+  const planStates = ref<Record<string, TaskPlanState>>({});
   const loaded = ref(false);
   const error = ref("");
 
@@ -44,6 +48,9 @@ export const useTasksStore = defineStore("tasks", () => {
   const selectedAttempts = computed(() => attempts.value);
   const selectedJournal = computed(() => journal.value);
   const selectedQueue = computed(() => (selectedId.value ? (queue.value[selectedId.value] ?? null) : null));
+  const selectedPlanState = computed(() =>
+    selectedId.value ? (planStates.value[selectedId.value] ?? null) : null,
+  );
 
   function fail(err: unknown): string {
     const message = err instanceof Error ? err.message : String(err);
@@ -58,6 +65,52 @@ export const useTasksStore = defineStore("tasks", () => {
     } else {
       tasks.value.push(task);
     }
+  }
+
+  /**
+   * 计划状态只来自主进程（tasks:plan-state）：渲染层不根据 task.plan / gen 推断。
+   * 桥没提供该方法（旧 preload / 测试桩）时静默跳过，已有缓存保持不变。
+   */
+  async function refreshPlanState(id: string): Promise<void> {
+    const bridge = tasksBridge();
+    if (!bridge?.planState) {
+      return;
+    }
+    try {
+      const state = await bridge.planState(id);
+      if (state) {
+        planStates.value = { ...planStates.value, [id]: state };
+      }
+    } catch {
+      // 读不到就保留旧值，下一次事件刷新会再取
+    }
+  }
+
+  /** 批量刷新计划状态：只查可能需要的任务（通知类任务永远 not_required） */
+  async function refreshPlanStates(list: Task[] = tasks.value): Promise<void> {
+    const bridge = tasksBridge();
+    if (!bridge?.planState) {
+      return;
+    }
+    const targets = list.filter((task) => task.executor.kind === "agent");
+    const results = await Promise.all(
+      targets.map(async (task) => {
+        try {
+          return [task.id, await bridge.planState(task.id)] as const;
+        } catch {
+          return [task.id, null] as const;
+        }
+      }),
+    );
+    const next = { ...planStates.value };
+    for (const [id, state] of results) {
+      if (state) {
+        next[id] = state;
+      } else {
+        delete next[id];
+      }
+    }
+    planStates.value = next;
   }
 
   async function refreshDetail(id: string): Promise<void> {
@@ -77,6 +130,7 @@ export const useTasksStore = defineStore("tasks", () => {
       }
       journal.value = entries;
       error.value = "";
+      await refreshPlanState(id);
     } catch (err) {
       fail(err);
     }
@@ -109,10 +163,16 @@ export const useTasksStore = defineStore("tasks", () => {
     ensureSubscriptions();
     try {
       const result = await bridge.list();
+      // 列表是权威快照：先丢掉已不存在任务的状态，再批量取计划状态
+      const ids = new Set(result.tasks.map((task) => task.id));
+      planStates.value = Object.fromEntries(
+        Object.entries(planStates.value).filter(([id]) => ids.has(id)),
+      );
       tasks.value = result.tasks;
       queue.value = result.queue;
       loaded.value = true;
       error.value = "";
+      await refreshPlanStates(result.tasks);
     } catch (err) {
       fail(err);
     }
@@ -217,6 +277,73 @@ export const useTasksStore = defineStore("tasks", () => {
   const decide = (id: string, approve: boolean, text?: string) =>
     applyAction(id, (bridge) => bridge.decide(id, approve, text));
 
+  /**
+   * 计划审批 / 重做这类命令被状态机拒绝时主进程返回 null（不带原因）。
+   * 失败后回读最新列表，并给通用提示：UI 不保留与后端不一致的状态，也不编造拒绝原因。
+   */
+  async function refusedCommand(
+    id: string,
+    run: (bridge: TasksBridge) => Promise<Task | { error: string } | null>,
+  ): Promise<string | null> {
+    const bridge = tasksBridge();
+    if (!bridge) {
+      return "window.zen.tasks unavailable";
+    }
+    try {
+      const task = await run(bridge);
+      if (task && "error" in task) {
+        // 主进程给了可读原因（stale / plan_missing / not_pending）：回读状态后透出
+        await load();
+        return `${i18n.global.t("tasks.actionRejected")}: ${task.error}`;
+      }
+      if (!task) {
+        await load();
+        return i18n.global.t("tasks.actionRejected");
+      }
+      applyTask(task);
+      if (task.id === selectedId.value) {
+        await refreshDetail(task.id);
+      }
+      return null;
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
+  /**
+   * 批准计划：带上页面看到的那张计划卡的 attempt（expectedAttemptId），
+   * 后端据此拒绝「卡片已过期还在点」的迟到批准。成功后不做乐观更新，只回读计划状态。
+   */
+  async function approvePlan(id: string): Promise<string | null> {
+    const expectedAttemptId = planStates.value[id]?.attemptId;
+    const error = await refusedCommand(id, (bridge) => bridge.approvePlan(id, expectedAttemptId));
+    if (error === null) {
+      await refreshPlanState(id);
+    }
+    return error;
+  }
+
+  /** 重做：后端只接受结束态；验收中先取消这一次（cancelled）再重做，避免按钮点了没反应 */
+  async function redo(id: string): Promise<string | null> {
+    const bridge = tasksBridge();
+    if (!bridge) {
+      return "window.zen.tasks unavailable";
+    }
+    if (tasks.value.find((task) => task.id === id)?.status === "awaiting_accept") {
+      try {
+        const cancelled = await bridge.cancel(id);
+        if (!cancelled) {
+          await load();
+          return i18n.global.t("tasks.actionRejected");
+        }
+        applyTask(cancelled);
+      } catch (err) {
+        return fail(err);
+      }
+    }
+    return refusedCommand(id, (target) => target.redo(id));
+  }
+
   async function remove(id: string): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
@@ -249,6 +376,10 @@ export const useTasksStore = defineStore("tasks", () => {
     selectedAttempts,
     selectedJournal,
     selectedQueue,
+    planStates,
+    selectedPlanState,
+    refreshPlanState,
+    refreshPlanStates,
     load,
     select,
     clearSelection,
@@ -264,6 +395,8 @@ export const useTasksStore = defineStore("tasks", () => {
     unarchive,
     ack,
     accept,
+    approvePlan,
+    redo,
     reject,
     decide,
     remove,
