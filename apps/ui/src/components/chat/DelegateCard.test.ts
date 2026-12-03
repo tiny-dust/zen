@@ -31,6 +31,8 @@ describe("DelegateCard 委派卡", () => {
     expect(wrapper.text()).toContain("对齐消息列表视觉");
     expect(wrapper.text()).not.toContain("顺带收一下间距");
     expect(wrapper.find(".delegate-expert").exists()).toBe(false);
+    // data-state 驱动视觉：派发中按执行中处理
+    expect(wrapper.get("[data-delegation-card]").attributes("data-state")).toBe("running");
     wrapper.unmount();
   });
 
@@ -42,10 +44,11 @@ describe("DelegateCard 委派卡", () => {
     });
     expect(wrapper.text()).toContain("等待回答");
     expect(wrapper.find(".delegate-expert").text()).toBe("前端");
+    expect(wrapper.get("[data-delegation-card]").attributes("data-state")).toBe("awaiting");
     wrapper.unmount();
   });
 
-  it("没有实时节点时：不显示派发时间、耗时与模型，无结果则不渲染结果区", () => {
+  it("没有实时节点时：不显示耗时与模型，无结果则不渲染结果区", () => {
     const wrapper = mount(DelegateCard, {
       props: {
         part: part({
@@ -54,14 +57,14 @@ describe("DelegateCard 委派卡", () => {
       },
     });
     expect(wrapper.find(".delegate-expert").text()).toBe("前端");
-    expect(wrapper.find(".delegate-origin-time").exists()).toBe(false);
+    expect(wrapper.get("[data-delegation-card]").attributes("data-state")).toBe("queued");
     expect(wrapper.find(".delegate-duration").exists()).toBe(false);
     expect(wrapper.find(".delegate-model").exists()).toBe(false);
     expect(wrapper.find(".delegate-result").exists()).toBe(false);
     wrapper.unmount();
   });
 
-  it("有实时节点时：派发时间、实际模型、耗时与结果首行照实渲染", () => {
+  it("有实时节点时：实际模型、耗时与结果首行照实渲染，状态跟节点走", () => {
     const startedAt = new Date(2026, 0, 2, 9, 5).getTime();
     const node: AgentNode = {
       id: "a1",
@@ -86,7 +89,7 @@ describe("DelegateCard 委派卡", () => {
     });
     // 状态跟实时节点走：派发时结果是 queued，但节点已完成
     expect(wrapper.text()).toContain("已完成");
-    expect(wrapper.get(".delegate-origin-time").text()).toBe("09:05 派发");
+    expect(wrapper.get("[data-delegation-card]").attributes("data-state")).toBe("completed");
     expect(wrapper.get(".delegate-model").text()).toBe("claude-sonnet-4");
     expect(wrapper.get(".delegate-duration").text()).toBe("1 分 05 秒");
     // 只显示结果首行，多行以省略号提示详情里有全文
@@ -97,6 +100,7 @@ describe("DelegateCard 委派卡", () => {
   it("工具失败显示失败状态，详情入口打开右侧 Agents 面板", async () => {
     const wrapper = mount(DelegateCard, { props: { part: part({ state: "error", error: "并发已满" }) } });
     expect(wrapper.text()).toContain("失败");
+    expect(wrapper.get("[data-delegation-card]").attributes("data-state")).toBe("failed");
     await wrapper.get(".delegate-detail").trigger("click");
     expect(ensureTab).toHaveBeenCalledWith("agents");
     wrapper.unmount();

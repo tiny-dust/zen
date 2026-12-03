@@ -461,6 +461,14 @@ export default {
       dispatchedAt: "{time} 派发",
       result: "执行结果",
       duration: "耗时",
+      groupLabel: "委派给 {n} 个智能体",
+      cardLabel: "委派给{name}",
+      summary: {
+        working: "{n} 个执行中",
+        awaiting: "{n} 个等待回答",
+        done: "{n} 个已完成",
+        failed: "{n} 个失败",
+      },
       status: {
         spawning: "派发中",
         queued: "排队中",
@@ -962,6 +970,14 @@ export default {
       dispatchedAt: "Dispatched {time}",
       result: "Result",
       duration: "Duration",
+      groupLabel: "Delegated to {n} agents",
+      cardLabel: "Delegated to {name}",
+      summary: {
+        working: "{n} running",
+        awaiting: "{n} awaiting answer",
+        done: "{n} completed",
+        failed: "{n} failed",
+      },
       status: {
         spawning: "Dispatching",
         queued: "Queued",

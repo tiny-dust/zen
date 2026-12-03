@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconCopy as Copy, IconDownload as Download, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconPlayerPause as Pause, IconRefresh as RefreshCw, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap } from "@tabler/icons-vue";
+import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconPlayerPause as Pause, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap } from "@tabler/icons-vue";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -714,7 +714,8 @@ async function ocrAttachment(path: string) {
         class="md-content w-full min-w-0 max-w-full"
       />
 
-      <ToolCallGroup v-else :tools="part.tools" />
+      <!-- fresh：本消息仍在流式时，新出现的委派才播放派发动画；历史回放不重播 -->
+      <ToolCallGroup v-else :tools="part.tools" :fresh="streaming" />
     </template>
 
     <!-- 运行状态行：loader + 已运行时长 + 暂停/继续，结束后消失 -->
@@ -810,7 +811,7 @@ async function ocrAttachment(path: string) {
         :title="t('features.exportTurn')"
         @click="emit('exportTurn')"
       >
-        <Download class="size-3.5" aria-hidden="true" />
+        <Download class="size-3.5" />
       </Button>
       <!-- 朗读：TTS 播报本条消息（平台不支持时隐藏；播放中变停止） -->
       <Button

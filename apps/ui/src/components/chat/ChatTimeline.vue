@@ -609,7 +609,12 @@ onUnmounted(() => {
               :data-role="row.item.type === 'tools' ? 'tools' : row.item.message.role"
               :data-q="tickLabel(row.item)"
             >
-              <ToolCallGroup v-if="row.item.type === 'tools'" :tools="row.item.tools" />
+              <!-- 只有最新一行在运行中才算「刚派发」；翻历史/切会话都不重播委派动画 -->
+              <ToolCallGroup
+                v-if="row.item.type === 'tools'"
+                :tools="row.item.tools"
+                :fresh="chatStore.isRunning && rowIndex === timelineRows.length - 1"
+              />
               <MessageBubble
                 v-else
                 :message="row.item.message"
