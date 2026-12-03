@@ -69,6 +69,11 @@ export interface ChatEventContext {
   filesRevision: Ref<number>;
   /** 本 run 是否调用过 updateTasks（done 时决定是否走 checklist 兜底） */
   usedUpdateTasks: Ref<boolean>;
+  /**
+   * 建议回复：本轮成功后异步生成的一条输入框提示。
+   * 后台会话与迟到轮次在 store 内按 (sessionId, roundId) 丢弃。
+   */
+  replySuggestion: (sessionId: string, roundId: string, text: string) => void;
   /** 运行中插入的排队消息 */
   queuedMessages: Ref<QueuedMessage[]>;
   /** 后台会话消息缓冲：切走的运行中会话，消息级事件持续归约进缓冲，切回时优先恢复 */
@@ -731,6 +736,11 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       }
       case "reference_found":
         useSessionInfoStore().addReference(event.sessionId, event.reference);
+        break;
+      case "reply_suggestion":
+        // 建议回复只是输入框占位提示：不改消息、不改运行态、不写 statusText；
+        // 后台会话在 handleBackgroundEvent 里已丢弃
+        ctx.replySuggestion(event.sessionId, event.roundId, event.text);
         break;
     }
   }

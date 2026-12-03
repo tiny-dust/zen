@@ -27,7 +27,13 @@ import { useAgentProcessesStore } from "@/stores/agent-processes";
 import { useAgentsStore } from "@/stores/agents";
 import { createChatEventGateway } from "@/stores/chat-events";
 import { BackgroundTranscripts, mergeBackgroundTranscript } from "@/stores/chat-background";
-import type { ComposerAttachment, PendingApproval, QueuedMessage, RunPhase } from "@/stores/chat-types";
+import type {
+  ComposerAttachment,
+  PendingApproval,
+  QueuedMessage,
+  ReplySuggestion,
+  RunPhase,
+} from "@/stores/chat-types";
 import { buildHistory, estimateHistoryTokens } from "@/stores/chat-types";
 import { createCompressionDomain } from "@/stores/chat-compress";
 import { createComposerDomain } from "@/stores/chat-composer";
@@ -186,6 +192,52 @@ export const useChatStore = defineStore("chat", () => {
    * UI 却再也拿不回这张卡：会话停在 awaiting-approval，后续发送全被静默拦进队列。
    */
   const stashedApprovals = new Map<string, PendingApproval>();
+  /**
+   * 建议回复（会话级）：Agent 正常结束一轮后异步生成的一句「下一步」提示。
+   * 只是输入框的浅色占位，不是草稿；按 sessionId 分桶，切会话不迁移、不串台。
+   */
+  const replySuggestions = ref(new Map<string, ReplySuggestion>());
+  /**
+   * 已作废的建议轮次（每会话最近一条）：Tab 填入 / 开始键入 / 发出新消息时记下。
+   * 旧 roundId 的迟到事件据此丢弃，不会把上一轮建议盖到新一轮上。
+   */
+  const retiredReplyRounds = new Map<string, string>();
+
+  /** 当前会话待消费的建议（占用输入框 placeholder）；无则 null */
+  const replySuggestion = computed(() => replySuggestions.value.get(sessionId.value) ?? null);
+
+  /** 作废该会话当前建议：删除并记下轮次，同轮迟到事件随后被丢弃 */
+  function retireReplySuggestion(id: string) {
+    const current = replySuggestions.value.get(id);
+    if (!current) {
+      return;
+    }
+    retiredReplyRounds.set(id, current.roundId);
+    replySuggestions.value.delete(id);
+  }
+
+  /** 消费当前会话建议（开始键入 / Tab 填入 / 发出新消息）：占位提示不再回来 */
+  function consumeReplySuggestion() {
+    retireReplySuggestion(sessionId.value);
+  }
+
+  /**
+   * 接收 reply_suggestion 事件：只接受当前会话、非空文本、未作废的轮次。
+   * 后台会话与迟到事件一律丢弃；同会话新一轮直接覆盖上一轮。
+   */
+  function applyReplySuggestion(forSessionId: string, roundId: string, text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || !roundId || forSessionId !== sessionId.value) {
+      return;
+    }
+    if (retiredReplyRounds.get(forSessionId) === roundId) {
+      return;
+    }
+    if (replySuggestions.value.get(forSessionId)?.roundId === roundId) {
+      return;
+    }
+    replySuggestions.value.set(forSessionId, { text: trimmed, roundId });
+  }
 
   /** 切走当前会话前：把挂起问询按旧 sessionId 暂存并清空当前队列 */
   function stashPendingAsks() {
@@ -694,6 +746,7 @@ export const useChatStore = defineStore("chat", () => {
     pendingToolArgs,
     filesRevision,
     usedUpdateTasks,
+    replySuggestion: applyReplySuggestion,
     queuedMessages: queue.queuedMessages,
     backgroundTranscripts,
     scheduleQueuedDispatch: queue.scheduleDispatch,
@@ -1110,6 +1163,8 @@ export const useChatStore = defineStore("chat", () => {
     if (!zen || (!text && !attachments.value.length)) {
       return;
     }
+    // 新一轮开始：上一轮的建议回复（占位提示）随即作废，不会被 Tab 填进新轮次
+    retireReplySuggestion(sessionId.value);
     // 运行中默认排队（不打断当前 run，正常结束后按序自动续发）；
     // 「立即插入」由队列条目的插入按钮承担（打断 → 先跑这条 → 自动恢复）
     if (isRunning.value) {
@@ -1568,6 +1623,8 @@ export const useChatStore = defineStore("chat", () => {
       stashedQueues.delete(deletedId);
       stashedAsks.delete(deletedId);
       stashedApprovals.delete(deletedId);
+      replySuggestions.value.delete(deletedId);
+      retiredReplyRounds.delete(deletedId);
       backgroundTranscripts.drop(deletedId);
       sessionStatusStore.clear(deletedId);
     }
@@ -1964,6 +2021,9 @@ export const useChatStore = defineStore("chat", () => {
     pendingAsk,
     pendingAsks,
     askAnswers,
+    replySuggestion,
+    applyReplySuggestion,
+    consumeReplySuggestion,
     pendingComposerInsert,
     insertAtComposerCaret,
     isPaused,

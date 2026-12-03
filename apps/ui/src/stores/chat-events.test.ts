@@ -44,6 +44,7 @@ function contextOf(): ChatEventContext {
     pendingToolArgs: new Map<string, { toolName: string; args: unknown }>(),
     filesRevision: ref(0),
     usedUpdateTasks: ref(false),
+    replySuggestion: () => {},
     queuedMessages: ref<QueuedMessage[]>([]),
     backgroundTranscripts: new BackgroundTranscripts(),
     scheduleQueuedDispatch: () => {},
@@ -215,6 +216,43 @@ describe("createChatEventGateway context_compacted", () => {
     });
     expect(ctx.statusText.value).toBe("上下文已瘦身：3 条较早的工具输出已清理，需要时会重新获取");
     expect(ctx.lastError.value).toBe("");
+  });
+});
+
+describe("createChatEventGateway reply_suggestion", () => {
+  it("把建议交给 store 按会话保存：不改消息、不改运行态、不写 statusText", () => {
+    const ctx = contextOf();
+    const apply = vi.fn();
+    ctx.replySuggestion = apply;
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+
+    handleStreamEvent({
+      type: "reply_suggestion",
+      sessionId: "s1",
+      roundId: "r1",
+      text: "先补一个回归测试",
+    });
+
+    expect(apply).toHaveBeenCalledWith("s1", "r1", "先补一个回归测试");
+    expect(ctx.messages.value).toHaveLength(0);
+    expect(ctx.status.value).toBe("idle");
+    expect(ctx.statusText.value).toBe("");
+  });
+
+  it("后台会话的建议事件不回调（不落到当前会话）", () => {
+    const ctx = contextOf();
+    const apply = vi.fn();
+    ctx.replySuggestion = apply;
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+
+    handleStreamEvent({
+      type: "reply_suggestion",
+      sessionId: "s2",
+      roundId: "r1",
+      text: "不该出现",
+    });
+
+    expect(apply).not.toHaveBeenCalled();
   });
 });
 

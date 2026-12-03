@@ -250,7 +250,8 @@ defineExpose({
 </script>
 
 <template>
-  <!-- contenteditable 富输入：textContent 即源文本，md 语法与附件引用在渲染层装饰 -->
+  <!-- contenteditable 富输入：textContent 即源文本，md 语法与附件引用在渲染层装饰。
+       aria-label 跟随 placeholder：建议回复的文本同时作为可访问名称，而不只是视觉提示 -->
   <div
     ref="editorEl"
     class="composer-editor max-h-[220px] min-h-[44px] w-full overflow-y-auto text-[14px] leading-relaxed text-[var(--color-txt-strong)]"

@@ -48,6 +48,7 @@ const emit = defineEmits<{ openWorkflow: [] }>();
 const chatStore = useChatStore();
 const {
   input,
+  status,
   isRunning,
   isPreparing,
   isPaused,
@@ -116,13 +117,6 @@ const isCompactBar = computed(() => {
   }
   return bottomBarWidth.value > 0 && bottomBarWidth.value < 720;
 });
-
-/** 运行中输入框不再禁用：发送即插入队列（当前任务结束后自动执行），占位文案说明当前行为 */
-const composerPlaceholder = computed(() =>
-  isRunning.value
-    ? t("chat.placeholderRunning")
-    : t("chat.placeholderIdle"),
-);
 
 /** 计划模式批准按钮：计划产出后（最后一条是 assistant）且空闲时显示 */
 const showPlanApproval = computed(
@@ -240,6 +234,48 @@ const triggers = useComposerTriggers({
   onCommand: (id) => runSlashCommand(id),
 });
 
+/** 输入法组字中：中文输入期间不把建议当占位，也不抢 Tab */
+const composing = ref(false);
+
+/** 当前会话待消费的建议文本（后端生成的一句话，仅作占位提示） */
+const replySuggestionText = computed(() => chatStore.replySuggestion?.text ?? "");
+
+/**
+ * 是否把建议显示为 placeholder：除了「有建议」，还要求本轮确实适合接着输入——
+ * 空闲、末条是助手回复、输入框为空、没有附件/元素标注/排队消息、没有待审批/提问、
+ * @ / 菜单未开、没有在输入法组字。任一不满足就回落到普通 placeholder。
+ */
+const showReplySuggestion = computed(() => {
+  if (!replySuggestionText.value) {
+    return false;
+  }
+  if (status.value !== "idle") {
+    return false;
+  }
+  if (input.value.length > 0) {
+    return false;
+  }
+  if (attachments.value.length || elementMarks.value.length || queuedMessages.value.length) {
+    return false;
+  }
+  if (chatStore.pendingApproval || chatStore.pendingAsks.length) {
+    return false;
+  }
+  if (triggers.open.value || composing.value) {
+    return false;
+  }
+  return chatStore.messages.at(-1)?.role === "assistant";
+});
+
+/** 运行中输入框不再禁用：发送即插入队列（当前任务结束后自动执行），占位文案说明当前行为 */
+const composerPlaceholder = computed(() => {
+  if (isRunning.value) {
+    return t("chat.placeholderRunning");
+  }
+  // 建议文本同时是输入框的 placeholder 与可访问名称（ComposerEditor 的 aria-label 取该值）
+  return showReplySuggestion.value ? replySuggestionText.value : t("chat.placeholderIdle");
+});
+
 /** 斜杠命令帮助弹窗：列出全部本地命令 */
 const slashHelpOpen = ref(false);
 
@@ -354,14 +390,49 @@ function revealElement(mark: ComposerElementMark) {
 
 function onModelValue(value: string) {
   input.value = value;
+  // 开始键入（含语音/标注插入）即视为消费建议：占位提示不再回来
+  if (value.trim()) {
+    chatStore.consumeReplySuggestion();
+  }
   triggers.evaluate();
+}
+
+/**
+ * Tab 填入建议回复：只在建议正作为 placeholder 展示、编辑器聚焦且无选区时生效。
+ * 命中后 preventDefault（不抢焦点导航），把建议写进正文（走 update:modelValue +
+ * 草稿落盘）、作废该会话建议、光标置尾——不发送。
+ */
+function fillReplySuggestion(event: KeyboardEvent): void {
+  if (!showReplySuggestion.value) {
+    return;
+  }
+  if (document.activeElement !== event.currentTarget) {
+    return;
+  }
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed) {
+    return;
+  }
+  const text = replySuggestionText.value;
+  event.preventDefault();
+  onModelValue(text);
+  editorRef.value?.focus();
+  editorRef.value?.setCaretSoon(text.length);
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (triggers.onKeydown(event)) {
     return;
   }
-  if (event.isComposing) {
+  if (event.isComposing || composing.value) {
+    return;
+  }
+  if (event.key === "Tab") {
+    // Shift/Ctrl/Meta/Alt + Tab 保持原有键盘导航；普通 Tab 才可能是「填入建议」
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    fillReplySuggestion(event);
     return;
   }
   if (event.key !== "Enter") {
@@ -610,6 +681,8 @@ function removeAttachment(id: string) {
           @token-hover="onTokenHover"
           @keydown="onKeydown"
           @click="triggers.evaluate"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
         />
 
         <!-- 核心发送操作常驻；模式、权限等会话设置按需展开。 -->

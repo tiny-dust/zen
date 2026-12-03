@@ -29,12 +29,14 @@ import {
   renderRecallBlock,
 } from "./memory-conversations";
 import { loadExperts } from "./expert-store";
+import { loadTeams } from "./team-store";
 import { enabledMcpTools } from "./mcp-ipc";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { chatGptUsageAccountKey, recordProviderUsage } from "./model-usage";
 import { getSelection, listProviders, loadProviderApiKey, isChatGptAuthProvider } from "./model-db";
 import { resolvePromptText } from "./prompt-presets";
 import { recordPetRunEvent, registerPetRun } from "./pet-service";
+import { replySuggestions, shouldRequestReplySuggestion } from "./reply-suggestion";
 import { resolveWorkspaceDir } from "./sandbox";
 import { resolveSessionWorktreeRoot } from "./session-worktree";
 import { loadAppSettings } from "./user-ipc";
@@ -185,6 +187,31 @@ function scheduleAutoIngest(sessionId: string, workspaceId: string): void {
   });
 }
 
+/**
+ * 建议回复的触发点：只在单段 run 正常收尾（done + stop）后调用。
+ * fire-and-forget——不 await、不阻塞返回路径；失败/超时/迟到都由 reply-suggestion 内部丢弃。
+ * 外部 CLI 会话走 runCliRuntimeRequest，不经过这里，因此天然不生成。
+ */
+function scheduleReplySuggestion(input: {
+  sessionId: string;
+  roundId: string;
+  userText: string;
+  assistantText: string;
+  send?: (event: AgentStreamEvent) => void;
+}): void {
+  replySuggestions.request({
+    sessionId: input.sessionId,
+    roundId: input.roundId,
+    userText: input.userText,
+    assistantText: input.assistantText,
+    // 渲染层显示 placeholder，飞书网关收到但不消费（notifyLarkEvent 只认 ask/done）
+    emit: (event) => {
+      notifyLarkEvent(event);
+      input.send?.(event);
+    },
+  });
+}
+
 /** 单段 run 的附加选项：编排层（plan → act）用它区分阶段 */
 interface PhaseRunOptions {
   /** 强制会话模式：计划段固定为 plan（只读） */
@@ -292,6 +319,8 @@ async function runCliRuntimeRequest(
 
   // 同会话重发：先收掉上一轮还在跑的 CLI，避免两个进程抢同一份工作区
   stopCliRun(sessionId);
+  // 新消息：作废上一轮的建议回复（CLI 会话本身不生成，这条只是清掉旧提示所属的轮次）
+  replySuggestions.beginRound(sessionId);
   // 本轮的归属标记：旧轮结束时只清自己登记的停止入口与审批项，不能影响新轮
   const runId = randomUUID();
 
@@ -507,6 +536,10 @@ async function runAgentSinglePhase(
     return { ok: false, error: error instanceof Error ? error.message : "agent run failed" };
   }
 
+  // 新消息即新一轮：上一轮的建议立即作废（旧 roundId 的迟到回调会被丢弃）；
+  // 两阶段编排时每段各开一轮，最终以执行段的 roundId 为准。
+  const roundId = replySuggestions.beginRound(request.sessionId);
+
   // 流式累积助手回复：与 UI 共用 applyStreamToMessage；仅 done/明确错误终态落库。
   // 插入执行会打断 run 一次（原 run → 插入 run → 原 run 续跑），
   // 在 insert_started / original_resumed 边界轮换 accMessage，三段各自成一条助手消息落库。
@@ -709,6 +742,9 @@ async function runAgentSinglePhase(
     // 未开启专家模式时不注入清单，主 Agent 不会按专家派发（保留通用子 Agent 能力）。
     const expertMode = request.expertMode === true;
     const experts = expertMode ? await loadExperts().catch(() => []) : [];
+    // 团队名单与专家清单同源（同为 expertMode 快照）：成员引用专家 id，
+    // 未开专家模式时不注入，避免提示词里出现无法解析的成员。
+    const teams = expertMode ? await loadTeams().catch(() => []) : [];
     const projectPath = getWorkspace(request.workspaceId)?.path;
     let workspaceRoot: string;
     if (projectPath) {
@@ -822,6 +858,7 @@ async function runAgentSinglePhase(
       providerId: provider.id,
       experts,
       expertMode,
+      teams,
       chatgptPlan: isChatGptAuthProvider(provider),
       // 已知上下文窗口下发给 agent-core：run 内步间按真实 usage 主动压缩；未知则不主动压缩
       contextWindow: capabilities.contextWindow,
@@ -944,6 +981,22 @@ async function runAgentSinglePhase(
         request.sessionId,
         request.workspaceId ?? phaseSession?.workspaceId ?? "",
       );
+      // 建议回复：只在 done(stop) 生成；不 await，失败/超时/迟到都由 reply-suggestion 丢弃
+      if (
+        shouldRequestReplySuggestion({
+          doneReason: phaseDoneReason,
+          assistantText: accMessage.content,
+          runtimeCli: request.runtimeCli,
+        })
+      ) {
+        scheduleReplySuggestion({
+          sessionId: request.sessionId,
+          roundId,
+          userText: request.display?.content ?? request.userMessage,
+          assistantText: accMessage.content,
+          send,
+        });
+      }
     }
     return { ok: true, text: collectedText, doneReason: phaseDoneReason };
   } catch (error) {

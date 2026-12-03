@@ -29,6 +29,13 @@ export interface PendingApproval {
   input?: unknown;
 }
 
+/** 建议回复（会话级）：输入框的浅色占位提示，不是草稿；Tab 才填入正文 */
+export interface ReplySuggestion {
+  text: string;
+  /** 产生该建议的轮次：迟到的旧轮次事件按它丢弃 */
+  roundId: string;
+}
+
 export interface ComposerAttachment {
   id: string;
   name: string;

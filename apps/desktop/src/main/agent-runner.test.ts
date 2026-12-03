@@ -7,6 +7,13 @@ const state = vi.hoisted(() => ({
   appendError: null as Error | null,
   /** 假 AgentSession 跑过的模型，按发生顺序记录（验证两段各用一个模型） */
   ranModels: [] as string[],
+  /** 假 AgentSession 收尾时的 done.reason（建议回复只看 stop） */
+  doneReason: "stop" as "stop" | "cancelled" | "error" | "max_steps",
+  /** 假 AgentSession 收到的配置（按构造顺序，用于验证专家/团队注入） */
+  sessionConfigs: [] as Array<Record<string, unknown>>,
+  /** ./expert-store / ./team-store 的返回值（默认空，按用例覆盖） */
+  experts: [] as unknown[],
+  teams: [] as unknown[],
 }));
 
 // 假 AgentSession：构造时拿 emit，start 时直接推一段正文 + done，覆盖两阶段编排
@@ -19,6 +26,7 @@ vi.mock("@zen/agent-core", () => ({
     };
     constructor(options: { sessionId: string; model: string; emit?: (event: unknown) => void }) {
       this.options = options;
+      state.sessionConfigs.push(options as unknown as Record<string, unknown>);
     }
     getRunState() {
       return { runActive: false, waitingApproval: false, waitingAskCount: 0, inserting: false };
@@ -27,7 +35,7 @@ vi.mock("@zen/agent-core", () => ({
     async start() {
       state.ranModels.push(this.options.model);
       this.options.emit?.({ type: "delta", sessionId: this.options.sessionId, text: "步骤" });
-      this.options.emit?.({ type: "done", sessionId: this.options.sessionId, reason: "stop" });
+      this.options.emit?.({ type: "done", sessionId: this.options.sessionId, reason: state.doneReason });
     }
   },
   runMockAgent: vi.fn(),
@@ -56,6 +64,8 @@ vi.mock("./memory", () => ({
   renderMemoryContext: vi.fn(),
 }));
 vi.mock("./mcp-ipc", () => ({ enabledMcpTools: vi.fn(async () => []) }));
+vi.mock("./expert-store", () => ({ loadExperts: vi.fn(async () => state.experts) }));
+vi.mock("./team-store", () => ({ loadTeams: vi.fn(async () => state.teams) }));
 vi.mock("./model-capabilities", () => ({ inspectModelCapabilities: vi.fn(() => ({})) }));
 vi.mock("./model-db", () => ({
   getSelection: vi.fn(async () => ({ providerId: null, modelId: null })),
@@ -97,6 +107,8 @@ vi.mock("./workspace-db", () => ({
 import { runAgentRequest } from "./agent-runner";
 import { runMockAgent } from "@zen/agent-core";
 import { listProviders } from "./model-db";
+import { loadTeams } from "./team-store";
+import { replySuggestions } from "./reply-suggestion";
 import { appendMessage, recordGoalUsage, setSessionMode } from "./workspace-db";
 
 import type { AgentStreamEvent, ProviderSummary } from "@zen/shared";
@@ -398,5 +410,139 @@ describe("自动两阶段（P/A 双模型）", () => {
       .mocked(appendMessage)
       .mock.calls.filter(([, message]) => message.role === "user");
     expect(userSaves).toHaveLength(1);
+  });
+});
+
+describe("建议回复触发", () => {
+  it("done(stop) 后按本轮 roundId 请求一条建议（不阻塞返回）", async () => {
+    state.sessionRecord = { session: { id: "s1" }, messages: [], taskLists: [] };
+    state.doneReason = "stop";
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p1", "m1")]);
+    const request = vi.spyOn(replySuggestions, "request").mockImplementation(() => {});
+
+    const result = await runAgentRequest(
+      {
+        sessionId: "s1",
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "修一下登录",
+        history: [],
+        providerId: "p1",
+        model: "m1",
+      },
+      { sessions: new Map() },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "s1",
+        roundId: expect.any(String),
+        userText: "修一下登录",
+        assistantText: "步骤",
+      }),
+    );
+    request.mockRestore();
+    vi.mocked(listProviders).mockResolvedValue([]);
+  });
+
+  it("done(cancelled) 不请求建议", async () => {
+    state.sessionRecord = { session: { id: "s1" }, messages: [], taskLists: [] };
+    state.doneReason = "cancelled";
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p1", "m1")]);
+    const request = vi.spyOn(replySuggestions, "request").mockImplementation(() => {});
+
+    await runAgentRequest(
+      {
+        sessionId: "s1",
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "修一下登录",
+        history: [],
+        providerId: "p1",
+        model: "m1",
+      },
+      { sessions: new Map() },
+    );
+
+    expect(request).not.toHaveBeenCalled();
+    request.mockRestore();
+    state.doneReason = "stop";
+    vi.mocked(listProviders).mockResolvedValue([]);
+  });
+});
+
+describe("专家团队注入", () => {
+  const expert = {
+    id: "expert-fe",
+    name: "前端专家",
+    scope: "页面实现",
+    instructions: "",
+    model: null,
+    enabled: true,
+  };
+  const team = {
+    id: "team-1",
+    name: "研发小组",
+    memberIds: ["expert-fe", "expert-be"],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it("专家模式：团队与专家同一份快照传给 AgentSession", async () => {
+    state.sessionRecord = { session: { id: "team-session", mode: "interactive" }, messages: [], taskLists: [] };
+    state.experts = [expert];
+    state.teams = [team];
+    state.sessionConfigs = [];
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p1", "m1")]);
+
+    const result = await runAgentRequest(
+      {
+        sessionId: "team-session",
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "做个功能",
+        history: [],
+        providerId: "p1",
+        model: "m1",
+        expertMode: true,
+      },
+      { sessions: new Map() },
+    );
+
+    expect(result.ok).toBe(true);
+    const config = state.sessionConfigs.at(-1)!;
+    expect(config.teams).toEqual([team]);
+    expect(config.experts).toEqual([expert]);
+    expect(config.expertMode).toBe(true);
+    // 权限与并发由会话配置决定，团队注入不参与
+    expect(config.permissionMode).toBe("auto");
+    vi.mocked(listProviders).mockResolvedValue([]);
+    state.experts = [];
+    state.teams = [];
+  });
+
+  it("未开专家模式：不读团队配置，下发空团队", async () => {
+    state.sessionRecord = { session: { id: "plain-session", mode: "interactive" }, messages: [], taskLists: [] };
+    state.sessionConfigs = [];
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p1", "m1")]);
+    vi.mocked(loadTeams).mockClear();
+
+    await runAgentRequest(
+      {
+        sessionId: "plain-session",
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "做个功能",
+        history: [],
+        providerId: "p1",
+        model: "m1",
+      },
+      { sessions: new Map() },
+    );
+
+    expect(loadTeams).not.toHaveBeenCalled();
+    expect(state.sessionConfigs.at(-1)?.teams).toEqual([]);
+    vi.mocked(listProviders).mockResolvedValue([]);
   });
 });

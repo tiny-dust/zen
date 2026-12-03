@@ -202,6 +202,12 @@ export type AgentStreamEvent =
       agent: import("./multi-agent").AgentNodeState;
       concurrency: { limit: number; running: number };
     }
+  /**
+   * 建议回复：本轮成功结束（done + stop）后异步生成的一条「下一步」提示。
+   * 只是输入框的占位提示，不是草稿；roundId 校验由渲染层按会话最近一轮比对，
+   * 迟到或跨轮的一律丢弃。飞书网关会收到该事件但不消费。
+   */
+  | { type: "reply_suggestion"; sessionId: string; roundId: string; text: string }
   | { type: "done"; sessionId: string; reason: AgentDoneReason; phase?: "insert" }
   | { type: "error"; sessionId: string; message: string }
   /**
