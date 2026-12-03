@@ -195,6 +195,38 @@ describe("remote app pairing and conversation", () => {
     expect(wrapper.findAll(".remote-message")).toHaveLength(2);
   });
 
+  it("只在快照带真实字段时显示上下文占比、委派卡与工具摘要", async () => {
+    pages.set("/api/sessions/s1", {
+      session,
+      usage: { inputTokens: 12_000, contextWindow: 128_000 },
+      messages: [{
+        id: "m1", role: "assistant", content: "已派发",
+        parts: [
+          { type: "tool", toolCallId: "c1", toolName: "spawnAgent", state: "ok", summary: "子任务已派发",
+            delegate: { name: "helper", task: "汇总日志", status: "running", expert: "后端专家" } },
+          { type: "tool", toolCallId: "c2", toolName: "readFile", state: "ok", summary: "读取 1 个文件" },
+        ],
+      }],
+    });
+    const wrapper = await mountPaired();
+    await wrapper.get(".remote-session").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".remote-head-context").text()).toBe("上下文 9%");
+    expect(wrapper.get(".remote-delegate-title").text()).toBe("委派智能体");
+    expect(wrapper.text()).toContain("后端专家");
+    expect(wrapper.text()).toContain("进行中");
+    expect(wrapper.text()).toContain("子任务已派发");
+    expect(wrapper.get(".remote-tool-summary").text()).toContain("工具 1");
+  });
+
+  it("快照没有 usage / parts 时整块不渲染，不留占位", async () => {
+    const wrapper = await mountPaired();
+    await wrapper.get(".remote-session").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".remote-head-context").exists()).toBe(false);
+    expect(wrapper.find(".remote-parts").exists()).toBe(false);
+  });
+
   it("subscribes after selection, unsubscribes on leave, and restores the snapshot on reconnect", async () => {
     vi.useFakeTimers();
     const wrapper = await mountPaired();

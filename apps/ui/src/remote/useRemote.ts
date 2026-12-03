@@ -33,8 +33,30 @@ export function readPairing(value: unknown): Pairing | null {
 }
 type Workspace = { id: string; name: string };
 type Session = { id: string; title: string; state: string; updatedAt?: string; workspaceId?: string | null };
-type Message = { id: string; role: string; content: string; createdAt?: string; offset?: number; totalLength?: number };
-type SessionDetail = { session: Session; messages: Message[]; nextCursor?: string | null };
+/**
+ * 中继下发的工具段：只有状态与展示摘要。
+ * 工具入参/输出与推理正文在桌面和中继都已过滤，手机端也只按这些字段渲染。
+ */
+export type RemoteToolPart = {
+  type: "tool";
+  toolCallId: string;
+  toolName: string;
+  state: string;
+  message?: string;
+  percent?: number;
+  summary?: string;
+  error?: string;
+  delegate?: { name: string; task: string; status: string; expert: string };
+};
+/** 上下文用量：真实上报的输入 token + 真实模型窗口；任一缺失即整块不渲染（不估算） */
+export type RemoteUsage = { inputTokens: number; contextWindow: number };
+type Message = {
+  id: string; role: string; content: string; createdAt?: string; offset?: number; totalLength?: number;
+  parts?: RemoteToolPart[];
+};
+type SessionDetail = {
+  session: Session; messages: Message[]; usage?: RemoteUsage | null; nextCursor?: string | null;
+};
 type BrowserEvent = { type?: string; status?: string; delta?: string; text?: string };
 export type ModelOption = { providerId: string; modelId: string; label: string; providerName: string };
 export type SkillOption = { name: string; description: string };
@@ -157,10 +179,51 @@ async function callRelay<T>(origin: string, path: string, token?: string, body?:
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
+function readToolPart(value: unknown): RemoteToolPart | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.type !== "tool" || typeof raw.toolCallId !== "string" || !raw.toolCallId ||
+    typeof raw.toolName !== "string" || !raw.toolName) return null;
+  const text = (input: unknown) => (typeof input === "string" ? input : "");
+  const delegate = raw.delegate && typeof raw.delegate === "object" ? raw.delegate as Record<string, unknown> : null;
+  return {
+    type: "tool",
+    toolCallId: raw.toolCallId,
+    toolName: raw.toolName,
+    state: text(raw.state),
+    ...(text(raw.message) ? { message: text(raw.message) } : {}),
+    ...(typeof raw.percent === "number" && Number.isFinite(raw.percent) ? { percent: raw.percent } : {}),
+    ...(text(raw.summary) ? { summary: text(raw.summary) } : {}),
+    ...(text(raw.error) ? { error: text(raw.error) } : {}),
+    ...(delegate ? {
+      delegate: {
+        name: text(delegate.name), task: text(delegate.task),
+        status: text(delegate.status), expert: text(delegate.expert),
+      },
+    } : {}),
+  };
+}
+
+function readUsage(value: unknown): RemoteUsage | null {
+  if (!value || typeof value !== "object") return null;
+  const { inputTokens, contextWindow } = value as { inputTokens?: unknown; contextWindow?: unknown };
+  if (typeof inputTokens !== "number" || !Number.isSafeInteger(inputTokens) || inputTokens <= 0) return null;
+  if (typeof contextWindow !== "number" || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return null;
+  return { inputTokens, contextWindow };
+}
+
 function visibleMessages(messages: Message[]): Message[] {
-  return messages.filter((message) =>
-    (message.role === "user" || message.role === "assistant") && typeof message.content === "string",
-  );
+  const visible: Message[] = [];
+  for (const message of messages) {
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (typeof message.content !== "string") continue;
+    const { parts: rawParts, ...rest } = message;
+    const parts = Array.isArray(rawParts)
+      ? rawParts.map(readToolPart).filter((part): part is RemoteToolPart => part !== null)
+      : [];
+    visible.push(parts.length ? { ...rest, parts } : rest);
+  }
+  return visible;
 }
 
 function mergePage(page: Message[], loaded: Message[]): Message[] {
@@ -195,6 +258,8 @@ export function useRemote(store: PairingStore) {
   /** 桌面声明的手机档位；未知（还没连上过 / 中继较旧）一律按只读渲染。 */
   const access = shallowRef<RemoteAccess | null>(null);
   const readOnly = computed(() => access.value !== "operate");
+  /** 桌面是否已声明过档位：false 表示还没同步到（不是「确实只读」，不能按缺省提示误导用户） */
+  const accessKnown = computed(() => access.value !== null);
   /** 中继按桌面档位变更主动断开（1008）后的内联提示，重连拿到最新状态即清除。 */
   const accessNotice = shallowRef("");
   const sessions = shallowRef<Session[]>([]);
@@ -204,6 +269,14 @@ export function useRemote(store: PairingStore) {
   const selectedSession = shallowRef<Session | null>(null);
   const messages = shallowRef<Message[]>([]);
   const olderCursor = shallowRef<string | null>(null);
+  /** 当前会话的上下文用量：桌面没给真实数据时保持 null，会话头整块不渲染 */
+  const usage = shallowRef<RemoteUsage | null>(null);
+  /** 上下文占比（%）：只用真实上报 token / 真实模型窗口 */
+  const contextPercent = computed(() => {
+    const current = usage.value;
+    if (!current) return null;
+    return Math.min(100, Math.round((current.inputTokens / current.contextWindow) * 100));
+  });
   const loadingOlder = shallowRef(false);
   const generating = shallowRef(false);
   const generationStatus = shallowRef("");
@@ -256,6 +329,7 @@ export function useRemote(store: PairingStore) {
     selectedSession.value = null;
     messages.value = [];
     olderCursor.value = null;
+    usage.value = null;
     generating.value = false;
     generationStatus.value = "";
     tasks.value = [];
@@ -347,6 +421,7 @@ export function useRemote(store: PairingStore) {
     selectedSession.value = null;
     messages.value = [];
     olderCursor.value = null;
+    usage.value = null;
     generating.value = false;
     generationStatus.value = "";
   }
@@ -357,6 +432,7 @@ export function useRemote(store: PairingStore) {
     selectedSession.value = sessions.value.find((session) => session.id === id) ?? null;
     messages.value = [];
     olderCursor.value = null;
+    usage.value = null;
     generating.value = false;
     generationStatus.value = "";
     subscribe(id);
@@ -390,6 +466,7 @@ export function useRemote(store: PairingStore) {
       selectedSession.value = result.detail.session;
       messages.value = result.loaded;
       olderCursor.value = result.cursor;
+      usage.value = readUsage(result.detail.usage);
       generating.value = result.detail.session.state === "running" || result.detail.session.state === "busy";
       if (!generating.value) generationStatus.value = "";
       error.value = "";
@@ -830,8 +907,8 @@ export function useRemote(store: PairingStore) {
   });
 
   return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, sessions, visibleSessions, workspaces, workspaceId, selected, selectedId,
-    messages, olderCursor, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
-    access, readOnly, accessNotice,
+    messages, olderCursor, usage, contextPercent, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
+    access, accessKnown, readOnly, accessNotice,
     drafts, setDraft, clearDraft,
     asks, currentAsk, answerAsk, catalog, refreshCatalog, setModel, refreshAsks,
     leaveSession, selectSession, loadOlder, createSession, send, archiveSession,

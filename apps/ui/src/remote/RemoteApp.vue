@@ -25,6 +25,7 @@ import RemoteAskInbox from "./RemoteAskInbox.vue";
 import RemoteComposerTools from "./RemoteComposerTools.vue";
 import RemoteTabBar from "./RemoteTabBar.vue";
 import RemoteTasks from "./RemoteTasks.vue";
+import RemoteToolParts from "./RemoteToolParts.vue";
 import { pairingStore } from "./pairingStore";
 import { appUpdate, checkAppUpdate, installAppUpdate, postponeUpdate } from "./appUpdate";
 import { clearAsk, notifyAsk, notifyAskActions, notifyGranted, notifyPermission, onNotifyAction } from "./notify";
@@ -311,6 +312,19 @@ const headerSubtitle = computed(() => {
   );
   return workspace ? `${agentName} · ${workspace.name}` : agentName;
 });
+
+/** 上下文占比：只有桌面给了真实 token 与真实窗口才显示，否则整块不渲染。 */
+const contextLabel = computed(() => {
+  const percent = remote.contextPercent.value;
+  return percent == null ? "" : remoteCopy.parts.context.replace("{percent}", String(percent));
+});
+const contextTitle = computed(() => {
+  const current = remote.usage.value;
+  if (!current) return "";
+  return remoteCopy.parts.contextTitle
+    .replace("{used}", current.inputTokens.toLocaleString("zh-CN"))
+    .replace("{limit}", current.contextWindow.toLocaleString("zh-CN"));
+});
 </script>
 
 <template>
@@ -326,6 +340,7 @@ const headerSubtitle = computed(() => {
         </div>
       </div>
       <div class="remote-head-actions">
+        <span v-if="view === 'conversation' && contextLabel" class="remote-head-context" :title="contextTitle">{{ contextLabel }}</span>
         <span v-if="view !== 'pair'" class="remote-head-status" :class="{ 'is-offline': !remote.online.value }" role="status" aria-live="polite">
           <span class="remote-head-dot" aria-hidden="true"></span>{{ statusLabel }}
         </span>
@@ -353,7 +368,7 @@ const headerSubtitle = computed(() => {
       aria-live="polite"
     >
       <span class="inline-block size-1.5 flex-none rounded-full bg-[var(--color-accent)]" aria-hidden="true"></span>
-      <span>{{ remoteCopy.app.readOnlyBanner }}</span>
+      <span>{{ remote.accessKnown.value ? remoteCopy.app.readOnlyBanner : remoteCopy.app.accessPending }}</span>
     </div>
     <div
       v-if="view !== 'pair' && remote.accessNotice.value"
@@ -563,6 +578,8 @@ const headerSubtitle = computed(() => {
                     role="assistant"
                     :streaming="remote.generating.value && message.id === remote.messages.value.at(-1)?.id"
                   />
+                  <!-- 委派卡与工具摘要：只有中继下发了 parts 才渲染 -->
+                  <RemoteToolParts v-if="message.parts?.length" :parts="message.parts" />
                 </template>
               </div>
             </div>
@@ -653,6 +670,7 @@ const headerSubtitle = computed(() => {
 .remote-header { position: relative; z-index: var(--z-overlay); flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; padding: max(6px, env(safe-area-inset-top)) 8px 6px 6px; border-bottom: 1px solid var(--color-line-soft); }
 .remote-heading { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; }
 .remote-head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.remote-head-context { flex: none; padding: 0 6px; border: 1px solid var(--color-line-soft); border-radius: 999px; color: var(--color-mut); font-size: 11px; line-height: 18px; white-space: nowrap; }
 .remote-head-status { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; color: var(--color-mut); font-size: 11px; white-space: nowrap; }
 .remote-head-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
 .remote-head-status.is-offline { color: var(--color-danger-fg); }
