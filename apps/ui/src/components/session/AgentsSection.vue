@@ -13,6 +13,7 @@ import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import DiscussionSection from "@/components/session/DiscussionSection.vue";
 import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
 import TeamEditorDialog from "@/components/session/TeamEditorDialog.vue";
 import { Button } from "@/components/ui/button";
@@ -306,4 +307,7 @@ async function confirmDelete() {
       @confirm="confirmDelete"
     />
   </section>
+
+  <!-- 讨论节常驻：多 Agent 群聊只讨论、不执行工具，结论需用户确认后才转任务 -->
+  <DiscussionSection :session-id="agentsStore.sessionId" />
 </template>

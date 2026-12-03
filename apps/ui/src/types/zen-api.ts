@@ -14,6 +14,9 @@ import type {
   ErrorReportRecord,
   ExpertProfile,
   ExpertTeam,
+  CreateDiscussionInput,
+  Discussion,
+  DiscussionSummary,
   ExternalSessionTrace,
   ExternalSessionsResult,
   ExternalClientCapability,
@@ -511,6 +514,18 @@ export interface ZenApi {
     list(): Promise<ExpertTeam[]>;
     save(teams: ExpertTeam[]): Promise<ExpertTeam[]>;
     delete(id: string): Promise<ExpertTeam[]>;
+  };
+  /** 多 Agent 群聊（讨论）：成员只讨论、不执行工具，结论需用户确认后才转任务 */
+  discussions: {
+    create(input: CreateDiscussionInput): Promise<Discussion>;
+    list(sessionId: string): Promise<DiscussionSummary[]>;
+    get(id: string): Promise<Discussion | null>;
+    cancel(id: string): Promise<Discussion>;
+    /** 提前结束并总结（用已完成发言出结论） */
+    finish(id: string): Promise<Discussion>;
+    retrySummary(id: string): Promise<Discussion>;
+    /** 订阅状态摘要变化；返回取消订阅 */
+    onUpdated(handler: (summary: DiscussionSummary) => void): () => void;
   };
   memory: {
     /** 对话记忆（对照 Nomi）：摘要 / 事实 / 档案 / 设置，与设备备注各自独立 */

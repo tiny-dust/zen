@@ -58,6 +58,7 @@ function stubZen(options: StubOptions = {}) {
         return [...stored];
       }),
   );
+  const discussionList = vi.fn(async () => []);
   vi.stubGlobal("zen", {
     teams: { list, save, delete: remove },
     experts: {
@@ -65,8 +66,9 @@ function stubZen(options: StubOptions = {}) {
       save: vi.fn(async (rows: ExpertProfile[]) => rows),
       templates: vi.fn(async () => []),
     },
+    discussions: { list: discussionList, onUpdated: vi.fn(() => vi.fn()) },
   });
-  return { list, save, remove };
+  return { list, save, remove, discussionList };
 }
 
 async function mountSection(): Promise<VueWrapper> {
@@ -234,6 +236,18 @@ describe("AgentsSection 团队节", () => {
     // 保存成功后强制重读（首次挂载 + 保存后各一次）
     expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(document.body.textContent ?? "").toContain("发布小组");
+  });
+});
+
+describe("AgentsSection 讨论节", () => {
+  it("讨论节常驻并展示空态与发起入口", async () => {
+    stubZen({ teams: [], experts: EXPERTS });
+    await mountSection();
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("讨论");
+    expect(text).toContain("还没有讨论");
+    expect(document.querySelector('[data-testid="discussion-create"]')).toBeTruthy();
   });
 });
 
