@@ -55,31 +55,49 @@ export interface PhaseModelDefaults {
   actModel?: PhaseModelRef | null;
 }
 
+/** 阶段模型来源：会话阶段覆盖 / 全局阶段默认 / 会话或请求模型回落 */
+export type PhaseModelSource = "override" | "default" | "fallback";
+
 /**
- * 阶段模型解析：仅会话开启 P/A 双模型时生效，优先级
+ * 阶段模型解析（含来源）：仅会话开启 P/A 双模型时生效，优先级
  * 会话阶段覆盖 → 全局阶段默认 → 调用方 fallback（自动路由/默认选择）。
  * plan 模式取 planModel，其余模式（interactive/autopilot）取 actModel。
  * 未开启 P/A 时直接用 fallback（单模型），阶段配置保留但不参与选模。
  */
+export function resolvePhaseModelWithSource(
+  session: SessionRecord,
+  mode: SessionMode,
+  fallback: { providerId: string | null | undefined; modelId: string | null | undefined },
+  defaults?: PhaseModelDefaults,
+): {
+  providerId: string | null | undefined;
+  modelId: string | null | undefined;
+  source: PhaseModelSource;
+} {
+  if (session.pairMode !== true) {
+    return { ...fallback, source: "fallback" };
+  }
+  const providerId = mode === "plan" ? session.planModelProviderId : session.actModelProviderId;
+  const modelId = mode === "plan" ? session.planModelId : session.actModelId;
+  if (providerId && modelId) {
+    return { providerId, modelId, source: "override" };
+  }
+  const globalDefault = mode === "plan" ? defaults?.planModel : defaults?.actModel;
+  if (globalDefault?.providerId && globalDefault.modelId) {
+    return { providerId: globalDefault.providerId, modelId: globalDefault.modelId, source: "default" };
+  }
+  return { ...fallback, source: "fallback" };
+}
+
+/** 阶段模型解析（只要选中的 provider/model，来源见 resolvePhaseModelWithSource） */
 export function resolvePhaseModel(
   session: SessionRecord,
   mode: SessionMode,
   fallback: { providerId: string | null | undefined; modelId: string | null | undefined },
   defaults?: PhaseModelDefaults,
 ): { providerId: string | null | undefined; modelId: string | null | undefined } {
-  if (session.pairMode !== true) {
-    return fallback;
-  }
-  const providerId = mode === "plan" ? session.planModelProviderId : session.actModelProviderId;
-  const modelId = mode === "plan" ? session.planModelId : session.actModelId;
-  if (providerId && modelId) {
-    return { providerId, modelId };
-  }
-  const globalDefault = mode === "plan" ? defaults?.planModel : defaults?.actModel;
-  if (globalDefault?.providerId && globalDefault.modelId) {
-    return { providerId: globalDefault.providerId, modelId: globalDefault.modelId };
-  }
-  return fallback;
+  const { providerId, modelId } = resolvePhaseModelWithSource(session, mode, fallback, defaults);
+  return { providerId, modelId };
 }
 
 /** 各模式的系统提示词追加指令（interactive 返回空串） */

@@ -202,6 +202,11 @@ export class BrowserViewManager {
         width: Math.max(40, Math.min(Math.round(b.width), Math.max(40, winW))),
         height: Math.max(40, Math.min(Math.round(b.height), Math.max(40, winH - minTop))),
       };
+      // 面板重新打开时确保视图真的挂在窗口上：agent 后台操作会把它摘出窗口渲染，
+      // 只设 bounds/visible 而不重新挂回，页面就是"加载了但看不见"。
+      if (win) {
+        this.attachViewTo(win);
+      }
       view.setVisible(true);
       view.setBounds(rect);
       this.setStatus({ visible: true });

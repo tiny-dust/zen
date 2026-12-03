@@ -72,6 +72,7 @@ import {
   appendSessionModeDirective,
   isPlanApproval,
   resolvePhaseModel,
+  resolvePhaseModelWithSource,
   resolveRunSessionMode,
   shouldAutoPlan,
 } from "./session-mode";
@@ -85,6 +86,7 @@ import type {
   BrowserElementRef,
   ChatMessage,
   ChatTurn,
+  PhaseModelInfo,
   PhaseModelRef,
   SessionGoal,
   SessionMode,
@@ -222,6 +224,29 @@ interface PhaseRunOptions {
   collectText?: boolean;
   /** 执行段：注入上一段产出的计划 */
   planContext?: string;
+  /** 本段在流水线中的角色（plan/act）；单段 run 缺省 */
+  phase?: "plan" | "act";
+  /** 本段实际使用的模型：随 phase_start 下发并写进该段消息 meta，供界面标注 */
+  phaseModel?: PhaseModelInfo;
+}
+
+/** 阶段模型解析结果 → 事件/消息里可展示的模型信息（名称取自供应商配置） */
+async function describePhaseModel(target: {
+  providerId?: string | null;
+  modelId?: string | null;
+  source?: PhaseModelInfo["source"];
+}): Promise<PhaseModelInfo | undefined> {
+  if (!target.providerId || !target.modelId) {
+    return undefined;
+  }
+  const provider = (await listProviders()).find((item) => item.id === target.providerId);
+  const model = provider?.models.find((item) => item.id === target.modelId);
+  return {
+    providerId: target.providerId,
+    modelId: target.modelId,
+    label: model?.name || provider?.name || target.modelId,
+    ...(target.source ? { source: target.source } : {}),
+  };
 }
 
 interface PhaseRunResult extends AgentRunResult {
@@ -549,6 +574,17 @@ async function runAgentSinglePhase(
     content: "",
     createdAt: Date.now(),
     parts: [],
+    // 两阶段段：把该段实际模型写进消息 meta，重载会话后仍能标注「这段谁跑的」
+    ...(phase.phase && phase.phaseModel
+      ? {
+          meta: {
+            phase: phase.phase,
+            model: phase.phaseModel.label,
+            modelProviderId: phase.phaseModel.providerId,
+            modelId: phase.phaseModel.modelId,
+          },
+        }
+      : {}),
   };
   let persisted = false;
   let usageProviderId: string | null = null;
@@ -828,19 +864,32 @@ async function runAgentSinglePhase(
           autoPlan: request.autoPlan,
         })
       ) {
-        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "plan" });
+        // 两段各自的实际模型：与内层 run 用同一解析函数，事件里带的就是真正传给请求的那份
+        const planModel = await describePhaseModel(
+          resolvePhaseModelWithSource(phaseSession!, "plan", fallback, phaseDefaults),
+        );
+        const actModel = await describePhaseModel(
+          resolvePhaseModelWithSource(phaseSession!, runMode, fallback, phaseDefaults),
+        );
+        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "plan", model: planModel });
         const planRun = await runAgentSinglePhase(request, options, {
           forcedMode: "plan",
           suppressDoneToUi: true,
           collectText: true,
+          phase: "plan",
+          phaseModel: planModel,
         });
         const planText = (planRun.text ?? "").trim();
         // 计划段失败/取消/暂停/无正文：不再进入执行段
         if (!planRun.ok || !planText || (planRun.doneReason && planRun.doneReason !== "stop")) {
           return planRun;
         }
-        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act" });
-        return runAgentSinglePhase(request, options, { planContext: planText });
+        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel });
+        return runAgentSinglePhase(request, options, {
+          planContext: planText,
+          phase: "act",
+          phaseModel: actModel,
+        });
       }
     }
 

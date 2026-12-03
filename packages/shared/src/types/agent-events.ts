@@ -101,6 +101,19 @@ export interface WebSearchProviderStatus {
 
 export type WebSearchStatus = Record<WebSearchApiProviderId, WebSearchProviderStatus>;
 
+/**
+ * 某个阶段实际使用的模型：主进程选模后的结果（真正传给请求的那份），
+ * 供渲染层标注「这一段由哪个模型跑的」，不由前端按配置推断。
+ */
+export interface PhaseModelInfo {
+  providerId: string;
+  modelId: string;
+  /** 展示名：模型名，取不到时退回供应商名 */
+  label: string;
+  /** 来源：会话阶段覆盖 / 全局阶段默认 / 会话或请求模型回落 */
+  source?: "override" | "default" | "fallback";
+}
+
 export type AgentStreamEvent =
   | { type: "delta"; sessionId: string; text: string }
   | { type: "reasoning_delta"; sessionId: string; text: string }
@@ -169,6 +182,8 @@ export type AgentStreamEvent =
       type: "phase_start";
       sessionId: string;
       phase: "plan" | "act";
+      /** 该阶段实际使用的模型（主进程选模结果，非渲染层推断）；旧事件缺省 */
+      model?: PhaseModelInfo;
     }
   /**
    * 自动两阶段：plan 模型预生成的计划（已落库为一条 assistant 消息）。

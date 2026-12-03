@@ -10,6 +10,7 @@ import {
   isPlanApproval,
   resolveRunSessionMode,
   resolvePhaseModel,
+  resolvePhaseModelWithSource,
   sessionModeDirective,
   shouldAutoPlan,
 } from "./session-mode";
@@ -99,6 +100,22 @@ describe("resolvePhaseModel", () => {
     planModel: { providerId: "g-plan", modelId: "gm-plan" },
     actModel: { providerId: "g-act", modelId: "gm-act" },
   };
+
+  it("resolvePhaseModelWithSource 标出来源：会话覆盖 / 全局默认 / 回落", () => {
+    expect(resolvePhaseModelWithSource(session, "plan", fallback, defaults)).toMatchObject({
+      providerId: "p-plan",
+      modelId: "m-plan",
+      source: "override",
+    });
+    // 会话未覆盖该段 → 取全局阶段默认
+    expect(
+      resolvePhaseModelWithSource({ ...session, actModelProviderId: null }, "interactive", fallback, defaults),
+    ).toMatchObject({ providerId: "g-act", modelId: "gm-act", source: "default" });
+    // 未开启 P/A → 回落调用方 fallback（单模型）
+    expect(
+      resolvePhaseModelWithSource({ ...session, pairMode: false }, "plan", fallback, defaults),
+    ).toMatchObject({ providerId: "default", modelId: "default-model", source: "fallback" });
+  });
 
   it("会话阶段覆盖优先于全局阶段默认", () => {
     expect(resolvePhaseModel(session, "plan", fallback, defaults)).toEqual({

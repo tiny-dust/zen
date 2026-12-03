@@ -403,13 +403,97 @@ describe("自动两阶段（P/A 双模型）", () => {
 
     expect(result.ok).toBe(true);
     // 两段都跑了：计划段 + 执行段各一次 phase_start，且各用自己的模型
-    expect(events.filter((event) => event.type === "phase_start")).toHaveLength(2);
+    const phaseStarts = events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "phase_start" }> =>
+        event.type === "phase_start",
+    );
+    expect(phaseStarts).toHaveLength(2);
     expect(state.ranModels).toEqual(["m-plan", "m-act"]);
+    // 事件里的模型就是真正传给请求的那份（含来源），前端不需要猜
+    expect(phaseStarts[0]).toMatchObject({
+      phase: "plan",
+      model: { providerId: "p-plan", modelId: "m-plan", label: "m-plan", source: "override" },
+    });
+    expect(phaseStarts[1]).toMatchObject({
+      phase: "act",
+      model: { providerId: "p-act", modelId: "m-act", label: "m-act", source: "fallback" },
+    });
     // 内层段不再重复落库，否则一次发送会存下多条同样的用户消息
     const userSaves = vi
       .mocked(appendMessage)
       .mock.calls.filter(([, message]) => message.role === "user");
     expect(userSaves).toHaveLength(1);
+  });
+
+  it("pairMode 关闭：只有 act 一段，没有 P 段事件", async () => {
+    state.sessionRecord = {
+      session: {
+        id: "pair-off",
+        mode: "interactive",
+        pairMode: false,
+        planModelProviderId: "p-plan",
+        planModelId: "m-plan",
+      },
+      messages: [],
+      taskLists: [],
+    };
+    vi.mocked(listProviders).mockResolvedValue([
+      providerSummary("p-plan", "m-plan"),
+      providerSummary("p-act", "m-act"),
+    ]);
+    state.ranModels = [];
+    const events: AgentStreamEvent[] = [];
+
+    const result = await runAgentRequest(
+      {
+        sessionId: "pair-off",
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "做个功能",
+        history: [],
+        providerId: "p-act",
+        model: "m-act",
+      },
+      { sessions: new Map(), send: (event) => events.push(event) },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(state.ranModels).toEqual(["m-act"]);
+    expect(events.some((event) => event.type === "phase_start")).toBe(false);
+  });
+
+  it("pairMode 开启但计划模型与会话模型相同：不编排 P 段", async () => {
+    state.sessionRecord = {
+      session: {
+        id: "pair-same",
+        mode: "interactive",
+        pairMode: true,
+        planModelProviderId: "p-act",
+        planModelId: "m-act",
+      },
+      messages: [],
+      taskLists: [],
+    };
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p-act", "m-act")]);
+    state.ranModels = [];
+    const events: AgentStreamEvent[] = [];
+
+    const result = await runAgentRequest(
+      {
+        sessionId: "pair-same",
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "做个功能",
+        history: [],
+        providerId: "p-act",
+        model: "m-act",
+      },
+      { sessions: new Map(), send: (event) => events.push(event) },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(state.ranModels).toEqual(["m-act"]);
+    expect(events.some((event) => event.type === "phase_start")).toBe(false);
   });
 });
 
