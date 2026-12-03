@@ -40,6 +40,7 @@ import {
   joinRelPath,
   parentDirPath,
   pasteTargetDir,
+  pickPanelRoot,
   remapSetAfterRename,
 } from "./file-tree-ops";
 
@@ -72,8 +73,29 @@ function onSplitResize(size: number) {
   splitPct.value = size;
 }
 
+/**
+ * 公共区会话没有工作区，Agent 把文件写在会话缓存目录；文件面板必须用同一个根，
+ * 否则引用是相对路径、FileViewer 拿不到 root 就会显示空白。
+ */
+const sessionRoot = ref("");
+watch(
+  () => chatStore.sessionId,
+  async (id) => {
+    if (!id) {
+      sessionRoot.value = "";
+      return;
+    }
+    const root = await window.zen?.session.root?.(id).catch(() => null);
+    sessionRoot.value = root ?? "";
+  },
+  { immediate: true },
+);
+
 const treeRoot = computed(() =>
-  worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)),
+  pickPanelRoot(
+    worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)),
+    sessionRoot.value,
+  ),
 );
 const fileCount = computed(() => files.value.filter((item) => !item.isDir).length);
 

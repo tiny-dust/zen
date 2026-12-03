@@ -77,6 +77,11 @@ import type {
   ConversationMemoryList,
   ConversationMemorySettings,
   ConversationMemoryState,
+  EpisodeConsolidationApplyResult,
+  EpisodeConsolidationResult,
+  MemoryEpisode,
+  PersonaConsolidationApplyResult,
+  PersonaConsolidationResult,
   MemoryIngestMessage,
   MemoryIngestResult,
   MemoryNote,
@@ -518,6 +523,23 @@ export interface ZenApi {
       setSettings(patch: Partial<ConversationMemorySettings>): Promise<ConversationMemoryState>;
       exportAll(format: "json" | "md"): Promise<{ ok: boolean; path?: string; error?: string }>;
       clear(): Promise<ConversationMemoryList>;
+      /** 对话摘要整固预览：只算 diff 不落盘；失败返回 {ok:false, error} */
+      consolidateEpisodesPreview(
+        providerId: string,
+        modelId: string,
+      ): Promise<EpisodeConsolidationResult>;
+      /** 应用对话摘要整固：按 id 只写 title/summary，其余字段以磁盘为准 */
+      applyEpisodesConsolidation(after: MemoryEpisode[]): Promise<EpisodeConsolidationApplyResult>;
+      /** 用户档案整固预览：纯文本整理，不落盘 */
+      consolidatePersonaPreview(
+        providerId: string,
+        modelId: string,
+      ): Promise<PersonaConsolidationResult>;
+      /** 应用用户档案整固：expected 为预览时原文，磁盘已变更时拒绝覆盖 */
+      applyPersonaConsolidation(
+        text: string,
+        expected?: string,
+      ): Promise<PersonaConsolidationApplyResult>;
       onChanged(handler: () => void): () => void;
     };
     /** 设备域只含分类索引（数量 + 摘要），正文走 notes() 按需读取 */
@@ -581,6 +603,7 @@ export interface ZenApi {
   };
   session: {
     create(workspaceId: string | null, id?: string): Promise<SessionRecord>;
+    root(id: string): Promise<string | null>;
     worktree(id: string): Promise<SessionWorktree | null>;
     createWorktree(id: string): Promise<{ ok: boolean; worktree?: SessionWorktree; error?: string }>;
     removeWorktree(id: string): Promise<{ ok: boolean; error?: string }>;

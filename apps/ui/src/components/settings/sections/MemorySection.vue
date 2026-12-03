@@ -39,6 +39,7 @@ import type {
   ConversationMemoryList,
   ConversationMemorySettings,
   ConversationMemoryState,
+  EpisodeConsolidationResult,
   MemoryCategory,
   MemoryConsolidationResult,
   MemoryEpisode,
@@ -49,6 +50,7 @@ import type {
   MemoryNote,
   MemoryScope,
   MemoryView,
+  PersonaConsolidationResult,
   ProviderSummary,
 } from "@zen/shared";
 
@@ -200,9 +202,12 @@ async function loadPersona() {
   if (!conv) {
     return;
   }
-  persona.value = await conv.persona();
-  if (!personaDirty.value) {
-    personaDraft.value = persona.value;
+  const next = await conv.persona();
+  // 先判断脏状态再赋值：先写 persona 会让 personaDirty 变成 true，草稿就永远同步不上
+  const dirty = personaDirty.value;
+  persona.value = next;
+  if (!dirty) {
+    personaDraft.value = next;
   }
 }
 
@@ -731,7 +736,11 @@ async function loadProviders() {
   }
 }
 
-async function startConsolidate(scope: MemoryScope) {
+/**
+ * 打开备注整固弹窗。presetModelKey 非空时（设置页统一入口已选好模型）直接生成预览，
+ * 省掉在弹窗里再选一次模型。
+ */
+async function startConsolidate(scope: MemoryScope, presetModelKey = "") {
   const zen = window.zen;
   if (!zen?.memory || !zen.models || consolidateScope.value) {
     return;
@@ -743,6 +752,10 @@ async function startConsolidate(scope: MemoryScope) {
   previewResult.value = null;
   previewError.value = "";
   await loadProviders();
+  if (presetModelKey && availableModels.value.some((item) => item.key === presetModelKey)) {
+    selectedModelKey.value = presetModelKey;
+    await generatePreview();
+  }
 }
 
 async function generatePreview() {
@@ -810,6 +823,237 @@ function closeConsolidate() {
   modelsError.value = "";
   previewResult.value = null;
   previewError.value = "";
+}
+
+// ---------------------------------------------------------------------------
+// 对话记忆 / 用户档案整固：同一套「生成预览 → 审阅 → 确认写回」
+// 与备注整固共用模型列表；确认前不落盘，取消不写。
+// ---------------------------------------------------------------------------
+
+type ConvConsolidateTarget = "episodes" | "persona";
+type UnifiedConsolidateTarget = MemoryScope | ConvConsolidateTarget;
+
+const convConsolidateTarget = ref<ConvConsolidateTarget | null>(null);
+const episodePreview = ref<EpisodeConsolidationResult | null>(null);
+const personaPreview = ref<PersonaConsolidationResult | null>(null);
+/** 预览时的档案原文：apply 时作为 expected，磁盘已变更则拒绝覆盖 */
+const personaExpected = ref("");
+const personaAfterDraft = ref("");
+const convPreviewBusy = ref(false);
+const convApplyBusy = ref(false);
+const convPreviewError = ref("");
+
+/** 设置与导出的统一入口：选择整固对象与模型，不修改任何设置开关 */
+const unifiedTarget = ref<UnifiedConsolidateTarget>("episodes");
+const unifiedModelKey = ref("");
+
+const unifiedTargetOptions = computed<
+  Array<{ value: UnifiedConsolidateTarget; label: string }>
+>(() => [
+  { value: "user", label: t("settings.agent.userHabits") },
+  { value: "device", label: t("settings.agent.deviceNotes") },
+  { value: "episodes", label: t("memory.tabs.episodes") },
+  { value: "persona", label: t("memory.tabs.persona") },
+]);
+
+const convConsolidateTitle = computed(() =>
+  convConsolidateTarget.value === "persona"
+    ? t("memory.consolidate.personaTitle")
+    : t("memory.consolidate.episodesTitle"),
+);
+const convConsolidateDesc = computed(() =>
+  convConsolidateTarget.value === "persona"
+    ? t("memory.consolidate.personaDesc")
+    : t("memory.consolidate.episodesDesc"),
+);
+/** after 可继续编辑：与原档案不同才允许保存 */
+const personaAfterDirty = computed(
+  () => personaAfterDraft.value.trim() !== (personaPreview.value?.before ?? "").trim(),
+);
+
+interface EpisodeDiffRow {
+  id: string;
+  title: string;
+  summary: string;
+  status: "changed" | "merged" | "unchanged";
+  mergedFrom: string[];
+}
+
+/** 逐条标记改写 / 合并 / 未变；合并项显示来源 id（后端预览已校验同会话与非置顶） */
+const episodeDiffRows = computed<EpisodeDiffRow[]>(() => {
+  const result = episodePreview.value;
+  if (!result) {
+    return [];
+  }
+  const beforeById = new Map(result.before.map((item) => [item.id, item]));
+  const merged = result.merged ?? {};
+  return result.after.map((item) => {
+    const original = beforeById.get(item.id);
+    const mergedFrom = merged[item.id] ?? [];
+    const rewritten =
+      !!original && (original.title !== item.title || original.summary !== item.summary);
+    return {
+      id: item.id,
+      title: item.title,
+      summary: item.summary,
+      status: mergedFrom.length ? "merged" : rewritten ? "changed" : "unchanged",
+      mergedFrom,
+    };
+  });
+});
+/** before 里已被合并掉的条目：左栏标注，右栏不再单列 */
+const episodeMergedAway = computed<Set<string>>(() => {
+  const result = episodePreview.value;
+  if (!result) {
+    return new Set<string>();
+  }
+  const afterIds = new Set(result.after.map((item) => item.id));
+  return new Set(
+    result.before.filter((item) => !afterIds.has(item.id)).map((item) => item.id),
+  );
+});
+
+/** 打开对话记忆 / 用户档案整固弹窗；presetModelKey 非空时直接生成预览 */
+async function startConvConsolidate(target: ConvConsolidateTarget, presetModelKey = "") {
+  const zen = window.zen;
+  if (!zen?.memory || !zen.models || convConsolidateTarget.value) {
+    return;
+  }
+  // 档案有未保存修改时不动：否则预览结果会覆盖用户正在编辑的内容
+  if (target === "persona" && personaDirty.value) {
+    convError.value = t("memory.consolidate.personaDirty");
+    return;
+  }
+  convError.value = "";
+  convConsolidateTarget.value = target;
+  episodePreview.value = null;
+  personaPreview.value = null;
+  personaAfterDraft.value = "";
+  personaExpected.value = "";
+  convPreviewError.value = "";
+  selectedModelKey.value = "";
+  providers.value = [];
+  modelsError.value = "";
+  await loadProviders();
+  if (presetModelKey && availableModels.value.some((item) => item.key === presetModelKey)) {
+    selectedModelKey.value = presetModelKey;
+    await generateConvPreview();
+  }
+}
+
+async function generateConvPreview() {
+  const conv = conversationBridge();
+  const target = convConsolidateTarget.value;
+  const model = availableModels.value.find((item) => item.key === selectedModelKey.value);
+  if (!conv || !target || !model || convPreviewBusy.value) {
+    return;
+  }
+  convPreviewError.value = "";
+  convPreviewBusy.value = true;
+  try {
+    if (target === "episodes") {
+      const result = await conv.consolidateEpisodesPreview(model.providerId, model.modelId);
+      if (!result.ok) {
+        convPreviewError.value = result.error ?? "";
+        return;
+      }
+      episodePreview.value = result;
+    } else {
+      const result = await conv.consolidatePersonaPreview(model.providerId, model.modelId);
+      if (!result.ok) {
+        convPreviewError.value = result.error ?? "";
+        return;
+      }
+      personaPreview.value = result;
+      personaExpected.value = result.before;
+      personaAfterDraft.value = result.after;
+    }
+  } catch (error) {
+    convPreviewError.value = errText(error);
+  } finally {
+    convPreviewBusy.value = false;
+  }
+}
+
+async function applyConvConsolidated() {
+  const conv = conversationBridge();
+  const target = convConsolidateTarget.value;
+  if (!conv || !target) {
+    return;
+  }
+  convApplyBusy.value = true;
+  convPreviewError.value = "";
+  try {
+    if (target === "episodes") {
+      const result = episodePreview.value;
+      if (!result) {
+        return;
+      }
+      // zen-005：ref 内对象过桥前先序列化成纯值
+      const applied = await conv.applyEpisodesConsolidation(
+        JSON.parse(JSON.stringify(result.after)) as MemoryEpisode[],
+      );
+      if (!applied.ok) {
+        convPreviewError.value = applied.error ?? "";
+        return;
+      }
+      episodes.value = applied.episodes;
+      void loadState().catch((error: unknown) => {
+        convError.value = errText(error);
+      });
+      convNotice.value = t("memory.consolidate.episodesSaved");
+    } else {
+      const applied = await conv.applyPersonaConsolidation(
+        personaAfterDraft.value,
+        personaExpected.value,
+      );
+      if (!applied.ok) {
+        convPreviewError.value = applied.error ?? "";
+        return;
+      }
+      persona.value = applied.persona;
+      personaDraft.value = applied.persona;
+      convNotice.value = t("memory.consolidate.personaSaved");
+      await loadState();
+    }
+    convConsolidateTarget.value = null;
+    episodePreview.value = null;
+    personaPreview.value = null;
+    personaAfterDraft.value = "";
+    personaExpected.value = "";
+  } catch (error) {
+    convPreviewError.value = errText(error);
+  } finally {
+    convApplyBusy.value = false;
+  }
+}
+
+function closeConvConsolidate() {
+  if (convPreviewBusy.value || convApplyBusy.value) {
+    return;
+  }
+  ++modelsRequestId;
+  convConsolidateTarget.value = null;
+  episodePreview.value = null;
+  personaPreview.value = null;
+  personaAfterDraft.value = "";
+  personaExpected.value = "";
+  convPreviewError.value = "";
+  selectedModelKey.value = "";
+  providers.value = [];
+  modelsLoading.value = false;
+  modelsError.value = "";
+}
+
+/** 设置与导出的「开始整固」：按对象分派到备注整固或对话记忆 / 档案整固 */
+async function startUnifiedConsolidate() {
+  const target = unifiedTarget.value;
+  const modelKey = unifiedModelKey.value;
+  if (target === "device" || target === "user") {
+    await startConsolidate(target, modelKey);
+    return;
+  }
+  await startConvConsolidate(target, modelKey);
 }
 
 watch(tab, (next) => {
@@ -917,17 +1161,11 @@ onUnmounted(() => {
         <TabsTrigger value="facts" data-testid="mem-tab-facts" class="text-[12px]">
           {{ t("memory.tabs.facts") }}
           <span class="rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-mut)]">
-            {{ convStats.facts }}
+            {{ convStats.facts + deviceTotal + userNoteList.length }}
           </span>
         </TabsTrigger>
         <TabsTrigger value="persona" data-testid="mem-tab-persona" class="text-[12px]">
           {{ t("memory.tabs.persona") }}
-        </TabsTrigger>
-        <TabsTrigger value="device" data-testid="mem-tab-device" class="text-[12px]">
-          {{ t("memory.tabs.device") }}
-          <span class="rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-mut)]">
-            {{ deviceTotal + userNoteList.length }}
-          </span>
         </TabsTrigger>
         <TabsTrigger value="settings" data-testid="mem-tab-settings" class="text-[12px]">
           {{ t("memory.tabs.settings") }}
@@ -955,6 +1193,15 @@ onUnmounted(() => {
             <Loader2 v-if="summarizing" class="size-3.5 animate-spin" aria-hidden="true" />
             <Sparkles v-else :size="13" data-icon="inline-start" />
             {{ summarizing ? t("memory.episodes.summarizing") : t("memory.episodes.summarizeNow") }}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="mem-episodes-consolidate"
+            :disabled="!convStats.episodes || convPreviewBusy"
+            @click="startConvConsolidate('episodes')"
+          >
+            <Sparkles :size="13" data-icon="inline-start" />{{ t("memory.consolidate.action") }}
           </Button>
         </div>
 
@@ -1164,97 +1411,8 @@ onUnmounted(() => {
             </div>
           </li>
         </ul>
-      </TabsContent>
 
-      <!-- 3. 用户档案 -->
-      <TabsContent value="persona" class="flex flex-col gap-2">
-        <p class="m-0 text-[11px] leading-relaxed text-[var(--color-mut)]">
-          {{ t("memory.persona.hint") }}
-        </p>
-        <Textarea
-          v-model="personaDraft"
-          rows="8"
-          maxlength="8000"
-          class="min-h-32 text-[12px]"
-          data-testid="mem-persona"
-          :placeholder="t('memory.persona.placeholder')"
-          :aria-label="t('memory.tabs.persona')"
-          @keydown.meta.s.prevent="savePersona"
-          @keydown.ctrl.s.prevent="savePersona"
-        />
-        <div class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[10px] tabular-nums text-[var(--color-dim)]">
-            {{ t("memory.persona.chars", { count: personaDraft.length }) }}
-          </span>
-          <span v-if="personaDirty" class="text-[10px] text-[var(--color-warn,#d97709)]">
-            {{ t("memory.persona.dirty") }}
-          </span>
-          <span class="flex-1" />
-          <Button variant="default" size="sm" :disabled="!personaDirty" @click="savePersona">
-            {{ t("memory.persona.save") }}
-          </Button>
-        </div>
-      </TabsContent>
-
-      <!-- 4. 设备与习惯（既有能力原样搬入） -->
-      <TabsContent value="device" class="flex flex-col gap-3">
-        <p class="m-0 text-[11px] leading-relaxed text-[var(--color-mut)]">
-          {{ t("memory.device.hint") }}
-        </p>
-
-        <!-- 设备环境：只读快照，元信息按字段行对齐 -->
-        <div
-          v-if="memory?.device"
-          class="overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-set-card)]"
-        >
-          <header class="flex items-center gap-2 border-b border-[var(--color-line-soft)] px-3 py-2">
-            <span class="min-w-0 flex-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
-              {{ t("settings.agent.deviceSnapshot") }}
-            </span>
-            <span class="flex-none text-[11px] text-[var(--color-dim)]">
-              {{ t("settings.agent.collectedAt", { time: formatTime(memory.device.collectedAt) }) }}
-            </span>
-            <Button variant="outline" size="sm" :disabled="memoryBusy" @click="recollect">
-              <RefreshCw :size="13" data-icon="inline-start" />{{ t("settings.agent.recollect") }}
-            </Button>
-          </header>
-          <div class="flex flex-col px-3 py-1.5">
-            <div class="field-row">
-              <span class="field-row-label">{{ t("settings.agent.metaSystem") }}</span>
-              <span class="field-row-value">{{ memory.device.platform }} {{ memory.device.arch }}</span>
-            </div>
-            <div class="field-row">
-              <span class="field-row-label">{{ t("settings.agent.metaShell") }}</span>
-              <span class="field-row-value">{{ memory.device.shell }}</span>
-            </div>
-            <div v-if="memory.device.timezone" class="field-row">
-              <span class="field-row-label">{{ t("settings.agent.metaTimezone") }}</span>
-              <span class="field-row-value">
-                {{ memory.device.timezone }}
-                <template v-if="memory.device.locale"> · {{ memory.device.locale }}</template>
-              </span>
-            </div>
-            <div class="field-row">
-              <span class="field-row-label">{{ t("settings.agent.metaHome") }}</span>
-              <span class="field-row-value">{{ memory.device.home }}</span>
-            </div>
-            <div v-if="deviceTools.length" class="field-row">
-              <span class="field-row-label">{{ t("settings.agent.metaTools") }}</span>
-              <div class="flex flex-wrap gap-1.5 pt-1">
-                <span
-                  v-for="[name, path] in deviceTools"
-                  :key="name"
-                  class="inline-flex max-w-full items-baseline gap-1 rounded-md bg-[var(--color-chip-bg)] px-1.5 py-0.5 text-[10px] text-[var(--color-mut)]"
-                  :title="`${name} = ${path}`"
-                >
-                  <span class="font-[family-name:var(--font-mono)] text-[var(--color-txt)]">{{ name }}</span>
-                  <span class="min-w-0 truncate font-[family-name:var(--font-mono)]">{{ path }}</span>
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
+        <!-- 个人习惯与开发环境备注：原「设备与习惯」按类型并入这里 -->
         <!-- 设备备注：分类索引（数量 + 摘要），展开某类才读取正文 -->
         <div class="overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-set-card)]">
           <header class="flex flex-wrap items-center gap-2 border-b border-[var(--color-line-soft)] px-3 py-2">
@@ -1429,7 +1587,50 @@ onUnmounted(() => {
             </Button>
           </div>
         </div>
+
       </TabsContent>
+
+      <!-- 3. 用户档案 -->
+      <TabsContent value="persona" class="flex flex-col gap-2">
+        <p class="m-0 text-[11px] leading-relaxed text-[var(--color-mut)]">
+          {{ t("memory.persona.hint") }}
+        </p>
+        <Textarea
+          v-model="personaDraft"
+          rows="8"
+          maxlength="8000"
+          class="min-h-32 text-[12px]"
+          data-testid="mem-persona"
+          :placeholder="t('memory.persona.placeholder')"
+          :aria-label="t('memory.tabs.persona')"
+          @keydown.meta.s.prevent="savePersona"
+          @keydown.ctrl.s.prevent="savePersona"
+        />
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[10px] tabular-nums text-[var(--color-dim)]">
+            {{ t("memory.persona.chars", { count: personaDraft.length }) }}
+          </span>
+          <span v-if="personaDirty" class="text-[10px] text-[var(--color-warn,#d97709)]">
+            {{ t("memory.persona.dirty") }}
+          </span>
+          <span class="flex-1" />
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="mem-persona-consolidate"
+            :disabled="personaDirty || !persona.trim() || convPreviewBusy"
+            :title="personaDirty ? t('memory.consolidate.personaDirty') : undefined"
+            @click="startConvConsolidate('persona')"
+          >
+            <Sparkles :size="13" data-icon="inline-start" />{{ t("memory.consolidate.action") }}
+          </Button>
+          <Button variant="default" size="sm" :disabled="!personaDirty" @click="savePersona">
+            {{ t("memory.persona.save") }}
+          </Button>
+        </div>
+      </TabsContent>
+
+      <!-- 4. 设备与习惯（既有能力原样搬入） -->
 
       <!-- 5. 设置与导出 -->
       <TabsContent value="settings" class="flex flex-col gap-2">
@@ -1495,6 +1696,82 @@ onUnmounted(() => {
           </p>
           <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
             {{ t("memory.settings.modelHint") }}
+          </p>
+        </div>
+
+        <!-- 记忆整固统一入口：只选对象与模型，不改任何设置开关 -->
+        <div
+          class="flex flex-col gap-1.5 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-set-card)] px-3 py-2"
+          data-testid="mem-consolidate-section"
+        >
+          <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
+            {{ t("memory.consolidate.sectionTitle") }}
+          </span>
+          <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
+            {{ t("memory.consolidate.sectionDesc") }}
+          </p>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Select v-model="unifiedTarget">
+              <SelectTrigger
+                id="consolidate-target"
+                size="sm"
+                class="h-8 min-w-0 flex-1 text-[12px]"
+                :aria-label="t('memory.consolidate.target')"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem
+                    v-for="option in unifiedTargetOptions"
+                    :key="option.value"
+                    :value="option.value"
+                  >
+                    {{ option.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <Select v-if="availableModels.length" v-model="unifiedModelKey">
+              <SelectTrigger
+                id="consolidate-unified-model"
+                size="sm"
+                class="h-8 min-w-0 flex-1 text-[12px]"
+                :aria-label="t('settings.agent.consolidateModel')"
+              >
+                <SelectValue :placeholder="t('settings.agent.consolidateModelPlaceholder')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem v-for="model in availableModels" :key="model.key" :value="model.key">
+                    {{ model.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="default"
+              size="sm"
+              data-testid="mem-consolidate-start"
+              :disabled="modelsLoading || !!modelsError || !unifiedModelKey"
+              @click="startUnifiedConsolidate"
+            >
+              <Sparkles :size="13" data-icon="inline-start" />{{ t("memory.consolidate.start") }}
+            </Button>
+          </div>
+          <p v-if="modelsLoading" role="status" class="m-0 text-[11px] text-[var(--color-dim)]">
+            {{ t("settings.agent.consolidateModelsLoading") }}
+          </p>
+          <p v-else-if="modelsError" role="alert" class="m-0 text-[11px] text-[var(--color-err)]">
+            {{ t("settings.agent.consolidateModelsFailed", { error: modelsError }) }}
+          </p>
+          <template v-else-if="!availableModels.length">
+            <p class="m-0 text-[11px] text-[var(--color-dim)]">
+              {{ t("settings.agent.consolidateNoModels") }}
+            </p>
+          </template>
+          <p v-else-if="!unifiedModelKey" class="m-0 text-[11px] text-[var(--color-dim)]">
+            {{ t("memory.consolidate.needModel") }}
           </p>
         </div>
 
@@ -1668,6 +1945,194 @@ onUnmounted(() => {
             size="sm"
             :disabled="previewBusy || applyBusy"
             @click="closeConsolidate"
+          >
+            {{ t("common.cancel") }}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <!-- 对话记忆 / 用户档案整固：生成预览 → 审阅（after 可编辑）→ 确认写回 -->
+    <Dialog
+      :open="convConsolidateTarget != null"
+      @update:open="(next) => { if (!next) closeConvConsolidate(); }"
+    >
+      <DialogContent
+        class="w-[min(760px,calc(100vw-48px))] gap-3 border border-[var(--color-line)] bg-[var(--color-popover)] p-4 shadow-[var(--shadow-pop)]"
+        data-large-panel="true"
+        data-testid="mem-conv-consolidate-dialog"
+      >
+        <DialogTitle class="text-[14px] font-semibold text-[var(--color-txt-strong)]">
+          {{ convConsolidateTitle }}
+        </DialogTitle>
+        <DialogDescription class="text-[12px] leading-normal text-[var(--color-mut)]">
+          {{ convConsolidateDesc }}
+        </DialogDescription>
+
+        <div v-if="!convPreviewBusy && !episodePreview && !personaPreview" class="flex flex-col gap-2">
+          <p v-if="modelsLoading" role="status" class="m-0 text-[12px] text-[var(--color-dim)]">
+            {{ t("settings.agent.consolidateModelsLoading") }}
+          </p>
+          <p v-else-if="modelsError" role="alert" class="m-0 text-[12px] text-[var(--color-err)]">
+            {{ t("settings.agent.consolidateModelsFailed", { error: modelsError }) }}
+          </p>
+          <template v-else>
+            <label
+              v-if="availableModels.length"
+              for="conv-consolidate-model"
+              class="text-[12px] text-[var(--color-txt)]"
+            >
+              {{ t("settings.agent.consolidateModel") }}
+            </label>
+            <Select v-if="availableModels.length" v-model="selectedModelKey">
+              <SelectTrigger id="conv-consolidate-model" class="w-full">
+                <SelectValue :placeholder="t('settings.agent.consolidateModelPlaceholder')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem v-for="model in availableModels" :key="model.key" :value="model.key">
+                    {{ model.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <p v-else class="m-0 text-[12px] text-[var(--color-dim)]">
+              {{ t("settings.agent.consolidateNoModels") }}
+            </p>
+          </template>
+        </div>
+
+        <!-- 失败：原始数据未动，可关闭重试 -->
+        <p v-if="convPreviewError" role="alert" class="m-0 text-[12px] leading-normal text-[var(--color-err)]">
+          {{ t("memory.consolidate.failed", { error: convPreviewError }) }}
+        </p>
+        <p v-else-if="convPreviewBusy" class="m-0 text-[12px] text-[var(--color-dim)]">
+          {{ t("settings.agent.consolidateLoading") }}
+        </p>
+
+        <!-- 对话记忆：左当前（被合并项标注）/ 右整固后（改写 / 合并 / 未变） -->
+        <div v-else-if="episodePreview" class="grid grid-cols-2 gap-3">
+          <div class="flex min-h-0 max-h-80 flex-col gap-1.5 rounded-xl border border-[var(--color-line-soft)] p-2">
+            <span class="text-[11px] font-medium text-[var(--color-mut)]">
+              {{ t("memory.consolidate.beforeCount", { count: episodePreview.before.length }) }}
+            </span>
+            <ul class="m-0 flex min-h-0 list-none flex-col gap-1.5 overflow-y-auto overscroll-contain p-0">
+              <li
+                v-for="episode in episodePreview.before"
+                :key="episode.id"
+                class="break-words text-[11px] leading-snug"
+                :class="episodeMergedAway.has(episode.id) ? 'text-[var(--color-dim)] line-through' : 'text-[var(--color-mut)]'"
+              >
+                <span class="font-medium">{{ episode.title }}</span>
+                <span v-if="episodeMergedAway.has(episode.id)" class="ml-1">
+                  {{ t("memory.consolidate.mergedAway") }}
+                </span>
+                <span class="block">{{ episode.summary }}</span>
+              </li>
+            </ul>
+          </div>
+          <div class="flex min-h-0 max-h-80 flex-col gap-1.5 rounded-xl border border-[var(--color-line-soft)] p-2">
+            <span class="text-[11px] font-medium text-[var(--color-mut)]">
+              {{ t("memory.consolidate.afterCount", { count: episodeDiffRows.length }) }}
+            </span>
+            <ul
+              class="m-0 flex min-h-0 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0"
+              data-testid="mem-episodes-diff"
+            >
+              <li
+                v-for="row in episodeDiffRows"
+                :key="row.id"
+                class="flex flex-col gap-0.5 break-words text-[11px] leading-snug text-[var(--color-txt)]"
+                :data-diff-status="row.status"
+              >
+                <span class="flex flex-wrap items-center gap-1">
+                  <Badge variant="outline" class="h-4 px-1.5 text-[10px]">
+                    {{ t(`memory.consolidate.status.${row.status}`) }}
+                  </Badge>
+                  <span class="font-medium">{{ row.title }}</span>
+                </span>
+                <span>{{ row.summary }}</span>
+                <span v-if="row.mergedFrom.length" class="text-[10px] text-[var(--color-dim)]">
+                  {{ t("memory.consolidate.mergedFrom", { ids: row.mergedFrom.join("、") }) }}
+                </span>
+              </li>
+            </ul>
+          </div>
+        </div>
+        <p
+          v-if="episodePreview && !episodePreview.changedCount"
+          class="m-0 text-[11px] text-[var(--color-dim)]"
+        >
+          {{ t("memory.consolidate.noChange") }}
+        </p>
+
+        <!-- 用户档案：左只读原文 / 右可编辑草稿，保存前带 expected 防覆盖 -->
+        <div v-else-if="personaPreview" class="grid grid-cols-2 gap-3">
+          <div class="flex min-h-0 flex-col gap-1.5">
+            <span class="text-[11px] font-medium text-[var(--color-mut)]">
+              {{ t("memory.consolidate.personaBefore") }}
+            </span>
+            <Textarea
+              :model-value="personaPreview.before"
+              rows="10"
+              readonly
+              class="min-h-40 text-[11px]"
+              data-testid="mem-persona-before"
+              :aria-label="t('memory.consolidate.personaBefore')"
+            />
+          </div>
+          <div class="flex min-h-0 flex-col gap-1.5">
+            <span class="text-[11px] font-medium text-[var(--color-mut)]">
+              {{ t("memory.consolidate.personaAfter") }}
+            </span>
+            <Textarea
+              v-model="personaAfterDraft"
+              rows="10"
+              maxlength="8000"
+              class="min-h-40 text-[11px]"
+              data-testid="mem-persona-after"
+              :aria-label="t('memory.consolidate.personaAfter')"
+            />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-1.5">
+          <Button
+            v-if="!episodePreview && !personaPreview"
+            variant="default"
+            size="sm"
+            data-testid="mem-conv-preview"
+            :disabled="modelsLoading || !!modelsError || convPreviewBusy || !selectedModelKey"
+            @click="generateConvPreview"
+          >
+            {{ t("settings.agent.consolidatePreview") }}
+          </Button>
+          <Button
+            v-else-if="episodePreview"
+            variant="default"
+            size="sm"
+            data-testid="mem-conv-apply"
+            :disabled="convApplyBusy || !episodePreview.changedCount"
+            @click="applyConvConsolidated"
+          >
+            {{ t("settings.agent.consolidateApply") }}
+          </Button>
+          <Button
+            v-else
+            variant="default"
+            size="sm"
+            data-testid="mem-conv-apply"
+            :disabled="convApplyBusy || !personaAfterDirty"
+            @click="applyConvConsolidated"
+          >
+            {{ t("memory.consolidate.personaSave") }}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="mem-conv-cancel"
+            :disabled="convPreviewBusy || convApplyBusy"
+            @click="closeConvConsolidate"
           >
             {{ t("common.cancel") }}
           </Button>

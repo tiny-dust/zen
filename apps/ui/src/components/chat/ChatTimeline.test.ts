@@ -185,7 +185,9 @@ describe("ChatTimeline 长会话流式刻度", () => {
     try {
       await wrapper.vm.$nextTick();
       frames.splice(0).forEach((frame) => frame(0));
-      expect(rect.mock.calls.length).toBeGreaterThan(20);
+      // 刻度只量用户消息行（当前渲染窗口内约 10 条用户消息 + 内容容器），不再全量量 80 行
+      expect(rect.mock.calls.length).toBeGreaterThan(5);
+      expect(rect.mock.calls.length).toBeLessThan(20);
       rect.mockClear();
       chatState.messages.value.at(-1)!.content += "流式增量";
       await wrapper.vm.$nextTick();
@@ -238,6 +240,69 @@ describe("空会话布局", () => {
     chatState.messages.value = [userMsg("u1")];
     const wrapper = mount(ChatTimeline, { props: { empty: false }, global: { stubs: { Loader: true } } });
     expect(wrapper.find("section").classes()).toContain("flex-1");
+    wrapper.unmount();
+  });
+});
+
+describe("时间刻度只采集用户消息", () => {
+  function toolMsg(id: string): ChatMessage {
+    return { id, role: "tool", content: "读文件", createdAt: 3, toolCallId: `call-${id}` };
+  }
+
+  async function settle(wrapper: ReturnType<typeof mountTimeline>) {
+    await wrapper.vm.$nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await wrapper.vm.$nextTick();
+  }
+
+  it("用户、助手、工具混排时只生成用户刻度", async () => {
+    chatState.messages.value = [
+      userMsg("u1"),
+      assistantMsg("a1"),
+      toolMsg("t1"),
+      toolMsg("t2"),
+      userMsg("u2"),
+      assistantMsg("a2"),
+    ];
+    const wrapper = mountTimeline();
+    await settle(wrapper);
+    const ticks = wrapper.findAll(".chat-ruler-tick");
+    expect(ticks).toHaveLength(2);
+    expect(ticks.map((tick) => tick.attributes("aria-label"))).toEqual([
+      expect.stringContaining("在吗"),
+      expect.stringContaining("在吗"),
+    ]);
+    wrapper.unmount();
+  });
+
+  it("助手流式输出增长时不新增刻度", async () => {
+    chatState.messages.value = [userMsg("u1"), assistantMsg("a1")];
+    const wrapper = mountTimeline();
+    await settle(wrapper);
+    expect(wrapper.findAll(".chat-ruler-tick")).toHaveLength(1);
+
+    chatState.messages.value = [
+      userMsg("u1"),
+      { ...assistantMsg("a1"), content: "在" + "，继续写".repeat(200) },
+    ];
+    await settle(wrapper);
+    expect(wrapper.findAll(".chat-ruler-tick")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("加载更早消息后补齐对应的用户刻度", async () => {
+    const history = Array.from({ length: 24 }, (_, index) =>
+      index % 2 ? assistantMsg(`a-${index}`) : userMsg(`u-${index}`),
+    );
+    chatState.messages.value = history;
+    const wrapper = mountTimeline();
+    await settle(wrapper);
+    const before = wrapper.findAll(".chat-ruler-tick").length;
+    expect(before).toBe(10);
+
+    await wrapper.find('[data-testid="load-earlier-messages"]').trigger("click");
+    await settle(wrapper);
+    expect(wrapper.findAll(".chat-ruler-tick").length).toBe(12);
     wrapper.unmount();
   });
 });

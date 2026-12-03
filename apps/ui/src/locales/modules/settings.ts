@@ -520,7 +520,7 @@ export default {
         "助手模型可能误判，敏感项目请保持关闭；已自动放行的调用可在会话的工具卡片上查看标注。",
       memoryTitle: "记忆",
       memoryDesc:
-        "每次会话自动带上设备环境与用户习惯，Agent 不必重复探测路径和命令；也可以在对话里让它「记住……」。",
+        "每次会话自动带上关于你的档案、习惯与开发环境备注，Agent 不必重复探测路径和命令；也可以在对话里让它「记住……」。",
       deviceSnapshot: "设备环境快照",
       collectedAt: "采集于 {time}",
       recollect: "重新采集",
@@ -1302,7 +1302,7 @@ export default {
         "The assistant model can misjudge — keep this off for sensitive projects; auto-approved calls are labeled on the tool cards in chat.",
       memoryTitle: "Memory",
       memoryDesc:
-        "Device environment and user habits are attached to every session, so the Agent doesn't re-probe paths and commands. You can also ask it to “remember …” in chat.",
+        "Your profile, habits, and environment notes are attached to every session, so the Agent doesn't re-probe paths and commands. You can also ask it to “remember …” in chat.",
       deviceSnapshot: "Device snapshot",
       collectedAt: "Collected {time}",
       recollect: "Re-collect",

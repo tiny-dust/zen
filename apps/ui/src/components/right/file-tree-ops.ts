@@ -61,3 +61,11 @@ export function remapSetAfterRename(
 export function pasteTargetDir(rel: string, isDir: boolean): string {
   return isDir ? rel : parentDirPath(rel);
 }
+
+/**
+ * 文件面板的根目录：工作树/工作区优先；公共区会话没有工作区时用会话缓存目录，
+ * 与 Agent 写文件的基准保持一致（否则相对路径引用预览为空白）。
+ */
+export function pickPanelRoot(worktreeCwd: string | undefined, sessionRoot: string): string | undefined {
+  return worktreeCwd || sessionRoot || undefined;
+}

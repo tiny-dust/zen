@@ -5,6 +5,7 @@ import {
   joinRelPath,
   parentDirPath,
   pasteTargetDir,
+  pickPanelRoot,
   remapPathAfterRename,
   remapSetAfterRename,
 } from "./file-tree-ops";
@@ -72,5 +73,19 @@ describe("pasteTargetDir", () => {
     expect(pasteTargetDir("src/ui", true)).toBe("src/ui");
     expect(pasteTargetDir("src/a.txt", false)).toBe("src");
     expect(pasteTargetDir("a.txt", false)).toBe("");
+  });
+});
+
+describe("pickPanelRoot", () => {
+  it("有工作树/工作区时优先使用它", () => {
+    expect(pickPanelRoot("/work/tree", "/home/.zen/sessions/s1")).toBe("/work/tree");
+  });
+
+  it("公共区会话回退到会话缓存目录，避免相对路径预览为空白", () => {
+    expect(pickPanelRoot(undefined, "/home/.zen/sessions/s1")).toBe("/home/.zen/sessions/s1");
+  });
+
+  it("两者都没有时返回 undefined，由面板提示未绑定工作区", () => {
+    expect(pickPanelRoot(undefined, "")).toBeUndefined();
   });
 });

@@ -145,29 +145,20 @@ function scrollToBottom(smooth = false) {
 /* 左侧引导线：每条时间线项一个等长刻度，点击定位；悬浮/键盘聚焦显示自绘 tooltip */
 /* ------------------------------------------------------------------ */
 
-type TickKind = "user" | "assistant" | "tools";
-
 interface RulerTick {
   id: string;
-  /** 刻度类型：tooltip 小标签用（常态样式不分档，全部等长等粗） */
-  kind: TickKind;
   /** 消息摘要（悬浮提示） */
   label: string;
   /** 消息顶边相对内容顶部的偏移（px），点击即滚动到这里 */
   y: number;
 }
 
-/** 刻度提示文案：问询取原文，回复取正文摘录，工具组汇总条数 */
+/** 刻度只收用户消息：助手回复与工具调用不产生刻度 */
 function tickLabel(item: TimelineItem): string {
-  if (item.type === "tools") {
-    return t("chat.toolRecordsCount", { n: item.tools.length });
+  if (item.type !== "message" || item.message.role !== "user") {
+    return "";
   }
-  const content = item.message.content.trim();
-  if (item.message.role === "user") {
-    return content;
-  }
-  // 回复可能很长，摘要封顶避免 DOM 属性随流式 delta 无限膨胀
-  return content.slice(0, 160) || t("chat.assistantReply");
+  return item.message.content.trim();
 }
 
 const ticks = ref<RulerTick[]>([]);
@@ -226,18 +217,15 @@ function updateTicks() {
   }
   const base = content.getBoundingClientRect().top;
   const next: RulerTick[] = [];
-  for (const el of content.querySelectorAll<HTMLElement>(".chat-item[data-mid]")) {
+  for (const el of content.querySelectorAll<HTMLElement>('.chat-item[data-mid][data-role="user"]')) {
     const id = el.dataset.mid ?? "";
     if (!id) {
       continue;
     }
-    const role = el.dataset.role;
-    const kind: TickKind = role === "user" ? "user" : role === "tools" ? "tools" : "assistant";
     const y = el.getBoundingClientRect().top - base;
     const raw = (el.dataset.q ?? "").trim().replace(/\s+/g, " ");
     next.push({
       id,
-      kind,
       label: raw.length > 120 ? `${raw.slice(0, 120)}…` : raw || t("chat.emptyMessage"),
       y,
     });
@@ -257,7 +245,7 @@ function updateTicksIfPositionsChanged() {
   let lastItem: HTMLElement | null = null;
   for (let index = content.children.length - 1; index >= 0; index -= 1) {
     const child = content.children[index];
-    if (child instanceof HTMLElement && child.dataset.mid) {
+    if (child instanceof HTMLElement && child.dataset.mid && child.dataset.role === "user") {
       lastItem = child;
       break;
     }
@@ -303,14 +291,7 @@ function jumpToTick(tick: RulerTick) {
 /* 刻度 tooltip：悬浮约 120ms 延迟显示、离开立即隐藏；键盘 focus-visible 同款 */
 /* ------------------------------------------------------------------ */
 
-const KIND_LABELS = computed<Record<TickKind, string>>(() => ({
-  user: t("chat.kindUser"),
-  assistant: t("chat.kindAssistant"),
-  tools: t("chat.kindTools"),
-}));
-
 interface RulerTipState {
-  kind: TickKind;
   label: string;
   /** tooltip 锚点（fixed 定位，展示瞬间按刻度命中区实测，滚动后隐藏重测） */
   x: number;
@@ -323,7 +304,6 @@ let tipShowTimer = 0;
 function showRulerTip(tick: RulerTick, el: HTMLElement) {
   const rect = el.getBoundingClientRect();
   rulerTip.value = {
-    kind: tick.kind,
     label: tick.label,
     x: rect.right + 8,
     y: rect.top + rect.height / 2,
@@ -376,6 +356,11 @@ watch(
     // 流式内容只增长最后一行；旧消息的刻度坐标无需每个 token 全量测量。
     const last = ticks.value.at(-1);
     const latest = timelineItems.value.at(-1);
+    const latestIsUser = latest?.type === "message" && latest.message.role === "user";
+    // 助手回复/工具调用的增长不移动上方用户刻度，只有新的用户消息才需要重测
+    if (!latestIsUser) {
+      return;
+    }
     if (last && latest && last.id === latest.key) {
       const label = tickLabel(latest).trim().replace(/\s+/g, " ");
       last.label = label.length > 120 ? `${label.slice(0, 120)}…` : label || t("chat.emptyMessage");
@@ -451,7 +436,6 @@ onUnmounted(() => {
         class="chat-ruler-tick"
         :class="{ 'chat-ruler-tick-active': tick.id === activeTickId }"
         :style="tickStyle(index)"
-        :data-kind="tick.kind"
         :aria-label="t('chat.locateMessage', { label: tick.label })"
         @click="jumpToTick(tick)"
         @mouseenter="onTickEnter(tick, $event)"
@@ -469,7 +453,6 @@ onUnmounted(() => {
         :style="{ left: `${rulerTip.x}px`, top: `${rulerTip.y}px` }"
         role="tooltip"
       >
-        <span class="chat-ruler-tip-kind">{{ KIND_LABELS[rulerTip.kind] }}</span>
         <span class="chat-ruler-tip-text">{{ rulerTip.label }}</span>
       </div>
     </Teleport>
