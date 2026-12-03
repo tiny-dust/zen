@@ -8,6 +8,15 @@ const state = vi.hoisted(() => ({
   runs: [] as Array<{ request: Record<string, unknown>; options: unknown }>,
   renamed: [] as Array<{ id: string; title: string }>,
   notifications: [] as Array<{ title?: string; body?: string }>,
+  /** 非空时所有工作区都按项目区解析（任务要建 worktree） */
+  workspacePath: null as string | null,
+  /** 每次 createSessionWorktree 的会话 id；置 failWorktree 时抛错 */
+  worktrees: [] as string[],
+  failWorktree: false,
+  /** 执行器每次切会话模式（plan / interactive） */
+  modes: [] as Array<{ id: string; mode: string }>,
+  /** 非空时规划段回一段正文（模拟模型产出计划） */
+  planText: "" as string,
 }));
 
 vi.mock("electron", () => ({
@@ -32,6 +41,13 @@ vi.mock("../agent-runner", () => ({
       inputTokens: 3,
       outputTokens: 4,
     });
+    if (state.planText) {
+      (options as { send?: (event: unknown) => void }).send?.({
+        type: "delta",
+        sessionId: request.sessionId,
+        text: state.planText,
+      });
+    }
     return { ok: true };
   },
 }));
@@ -46,18 +62,36 @@ vi.mock("../workspace-db", () => ({
     const session = state.sessions.find((item) => item.id === id);
     return session ? { session, messages: state.messages.get(id) ?? [] } : undefined;
   },
-  getWorkspace: () => undefined,
+  // 任务只有在项目工作区才建 worktree；state.workspacePath 为空表示公共区
+  getWorkspace: () =>
+    state.workspacePath ? { id: "ws-1", path: state.workspacePath, name: "项目" } : undefined,
   renameSession: (id: string, title: string) => {
     state.renamed.push({ id, title });
+  },
+  setSessionMode: (id: string, mode: string) => {
+    state.modes.push({ id, mode });
+  },
+}));
+vi.mock("../session-worktree", () => ({
+  createSessionWorktree: async (sessionId: string) => {
+    state.worktrees.push(sessionId);
+    if (state.failWorktree) {
+      throw new Error("不是 Git 仓库");
+    }
+    return { sessionId, path: `/tmp/worktree/${sessionId}` };
   },
 }));
 
 import {
   acceptTask,
+  approveTaskPlan,
   createTask,
   decideTask,
   getTaskDetail,
+  getTaskPlanState,
   listTasks,
+  redoTask,
+  rejectTask,
   runTaskNow,
   shutdownTasks,
   startTasksService,
@@ -93,6 +127,11 @@ beforeEach(() => {
   state.runs.length = 0;
   state.renamed.length = 0;
   state.notifications.length = 0;
+  state.workspacePath = null;
+  state.worktrees.length = 0;
+  state.failWorktree = false;
+  state.modes.length = 0;
+  state.planText = "";
   startTasksService(() => undefined, sessions);
 });
 
@@ -218,5 +257,144 @@ describe("tasks service 人工环节", () => {
     const id = (created as { id: string }).id;
     expect(acceptTask(id)).toBeNull();
     expect(decideTask(id, "随便")).toBeNull();
+  });
+});
+
+describe("tasks service 任务 worktree", () => {
+  it("首次执行建锚会话与 worktree；继续修改复用同一锚会话，只建一棵 worktree", async () => {
+    state.workspacePath = cwd;
+    const created = createTask(input({ acceptance: "user" })) as { id: string };
+    const id = created.id;
+
+    runTaskNow(id);
+    await flush();
+    expect(state.worktrees).toEqual(["session-1"]);
+    expect(state.sessions).toHaveLength(1);
+    expect(getTaskDetail(id)!.task.anchorSessionId).toBe("session-1");
+
+    // 等待验收 → 退回修改：同一锚会话、同一工作树
+    const rejected = rejectTask(id, "补测试") as { status: string };
+    expect(rejected.status).toBe("queued");
+    await flush();
+
+    expect(state.sessions).toHaveLength(1);
+    // createSessionWorktree 按会话幂等：两次执行都指向同一锚会话，只会有一棵 worktree
+    expect(new Set(state.worktrees)).toEqual(new Set(["session-1"]));
+    expect(state.runs).toHaveLength(2);
+    expect(state.runs[1]!.request.sessionId).toBe(state.runs[0]!.request.sessionId);
+    expect(state.runs[1]!.request.userMessage).toContain("补充要求：补测试");
+  });
+
+  it("重复启动只跑一次、只建一棵 worktree", async () => {
+    state.workspacePath = cwd;
+    const id = (createTask(input()) as { id: string }).id;
+
+    expect(runTaskNow(id)).toEqual({ ok: true });
+    expect(runTaskNow(id).ok).toBe(false);
+    await flush();
+
+    expect(state.runs).toHaveLength(1);
+    expect(state.worktrees).toHaveLength(1);
+  });
+
+  it("重做新建锚会话与 worktree，旧 worktree 保留", async () => {
+    state.workspacePath = cwd;
+    const id = (createTask(input()) as { id: string }).id;
+    runTaskNow(id);
+    await flush();
+    expect(getTaskDetail(id)!.task.status).toBe("done");
+
+    const redone = redoTask(id) as { status: string; gen: number; anchorSessionId?: string };
+    expect(redone.status).toBe("queued");
+    expect(redone.gen).toBe(2);
+    expect(redone.anchorSessionId).toBeUndefined();
+    await flush();
+
+    // 旧会话仍在，新会话与工作树另建一棵
+    expect(state.sessions.map((item) => item.id)).toEqual(["session-1", "session-2"]);
+    expect(state.worktrees).toEqual(["session-1", "session-2"]);
+    expect(getTaskDetail(id)!.task.anchorSessionId).toBe("session-2");
+  });
+
+  it("worktree 创建失败：本次执行失败并带 worktree_failed，不落到项目根目录跑", async () => {
+    state.workspacePath = cwd;
+    state.failWorktree = true;
+    const id = (createTask(input({ budget: { maxRetries: 0 } })) as { id: string }).id;
+
+    runTaskNow(id);
+    await flush();
+
+    expect(state.runs).toHaveLength(0);
+    const detail = getTaskDetail(id)!;
+    expect(detail.task.status).toBe("failed");
+    expect(detail.task.lastError).toMatchObject({ code: "worktree_failed" });
+  });
+});
+
+describe("tasks service 计划与重做命令", () => {
+  it("approveTaskPlan 对没有计划的任务返回 plan_missing；redoTask 只对结束态生效", () => {
+    const id = (createTask(input()) as { id: string }).id;
+    expect(approveTaskPlan(id)).toEqual({ error: "plan_missing" });
+    expect(redoTask(id)).toBeNull();
+  });
+});
+
+describe("tasks service 先规划、批准后执行", () => {
+  const writeInput = () =>
+    input({
+      executor: { kind: "agent", tools: ["read", "file_write"], model: null },
+      grant: { level: 2, paths: [] },
+    });
+
+  async function planFirst() {
+    state.workspacePath = cwd;
+    state.planText = "# 计划\n1. 改 readme";
+    const id = (createTask(writeInput()) as { id: string }).id;
+    expect(runTaskNow(id)).toEqual({ ok: true });
+    await flush();
+    return id;
+  }
+
+  it("写型首跑只跑规划：会话 plan 模式、不建 worktree、计划待批准", async () => {
+    const id = await planFirst();
+
+    const detail = getTaskDetail(id)!;
+    expect(detail.task.status).toBe("waiting_user");
+    expect(detail.task.wait).toEqual({ kind: "approval", resumeTo: "queued" });
+    expect(detail.task.plan?.markdown).toBe("# 计划\n1. 改 readme");
+    expect(detail.task.plan?.approvedAt).toBeUndefined();
+    // 规划段不建 worktree，且跑完把会话切回 interactive
+    expect(state.worktrees).toHaveLength(0);
+    expect(state.runs).toHaveLength(1);
+    expect(state.modes).toEqual([
+      { id: "session-1", mode: "plan" },
+      { id: "session-1", mode: "interactive" },
+    ]);
+    expect(getTaskPlanState(id)).toMatchObject({ needPlan: true, status: "pending" });
+  });
+
+  it("批准后执行：建一棵 worktree、切 interactive，计划注入提示词", async () => {
+    const id = await planFirst();
+    const plan = getTaskDetail(id)!.task.plan!;
+
+    const approved = approveTaskPlan(id, plan.attemptId);
+    expect(approved && !("error" in approved)).toBe(true);
+    await flush();
+
+    expect(state.runs).toHaveLength(2);
+    expect(state.worktrees).toEqual(["session-1"]);
+    expect(state.modes).toContainEqual({ id: "session-1", mode: "interactive" });
+    expect(String(state.runs[1]!.request.userMessage)).toContain("已批准的执行计划");
+    expect(getTaskDetail(id)!.task.status).toBe("done");
+    expect(getTaskPlanState(id)?.status).toBe("approved");
+  });
+
+  it("批准用过期 attemptId 被拒（stale），不进执行", async () => {
+    const id = await planFirst();
+
+    expect(approveTaskPlan(id, "attempt-from-old-card")).toEqual({ error: "stale" });
+    expect(getTaskDetail(id)!.task.status).toBe("waiting_user");
+    expect(state.runs).toHaveLength(1);
+    expect(state.worktrees).toHaveLength(0);
   });
 });

@@ -34,18 +34,13 @@ export class BrowserPipApi extends BrowserContentApi {
       }
       return this.getStatus();
     }
-    const view = this.view;
     // 从主窗口摘下（页面不销毁），再挂到悬浮窗
-    try {
-      const host = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : null;
-      host?.contentView?.removeChildView(view);
-    } catch {
-      // ignore
-    }
+    const host = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : null;
+    if (host) this.detachViewFrom(host);
     const pip = this.createPipWindow();
     this.pipWindow = pip;
     this.pipMode = "floating";
-    pip.contentView.addChildView(view);
+    this.attachViewTo(pip);
     this.wantVisible = true;
     pip.show();
     pip.focus();
@@ -74,11 +69,7 @@ export class BrowserPipApi extends BrowserContentApi {
       const win = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : fallback;
       if (win) {
         this.hostWindow = win;
-        try {
-          win.contentView.addChildView(view);
-        } catch {
-          // ignore
-        }
+        this.attachViewTo(win);
       }
     }
     // 统一隐藏、等渲染层 bounds 推送点亮：面板开着时 store.exitPip 会立刻推送；
@@ -159,6 +150,8 @@ export class BrowserPipApi extends BrowserContentApi {
   protected destroyPipWindow(): void {
     const pip = this.pipWindow;
     this.pipWindow = null;
+    // 悬浮窗关掉后视图随之脱离，归属记录一起清掉
+    if (pip) this.detachViewFrom(pip);
     if (!pip || pip.isDestroyed()) {
       return;
     }

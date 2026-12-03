@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { registerMcpRuntime } from "@zen/agent-core";
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell } from "electron";
 
-import { runAgentRequest, continueLarkChat, startLarkChat, stopCliRun } from "./agent-runner";
+import { runAgentRequest, continueLarkChat, startLarkChat, stopCliRun, resolveCliApproval } from "./agent-runner";
 import { getAgentServicesRegistry, initAgentServices, shutdownAgentServices } from "./agent-services";
 import { registerAgentServicesIpc } from "./agent-services-ipc";
 import { registerImageIpc } from "./image-ipc";
@@ -366,7 +366,13 @@ function registerIpc(): void {
     async (_event, sessionId: string, decision: ToolApprovalDecision) => {
       const session = sessions.get(sessionId);
       if (!session) {
-        return { ok: false, error: "session not running" };
+        // 外部 CLI 的权限请求不在 sessions 里：按 approvalId 精确回到那一轮
+        if (!decision?.approvalId || typeof decision.approved !== "boolean") {
+          return { ok: false, error: "invalid approval decision" };
+        }
+        return resolveCliApproval(sessionId, decision.approvalId, decision.approved)
+          ? { ok: true }
+          : { ok: false, error: "approval not found" };
       }
       if (!decision?.approvalId || typeof decision.approved !== "boolean") {
         return { ok: false, error: "invalid approval decision" };

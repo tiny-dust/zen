@@ -249,7 +249,7 @@ export async function collectDeviceMemory(): Promise<DeviceMemory> {
   return device;
 }
 
-async function readDeviceMemory(): Promise<DeviceMemory | null> {
+export async function readDeviceMemory(): Promise<DeviceMemory | null> {
   try {
     const raw = await readFile(deviceFile(), "utf8");
     const parsed = JSON.parse(raw) as Partial<DeviceMemory>;
@@ -273,12 +273,12 @@ async function readDeviceMemory(): Promise<DeviceMemory | null> {
   }
 }
 
-async function writeDeviceMemory(device: DeviceMemory): Promise<void> {
+export async function writeDeviceMemory(device: DeviceMemory): Promise<void> {
   await mkdir(zenMemoryDir(), { recursive: true });
   await writeFile(deviceFile(), JSON.stringify(device, null, 2), "utf8");
 }
 
-async function readUserMemory(): Promise<UserMemory> {
+export async function readUserMemory(): Promise<UserMemory> {
   try {
     const raw = await readFile(userFile(), "utf8");
     const parsed = JSON.parse(raw) as Partial<UserMemory>;
@@ -288,7 +288,7 @@ async function readUserMemory(): Promise<UserMemory> {
   }
 }
 
-async function writeUserMemory(user: UserMemory): Promise<void> {
+export async function writeUserMemory(user: UserMemory): Promise<void> {
   await mkdir(zenMemoryDir(), { recursive: true });
   await writeFile(userFile(), JSON.stringify(user, null, 2), "utf8");
 }
@@ -343,6 +343,7 @@ export function toMemoryView(snapshot: MemorySnapshot): MemoryView {
 }
 
 /** 按分类（缺省为全部）读取备注正文：供设置页展开与 Agent readMemory 工具按需调用 */
+
 export async function readMemoryNotes(
   scope: MemoryScope,
   category?: MemoryCategory,

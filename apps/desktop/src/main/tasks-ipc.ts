@@ -3,13 +3,16 @@ import { ipcMain } from "electron";
 import {
   acceptTask,
   ackTask,
+  approveTaskPlan,
   archiveTask,
   cancelTask,
   createTask,
   decideTask,
   getTaskDetail,
+  getTaskPlanState,
   listTasks,
   pauseTask,
+  redoTask,
   rejectTask,
   removeTask,
   resumeTask,
@@ -112,6 +115,33 @@ export function registerTasksIpc(
   simpleCommand("tasks:archive", archiveTask);
   simpleCommand("tasks:unarchive", unarchiveTask);
   simpleCommand("tasks:ack", ackTask);
+  // 批准可带 expectedAttemptId：前端看到的计划卡与当前计划不一致时按 stale 拒绝
+  ipcMain.handle(
+    "tasks:approve-plan",
+    (_event, id: unknown, expectedAttemptId: unknown) => {
+      const taskIdValue = taskId(id);
+      if (!taskIdValue) {
+        return null;
+      }
+      return safely(
+        () =>
+          approveTaskPlan(
+            taskIdValue,
+            typeof expectedAttemptId === "string" ? expectedAttemptId : undefined,
+          ),
+        null,
+      );
+    },
+  );
+  // 只读：生成中 / 待批准 / 已批准 / 失效，前端不自己推断
+  ipcMain.handle("tasks:plan-state", (_event, id: unknown) => {
+    const taskIdValue = taskId(id);
+    if (!taskIdValue) {
+      return null;
+    }
+    return safely(() => getTaskPlanState(taskIdValue), null);
+  });
+  simpleCommand("tasks:redo", redoTask);
 
   ipcMain.handle("tasks:reject", (_event, id: unknown, feedback: unknown) => {
     const task = taskId(id);

@@ -4,11 +4,12 @@ import { isAbsolute } from "node:path";
 
 import { Notification } from "electron";
 
-import { isValidSchedule } from "@zen/shared";
+import { dependencyCycle, isValidSchedule, taskContractFingerprint } from "@zen/shared";
 
 import { runAgentRequest } from "../agent-runner";
 import { getDb } from "../model-db-connection";
-import { createSession, getSession, getWorkspace, renameSession } from "../workspace-db";
+import { createSessionWorktree } from "../session-worktree";
+import { createSession, getSession, getWorkspace, renameSession, setSessionMode } from "../workspace-db";
 
 import { TaskStore } from "./store";
 import { TaskRuntime, setActiveTaskRuntime } from "./runtime";
@@ -25,6 +26,7 @@ import type {
   TaskInput,
   TaskJournalEntry,
   TaskListResult,
+  TaskPlanState,
   TaskPriority,
   TaskQueueInfo,
   TaskToolClass,
@@ -45,6 +47,10 @@ const RESULT_SUMMARY_LIMIT = 400;
 const PRIORITIES: TaskPriority[] = ["urgent", "high", "medium", "low"];
 const CATEGORIES: TaskCategory[] = ["coding", "review", "research", "writing", "monitor", "chore"];
 const TOOL_CLASSES: TaskToolClass[] = ["read", "web", "file_write", "shell"];
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 let store: TaskStore | null = null;
 let runtime: TaskRuntime | null = null;
@@ -179,6 +185,32 @@ function normalizeGrant(value: unknown): { value: Omit<TaskGrant, "grantedAt"> }
   };
 }
 
+/**
+ * 前置任务：去重后保留顺序。指向不存在的任务不算入参错误——依赖被删除时按「未满足」处理，
+ * 用户可以在依赖补齐后再启动。
+ */
+function normalizeDependsOn(
+  value: unknown,
+): { value?: string[] } | { error: string } {
+  if (value === undefined || value === null) {
+    return { value: undefined };
+  }
+  if (!Array.isArray(value)) {
+    return { error: "invalid task dependencies" };
+  }
+  const ids: string[] = [];
+  for (const item of value) {
+    const id = trimText(item);
+    if (!id) {
+      return { error: "invalid task dependencies" };
+    }
+    if (!ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return { value: ids.length ? ids : undefined };
+}
+
 /** 校验并规整创建/编辑入参（编辑时调用方先把当前值合并进来） */
 export function validateTaskInput(input: unknown): { value: TaskInput } | { error: string } {
   if (!isRecord(input)) {
@@ -216,6 +248,21 @@ export function validateTaskInput(input: unknown): { value: TaskInput } | { erro
   if (input.category !== undefined && !CATEGORIES.includes(input.category as TaskCategory)) {
     return { error: "invalid task category" };
   }
+  const dependsOn = normalizeDependsOn(input.dependsOn);
+  if ("error" in dependsOn) {
+    return dependsOn;
+  }
+  // 从对话派生的任务继承来源会话的工作区；项目工作区的任务才会建 worktree
+  const originConversationId =
+    input.originConversationId === undefined || input.originConversationId === null
+      ? undefined
+      : trimText(input.originConversationId);
+  if (originConversationId === null) {
+    return { error: "invalid origin conversation" };
+  }
+  if (originConversationId !== undefined && !getSession(originConversationId)) {
+    return { error: "origin conversation not found" };
+  }
   let maxRetries = DEFAULT_MAX_RETRIES;
   if (input.budget !== undefined) {
     const budget = input.budget;
@@ -242,6 +289,8 @@ export function validateTaskInput(input: unknown): { value: TaskInput } | { erro
       priority: input.priority as TaskPriority | undefined,
       category: input.category as TaskCategory | undefined,
       budget: { maxRetries },
+      dependsOn: dependsOn.value,
+      originConversationId,
       grant: grant.value,
     },
   };
@@ -282,6 +331,15 @@ function buildTaskPrompt(task: Task, note?: string): string {
       lines.push("不要写文件。");
     }
   }
+  // 执行段带上已批准的计划；规划段自身还没有批准计划，不会命中。
+  // 契约变更后旧批准已失效：指纹不匹配就不再注入，避免用旧计划指导新契约的执行。
+  const approvedPlan =
+    task.plan?.approvedAt !== undefined && task.plan.fingerprint === taskContractFingerprint(task)
+      ? task.plan.markdown.trim()
+      : "";
+  if (approvedPlan) {
+    lines.push(`已批准的执行计划：\n${approvedPlan}`);
+  }
   const extra = note?.trim();
   if (extra) {
     lines.push(`补充要求：${extra}`);
@@ -289,14 +347,19 @@ function buildTaskPrompt(task: Task, note?: string): string {
   return lines.join("\n\n");
 }
 
-/** 会话里最后一条助手消息作为结果摘要 */
-function sessionSummary(sessionId: string): string {
+/** 会话里最后一条助手消息的正文（计划正文用全文，摘要再截断） */
+function lastAssistantContent(sessionId: string): string {
   const record = getSession(sessionId);
   if (!record) {
     return "";
   }
   const last = [...record.messages].reverse().find((item) => item.role === "assistant");
-  const content = last?.content?.trim();
+  return last?.content?.trim() ?? "";
+}
+
+/** 会话里最后一条助手消息作为结果摘要 */
+function sessionSummary(sessionId: string): string {
+  const content = lastAssistantContent(sessionId);
   if (!content) {
     return "";
   }
@@ -321,38 +384,79 @@ function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAd
         return { ok: true, summary: task.executor.text };
       }
       const workspaceId = resolveWorkspaceId(task);
-      const session = createSession(workspaceId);
-      handle.setSession(session.id);
-      renameSession(session.id, `任务 · ${task.title}`);
+      const workspacePath = getWorkspace(workspaceId)?.path ?? null;
+      // 锚会话：首次执行建一次并立刻落库；重试 / 继续修改 / 重启恢复都复用它，
+      // 任务 worktree 也挂在这个会话下，重做时状态机会清掉它换新的。
+      let sessionId = task.anchorSessionId;
+      if (!sessionId) {
+        const session = createSession(workspaceId);
+        sessionId = session.id;
+        handle.setAnchorSession(sessionId);
+        renameSession(sessionId, `任务 · ${task.title}`);
+      }
+      // 规划段：只读产出计划，不建 worktree、不写文件；执行段才创建/复用 worktree
+      const planning = handle.cause === "plan";
+      setSessionMode(sessionId, planning ? "plan" : "interactive");
+      if (!planning && workspacePath) {
+        try {
+          await createSessionWorktree(sessionId);
+        } catch (error) {
+          return {
+            ok: false,
+            error: { code: "worktree_failed", message: `无法创建任务工作树：${errorMessage(error)}` },
+          };
+        }
+      }
+      handle.setSession(sessionId);
       // 流里的 usage 事件累计到执行记录（后台运行不推 UI，只算用量）
       const usage = { inputTokens: 0, outputTokens: 0 };
-      const result = await runAgentRequest(
-        {
-          sessionId: session.id,
-          workspaceId,
-          // main 侧按 workspaceId 解析实际目录，该字段仅对齐渲染层口径
-          workspaceRoot: getWorkspace(workspaceId)?.path ?? "",
-          userMessage: buildTaskPrompt(task, handle.note),
-          history: [],
-        },
-        {
-          sessions,
-          send: (event) => {
-            if (event.type === "usage") {
-              usage.inputTokens += event.inputTokens;
-              usage.outputTokens += event.outputTokens;
-            }
+      let planText = "";
+      try {
+        const result = await runAgentRequest(
+          {
+            sessionId,
+            workspaceId,
+            // main 侧按 workspaceId 解析实际目录（有 worktree 时自动切目录），该字段仅对齐渲染层口径
+            workspaceRoot: workspacePath ?? "",
+            userMessage: buildTaskPrompt(task, handle.note),
+            history: [],
           },
-        },
-      );
-      if (!result.ok) {
-        return {
-          ok: false,
-          error: { code: "agent_failed", message: result.error ?? "agent run failed" },
-          usage,
-        };
+          {
+            sessions,
+            send: (event) => {
+              if (event.type === "usage") {
+                usage.inputTokens += event.inputTokens;
+                usage.outputTokens += event.outputTokens;
+              }
+              // 规划段的模型正文就是计划原文（只收 delta，不含工具/推理文本）
+              if (planning && event.type === "delta") {
+                planText += event.text;
+              }
+            },
+          },
+        );
+        if (!result.ok) {
+          return {
+            ok: false,
+            error: {
+              code: planning ? "plan_failed" : "agent_failed",
+              message: result.error ?? (planning ? "agent plan failed" : "agent run failed"),
+            },
+            usage,
+          };
+        }
+        if (planning) {
+          // 模型没给 delta 时回落到落库的最后一条助手消息（不截断，计划要完整）
+          const markdown = planText.trim() || lastAssistantContent(sessionId);
+          return { ok: true, plan: markdown, summary: markdown, usage };
+        }
+        return { ok: true, summary: sessionSummary(sessionId), usage };
+      } finally {
+        // 规划段结束把会话切回 interactive，避免执行段/用户查看还停在只读计划模式
+        if (planning) {
+          setSessionMode(sessionId, "interactive");
+        }
       }
-      return { ok: true, summary: sessionSummary(session.id), usage };
     },
     stop(task, sessionId) {
       if (!sessionId) {
@@ -433,11 +537,13 @@ export function createTask(input: unknown): Task | { error: string } {
     id: randomUUID(),
     title: parsed.value.title,
     goal: parsed.value.goal,
+    originConversationId: parsed.value.originConversationId,
     trigger: parsed.value.trigger,
     executor: parsed.value.executor,
     acceptance: parsed.value.acceptance ?? "auto",
     priority: parsed.value.priority,
     category: parsed.value.category,
+    dependsOn: parsed.value.dependsOn,
     grant: { ...parsed.value.grant, grantedAt: now },
     budget: { maxRetries: parsed.value.budget?.maxRetries ?? DEFAULT_MAX_RETRIES },
     status: "idle",
@@ -462,28 +568,44 @@ export function updateTask(patch: unknown): Task | { error: string } | null {
   const merged = {
     title: patch.title ?? current.title,
     goal: patch.goal ?? current.goal,
+    originConversationId:
+      "originConversationId" in patch ? patch.originConversationId : current.originConversationId,
     trigger: patch.trigger ?? current.trigger,
     executor: patch.executor ?? current.executor,
     acceptance: patch.acceptance ?? current.acceptance,
     priority: "priority" in patch ? patch.priority : current.priority,
     category: "category" in patch ? patch.category : current.category,
     budget: patch.budget ?? current.budget,
+    dependsOn: "dependsOn" in patch ? patch.dependsOn : current.dependsOn,
     grant: patch.grant ?? current.grant,
   };
   const parsed = validateTaskInput(merged);
   if ("error" in parsed) {
     return parsed;
   }
+  // 编辑时才知道自己的 id：自引用与间接环在这里拦下（启动时运行时还会再查一次）
+  const dependsOn = parsed.value.dependsOn;
+  if (dependsOn?.length) {
+    const nodes = listTasks().tasks.map((item) =>
+      item.id === current.id ? { ...item, dependsOn } : item,
+    );
+    const cycle = dependencyCycle(current.id, (id) => nodes.find((item) => item.id === id));
+    if (cycle) {
+      return { error: `依赖成环：${cycle.join(" → ")}` };
+    }
+  }
   const next: Task = {
     ...current,
     title: parsed.value.title,
     goal: parsed.value.goal,
+    originConversationId: parsed.value.originConversationId,
     trigger: parsed.value.trigger,
     executor: parsed.value.executor,
     acceptance: parsed.value.acceptance ?? current.acceptance,
     priority: parsed.value.priority,
     category: parsed.value.category,
     budget: { maxRetries: parsed.value.budget?.maxRetries ?? current.budget.maxRetries },
+    dependsOn,
     // 授权被替换时重新计时；否则保留原授权（含撤销/到期时刻）
     grant: patch.grant ? { ...parsed.value.grant, grantedAt: Date.now() } : current.grant,
     updatedAt: Date.now(),
@@ -509,6 +631,30 @@ export function cancelTask(id: string): Task | null {
 
 export function acceptTask(id: string): Task | null {
   return requireRuntime().accept(id);
+}
+
+/**
+ * 批准当前计划：未批准前不能开始执行、不能验收。
+ * `expectedAttemptId` 是前端看到的计划 attempt，迟到/过期的批准按 stale 拒绝。
+ */
+export function approveTaskPlan(
+  id: string,
+  expectedAttemptId?: string,
+): Task | { error: string } | null {
+  return requireRuntime().approvePlan(
+    id,
+    typeof expectedAttemptId === "string" && expectedAttemptId ? expectedAttemptId : undefined,
+  );
+}
+
+/** 计划状态（生成中 / 待批准 / 已批准 / 失效）：前端只读这个结果 */
+export function getTaskPlanState(id: string): TaskPlanState | null {
+  return requireRuntime().planState(id);
+}
+
+/** 重做：结束态重新排队，换新代次与新锚会话（旧 worktree 保留） */
+export function redoTask(id: string): Task | null {
+  return requireRuntime().redo(id);
 }
 
 export function rejectTask(id: string, feedback: string): Task | null {

@@ -1,3 +1,4 @@
+import { mergeNotesIntoFacts } from "./memory-merge";
 import { BrowserWindow, ipcMain } from "electron";
 
 import { MEMORY_CATEGORIES } from "@zen/shared";
@@ -95,6 +96,9 @@ function asIngestMessages(value: unknown): Array<{ role: "user" | "assistant"; c
 
 export function registerMemoryIpc(): void {
   // 记忆视图：设备备注只给分类索引，正文走 memory:notes 按需读取
+  // 把「用户习惯 / 设备备注」逐条并入「关于我」的事实列表（幂等）
+  ipcMain.handle("memory:notes:merge-facts", async () => mergeNotesIntoFacts());
+
   ipcMain.handle("memory:get", async (): Promise<MemoryView> => {
     return readMemoryView();
   });

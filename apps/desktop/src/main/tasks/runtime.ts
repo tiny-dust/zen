@@ -3,9 +3,14 @@ import { randomUUID } from "node:crypto";
 import {
   TASK_AUTO_ARCHIVE_MS,
   TASK_MAX_CONCURRENT,
+  dependencyCycle,
   isTaskDue,
   isTerminalStatus,
+  planApprovalBlocker,
+  planRunRequired,
+  taskPlanState,
   transition,
+  unmetDependencies,
 } from "@zen/shared";
 
 import { TaskStore } from "./store";
@@ -20,6 +25,8 @@ import type {
   TaskEventSource,
   TaskJournalEntry,
   TaskListResult,
+  TaskPlanApproveError,
+  TaskPlanState,
   TaskQueueInfo,
   TaskStreamEvent,
   TaskUsage,
@@ -31,6 +38,8 @@ export interface TaskExecutorResult {
   error?: TaskError;
   /** 本次执行的 token 用量（执行器拿得到就回填，拿不到记 0） */
   usage?: TaskUsage;
+  /** 规划 attempt 产出的计划正文（只读规划段的结果，执行段不返回） */
+  plan?: string;
 }
 
 export interface TaskExecutionHandle {
@@ -40,6 +49,8 @@ export interface TaskExecutionHandle {
   note?: string;
   /** 建好会话后回填到执行记录上，页面据此跳转查看完整过程 */
   setSession(sessionId: string): void;
+  /** 首次执行建好锚会话后立即落库：重试 / 继续修改 / 重启恢复都复用它 */
+  setAnchorSession(sessionId: string): void;
 }
 
 /** 执行者适配器：agent / notify 由 tasks/service 实现，运行时只认这个接口（可单测替换） */
@@ -127,6 +138,12 @@ function describeEvent(event: { type: string }): string {
       return "已还原";
     case "restarted":
       return "应用重启，重新排队";
+    case "plan_ready":
+      return "产出执行计划";
+    case "approve_plan":
+      return "计划已批准";
+    case "redo":
+      return "重做";
     default:
       return type ?? "状态变化";
   }
@@ -249,6 +266,10 @@ export class TaskRuntime {
     if (task.archivedAt !== undefined) {
       return { ok: false, error: "task is archived" };
     }
+    const blocked = this.startBlocker(task);
+    if (blocked) {
+      return { ok: false, error: blocked };
+    }
     const result = this.apply(task, { type: "trigger", at: this.nowFn(), cause: "manual" });
     if (!result.ok) {
       return { ok: false, error: result.reason ?? "cannot run task now" };
@@ -301,6 +322,65 @@ export class TaskRuntime {
     return this.command(id, { type: "unarchive", at: this.nowFn() });
   }
 
+  /** 计划状态：生成中 / 待批准 / 已批准 / 失效（前端只读这个结果） */
+  planState(id: string): TaskPlanState | null {
+    const task = this.store.get(id);
+    if (!task) {
+      return null;
+    }
+    const attempt = task.lastAttemptId ? this.store.getAttempt(task.lastAttemptId) : null;
+    return taskPlanState(task, attempt);
+  }
+
+  /**
+   * 批准当前计划；未批准前不能执行、不能验收。
+   * `expectedAttemptId` 是前端看到的计划 attempt：对不上说明卡片过期，按 stale 拒绝。
+   */
+  approvePlan(id: string, expectedAttemptId?: string): Task | { error: TaskPlanApproveError } | null {
+    const task = this.store.get(id);
+    if (!task) {
+      return null;
+    }
+    const attempt = task.lastAttemptId ? this.store.getAttempt(task.lastAttemptId) : null;
+    const blocked = planApprovalBlocker(task, attempt, expectedAttemptId);
+    if (blocked) {
+      return { error: blocked };
+    }
+    const result = this.apply(task, {
+      type: "approve_plan",
+      at: this.nowFn(),
+      expectedAttemptId,
+    });
+    if (!result.ok) {
+      return { error: (result.reason as TaskPlanApproveError | undefined) ?? "stale" };
+    }
+    this.pump();
+    return result.task;
+  }
+
+  /** 重做：结束态重新排队，换新代次与锚会话（旧 worktree 保留） */
+  redo(id: string): Task | null {
+    const task = this.command(id, { type: "redo", at: this.nowFn() });
+    this.pump();
+    return task;
+  }
+
+  /** 启动前置校验：依赖未满足或依赖成环时返回可读原因 */
+  private startBlocker(task: Task): string | null {
+    if (!task.dependsOn?.length) {
+      return null;
+    }
+    const cycle = dependencyCycle(task.id, (id) => this.store.get(id));
+    if (cycle) {
+      return `依赖成环：${cycle.join(" → ")}`;
+    }
+    const unmet = unmetDependencies(task, (id) => this.store.get(id)?.status ?? null);
+    if (unmet.length) {
+      return `前置任务未完成：${unmet.join("、")}`;
+    }
+    return null;
+  }
+
   /** 删除：只允许已归档；执行产生的会话保留（可从侧栏回看） */
   remove(id: string): boolean {
     const task = this.store.get(id);
@@ -329,7 +409,7 @@ export class TaskRuntime {
         continue;
       }
       // 忙或已结束的任务不重复触发；事件任务成功后回 idle，即可再被触发
-      if (task.status !== "idle") {
+      if (task.status !== "idle" || this.startBlocker(task)) {
         continue;
       }
       const cooldown = task.trigger.cooldownMs ?? DEFAULT_EVENT_COOLDOWN_MS;
@@ -483,7 +563,7 @@ export class TaskRuntime {
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       } satisfies ScheduledTask;
-      if (!isTaskDue(probe, at)) {
+      if (!isTaskDue(probe, at) || this.startBlocker(task)) {
         continue;
       }
       this.apply(task, { type: "trigger", at, cause: "schedule" });
@@ -553,19 +633,41 @@ export class TaskRuntime {
       }
       const pendingRun = this.pending.get(task.id) ?? { cause: "manual" as const };
       this.pending.delete(task.id);
+      // 排队期间前置任务被重做 / 取消：留在队列里等它重新 done，不启动
+      if (this.startBlocker(task)) {
+        this.queueTask(task.id, at + 1_000, pendingRun.cause, pendingRun.note);
+        continue;
+      }
+      // 排队期间计划被批准 / 编辑失效：修正本次 attempt 的用途，避免带着旧假设执行
+      const cause = this.resolveAttemptCause(task, pendingRun.cause);
       const attemptId = randomUUID();
       const result = this.apply(task, {
         type: "slot_acquired",
         at,
         attemptId,
-        cause: pendingRun.cause,
+        cause,
       });
       if (!result.ok || result.task.status !== "running") {
         continue;
       }
       this.running.set(result.task.id, result.task.gen);
-      void this.execute(result.task, attemptId, pendingRun);
+      void this.execute(result.task, attemptId, { ...pendingRun, cause });
     }
+  }
+
+  /**
+   * 本次 attempt 的用途：写型任务没有有效批准时必须先规划；已批准 / 只读任务执行。
+   * 排队期间状态可能变化（用户刚批准、或契约被改导致批准失效），启动前按最新状态修正。
+   */
+  private resolveAttemptCause(
+    task: Task,
+    cause: TaskAttempt["cause"],
+  ): TaskAttempt["cause"] {
+    const needsPlan = planRunRequired(task);
+    if (cause === "plan") {
+      return needsPlan ? "plan" : "resume";
+    }
+    return needsPlan ? "plan" : cause;
   }
 
   private async execute(task: Task, attemptId: string, pendingRun: PendingRun): Promise<void> {
@@ -580,6 +682,13 @@ export class TaskRuntime {
           const attempt = this.store.getAttempt(attemptId);
           if (attempt && attempt.sessionId !== sessionId) {
             this.store.insertAttempt({ ...attempt, sessionId });
+          }
+        },
+        setAnchorSession: (sessionId) => {
+          const latest = this.store.get(task.id);
+          if (latest && latest.anchorSessionId !== sessionId) {
+            this.store.update({ ...latest, anchorSessionId: sessionId });
+            this.broadcast({ type: "changed", taskId: task.id });
           }
         },
       });
@@ -602,7 +711,31 @@ export class TaskRuntime {
     }
 
     const at = this.nowFn();
-    if (outcome.ok) {
+    if (pendingRun.cause === "plan") {
+      // 规划段：正文落成计划并等批准；没有正文按不可重试的 empty_plan 记账
+      const markdown = (outcome.plan ?? outcome.summary ?? "").trim();
+      if (outcome.ok && markdown) {
+        this.apply(latest, {
+          type: "plan_ready",
+          at,
+          gen: task.gen,
+          attemptId,
+          markdown,
+          summary: outcome.summary,
+          usage: outcome.usage,
+        });
+      } else {
+        this.apply(latest, {
+          type: "failed",
+          at,
+          gen: task.gen,
+          error: outcome.ok
+            ? { code: "empty_plan", message: "模型没有产出计划正文" }
+            : outcome.error ?? { code: "plan_failed", message: "规划失败" },
+          usage: outcome.usage,
+        });
+      }
+    } else if (outcome.ok) {
       this.apply(latest, {
         type: "completed",
         at,
@@ -626,7 +759,10 @@ export class TaskRuntime {
       phase: outcome.ok ? "finished" : "error",
       summary: outcome.ok ? outcome.summary : outcome.error?.message,
     });
-    this.notifyFn?.(task, outcome);
+    // 规划段不是任务结果，不弹「任务完成/失败」通知
+    if (pendingRun.cause !== "plan") {
+      this.notifyFn?.(task, outcome);
+    }
     this.pump();
   }
 

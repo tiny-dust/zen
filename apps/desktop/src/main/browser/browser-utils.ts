@@ -16,6 +16,25 @@ export function canCaptureSurface(
   return visible && !!bounds && bounds.width > 1 && bounds.height > 1;
 }
 
+/**
+ * 后台/折叠时给页面一个真实视口。
+ * WebContentsView 从 0×0 起步时页面布局也是 0（window.innerWidth=0、canvas 宽 0），
+ * 之后即使恢复可见，截图与滚动也会拿到空帧。
+ */
+export const FALLBACK_SURFACE = { width: 1280, height: 800 } as const;
+
+/** 选取 agent 操作页面时可用的矩形：面板推过真实 bounds 就沿用它，否则用兜底视口 */
+export function surfaceBounds(lastGood: { width: number; height: number } | null): {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} {
+  const width = lastGood && lastGood.width > 1 ? lastGood.width : FALLBACK_SURFACE.width;
+  const height = lastGood && lastGood.height > 1 ? lastGood.height : FALLBACK_SURFACE.height;
+  return { x: 0, y: 0, width: Math.round(width), height: Math.round(height) };
+}
+
 /** 截图彻底失败时的可操作提示（底层 viz 错误附在末尾便于排查） */
 export function screenshotFailureMessage(detail: string): string {
   return `截图失败：窗口可能被最小化或被其他窗口遮挡。请把 Zen 切到前台、确认浏览器面板已展开后重试${

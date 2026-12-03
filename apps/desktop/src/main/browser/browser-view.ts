@@ -12,7 +12,7 @@ import type {
 } from "@zen/shared";
 import { DEFAULT_BROWSER_SETTINGS } from "@zen/shared";
 
-import { kernelLabels, withTimeout } from "./browser-utils";
+import { kernelLabels, surfaceBounds, withTimeout } from "./browser-utils";
 import { httpUrl, matchesNavigationUrl, navigationErrorCode } from "./navigation";
 import { installPasswordCapture } from "./password-capture";
 
@@ -63,6 +63,10 @@ export class BrowserViewManager {
   protected pipWindow: BrowserWindow | null = null;
   /** 画中画顶栏高度（px），页面视图贴在其下方 */
   protected static readonly PIP_TOPBAR = 32;
+  /** 最近一次面板推来的有效几何：agent 在面板收起后仍按该尺寸渲染页面 */
+  private lastGoodBounds: BrowserViewBounds | null = null;
+  /** 视图当前挂在哪个窗口的 contentView 上（游离态为 null） */
+  private attachedWindow: BrowserWindow | null = null;
 
   /** 应用浏览器设置：UA 持久生效；缩放作用于 webContents zoom（视图 bounds 仍由面板决定） */
   applyBrowserSettings(settings: BrowserSettings): void {
@@ -119,6 +123,10 @@ export class BrowserViewManager {
   }
 
   setBounds(bounds: BrowserViewBounds | null): void {
+    // 面板收起时渲染层推 null：保留上一份有效几何，页面按它保持可截图尺寸
+    if (bounds && bounds.width > 1 && bounds.height > 1) {
+      this.lastGoodBounds = bounds;
+    }
     this.bounds = bounds;
     this.applyBounds();
   }
@@ -175,6 +183,9 @@ export class BrowserViewManager {
         return;
       }
       if (!show) {
+        // 隐藏前保留一个真实尺寸：0×0 的视图会让页面布局塌成 0（innerWidth=0、canvas 宽 0），
+        // 之后 agent 截图只能得到空帧，恢复可见也要等页面重新布局。
+        this.keepRenderedSize();
         view.setVisible(false);
         this.setStatus({ visible: false, pip: false, pipHidden: false });
         return;
@@ -199,6 +210,78 @@ export class BrowserViewManager {
         visible: false,
         error: error instanceof Error ? error.message : "设置浏览器视图区域失败",
       });
+    }
+  }
+
+  /** 隐藏态也要保住真实尺寸：0×0 让页面布局塌成 0，截图只能拿到空帧 */
+  private keepRenderedSize(): void {
+    const view = this.view;
+    if (!view) return;
+    try {
+      const current = view.getBounds();
+      if (current.width > 1 && current.height > 1) return;
+      view.setBounds(surfaceBounds(this.lastGoodBounds));
+    } catch {
+      // 视图可能恰好销毁，忽略
+    }
+  }
+
+  /** 把视图挂进某个窗口（子类移动视图时走这里，保证归属记录与真实状态一致） */
+  protected attachViewTo(win: BrowserWindow): void {
+    const view = this.view;
+    if (!view || win.isDestroyed()) return;
+    try {
+      win.contentView.addChildView(view);
+      this.attachedWindow = win;
+    } catch {
+      // 窗口正在关闭
+    }
+  }
+
+  /** 把视图从窗口摘下（仍存活，只是不再参与该窗口的合成） */
+  protected detachViewFrom(win: BrowserWindow): void {
+    const view = this.view;
+    if (!view) return;
+    try {
+      if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    } catch {
+      // 窗口可能已销毁
+    }
+    if (this.attachedWindow === win) this.attachedWindow = null;
+  }
+
+  /**
+   * 在「页面有帧可截」的前提下执行一次 agent 操作，结束后恢复原状。
+   * 面板收起/画中画隐藏时视图是隐藏的：Chromium 不给隐藏页面出帧，capturePage 只会回空图。
+   * 做法同 Antumi 的 keepAwake——把视图摘出窗口（不遮挡任何 UI）后点亮，按上次有效几何
+   * 渲染，操作完再隐藏并挂回去；全程不改变渲染层看到的 status.visible。
+   */
+  protected async withAgentSurface<T>(run: () => Promise<T>): Promise<T> {
+    const view = this.view;
+    const wc = view?.webContents;
+    if (!view || !wc || wc.isDestroyed()) return run();
+    // 已经在屏幕上（面板可见/画中画悬浮）就不折腾视图
+    if (this.state.visible || this.pipMode === "floating") return run();
+
+    const host = this.attachedWindow;
+    const throttled = wc.getBackgroundThrottling();
+    try {
+      if (host) this.detachViewFrom(host);
+      view.setBounds(surfaceBounds(this.lastGoodBounds));
+      view.setVisible(true);
+      wc.setBackgroundThrottling(false);
+      return await run();
+    } finally {
+      try {
+        view.setVisible(false);
+      } catch {
+        // 视图可能已销毁
+      }
+      if (host && this.view === view && !host.isDestroyed()) {
+        this.attachViewTo(host);
+      }
+      if (!wc.isDestroyed()) wc.setBackgroundThrottling(throttled);
+      this.applyBounds();
     }
   }
 
@@ -248,6 +331,7 @@ export class BrowserViewManager {
       });
       this.view = view;
       win.contentView.addChildView(view);
+      this.attachedWindow = win;
 
       const wc = view.webContents;
       // 应用持久化设置（UA / 缩放）：新视图也要带上，重启后仍生效
@@ -472,6 +556,7 @@ export class BrowserViewManager {
     this.mainFrameLoad = null;
     this.explicitLoad = null;
     this.stoppedInPageUrl = null;
+    this.attachedWindow = null;
     if (!view) return;
     const win = this.pipMode === "floating" ? this.pipWindow : this.hostWindow;
     try {

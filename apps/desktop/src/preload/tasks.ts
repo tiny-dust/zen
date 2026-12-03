@@ -6,6 +6,7 @@ import type {
   TaskInput,
   TaskJournalEntry,
   TaskListResult,
+  TaskPlanState,
   TaskQueueInfo,
   TaskStreamEvent,
 } from "@zen/shared";
@@ -45,6 +46,24 @@ export const tasksApi = {
     },
     accept(id: string): Promise<Task | null> {
       return ipcRenderer.invoke("tasks:accept", id);
+    },
+    /**
+     * 批准当前计划：未批准前不能执行、不能验收。
+     * expectedAttemptId 是页面上那张计划卡的 attempt；对不上按 stale 拒绝。
+     */
+    approvePlan(
+      id: string,
+      expectedAttemptId?: string,
+    ): Promise<Task | { error: string } | null> {
+      return ipcRenderer.invoke("tasks:approve-plan", id, expectedAttemptId);
+    },
+    /** 计划状态（生成中 / 待批准 / 已批准 / 失效）：只读，前端不自己推断 */
+    planState(id: string): Promise<TaskPlanState | null> {
+      return ipcRenderer.invoke("tasks:plan-state", id);
+    },
+    /** 重做：结束态重新排队，换新锚会话与新 worktree（旧 worktree 保留） */
+    redo(id: string): Promise<Task | null> {
+      return ipcRenderer.invoke("tasks:redo", id);
     },
     reject(id: string, feedback: string): Promise<Task | null> {
       return ipcRenderer.invoke("tasks:reject", id, feedback);

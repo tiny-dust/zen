@@ -527,6 +527,22 @@ export async function readPersonaBlock(): Promise<string | undefined> {
   return `用户档案（用户自己写的背景，回答时据此调整称呼与做法）：\n${clipped}`;
 }
 
+/**
+ * 「关于我」事实 → 系统提示词块：长期有效、可执行的偏好与约束。
+ * 只取前 40 条（置顶优先），单条截断，避免挤占上下文。
+ */
+export async function readFactsBlock(): Promise<string | undefined> {
+  const facts = (await readFacts())
+    .slice()
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+    .slice(0, 40);
+  if (!facts.length) {
+    return undefined;
+  }
+  const lines = facts.map((fact) => `- [${fact.kind}]${fact.pinned ? "📌 " : " "}${fact.text.slice(0, 300)}`);
+  return `关于我（用户长期事实与偏好，按类型标注；「仅此设备」表示只在这台机器成立）：\n${lines.join("\n")}`;
+}
+
 export async function readConversationPersona(): Promise<string> {
   return readPersona();
 }

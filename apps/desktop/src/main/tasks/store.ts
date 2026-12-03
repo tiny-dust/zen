@@ -29,6 +29,9 @@ interface TaskRow {
   executor_json: string;
   grant_json: string;
   budget_json: string;
+  depends_on_json: string | null;
+  plan_json: string | null;
+  anchor_session_id: string | null;
   acceptance: string;
   priority: string | null;
   category: string | null;
@@ -102,11 +105,15 @@ function toTask(row: TaskRow): Task {
     grantedAt: row.created_at,
   };
   const budget = parseJson<{ maxRetries: number }>(row.budget_json);
+  const dependsOn = parseJson<string[]>(row.depends_on_json);
   return {
     id: row.id,
     title: row.title,
     goal: row.goal,
     originConversationId: row.origin_conversation_id ?? undefined,
+    dependsOn: Array.isArray(dependsOn) && dependsOn.length ? dependsOn : undefined,
+    plan: parseJson<Task["plan"]>(row.plan_json) ?? undefined,
+    anchorSessionId: row.anchor_session_id ?? undefined,
     trigger,
     executor,
     grant,
@@ -229,6 +236,18 @@ export class TaskStore {
         PRIMARY KEY (task_id, seq)
       );
     `);
+    // 旧库补列（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列）
+    const columns = this.db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
+    const missing: Array<[string, string]> = [
+      ["depends_on_json", "TEXT"],
+      ["plan_json", "TEXT"],
+      ["anchor_session_id", "TEXT"],
+    ];
+    for (const [name, type] of missing) {
+      if (!columns.some((column) => column.name === name)) {
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+      }
+    }
   }
 
   list(): Task[] {
@@ -250,10 +269,11 @@ export class TaskStore {
       .prepare(
         `INSERT INTO tasks
          (id, title, goal, origin_conversation_id, trigger_json, executor_json, grant_json,
-          budget_json, acceptance, priority, category, status, enabled, gen, retry_count,
-          consecutive_failures, wait_json, next_run_at, last_error_json, last_attempt_id,
-          last_run_at, last_run_status, ended_at, archived_at, acked_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          budget_json, depends_on_json, plan_json, anchor_session_id, acceptance, priority,
+          category, status, enabled, gen, retry_count, consecutive_failures, wait_json,
+          next_run_at, last_error_json, last_attempt_id, last_run_at, last_run_status,
+          ended_at, archived_at, acked_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.id,
@@ -264,6 +284,9 @@ export class TaskStore {
         JSON.stringify(task.executor),
         JSON.stringify(task.grant),
         JSON.stringify(task.budget),
+        task.dependsOn?.length ? JSON.stringify(task.dependsOn) : null,
+        task.plan ? JSON.stringify(task.plan) : null,
+        task.anchorSessionId ?? null,
         task.acceptance,
         task.priority ?? null,
         task.category ?? null,
@@ -291,7 +314,8 @@ export class TaskStore {
       .prepare(
         `UPDATE tasks SET
            title = ?, goal = ?, origin_conversation_id = ?, trigger_json = ?, executor_json = ?,
-           grant_json = ?, budget_json = ?, acceptance = ?, priority = ?, category = ?,
+           grant_json = ?, budget_json = ?, depends_on_json = ?, plan_json = ?,
+           anchor_session_id = ?, acceptance = ?, priority = ?, category = ?,
            status = ?, enabled = ?, gen = ?, retry_count = ?, consecutive_failures = ?,
            wait_json = ?, next_run_at = ?, last_error_json = ?, last_attempt_id = ?,
            last_run_at = ?, last_run_status = ?, ended_at = ?, archived_at = ?, acked_at = ?,
@@ -306,6 +330,9 @@ export class TaskStore {
         JSON.stringify(task.executor),
         JSON.stringify(task.grant),
         JSON.stringify(task.budget),
+        task.dependsOn?.length ? JSON.stringify(task.dependsOn) : null,
+        task.plan ? JSON.stringify(task.plan) : null,
+        task.anchorSessionId ?? null,
         task.acceptance,
         task.priority ?? null,
         task.category ?? null,

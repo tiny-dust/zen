@@ -28,6 +28,10 @@ export const memoryApi = {
     notes(scope: MemoryScope, category?: MemoryCategory): Promise<MemoryNote[]> {
       return ipcRenderer.invoke("memory:notes", scope, category);
     },
+    /** 把用户习惯 / 设备备注逐条并入「关于我」事实列表（幂等，只搬运一次） */
+    mergeNotesIntoFacts(): Promise<ConversationMemoryList> {
+      return ipcRenderer.invoke("memory:notes:merge-facts");
+    },
     addNote(scope: MemoryScope, text: string, category?: MemoryCategory): Promise<MemoryView> {
       return ipcRenderer.invoke("memory:add-note", scope, text, category);
     },

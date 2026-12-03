@@ -5,6 +5,7 @@ import type {
   AgentSettings,
   AgentStreamEvent,
   AskUserAnswer,
+  CliRuntimeId,
   FileCheckpoint,
   PromptPreset,
   SkillFileContent,
@@ -124,7 +125,7 @@ export const agentApi = {
       return ipcRenderer.invoke("agent:prompt-presets");
     },
     /** 外部 CLI 探测：path 为 null 表示本机未安装 */
-    cliRuntimes(): Promise<Array<{ id: "claude" | "codex"; label: string; command: string; path: string | null }>> {
+    cliRuntimes(): Promise<Array<{ id: CliRuntimeId; label: string; command: string; path: string | null; structured: boolean }>> {
       return ipcRenderer.invoke("agent:cli-runtimes");
     },
     sandboxDir(): Promise<string> {

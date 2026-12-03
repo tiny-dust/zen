@@ -2,11 +2,14 @@ import { ipcRenderer } from "electron";
 
 import type {
   ChatMessage,
+  CliRuntimeId,
   SessionExportFormat,
   SessionExportOptions,
   SessionGoal,
   SessionGoalRuntime,
   SessionMode,
+  SessionCliBinding,
+  SessionCliBindingMap,
   SessionRecord,
   SessionWorktree,
 } from "@zen/shared";
@@ -55,6 +58,18 @@ export const sessionApi = {
     /** 会话底座：null = API 模型；'claude'/'codex' = 本机外部 CLI */
     setRuntimeCli(id: string, runtimeCli: string | null): Promise<void> {
       return ipcRenderer.invoke("session:set-runtime-cli", id, runtimeCli);
+    },
+    /** 外部 CLI 续聊绑定（只读，按 CLI 取槽位）：null = 该底座还没绑定 */
+    getCliBinding(id: string, runtime: CliRuntimeId): Promise<SessionCliBinding | null> {
+      return ipcRenderer.invoke("session:get-cli-binding", id, runtime);
+    },
+    /** 该会话全部 CLI 槽位（key = 产生厂商会话的 CLI）；空对象 = 都没有绑定 */
+    listCliBindings(id: string): Promise<SessionCliBindingMap> {
+      return ipcRenderer.invoke("session:get-cli-binding", id);
+    },
+    /** 清除续聊绑定：传 runtime 只清该底座，不传清空全部；续聊失败后让用户显式重新开始 */
+    clearCliBinding(id: string, runtime?: CliRuntimeId): Promise<void> {
+      return ipcRenderer.invoke("session:clear-cli-binding", id, runtime);
     },
     /** 会话模式（interactive/plan/autopilot）；plan 批准后 main 自动切回 interactive */
     setMode(id: string, mode: SessionMode): Promise<void> {

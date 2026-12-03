@@ -1,46 +1,20 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
-
-/** 桌面启动可能没有终端 PATH；只为 CLI 探测/子进程补常见目录，不修改系统环境。 */
-export function cliSearchPath(): string {
-  const home = homedir();
-  const dirs = (process.env.PATH ?? process.env.Path ?? "").split(delimiter).filter(Boolean);
-  dirs.push(
-    join(home, ".local", "bin"), join(home, ".bun", "bin"), join(home, ".volta", "bin"),
-    join(home, ".npm-global", "bin"), join(home, ".vite-plus", "bin"),
-  );
-  if (process.platform === "win32") {
-    if (process.env.APPDATA) dirs.push(join(process.env.APPDATA, "npm"));
-    if (process.env.LOCALAPPDATA) dirs.push(join(process.env.LOCALAPPDATA, "Programs", "nodejs"));
-    if (process.env.ProgramFiles) dirs.push(join(process.env.ProgramFiles, "nodejs"));
-  } else {
-    if (process.platform === "darwin") dirs.push("/opt/homebrew/bin");
-    dirs.push("/usr/local/bin", "/usr/bin", "/bin");
-  }
-  return [...new Set(dirs)].join(delimiter);
-}
-
-/** npm 安装的 CLI 可能通过 env node 启动；将命令目录一并传给子进程。 */
-export function cliExecutionEnv(commandPath: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  if (process.platform === "win32") {
-    // Windows 环境变量名不区分大小写，避免 PATH / Path 两份值互相遮蔽。
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === "path") delete env[key];
-    }
-  }
-  env.PATH = [...new Set([dirname(commandPath), ...cliSearchPath().split(delimiter)])].join(delimiter);
-  return env;
-}
+import { delimiter, join } from "node:path";
 
 /**
  * 外部 CLI 运行时：把本机已安装的 Claude Code / Codex 当作会话底座。
  * 只探测已安装的可执行文件，不安装、不读取登录凭据、不传跳过审批的参数。
  */
 
-export type CliRuntimeId = "claude" | "codex";
+import { isResumableCliRuntime, type CliRuntimeId } from "@zen/shared";
+
+import { startAcpRun, type AcpPermissionRequest } from "./cli-acp";
+import { cliExecutionEnv, cliSearchPath, stripAnsi } from "./cli-env";
+
+export { cliExecutionEnv, cliSearchPath, stripAnsi } from "./cli-env";
+
+export type { CliRuntimeId };
 
 export interface CliRuntimeInfo {
   id: CliRuntimeId;
@@ -48,14 +22,99 @@ export interface CliRuntimeInfo {
   command: string;
   /** PATH 解析到的绝对路径；null = 未安装 */
   path: string | null;
+  /** 是否输出结构化流（解析后只剩正文，不再混入进度行） */
+  structured: boolean;
 }
+
+/** 一行结构化输出的解析结果：正文、结构化但无需显示、或不是结构化输出（按原文透传） */
+export type CliLineResult = string | "skip" | "raw";
 
 interface CliCandidate {
   id: CliRuntimeId;
   label: string;
   command: string;
-  /** 非交互单轮的参数；提示词作为独立参数传入，不做 shell 拼接 */
-  args: (prompt: string) => string[];
+  /**
+   * 非交互单轮的参数；提示词作为独立参数传入，不做 shell 拼接。
+   * resumeSessionId 只有 claude / codex 会用到（原生续聊），其余适配器忽略。
+   */
+  args: (prompt: string, resumeSessionId?: string) => string[];
+  /** 解析一行 stdout；缺省表示这是纯文本 CLI，不做解析 */
+  extract?: (line: string) => CliLineResult;
+  /** 从一行结构化输出里取出厂商会话 ID（原生续聊用）；缺省表示该 CLI 没有会话 ID */
+  sessionOf?: (line: string) => string | null;
+  /** 是否双向 ACP 协议：给了就按 JSON-RPC 驱动，不再走单向 stdout 解析 */
+  acp?: true;
+}
+
+/** 解析一行 JSON 对象；非 JSON 返回 null（CLI 的警告/登录提示都是纯文本） */
+function jsonObject(line: string): Record<string, unknown> | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) {
+    return null;
+  }
+  try {
+    const value: unknown = JSON.parse(trimmed);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Claude Code / Cursor 的 stream-json：assistant 消息中的 text 块（工具块忽略） */
+function assistantText(line: string): CliLineResult {
+  const event = jsonObject(line);
+  if (!event) {
+    return "raw";
+  }
+  if (event.type !== "assistant") {
+    return "skip";
+  }
+  const message = event.message;
+  const content =
+    message && typeof message === "object" && Array.isArray((message as { content?: unknown }).content)
+      ? ((message as { content: unknown[] }).content)
+      : [];
+  const parts: string[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const { type, text } = block as { type?: unknown; text?: unknown };
+    if (type === "text" && typeof text === "string" && text) {
+      parts.push(text);
+    }
+  }
+  return parts.length ? parts.join("\n") : "skip";
+}
+
+/**
+ * Claude Code / Cursor 的会话 ID：system/init 与最终 result 事件都带 session_id，
+ * 两处同值（上层按 id 去重，只回传一次）。
+ */
+function claudeSessionId(line: string): string | null {
+  const event = jsonObject(line);
+  if (!event || (event.type !== "system" && event.type !== "result")) {
+    return null;
+  }
+  return typeof event.session_id === "string" && event.session_id ? event.session_id : null;
+}
+
+/** Codex 的会话 ID：thread.started 事件的 thread_id（exec resume 用它续聊） */
+function codexSessionId(line: string): string | null {
+  const event = jsonObject(line);
+  if (!event || event.type !== "thread.started") {
+    return null;
+  }
+  return typeof event.thread_id === "string" && event.thread_id ? event.thread_id : null;
+}
+
+/** Pi 的会话 ID：首行 {"type":"session","id":...}（本机无续聊配方，只记录不续聊） */
+function piSessionId(line: string): string | null {
+  const event = jsonObject(line);
+  if (!event || event.type !== "session") {
+    return null;
+  }
+  return typeof event.id === "string" && event.id ? event.id : null;
 }
 
 const CANDIDATES: readonly CliCandidate[] = [
@@ -63,13 +122,105 @@ const CANDIDATES: readonly CliCandidate[] = [
     id: "claude",
     label: "Claude Code",
     command: "claude",
-    args: (prompt) => ["-p", prompt, "--output-format", "text"],
+    // --verbose 是 -p 下使用 stream-json 的前提；续聊用 --resume <session_id>
+    args: (prompt, resumeSessionId) =>
+      resumeSessionId
+        ? ["-p", prompt, "--resume", resumeSessionId, "--output-format", "stream-json", "--verbose"]
+        : ["-p", prompt, "--output-format", "stream-json", "--verbose"],
+    extract: assistantText,
+    sessionOf: claudeSessionId,
   },
   {
     id: "codex",
     label: "Codex CLI",
     command: "codex",
-    args: (prompt) => ["exec", prompt],
+    // 实测（codex 0.146）：thread.started / item.completed / turn.* 三种事件；
+    // 续聊用 exec resume（线程 id 来自 thread.started 的 thread_id）
+    args: (prompt, resumeSessionId) =>
+      resumeSessionId
+        ? ["exec", "resume", "--json", resumeSessionId, prompt]
+        : ["exec", "--json", prompt],
+    extract: (line) => {
+      const event = jsonObject(line);
+      if (!event) {
+        return "raw";
+      }
+      if (event.type !== "item.completed") {
+        return "skip";
+      }
+      const item = event.item;
+      if (!item || typeof item !== "object") {
+        return "skip";
+      }
+      const { type, text } = item as { type?: unknown; text?: unknown };
+      // agent_message 才是正文；error/reasoning 是诊断信息，不进聊天记录
+      return type === "agent_message" && typeof text === "string" && text ? text : "skip";
+    },
+    sessionOf: codexSessionId,
+  },
+  {
+    id: "cursor",
+    label: "Cursor Agent",
+    command: "cursor-agent",
+    // 与 Claude 相同的 stream-json 结构；不加 --stream-partial-output，避免同一段正文重复
+    args: (prompt) => ["-p", prompt, "--output-format", "stream-json"],
+    extract: assistantText,
+    // cursor 有会话 ID，但没有核实过续聊配方：只记录，不续聊
+    sessionOf: claudeSessionId,
+  },
+  {
+    id: "pi",
+    label: "Pi",
+    command: "pi",
+    // 实测：首行是 {"type":"session","id":...}；消息格式未取到样本（本机无 provider 凭据）
+    args: (prompt) => ["-p", prompt, "--mode", "json"],
+    extract: (line) => {
+      const event = jsonObject(line);
+      if (!event) {
+        return "raw";
+      }
+      if (typeof event.text === "string" && event.text) {
+        return event.text;
+      }
+      return "skip";
+    },
+    sessionOf: piSessionId,
+  },
+  // ACP 系：本机装了才可选；未安装时 path 为 null。工具权限默认拒绝，直到审批接入
+  {
+    id: "opencode",
+    label: "OpenCode",
+    command: "opencode",
+    args: () => ["acp"],
+    acp: true,
+  },
+  {
+    id: "gemini",
+    label: "Gemini CLI",
+    command: "gemini",
+    args: () => ["--acp"],
+    acp: true,
+  },
+  {
+    id: "kimi",
+    label: "Kimi Code",
+    command: "kimi",
+    args: () => ["acp"],
+    acp: true,
+  },
+  {
+    id: "codebuddy",
+    label: "CodeBuddy",
+    command: "codebuddy",
+    args: () => ["--acp"],
+    acp: true,
+  },
+  {
+    id: "omp",
+    label: "omp",
+    command: "omp",
+    args: () => ["acp"],
+    acp: true,
   },
 ];
 
@@ -115,6 +266,7 @@ export function detectCliRuntimes(pathEnv?: string): CliRuntimeInfo[] {
     label: candidate.label,
     command: candidate.command,
     path: resolveOnPath(candidate.command, pathEnv),
+    structured: Boolean(candidate.extract),
   }));
 }
 
@@ -126,6 +278,15 @@ export interface CliRunOptions {
   cwd: string;
   /** 增量正文回调；已去掉 ANSI 控制序列 */
   onDelta: (text: string) => void;
+  /** ACP 适配器：工具权限请求交上层决定；缺省一律拒绝 */
+  onPermission?: (request: AcpPermissionRequest) => boolean | Promise<boolean>;
+  /**
+   * 已绑定的厂商会话 ID：只有 claude / codex 会用它续聊，
+   * 其余适配器（含 ACP 系）收到也忽略，行为与不带时一致。
+   */
+  resumeSessionId?: string;
+  /** 从结构化输出里解析到厂商会话 ID 时回调；同一次运行同一 id 只回调一次 */
+  onSession?: (id: string) => void;
 }
 
 export interface CliRun {
@@ -138,11 +299,6 @@ export interface CliRun {
 /** 失败时回传给界面判断原因的 stderr 保留量（字符） */
 const STDERR_TAIL_LIMIT = 4000;
 
-/** 去掉终端着色与回车覆盖，避免流式正文里混入控制字符 */
-export function stripAnsi(text: string): string {
-  return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "");
-}
-
 export interface CliProcessOptions {
   /** 已解析的绝对路径（resolveOnPath 结果） */
   path: string;
@@ -151,6 +307,12 @@ export interface CliProcessOptions {
   cwd: string;
   /** 增量正文回调；已去掉 ANSI 控制序列 */
   onDelta: (text: string) => void;
+  /** 结构化输出解析器；给了就按行分帧，只回传正文 */
+  extract?: (line: string) => CliLineResult;
+  /** 从一行输出里取厂商会话 ID；配合 onSession 使用 */
+  sessionOf?: (line: string) => string | null;
+  /** 会话 ID 回调：同一 id 只回调一次（system/init 与 result 重复也只在首次触发） */
+  onSession?: (id: string) => void;
 }
 
 /**
@@ -176,12 +338,63 @@ export function spawnCliProcess(options: CliProcessOptions): CliRun {
 
   const done = new Promise<{ ok: boolean; exitCode: number | null; error?: string }>((resolve) => {
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      const text = stripAnsi(chunk);
-      if (text) {
-        options.onDelta(text);
-      }
-    });
+    if (options.extract) {
+      // 结构化流：一次 data 可能是半行或多行，先分帧再解析；只把正文交给上层
+      const extract = options.extract;
+      const sessionOf = options.sessionOf;
+      const onSession = options.onSession;
+      // 同一 id 只回传一次：claude 的 system/init 与 result 会各带一次
+      const seenSessionIds = new Set<string>();
+      let buffer = "";
+      const reportSession = (line: string) => {
+        if (!sessionOf || !onSession) {
+          return;
+        }
+        const sessionId = sessionOf(line);
+        if (!sessionId || seenSessionIds.has(sessionId)) {
+          return;
+        }
+        seenSessionIds.add(sessionId);
+        onSession(sessionId);
+      };
+      const emitLine = (line: string) => {
+        reportSession(line);
+        const result = extract(line);
+        if (result === "skip") {
+          return;
+        }
+        const text = stripAnsi(result === "raw" ? line : result);
+        if (text) {
+          options.onDelta(text.endsWith("\n") ? text : `${text}\n`);
+        }
+      };
+      const feed = (chunk: string, final = false) => {
+        buffer += chunk;
+        let index = buffer.indexOf("\n");
+        while (index >= 0) {
+          const line = buffer.slice(0, index).replace(/\r$/, "");
+          buffer = buffer.slice(index + 1);
+          if (line.trim()) {
+            emitLine(line);
+          }
+          index = buffer.indexOf("\n");
+        }
+        if (final && buffer.trim()) {
+          emitLine(buffer);
+          buffer = "";
+        }
+      };
+      child.stdout.on("data", (chunk: string) => feed(stripAnsi(chunk)));
+      // 收尾：最后一行可能没有换行符
+      child.on("close", () => feed("", true));
+    } else {
+      child.stdout.on("data", (chunk: string) => {
+        const text = stripAnsi(chunk);
+        if (text) {
+          options.onDelta(text);
+        }
+      });
+    }
 
     let stderr = "";
     child.stderr.setEncoding("utf8");
@@ -240,16 +453,35 @@ export function spawnCliProcess(options: CliProcessOptions): CliRun {
   return { done, stop };
 }
 
-/** 单轮执行（新建对话）：参数由候选表决定，行为与之前一致 */
+/** 单轮执行（新建对话或续聊）：参数由候选表决定；ACP 系忽略 resumeSessionId */
 export function startCliRun(options: CliRunOptions): CliRun {
   const candidate = CANDIDATES.find((item) => item.id === options.id);
   if (!candidate) {
     throw new Error(`unsupported cli runtime: ${options.id}`);
   }
+  // 续聊白名单：只有 claude / codex 有核实过的配方，其余底座不猜参数
+  const resumeSessionId =
+    isResumableCliRuntime(options.id) && options.resumeSessionId?.trim()
+      ? options.resumeSessionId.trim()
+      : undefined;
+  if (candidate.acp) {
+    // 双向协议：握手、建会话、发消息都在 startAcpRun 内部完成；权限默认拒绝
+    return startAcpRun({
+      path: options.path,
+      args: candidate.args(options.prompt),
+      cwd: options.cwd,
+      prompt: options.prompt,
+      onDelta: options.onDelta,
+      ...(options.onPermission ? { onPermission: options.onPermission } : {}),
+    });
+  }
   return spawnCliProcess({
     path: options.path,
-    args: candidate.args(options.prompt),
+    args: candidate.args(options.prompt, resumeSessionId),
     cwd: options.cwd,
     onDelta: options.onDelta,
+    ...(candidate.extract ? { extract: candidate.extract } : {}),
+    ...(candidate.sessionOf ? { sessionOf: candidate.sessionOf } : {}),
+    ...(options.onSession ? { onSession: options.onSession } : {}),
   });
 }

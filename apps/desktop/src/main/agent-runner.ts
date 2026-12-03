@@ -7,6 +7,7 @@ import { withAttachmentManifest } from "./agent-attachments";
 import { loadImageAttachments, isImagePath, withImageAnalysisText } from "./agent-images";
 import { getAgentServicesRegistry } from "./agent-services";
 import { buildApprovalGate } from "./approval-gate";
+import { CliApprovals } from "./cli-approvals";
 import { getCuaService } from "./abilities/cua";
 import { detectCliRuntimes, startCliRun } from "./cli-runtime";
 import { getBrowserRegistry } from "./browser/service";
@@ -23,6 +24,7 @@ import {
 import {
   maybeAutoIngest,
   readConversationSettings,
+  readFactsBlock,
   readPersonaBlock,
   renderRecallBlock,
 } from "./memory-conversations";
@@ -51,12 +53,15 @@ import {
   createWorkspace,
   ensureSessionTitle,
   getSession as loadSessionRecord,
+  getSessionCliBinding,
   getWorkspace,
   listWorkspaceGroups,
   loadSessionModelHistory,
+  markSessionCliBinding,
   recordGoalUsage,
   rewriteSessionModelHistory,
   saveTaskList,
+  setSessionCliBinding,
   setSessionMode,
 } from "./workspace-db";
 import {
@@ -84,7 +89,7 @@ import type {
   SessionRecord,
   TaskItem,
 } from "@zen/shared";
-import { applyStreamToMessage, getMessageRun, shouldPersistAssistantMessage } from "@zen/shared";
+import { applyStreamToMessage, getMessageRun, isResumableCliRuntime, shouldPersistAssistantMessage } from "@zen/shared";
 
 /**
  * Agent run 驱动：原 index.ts agent:run handler 主体抽出，供渲染层 IPC 与飞书网关共用。
@@ -142,6 +147,10 @@ async function buildMemoryContext(query: string): Promise<string | undefined> {
     }
     if (settings.enabled) {
       persona = await readPersonaBlock();
+      const facts = await readFactsBlock();
+      if (facts) {
+        persona = [persona, facts].filter(Boolean).join("\n\n");
+      }
     }
   } catch {
     // 召回/档案失败（文件损坏 / 读取异常）直接跳过，不影响本轮对话
@@ -208,6 +217,9 @@ export async function runAgentRequest(
   return runAgentSinglePhase(request, options);
 }
 
+/** 外部 CLI 权限请求的等待上限：超时按拒绝处理 */
+const CLI_APPROVAL_TIMEOUT_MS = 120_000;
+
 /** 运行中的 CLI 进程：sessionId → 停止函数（agent:cancel 与同会话重发都走它） */
 const cliRuns = new Map<string, () => void>();
 
@@ -224,6 +236,22 @@ export function stopCliRun(sessionId: string): boolean {
 
 export function isCliRunActive(sessionId: string): boolean {
   return cliRuns.has(sessionId);
+}
+
+/** 外部 CLI 的待审批项（按 approvalId 关联，跨会话/旧轮次的决定无效） */
+const cliApprovals = new CliApprovals();
+
+/** 审批卡回执：返回 false 表示这条决定不作数 */
+export function resolveCliApproval(sessionId: string, approvalId: string, approved: boolean): boolean {
+  return cliApprovals.resolve(sessionId, approvalId, approved);
+}
+
+/**
+ * 结束一轮时清空本轮登记的待审批项：一律按拒绝处理，避免 UI 留下永远有效的卡。
+ * 传 runId 只清自己那一轮——同会话重发后旧轮不能把新轮的审批一起拒掉。
+ */
+function clearCliApprovals(sessionId: string, runId: string): void {
+  cliApprovals.clear(sessionId, runId);
 }
 
 /**
@@ -264,6 +292,31 @@ async function runCliRuntimeRequest(
 
   // 同会话重发：先收掉上一轮还在跑的 CLI，避免两个进程抢同一份工作区
   stopCliRun(sessionId);
+  // 本轮的归属标记：旧轮结束时只清自己登记的停止入口与审批项，不能影响新轮
+  const runId = randomUUID();
+
+  // 原生续聊绑定：只有 claude / codex 有核实过的配方，其余底座每条消息都是新会话
+  const resumeSupported = isResumableCliRuntime(runtimeId);
+  // 绑定按 CLI 分槽：claude / codex 各自独立，切回原 CLI 仍能续上原来的厂商会话
+  const binding = resumeSupported ? getSessionCliBinding(sessionId, runtimeId) : null;
+  let resumeSessionId: string | undefined;
+  if (binding) {
+    if (binding.cwd !== cwd) {
+      // 绑定跟着产生它的 cwd：目录变了标记 invalid（不删），本轮明确报错，不静默开新会话
+      markSessionCliBinding(sessionId, runtimeId, "invalid");
+      return {
+        ok: false,
+        error: `该会话已绑定 ${runtimeId} 的原生会话（目录 ${binding.cwd || "未知"}），当前目录 ${cwd} 与之不同，无法续聊；切回原目录或更换底座后再试`,
+      };
+    }
+    if (binding.state !== "active") {
+      return {
+        ok: false,
+        error: `${runtimeId} 原生会话上次${binding.state === "stale" ? "续聊失败" : "已失效"}，不会自动新开会话；请更换底座或清除绑定后重试`,
+      };
+    }
+    resumeSessionId = binding.sessionId;
+  }
 
   ensureSessionTitle(sessionId, request.userMessage.slice(0, 24));
   const displayId = request.display?.id;
@@ -278,23 +331,87 @@ async function runCliRuntimeRequest(
   const startedAt = Date.now();
   let text = "";
   let stoppedByUser = false;
+  // 本次运行解析到的厂商会话 ID：只有进程成功才写绑定（失败不能留下可续聊的坏 ID）
+  let detectedSessionId: string | undefined;
   const run = startCliRun({
     id: runtimeId,
     path: runtime.path,
     prompt: request.userMessage,
     cwd,
+    ...(resumeSessionId ? { resumeSessionId } : {}),
+    onSession: (id) => {
+      // 只有 claude / codex 写绑定；cursor/pi 等也带新会话 id，但每条消息都是新会话
+      if (resumeSupported) {
+        detectedSessionId = id;
+      }
+    },
     onDelta: (chunk) => {
       text += chunk;
       options.send?.({ type: "delta", sessionId, text: chunk });
     },
+    // 外部 CLI 的权限请求交给审批卡：只认用户明确同意；超时/取消/结束都按拒绝
+    onPermission: (permission) => {
+      // 完全访问：用户已声明全部放行，直接同意，不再弹卡
+      if (settings.permissionMode === "full") {
+        return true;
+      }
+      const approvalId = `cli-${sessionId}-${permission.id}`;
+      const decision = cliApprovals.wait(sessionId, approvalId, runId);
+      options.send?.({
+        type: "approval_request",
+        sessionId,
+        request: {
+          approvalId,
+          toolCallId: approvalId,
+          toolName: permission.tool ?? "external-cli",
+          input: { title: permission.title },
+          reason: permission.title,
+          risk: "exec",
+        },
+      });
+      // 卡住的风险要可控：两分钟没人决定就按拒绝，CLI 收到 cancelled 会继续/结束
+      setTimeout(() => {
+        if (cliApprovals.resolve(sessionId, approvalId, false)) {
+          options.send?.({
+            type: "approval_resolved",
+            sessionId,
+            approvalId,
+            toolCallId: approvalId,
+            approved: false,
+          });
+        }
+      }, CLI_APPROVAL_TIMEOUT_MS).unref?.();
+      return decision;
+    },
   });
-  cliRuns.set(sessionId, () => {
+  const stopThisRun = () => {
     stoppedByUser = true;
     run.stop();
-  });
+  };
+  cliRuns.set(sessionId, stopThisRun);
 
   const result = await run.done;
-  cliRuns.delete(sessionId);
+  // 归属校验：同会话重发后旧轮才结束，不能删掉新轮登记的停止入口
+  if (cliRuns.get(sessionId) === stopThisRun) {
+    cliRuns.delete(sessionId);
+  }
+  // 本轮结束：只拒掉本轮登记的审批，别误清新轮留在界面上的卡
+  clearCliApprovals(sessionId, runId);
+
+  // 绑定回写：成功才记（首次执行成功后才写绑定）；续聊失败只标记 stale，
+  // 错误原文本轮照常透出，不自动重试、不自动新开。用户主动取消不算失败。
+  if (resumeSupported && !stoppedByUser) {
+    if (result.ok && detectedSessionId) {
+      // 只覆盖当前 CLI 的槽位：切到别的底座再切回来仍能续上原来的会话
+      setSessionCliBinding(sessionId, runtimeId, {
+        sessionId: detectedSessionId,
+        cwd,
+        state: "active",
+      });
+    } else if (!result.ok && resumeSessionId) {
+      markSessionCliBinding(sessionId, runtimeId, "stale");
+    }
+  }
 
   const reason: AgentDoneReason = stoppedByUser ? "cancelled" : result.ok ? "stop" : "error";
   persistAssistant(sessionId, {

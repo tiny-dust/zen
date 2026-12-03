@@ -12,13 +12,16 @@ import { SESSION_EXPORT_RENDERERS } from "./session-export";
 import { createSessionWorktree, getSessionWorktree, hasWorktreeInWorkspace, removeSessionWorktree } from "./session-worktree";
 import {
   appendMessage,
+  clearSessionCliBinding,
   clearSessionModelHistory,
   createSession,
   createWorkspace,
   deleteSession,
   deleteWorkspace,
   getSession,
+  getSessionCliBinding,
   getGoalRuntime,
+  listSessionCliBindings,
   listWorkspaceGroups,
   renameSession,
   renameWorkspace,
@@ -244,6 +247,28 @@ export function registerSessionIpc(
     if (typeof id === "string" && id.trim()) {
       setSessionRuntimeCli(id, typeof runtimeCli === "string" ? runtimeCli : null);
     }
+  });
+
+  // 外部 CLI 续聊绑定：查询与清除（stale/invalid 之后用户必须能重来，否则会话被永久卡住）。
+  // 带 runtime = 该 CLI 的槽位；不带 = 一次返回全部槽位（按 CLI 分槽，互不覆盖）。
+  ipcMain.handle("session:get-cli-binding", (_event, id: string, runtime?: unknown) => {
+    if (typeof id !== "string" || !id.trim()) {
+      return null;
+    }
+    if (typeof runtime === "string" && runtime.trim()) {
+      return getSessionCliBinding(id, runtime) ?? null;
+    }
+    return listSessionCliBindings(id);
+  });
+  ipcMain.handle("session:clear-cli-binding", (_event, id: string, runtime?: unknown) => {
+    if (typeof id !== "string" || !id.trim()) {
+      return;
+    }
+    if (typeof runtime === "string" && runtime.trim()) {
+      clearSessionCliBinding(id, runtime);
+      return;
+    }
+    clearSessionCliBinding(id);
   });
 
   // 会话目标（Goals 目标模式）：载荷经 normalizeSessionGoal 归一化，

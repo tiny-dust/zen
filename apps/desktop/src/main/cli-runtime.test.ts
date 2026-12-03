@@ -28,6 +28,12 @@ writeFileSync(
 );
 chmodSync(okScript, 0o755);
 chmodSync(failScript, 0o755);
+// 探测断言要求四个适配器的命令都能在临时 PATH 中找到
+for (const command of ["cursor-agent", "pi", "opencode", "gemini", "kimi", "codebuddy", "omp"]) {
+  const path = join(dir, command);
+  writeFileSync(path, "#!/usr/bin/env node\n");
+  chmodSync(path, 0o755);
+}
 
 afterAll(() => {
   // 临时目录随系统清理，这里不删除（Windows 下可能仍被占用）
@@ -61,8 +67,13 @@ describe("cli-runtime 探测", () => {
 
   it("探测结果保持候选顺序，未安装的 path 为 null", () => {
     const result = detectCliRuntimes(dir);
-    expect(result.map((item) => item.id)).toEqual(["claude", "codex"]);
+    expect(result.map((item) => item.id)).toEqual([
+      "claude", "codex", "cursor", "pi", "opencode", "gemini", "kimi", "codebuddy", "omp",
+    ]);
     expect(result.every((item) => item.path === join(dir, item.command))).toBe(true);
+    // 单向下标流（claude/codex/cursor/pi）声明 structured；ACP 系走双向协议，不算
+    const structured = result.filter((item) => item.structured).map((item) => item.id);
+    expect(structured).toEqual(["claude", "codex", "cursor", "pi"]);
     expect(detectCliRuntimes(join(dir, "missing")).every((item) => item.path === null)).toBe(true);
   });
 });
@@ -80,7 +91,8 @@ describe("cli-runtime 运行", () => {
     const result = await run.done;
     expect(result.ok).toBe(true);
     expect(result.exitCode).toBe(0);
-    expect(chunks.join("")).toBe("hello world");
+    // 结构化 CLI 按行分帧：末尾补一个换行，正文本身不变
+    expect(chunks.join("").trim()).toBe("hello world");
   });
 
   it("非零退出透出 stderr 便于判断未登录/参数错误", async () => {

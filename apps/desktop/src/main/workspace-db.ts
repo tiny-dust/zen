@@ -6,7 +6,7 @@ import { decodeChatMessageMeta, encodeChatMessageMeta, isCliRuntimeId, normalize
 
 import { getDb } from "./model-db-connection";
 
-import type { ChatMessage, SessionGoal, SessionGoalRuntime, SessionMode, SessionRecord, TaskItem, Workspace, WorkspaceGroup } from "@zen/shared";
+import type { ChatMessage, CliSessionBindingState, SessionCliBinding, SessionCliBindingMap, SessionGoal, SessionGoalRuntime, SessionMode, SessionRecord, TaskItem, Workspace, WorkspaceGroup } from "@zen/shared";
 
 interface WorkspaceRow {
   id: string;
@@ -38,6 +38,8 @@ interface SessionRow {
   runtime_cli: string | null;
   /** 归属的侧边对话 id：非空 = 侧聊的隐藏会话，不进侧栏/搜索结果 */
   side_chat_of: string | null;
+  /** 外部 CLI 原生续聊绑定：按 CLI 分槽的 JSON，{ runtime: { sessionId, cwd, state } } */
+  cli_session_bindings: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -105,7 +107,74 @@ function toSession(row: SessionRow): SessionRecord {
     mode: normalizeSessionMode(row.mode),
     goal: parseGoalJson(row.goal_json),
     runtimeCli: isCliRuntimeId(row.runtime_cli) ? row.runtime_cli : null,
+    cliSession: toCliSessionBinding(row),
   };
+}
+
+const CLI_BINDING_STATES: readonly CliSessionBindingState[] = ["active", "stale", "invalid"];
+
+function normalizeCliBindingState(value: unknown): CliSessionBindingState | null {
+  return typeof value === "string" && (CLI_BINDING_STATES as readonly string[]).includes(value)
+    ? (value as CliSessionBindingState)
+    : null;
+}
+
+/**
+ * cli_session_bindings 解析：key 是产生该厂商会话的 CLI，非法 key / 空 id 丢弃，
+ * state 缺失/非法按 stale 处理——不把来路不明的绑定当成可续聊。
+ * 脏 JSON（解析失败 / 非对象）按空处理，不能让旧库坏数据炸掉会话读取。
+ */
+function parseCliBindings(json: string | null): SessionCliBindingMap {
+  if (!json) {
+    return {};
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {};
+  }
+  const bindings: SessionCliBindingMap = {};
+  for (const [key, raw] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!isCliRuntimeId(key)) {
+      continue;
+    }
+    const slot = (raw ?? {}) as { sessionId?: unknown; cwd?: unknown; state?: unknown };
+    const sessionId = typeof slot.sessionId === "string" ? slot.sessionId.trim() : "";
+    if (!sessionId) {
+      continue;
+    }
+    bindings[key] = {
+      sessionId,
+      runtime: key,
+      cwd: typeof slot.cwd === "string" ? slot.cwd : "",
+      state: normalizeCliBindingState(slot.state) ?? "stale",
+    };
+  }
+  return bindings;
+}
+
+/** 落库形态只留厂商数据，runtime 由 key 表达 */
+function serializeCliBindings(bindings: SessionCliBindingMap): string | null {
+  const stored: Record<string, { sessionId: string; cwd: string; state: CliSessionBindingState }> = {};
+  for (const [runtime, binding] of Object.entries(bindings)) {
+    if (!binding) {
+      continue;
+    }
+    stored[runtime] = { sessionId: binding.sessionId, cwd: binding.cwd, state: binding.state };
+  }
+  return Object.keys(stored).length ? JSON.stringify(stored) : null;
+}
+
+/** 会话记录上的 cliSession = 当前底座（runtime_cli）那一槽；没有底座或没有该槽则为 null */
+function toCliSessionBinding(row: SessionRow): SessionCliBinding | null {
+  if (!isCliRuntimeId(row.runtime_cli)) {
+    return null;
+  }
+  return parseCliBindings(row.cli_session_bindings)[row.runtime_cli] ?? null;
 }
 
 /** goal_json 解析：脏数据（非法 JSON / 非法结构）一律按无目标处理 */
@@ -315,6 +384,7 @@ export function createSession(workspaceId: string | null, id?: string): SessionR
     goal_json: null,
     runtime_cli: null,
     side_chat_of: null,
+    cli_session_bindings: null,
     created_at: Date.now(),
     updated_at: Date.now(),
   };
@@ -394,6 +464,150 @@ export function setSessionRuntimeCli(id: string, runtimeCli: string | null): voi
   getDb()
     .prepare(`UPDATE chat_sessions SET runtime_cli = ?, updated_at = ? WHERE id = ? AND ${ownerSql()}`)
     .run(next, Date.now(), id, ...ownerParams());
+}
+
+/**
+ * 外部 CLI 原生续聊绑定：单列 cli_session_bindings 存按 CLI 分槽的 JSON
+ * （{ claude: { sessionId, cwd, state }, codex: { ... } }），切回原 CLI 仍可续聊。
+ * 旧库就地补列（只 ADD COLUMN，不重建表），与 side_chat_of 同样按连接缓存，
+ * 换库（单测）自动重查；旧行补列后读出来是 NULL。
+ */
+const cliBindingColumnReady = new WeakSet<object>();
+
+/** 写入绑定单槽的入参：state 按字符串收，落库前校验（脏输入不进库） */
+export interface SessionCliBindingInput {
+  sessionId: string;
+  cwd?: string;
+  state: string;
+}
+
+function ensureCliBindingColumn(): ReturnType<typeof getDb> {
+  const db = getDb();
+  if (!cliBindingColumnReady.has(db)) {
+    const cols = db.prepare("PRAGMA table_info(chat_sessions)").all() as Array<{ name: string }>;
+    if (!cols.some((col) => col.name === "cli_session_bindings")) {
+      db.exec("ALTER TABLE chat_sessions ADD COLUMN cli_session_bindings TEXT");
+    }
+    cliBindingColumnReady.add(db);
+  }
+  return db;
+}
+
+/** 读当前用户可见会话的绑定列（不存在返回 undefined）；跨工作区/跨账号不可见 */
+function readCliBindings(id: string): SessionCliBindingMap | undefined {
+  if (typeof id !== "string" || !id.trim()) {
+    return undefined;
+  }
+  const row = ensureCliBindingColumn()
+    .prepare(`SELECT cli_session_bindings FROM chat_sessions WHERE id = ? AND ${ownerSql()}`)
+    .get(id, ...ownerParams()) as { cli_session_bindings: string | null } | undefined;
+  return row ? parseCliBindings(row.cli_session_bindings) : undefined;
+}
+
+/**
+ * 读某会话全部 CLI 槽位（不存在返回空对象）；供 UI 一次展示所有可续聊底座。
+ */
+export function listSessionCliBindings(id: string): SessionCliBindingMap {
+  return readCliBindings(id) ?? {};
+}
+
+/** 读指定 CLI 的绑定（不存在 / runtime 非法返回 null） */
+export function getSessionCliBinding(id: string, runtime: string): SessionCliBinding | null {
+  if (!isCliRuntimeId(runtime)) {
+    return null;
+  }
+  return readCliBindings(id)?.[runtime] ?? null;
+}
+
+/** 在事务内读-改-写绑定 JSON：跨 CLI 槽位互不覆盖，且不会把并发写合并丢槽 */
+function mutateCliBindings(
+  id: string,
+  mutate: (bindings: SessionCliBindingMap) => SessionCliBindingMap,
+  touch: boolean,
+): void {
+  if (typeof id !== "string" || !id.trim()) {
+    return;
+  }
+  const db = ensureCliBindingColumn();
+  db.transaction(() => {
+    const row = db
+      .prepare(`SELECT cli_session_bindings FROM chat_sessions WHERE id = ? AND ${ownerSql()}`)
+      .get(id, ...ownerParams()) as { cli_session_bindings: string | null } | undefined;
+    if (!row) {
+      return;
+    }
+    const next = mutate(parseCliBindings(row.cli_session_bindings));
+    db.prepare(
+      `UPDATE chat_sessions SET cli_session_bindings = ?${touch ? ", updated_at = ?" : ""} WHERE id = ? AND ${ownerSql()}`,
+    ).run(
+      serializeCliBindings(next),
+      ...(touch ? [Date.now()] : []),
+      id,
+      ...ownerParams(),
+    );
+  })();
+}
+
+/**
+ * 写入某 CLI 的绑定（首次执行成功后调用）：runtime 非法 / state 非法 / 空 sessionId
+ * 一律不落库；只覆盖该 runtime 的槽位，其它 CLI 的绑定原样保留。
+ */
+export function setSessionCliBinding(
+  id: string,
+  runtime: string,
+  binding: SessionCliBindingInput,
+): void {
+  const sessionId = binding?.sessionId?.trim();
+  const state = normalizeCliBindingState(binding?.state);
+  if (!sessionId || !state || !isCliRuntimeId(runtime)) {
+    return;
+  }
+  mutateCliBindings(
+    id,
+    (bindings) => ({ ...bindings, [runtime]: { sessionId, runtime, cwd: binding.cwd ?? "", state } }),
+    true,
+  );
+}
+
+/** 只改指定 CLI 槽位的状态（stale = 续聊失败，invalid = cwd 变化）；该槽不存在时不写 */
+export function markSessionCliBinding(
+  id: string,
+  runtime: string,
+  state: CliSessionBindingState,
+): void {
+  const next = normalizeCliBindingState(state);
+  if (!next || !isCliRuntimeId(runtime)) {
+    return;
+  }
+  mutateCliBindings(
+    id,
+    (bindings) => {
+      const current = bindings[runtime];
+      return current ? { ...bindings, [runtime]: { ...current, state: next } } : bindings;
+    },
+    false,
+  );
+}
+
+/**
+ * 清除绑定：传 runtime 只清该 CLI 槽位（其它底座保持可续聊），不传则清空全部槽位。
+ */
+export function clearSessionCliBinding(id: string, runtime?: string): void {
+  if (runtime !== undefined && !isCliRuntimeId(runtime)) {
+    return;
+  }
+  mutateCliBindings(
+    id,
+    (bindings) => {
+      if (runtime === undefined) {
+        return {};
+      }
+      const next = { ...bindings };
+      delete next[runtime];
+      return next;
+    },
+    false,
+  );
 }
 
 /**

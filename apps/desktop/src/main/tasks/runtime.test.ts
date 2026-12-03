@@ -351,3 +351,255 @@ describe("tasks runtime 取消", () => {
     expect(task("a").status).toBe("cancelled");
   });
 });
+
+describe("tasks runtime 依赖", () => {
+  it("前置任务未 done 时拒绝启动；完成后可以启动", async () => {
+    boot();
+    runtime.create(makeTask({ id: "dep" }));
+    runtime.create(makeTask({ id: "child", dependsOn: ["dep"] }));
+
+    const blocked = runtime.runNow("child");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain("前置任务未完成");
+    expect(blocked.error).toContain("dep");
+    expect(task("child").status).toBe("idle");
+
+    runtime.runNow("dep");
+    executor.calls[0]!.resolve({ ok: true, summary: "先完成" });
+    await flush();
+
+    expect(runtime.runNow("child")).toEqual({ ok: true });
+    expect(task("child").status).toBe("running");
+  });
+
+  it("依赖被取消 / 删除视为未满足", async () => {
+    boot();
+    runtime.create(makeTask({ id: "dep" }));
+    runtime.create(makeTask({ id: "child", dependsOn: ["dep", "missing"] }));
+    const blocked = runtime.runNow("child");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain("missing");
+  });
+
+  it("依赖成环时拒绝启动并给出环路径", () => {
+    boot();
+    runtime.create(makeTask({ id: "a", dependsOn: ["b"] }));
+    runtime.create(makeTask({ id: "b", dependsOn: ["a"] }));
+    const blocked = runtime.runNow("a");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain("依赖成环");
+    expect(blocked.error).toContain("a → b → a");
+    expect(executor.calls).toHaveLength(0);
+  });
+});
+
+/** 写型任务：工具含 file_write、授权等级 2 —— 必须先规划、批准后执行 */
+function makeWriteTask(overrides: Partial<Task> = {}): Task {
+  return makeTask({
+    executor: { kind: "agent", tools: ["read", "file_write"], model: null },
+    grant: { level: 2, paths: [], grantedAt: 0 },
+    ...overrides,
+  });
+}
+
+function approvedTaskOrThrow(result: ReturnType<TaskRuntime["approvePlan"]>): Task {
+  if (!result || "error" in result) {
+    throw new Error("approve rejected");
+  }
+  return result;
+}
+
+describe("tasks runtime 写型任务先规划、批准后执行", () => {
+  it("首次运行只跑规划 attempt（cause=plan），产出后等待批准，不执行", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a" }));
+    expect(runtime.runNow("a")).toEqual({ ok: true });
+
+    expect(executor.calls).toHaveLength(1);
+    expect(executor.calls[0]!.handle.cause).toBe("plan");
+    expect(task("a").status).toBe("running");
+    expect(runtime.planState("a")?.status).toBe("generating");
+
+    executor.calls[0]!.resolve({ ok: true, plan: "  # 计划\n1. 先看代码  " });
+    await flush();
+
+    const planned = task("a");
+    expect(planned.status).toBe("waiting_user");
+    expect(planned.wait).toEqual({ kind: "approval", resumeTo: "queued" });
+    expect(planned.plan?.markdown).toBe("# 计划\n1. 先看代码");
+    expect(runtime.planState("a")?.status).toBe("pending");
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it("未批准时验收 / 退回被拒；批准后只执行一次", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a", acceptance: "user" }));
+    runtime.runNow("a");
+    executor.calls[0]!.resolve({ ok: true, plan: "# 计划" });
+    await flush();
+
+    expect(runtime.accept("a")).toBeNull();
+    expect(runtime.reject("a", "再改")).toBeNull();
+    expect(task("a").status).toBe("waiting_user");
+
+    const approved = runtime.approvePlan("a");
+    expect(approved && !("error" in approved)).toBe(true);
+    await flush();
+    expect(task("a").status).toBe("running");
+    expect(executor.calls).toHaveLength(2);
+    expect(executor.calls[1]!.handle.cause).toBe("resume");
+
+    // 重复批准幂等：不再入队第二个执行 attempt
+    expect(runtime.approvePlan("a")).not.toBeNull();
+    await flush();
+    expect(executor.calls).toHaveLength(2);
+
+    executor.calls[1]!.resolve({ ok: true, summary: "改完了" });
+    await flush();
+    expect(runtime.accept("a")?.status).toBe("done");
+  });
+
+  it("批准时计划 attempt 对不上按 stale 拒绝", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a" }));
+    runtime.runNow("a");
+    executor.calls[0]!.resolve({ ok: true, plan: "# 计划" });
+    await flush();
+
+    const stale = runtime.approvePlan("a", "attempt-from-old-card");
+    expect(stale).toEqual({ error: "stale" });
+    expect(task("a").status).toBe("waiting_user");
+
+    const ok = runtime.approvePlan("a", task("a").plan!.attemptId);
+    expect(approvedTaskOrThrow(ok).status).toBe("queued");
+  });
+
+  it("空计划按 empty_plan 落 failed，不重试", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a" }));
+    runtime.runNow("a");
+    executor.calls[0]!.resolve({ ok: true, plan: "   " });
+    await flush();
+
+    const failed = task("a");
+    expect(failed.status).toBe("failed");
+    expect(failed.lastError?.code).toBe("empty_plan");
+    expect(failed.retryCount).toBe(0);
+    expect(failed.nextRunAt).toBeUndefined();
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it("契约变化让已批准计划失效：批准被拒、再次运行改跑规划", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a" }));
+    runtime.runNow("a");
+    executor.calls[0]!.resolve({ ok: true, plan: "# 计划" });
+    await flush();
+
+    const edited = { ...task("a"), title: "改了标题", updatedAt: clock };
+    runtime.update(edited);
+    expect(runtime.planState("a")?.status).toBe("stale");
+    expect(runtime.approvePlan("a")).toEqual({ error: "stale" });
+
+    runtime.cancel("a");
+    runtime.redo("a");
+    await flush();
+    expect(executor.calls.at(-1)?.handle.cause).toBe("plan");
+  });
+
+  it("重启后已批准的写型任务直接执行，不再重新规划", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a" }));
+    runtime.runNow("a");
+    executor.calls[0]!.resolve({ ok: true, plan: "# 计划" });
+    await flush();
+    approvedTaskOrThrow(runtime.approvePlan("a"));
+    await flush();
+    expect(executor.calls).toHaveLength(2);
+
+    runtime.shutdown();
+    boot();
+    await flush();
+
+    expect(executor.calls.at(-1)?.handle.cause).toBe("resume");
+    expect(task("a").plan?.approvedAt).toBe(clock);
+    expect(runtime.planState("a")?.status).toBe("approved");
+  });
+
+  it("重启时正在规划：attempt 标 interrupted 并重新规划", async () => {
+    boot();
+    runtime.create(makeWriteTask({ id: "a" }));
+    runtime.runNow("a");
+    expect(executor.calls[0]!.handle.cause).toBe("plan");
+
+    runtime.shutdown();
+    boot();
+    await flush();
+
+    const attempts = runtime.get("a")!.attempts;
+    expect(attempts.map((item) => item.status)).toContain("interrupted");
+    expect(executor.calls.at(-1)?.handle.cause).toBe("plan");
+  });
+});
+
+describe("tasks runtime 重做与锚会话", () => {
+  it("重复启动只执行一次，并复用同一个锚会话", async () => {
+    boot();
+    runtime.create(makeTask({ id: "a" }));
+    expect(runtime.runNow("a")).toEqual({ ok: true });
+    expect(runtime.runNow("a").ok).toBe(false);
+    expect(executor.calls).toHaveLength(1);
+
+    executor.calls[0]!.handle.setAnchorSession("anchor-1");
+    expect(task("a").anchorSessionId).toBe("anchor-1");
+    executor.calls[0]!.resolve({ ok: true, summary: "完成" });
+    await flush();
+    expect(task("a").status).toBe("done");
+  });
+
+  it("重做：清计划与锚会话，换新代次并用 cause=redo 重新执行", async () => {
+    boot();
+    runtime.create(
+      makeTask({
+        id: "a",
+        status: "done",
+        gen: 5,
+        endedAt: clock,
+        plan: { attemptId: "old", markdown: "# 旧计划", gen: 5, approvedAt: clock },
+        anchorSessionId: "anchor-old",
+      }),
+    );
+
+    const redone = runtime.redo("a");
+    expect(redone?.gen).toBe(6);
+    expect(redone?.plan).toBeUndefined();
+    expect(redone?.anchorSessionId).toBeUndefined();
+
+    expect(executor.calls).toHaveLength(1);
+    expect(executor.calls[0]!.handle.cause).toBe("redo");
+    expect(executor.calls[0]!.task.plan).toBeUndefined();
+    expect(executor.calls[0]!.task.anchorSessionId).toBeUndefined();
+  });
+
+  it("继续修改复用锚会话与 worktree 归属；重做后换成新锚会话", async () => {
+    boot();
+    runtime.create(makeTask({ id: "a", acceptance: "user" }));
+    runtime.runNow("a");
+    executor.calls[0]!.handle.setAnchorSession("anchor-1");
+    executor.calls[0]!.resolve({ ok: true, summary: "初稿" });
+    await flush();
+
+    runtime.reject("a", "补测试");
+    await flush();
+    expect(executor.calls[1]!.task.anchorSessionId).toBe("anchor-1");
+    expect(executor.calls[1]!.handle.cause).toBe("followup");
+
+    // 重做时清掉锚会话，下一次执行必须新建
+    executor.calls[1]!.resolve({ ok: true, summary: "改好了" });
+    await flush();
+    runtime.accept("a");
+    runtime.redo("a");
+    await flush();
+    expect(executor.calls[2]!.task.anchorSessionId).toBeUndefined();
+  });
+});

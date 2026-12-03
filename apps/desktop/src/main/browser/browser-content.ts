@@ -217,7 +217,9 @@ export class BrowserContentApi extends BrowserCdpClient {
   private async waitForPaintingSurface(wc: Electron.WebContents): Promise<void> {
     const deadline = Date.now() + 2_000;
     while (Date.now() < deadline) {
-      if (canCaptureSurface(this.state.visible, this.view?.getBounds() ?? null) && !wc.isLoadingMainFrame()) {
+      // 用视图自身的可见性判断：withAgentSurface 点亮视图时不会改渲染层的 status
+      const visible = this.view?.getVisible() ?? false;
+      if (canCaptureSurface(visible, this.view?.getBounds() ?? null) && !wc.isLoadingMainFrame()) {
         return;
       }
       await delay(100);
@@ -244,15 +246,22 @@ export class BrowserContentApi extends BrowserCdpClient {
     throw lastError instanceof Error ? lastError : new Error("截图失败");
   }
 
-  /** CDP 兜底：绕过窗口合成表面直接抓取页面 */
+  /** CDP 兜底：绕过窗口合成表面直接抓取页面，按页面自己的布局尺寸裁剪（隐藏视图不会回 0×0） */
   private async capturePngViaCdp(): Promise<Buffer | null> {
     try {
+      const metrics = await this.sendDebugger<{
+        cssLayoutViewport?: { clientWidth: number; clientHeight: number };
+      }>("Page.getLayoutMetrics");
+      const width = Math.round(metrics?.cssLayoutViewport?.clientWidth ?? 0);
+      const height = Math.round(metrics?.cssLayoutViewport?.clientHeight ?? 0);
       const result = await this.sendDebugger<{ data?: string }>("Page.captureScreenshot", {
         format: "png",
         fromSurface: true,
         captureBeyondViewport: false,
+        ...(width > 1 && height > 1 ? { clip: { x: 0, y: 0, width, height, scale: 1 } } : {}),
       });
-      return result?.data ? Buffer.from(result.data, "base64") : null;
+      const png = result?.data ? Buffer.from(result.data, "base64") : null;
+      return png && png.length > 0 ? png : null;
     } catch {
       return null;
     }
@@ -264,8 +273,11 @@ export class BrowserContentApi extends BrowserCdpClient {
     try {
       await this.ensureRunning();
       const wc = this.requireWebContents();
-      await this.waitForPaintingSurface(wc);
-      png = await this.capturePagePng();
+      // 面板收起/画中画隐藏时临时点亮视图，保证合成器有帧可截；结束后恢复隐藏
+      png = await this.withAgentSurface(async () => {
+        await this.waitForPaintingSurface(wc);
+        return this.capturePagePng();
+      });
     } catch (error) {
       detail = error instanceof Error ? error.message : String(error);
     }
