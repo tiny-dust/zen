@@ -69,7 +69,10 @@ import { registerLarkIpc, shutdownLark, syncLarkGatewayWithSettings } from "./la
 import { registerWindowControlsIpc, registerTitleBarOverlayThemeSync, titleBarOverlayOptions } from "./window-controls";
 import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities/ipc";
 import { unregisterAllGlobalShortcuts } from "./global-shortcuts";
-import { appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups, setSessionModel } from "./workspace-db";
+import {
+  appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups, setSessionArchived, setSessionModel,
+} from "./workspace-db";
+import { acceptTask, getTaskDetail, getTaskPlanState, listTasks, runTaskNow } from "./tasks/service";
 import { listProviders } from "./model-db";
 import { enabledMcpTools } from "./mcp-ipc";
 import { listSkills } from "@zen/skills";
@@ -114,6 +117,14 @@ const remote = new RemoteBridge({
     };
   },
   setSessionModel: (id, providerId, modelId) => setSessionModel(id, providerId, modelId),
+  // 手机任务命令面：直接转给任务服务，门禁语义与桌面 IPC 一致（不另开队列）
+  listTasks,
+  getTaskDetail,
+  getTaskPlanState,
+  runTaskNow,
+  acceptTask,
+  // 手机只能归档；取消归档不在本批登记的动作里
+  archiveSession: (id) => setSessionArchived(id, true),
 });
 let mainWindow: BrowserWindow | null = null;
 
@@ -234,6 +245,7 @@ function registerIpc(): void {
   ipcMain.handle("remote:set-config", (_event, input: unknown) => remote.setConfig(input));
   ipcMain.handle("remote:request-pair-code", () => remote.requestPairCode());
   ipcMain.handle("remote:revoke", () => remote.revoke());
+  ipcMain.handle("remote:set-access", (_event, access: unknown) => remote.setAccess(access));
 
   ipcMain.handle("app:info", () => ({
     workspaceRoot: process.cwd(),

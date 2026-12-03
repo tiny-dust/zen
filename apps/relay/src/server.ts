@@ -71,10 +71,23 @@ function validSecret(value: unknown): value is string { return typeof value === 
 /** 设备拒绝/超时的 HTTP 映射：离线与超时 503，参数类 400，其它 502 */
 function rpcFailure(error: unknown): { status: number; error: string } {
   const message = error instanceof Error ? error.message : "";
+  // 桌面判定为只读：403 与配对失效（401）区分开，中继不自行判定档位。
+  if (message === "read-only") return { status: 403, error: "read-only" };
   if (message === "device offline" || message === "device timeout") return { status: 503, error: "device offline" };
   if (/^(invalid|unsupported)/.test(message)) return { status: 400, error: "invalid request" };
   if (message === "session unavailable" || message === "model unavailable") return { status: 400, error: message };
   return { status: 502, error: "request unavailable" };
+}
+/**
+ * 任务动作的拒绝原因全部由桌面给出（计划门禁、依赖未完成、归档中……）：只读/离线/参数类沿用 rpcFailure，
+ * 其余按桌面原文透传并标记 409，中继不自行判定门禁、不改写文案。
+ */
+function taskFailure(error: unknown): { status: number; error: string } {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "task unavailable" || message === "task not found") return { status: 404, error: "task unavailable" };
+  const failure = rpcFailure(error);
+  if (failure.status !== 502 || !message || message.length > 200 || message === "response too large") return failure;
+  return { status: 409, error: message };
 }
 function catalogEntry(value: unknown, keys: string[]): Record<string, unknown> | null {
   if (!object(value) || keys.some((key) => typeof value[key] !== "string" || !(value[key] as string).trim())) return null;
@@ -172,6 +185,9 @@ export async function createRelay(options: RelayOptions = {}) {
   const codes = new Map<string, PairCode>();
   const attempts = new Map<string, number>();
   const browsers = new Map<WebSocket, Browser>();
+  // 桌面声明的手机档位：中继只缓存一份显示值（供 App 渲染只读态），权限判定始终在桌面，不据此放行任何请求。
+  const access = new Map<string, "view" | "operate">();
+  const accessOf = (deviceId: string) => access.get(deviceId);
   let attemptsUntil = 0;
   let totalAttempts = 0;
   let seq = 0;
@@ -306,9 +322,16 @@ export async function createRelay(options: RelayOptions = {}) {
         void save((current) => devices.get(id) === ws ? replaceDevice(current, id, { secretHash, appTokenHash: null }) : null)
           .then((saved) => {
             if (!saved) return;
+            access.delete(id);
             closeBrowsers(id);
             send(ws, { type: "device.rotated" });
           }).catch(() => send(ws, { type: "error", error: "rotation failed" })).finally(() => { rotating = false; });
+      } else if (frame.type === "device.access" && (frame.access === "view" || frame.access === "operate")) {
+        // 档位只存在桌面：中继只缓存显示值给 App，变化时断开现有手机连接让它们按新档位重新同步。
+        const previous = access.get(deviceId);
+        access.set(deviceId, frame.access);
+        if (previous === undefined) broadcast(deviceId, { type: "status", online: true, access: frame.access });
+        else if (previous !== frame.access) closeBrowsers(deviceId);
       } else if (frame.type === "response" && typeof frame.id === "string" && typeof frame.ok === "boolean") {
         const task = pending.get(frame.id);
         if (!task || task.deviceId !== deviceId) return;
@@ -428,8 +451,11 @@ export async function createRelay(options: RelayOptions = {}) {
         res.end(); return;
       }
     }
-    const match = /^\/api\/sessions\/([^/]+)(\/messages|\/ask|\/model)?$/.exec(pathname);
-    if (method === "POST" && (pathname === "/api/pair" || pathname === "/api/sessions" || match?.[2]) &&
+    const match = /^\/api\/sessions\/([^/]+)(\/messages|\/ask|\/model|\/archive)?$/.exec(pathname);
+    const taskMatch = /^\/api\/tasks\/([^/]+)(\/start|\/accept)?$/.exec(pathname);
+    // 归档与任务动作没有请求体，不需要 JSON 头；只有带 body 的写路径强制校验。
+    if (method === "POST" && (pathname === "/api/pair" || pathname === "/api/sessions" ||
+      match?.[2] === "/messages" || match?.[2] === "/ask" || match?.[2] === "/model") &&
       !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
       json(res, 415, { error: "unsupported content type" }); return;
     }
@@ -444,7 +470,8 @@ export async function createRelay(options: RelayOptions = {}) {
     }
     if (pathname === "/api/status" && method === "GET") {
       if (!device) { json(res, 401, { error: "unauthorized" }); return; }
-      json(res, 200, { online: online(device.deviceId), paired: true, deviceId: device.deviceId }); return;
+      json(res, 200, { online: online(device.deviceId), paired: true, deviceId: device.deviceId,
+        ...(accessOf(device.deviceId) ? { access: accessOf(device.deviceId) } : {}) }); return;
     }
     if (pathname === "/api/logout" && method === "POST") {
       if (!device) { json(res, 401, { error: "unauthorized" }); return; }
@@ -484,6 +511,36 @@ export async function createRelay(options: RelayOptions = {}) {
         json(res, 200, { asks: asks.map(pendingAsk).filter(object) }); return;
       } catch (error) {
         const failure = rpcFailure(error);
+        json(res, failure.status, { error: failure.error }); return;
+      }
+    }
+    // 任务：list/get 只读，start/accept 的授权与门禁都在桌面判定。中继不缓存任务数据，也不按缓存档位放行或拒绝。
+    if (pathname === "/api/tasks" || taskMatch) {
+      if (!device) { json(res, 401, { error: "unauthorized" }); return; }
+      if (!online(device.deviceId)) { json(res, 503, { error: "device offline" }); return; }
+      const taskId = taskMatch?.[1] ? decodeURIComponent(taskMatch[1]) : "";
+      if (taskMatch && (!validId(taskId) || taskId.includes("/"))) { json(res, 400, { error: "invalid task" }); return; }
+      try {
+        if (pathname === "/api/tasks" && method === "GET") {
+          const data = await rpc(device.deviceId, "tasks.list");
+          if (!checkAuth()) return;
+          json(res, 200, { tasks: object(data) && Array.isArray(data.tasks) ? data.tasks.filter(object) : [] }); return;
+        }
+        if (!taskMatch) { json(res, 404, { error: "not found" }); return; }
+        const action = taskMatch[2] === "/start" ? "tasks.start" : taskMatch[2] === "/accept" ? "tasks.accept" : null;
+        if (!action && method === "GET") {
+          const data = await rpc(device.deviceId, "tasks.get", { taskId });
+          if (!checkAuth()) return;
+          if (!object(data) || !object(data.task)) { json(res, 502, { error: "request unavailable" }); return; }
+          json(res, 200, data); return;
+        }
+        if (!action || method !== "POST") { json(res, 404, { error: "not found" }); return; }
+        const data = await rpc(device.deviceId, action, { taskId });
+        if (!checkAuth()) return;
+        json(res, 200, object(data) && validId(data.taskId) ? { ok: true, taskId: data.taskId } : { ok: true }); return;
+      } catch (error) {
+        if (!checkAuth()) return;
+        const failure = taskFailure(error);
         json(res, failure.status, { error: failure.error }); return;
       }
     }
@@ -528,6 +585,19 @@ export async function createRelay(options: RelayOptions = {}) {
                   ...(Number.isSafeInteger(m.offset) && Number.isSafeInteger(m.totalLength) ? { offset: m.offset, totalLength: m.totalLength } : {}),
                 })),
               ...(typeof data.nextCursor === "string" ? { nextCursor: data.nextCursor } : {}) }); return;
+          }
+          // 归档：授权、副作用与「会话可见」判定都在桌面，中继只转发并保留桌面拒绝原因。
+          if (match[2] === "/archive" && method === "POST") {
+            try {
+              const data = await rpc(device.deviceId, "sessions.archive", { sessionId });
+              if (!checkAuth()) return;
+              json(res, 200, object(data) ? data : { ok: true });
+            } catch (error) {
+              if (!checkAuth()) return;
+              const failure = rpcFailure(error);
+              json(res, failure.status, { error: failure.error });
+            }
+            return;
           }
           if (match[2] === "/model" && method === "POST") {
             const input = await body(req);
@@ -581,6 +651,8 @@ export async function createRelay(options: RelayOptions = {}) {
           }
         }
       } catch (error) {
+        // 桌面判定的只读拒绝在写路径（发消息 / 建会话 / 回答）同样是 403，其它失败沿用原 503 语义。
+        if (error instanceof Error && error.message === "read-only") { json(res, 403, { error: "read-only" }); return; }
         json(res, error instanceof SyntaxError ? 400 : error instanceof Error && error.message === "body too large" ? 413 : 503,
           { error: "request unavailable" }); return;
       }

@@ -3,8 +3,20 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentStreamEvent, WorkspaceGroup } from "@zen/shared";
+import type { AgentStreamEvent, Task, TaskListResult, TaskPlanState, WorkspaceGroup } from "@zen/shared";
 import { RemoteBridge, type RemoteCatalog, type RemoteDeps } from "./bridge";
+
+const task: Task = {
+  id: "t1", title: "整理日志", goal: "把日志按天切片",
+  trigger: { kind: "manual" }, executor: { kind: "agent", tools: ["read"], model: null },
+  grant: { level: 1, paths: ["/Users/reynold/secret-dir"], grantedAt: 1 },
+  budget: { maxRetries: 5 }, acceptance: "user", dependsOn: ["t0"],
+  status: "idle", enabled: true, gen: 0, retryCount: 0, consecutiveFailures: 0, createdAt: 1, updatedAt: 2,
+};
+const planState: TaskPlanState = {
+  needPlan: true, status: "pending", attemptId: "a1", markdown: "1. 读取昨天日志",
+  contractFingerprint: "fp1", blockedReason: "plan_not_approved",
+};
 
 const session = {
   id: "s1", title: "聊天", workspaceId: "common", archived: false,
@@ -39,6 +51,17 @@ describe("RemoteBridge", () => {
   let catalog: RemoteCatalog;
   let listCatalog: Mock<() => Promise<RemoteCatalog>>;
   let setSessionModel: Mock<(sessionId: string, providerId: string, modelId: string) => void>;
+  let createSessionCalls: string[];
+  let taskDetail: { task: Task } | null;
+  let taskPlanState: TaskPlanState | null;
+  let startResult: { ok: boolean; error?: string };
+  let acceptResult: Task | null;
+  let listTasks: Mock<() => TaskListResult>;
+  let getTaskDetail: Mock<(id: string) => { task: Task } | null>;
+  let getTaskPlanState: Mock<(id: string) => TaskPlanState | null>;
+  let runTaskNow: Mock<(id: string) => { ok: boolean; error?: string }>;
+  let acceptTask: Mock<(id: string) => Task | null>;
+  let archiveSession: Mock<(id: string) => void>;
   const continueChat = vi.fn((_id: string, _text: string, send: (event: AgentStreamEvent) => void, onFinished: () => void) => {
     sendEvent = send;
     finish = onFinished;
@@ -48,6 +71,7 @@ describe("RemoteBridge", () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "zen-remote-test-"));
     sockets = [];
+    createSessionCalls = [];
     busy = false;
     groups = [group];
     lookup = (id) => id === "s1" ? {
@@ -64,6 +88,16 @@ describe("RemoteBridge", () => {
     };
     listCatalog = vi.fn(async () => catalog);
     setSessionModel = vi.fn();
+    taskDetail = { task };
+    taskPlanState = planState;
+    startResult = { ok: true };
+    acceptResult = task;
+    listTasks = vi.fn(() => ({ tasks: [task], queue: {} }));
+    getTaskDetail = vi.fn((id: string) => (id === "t1" ? taskDetail : null));
+    getTaskPlanState = vi.fn((id: string) => (id === "t1" ? taskPlanState : null));
+    runTaskNow = vi.fn(() => startResult);
+    acceptTask = vi.fn(() => acceptResult);
+    archiveSession = vi.fn();
     connect = vi.fn((_url: string): WebSocket => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -73,8 +107,12 @@ describe("RemoteBridge", () => {
       file: join(dir, "remote-device.json"), broadcast: vi.fn(),
       connect, listGroups: () => groups,
       getSession: (id) => lookup(id),
-      createSession: (workspaceId) => ({ ...session, workspaceId }),
+      createSession: (workspaceId) => {
+        createSessionCalls.push(workspaceId);
+        return { ...session, workspaceId };
+      },
       isBusy: () => busy, resolveAsk, continueChat, listCatalog, setSessionModel,
+      listTasks, getTaskDetail, getTaskPlanState, runTaskNow, acceptTask, archiveSession,
     });
   });
   afterEach(async () => {
@@ -83,9 +121,10 @@ describe("RemoteBridge", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function ready() {
+  async function ready(access: "view" | "operate" = "view") {
     await bridge.start();
     await bridge.setConfig({ enabled: true, relayUrl: "wss://example.test", deviceName: "My Mac" });
+    if (access !== "view") await bridge.setAccess(access);
     const socket = sockets.at(-1)!;
     socket.open();
     socket.message({ type: "ready" });
@@ -109,7 +148,7 @@ describe("RemoteBridge", () => {
     const identity = { enabled: true, relayUrl: "wss://example.test", deviceId: "registered", secret: "a".repeat(64), deviceName: "My Mac" };
     await writeFile(file, JSON.stringify({ ...identity, username: "legacy-user", password: "legacy-test-password" }), { mode: 0o600 });
     const config = await bridge.start();
-    expect(config).toEqual({ enabled: true, relayUrl: identity.relayUrl, deviceId: identity.deviceId, deviceName: identity.deviceName, status: "connecting" });
+    expect(config).toEqual({ enabled: true, relayUrl: identity.relayUrl, deviceId: identity.deviceId, deviceName: identity.deviceName, access: "view", status: "connecting" });
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(identity);
     expect(await readdir(dir)).toEqual(["remote-device.json"]);
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
@@ -177,7 +216,7 @@ describe("RemoteBridge", () => {
   });
 
   it("忙态/连续发送拒绝并发，只转发白名单事件", async () => {
-    const socket = await ready();
+    const socket = await ready("operate");
     socket.message({ type: "watch", sessionIds: ["s1"] });
     busy = true;
     socket.message({ type: "request", id: "busy", action: "message.send", sessionId: "s1", text: "hello" });
@@ -276,7 +315,7 @@ describe("RemoteBridge", () => {
   });
 
   it("只把已 watch 会话的问询透传给 App，并同步回答/过期/结束", async () => {
-    const socket = await ready();
+    const socket = await ready("operate");
     // 先发一条消息拿到该连接的 send 回调，再立刻释放会话锁。
     socket.message({ type: "request", id: "seed", action: "message.send", sessionId: "s1", text: "seed" });
     finish();
@@ -358,7 +397,7 @@ describe("RemoteBridge", () => {
   });
 
   it("session.model 只接受目录内模型，非法参数与未知会话明确失败", async () => {
-    const socket = await ready();
+    const socket = await ready("operate");
     socket.message({ type: "request", id: "ok", action: "session.model", sessionId: "s1", providerId: "p", modelId: "m" });
     await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "ok", ok: true }));
     expect(setSessionModel).toHaveBeenCalledWith("s1", "p", "m");
@@ -379,7 +418,7 @@ describe("RemoteBridge", () => {
   });
 
   it("ask.list 返回桌面仍待答的问询，回答后清空", async () => {
-    const socket = await ready();
+    const socket = await ready("operate");
     socket.message({ type: "request", id: "seed", action: "message.send", sessionId: "s1", text: "seed" });
     finish();
     sendEvent({ type: "ask_user", sessionId: "s1", question: { askId: "a1", toolCallId: "t1",
@@ -426,5 +465,198 @@ describe("RemoteBridge", () => {
     expect(sockets[2]!.sent[0]?.secret).toBe(rotated);
     sockets[2]!.message({ type: "ready" });
     expect(bridge.getConfig().status).toBe("connected");
+  });
+
+  it("上线即声明档位，切换后再次声明，供 App 渲染只读态", async () => {
+    const socket = await ready();
+    expect(socket.sent).toContainEqual({ type: "device.access", access: "view" });
+    await bridge.setAccess("operate");
+    expect(socket.sent.at(-1)).toEqual({ type: "device.access", access: "operate" });
+    bridge.shutdown();
+  });
+
+  it("默认只读：view 设备的写动作全部拒绝且无副作用", async () => {
+    const socket = await ready();
+    expect(bridge.getConfig().access).toBe("view");
+    for (const frame of [
+      { id: "send", action: "message.send", sessionId: "s1", text: "hello" },
+      { id: "answer", action: "ask.answer", sessionId: "s1", askId: "a1", answer: "A" },
+      { id: "model", action: "session.model", sessionId: "s1", providerId: "p", modelId: "m" },
+      { id: "create", action: "sessions.create", workspaceId: "common" },
+    ]) {
+      socket.message({ type: "request", ...frame });
+      expect(socket.sent.at(-1)).toMatchObject({ id: frame.id, ok: false, error: "read-only" });
+    }
+    expect(continueChat).not.toHaveBeenCalled();
+    expect(resolveAsk).not.toHaveBeenCalled();
+    expect(setSessionModel).not.toHaveBeenCalled();
+    expect(createSessionCalls).toEqual([]);
+    // 只读设备仍可读：档位表里 view 的动作照常放行。
+    socket.message({ type: "request", id: "list", action: "sessions.list" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "list", ok: true });
+  });
+
+  it("operate 档位放行写动作，表外动作一律拒绝，撤销回到只读", async () => {
+    const socket = await ready();
+    expect((await bridge.setAccess("operate")).access).toBe("operate");
+    socket.message({ type: "request", id: "send", action: "message.send", sessionId: "s1", text: "hello" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "send", ok: true });
+    expect(continueChat).toHaveBeenCalledTimes(1);
+    finish();
+    socket.message({ type: "request", id: "unknown", action: "agent.approve", sessionId: "s1" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "unknown", ok: false, error: "unsupported action" });
+    await expect(bridge.setAccess("admin")).rejects.toThrow("无效的设备权限");
+    const revoking = bridge.revoke();
+    socket.message({ type: "device.rotated" });
+    expect((await revoking).access).toBe("view");
+  });
+
+  it("旧配对记录没有档位字段时按只读处理，且不写回默认档位", async () => {
+    const file = join(dir, "remote-device.json");
+    const identity = { enabled: true, relayUrl: "wss://example.test", deviceId: "registered", secret: "a".repeat(64), deviceName: "My Mac" };
+    await writeFile(file, JSON.stringify(identity), { mode: 0o600 });
+    expect((await bridge.start()).access).toBe("view");
+    const socket = sockets[0]!;
+    socket.open();
+    socket.message({ type: "ready" });
+    socket.message({ type: "request", id: "send", action: "message.send", sessionId: "s1", text: "hello" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "send", ok: false, error: "read-only" });
+    expect(continueChat).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(identity);
+  });
+
+  it("降级立即断开手机连接，迟到请求被拒且重连不恢复旧权限", async () => {
+    vi.useFakeTimers();
+    const socket = await ready();
+    await bridge.setAccess("operate");
+    socket.sent.length = 0;
+    expect((await bridge.setAccess("view")).access).toBe("view");
+    expect(socket.sent).toContainEqual({ type: "device.access", access: "view" });
+    socket.message({ type: "request", id: "late", action: "message.send", sessionId: "s1", text: "late" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "late", ok: false, error: "read-only" });
+    expect(continueChat).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(join(dir, "remote-device.json"), "utf8")).access).toBe("view");
+    // 断线重连：hello 照常，但档位仍按磁盘的只读判定，不会恢复旧权限。
+    socket.close();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const fresh = sockets[1]!;
+    fresh.open();
+    fresh.message({ type: "ready" });
+    fresh.message({ type: "request", id: "again", action: "message.send", sessionId: "s1", text: "again" });
+    expect(fresh.sent.at(-1)).toMatchObject({ id: "again", ok: false, error: "read-only" });
+    expect(continueChat).not.toHaveBeenCalled();
+  });
+
+  it("tasks.list / tasks.get 两档都可读，且只下发白名单字段", async () => {
+    const socket = await ready();
+    socket.message({ type: "request", id: "tl", action: "tasks.list" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "tl", ok: true,
+      data: { tasks: [{ id: "t1", title: "整理日志", status: "idle", updatedAt: 2 }] } });
+
+    socket.message({ type: "request", id: "tg", action: "tasks.get", taskId: "t1" });
+    const detail = socket.sent.at(-1)!;
+    expect(detail).toMatchObject({ id: "tg", ok: true, data: {
+      task: { id: "t1", title: "整理日志", status: "idle", acceptance: "user", dependsOn: ["t0"] },
+      planState: { status: "pending", blockedReason: "plan_not_approved" },
+    } });
+    // grant（含本机绝对路径）、attempts、锚会话都不下发
+    const json = JSON.stringify(detail);
+    expect(json).not.toContain("/Users/reynold");
+    expect(json).not.toContain("grant");
+    expect(json).not.toContain("attempts");
+    expect(json).not.toContain("anchorSessionId");
+
+    // operate 档位读同一批动作仍可用（读取不随写权限收紧）
+    await bridge.setAccess("operate");
+    socket.message({ type: "request", id: "tl2", action: "tasks.list" });
+    expect(socket.sent.at(-1)).toMatchObject({ id: "tl2", ok: true });
+    expect(listTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it("view 设备对归档与任务写动作一律 read-only，且不调用对应服务", async () => {
+    const socket = await ready();
+    for (const frame of [
+      { id: "a1", action: "sessions.archive", sessionId: "s1" },
+      { id: "a2", action: "tasks.start", taskId: "t1" },
+      { id: "a3", action: "tasks.accept", taskId: "t1" },
+    ]) {
+      socket.message({ type: "request", ...frame });
+      expect(socket.sent.at(-1)).toEqual({ type: "response", id: frame.id, ok: false, error: "read-only" });
+    }
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(runTaskNow).not.toHaveBeenCalled();
+    expect(acceptTask).not.toHaveBeenCalled();
+  });
+
+  it("operate 放行归档与任务写动作各一次，失败原因原样回传", async () => {
+    const socket = await ready("operate");
+    socket.message({ type: "request", id: "arc", action: "sessions.archive", sessionId: "s1" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "arc", ok: true,
+      data: { sessionId: "s1", archived: true } });
+    expect(archiveSession).toHaveBeenCalledTimes(1);
+    expect(archiveSession).toHaveBeenCalledWith("s1");
+
+    socket.message({ type: "request", id: "start", action: "tasks.start", taskId: "t1" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "start", ok: true, data: { taskId: "t1" } });
+    expect(runTaskNow).toHaveBeenCalledTimes(1);
+    expect(runTaskNow).toHaveBeenCalledWith("t1");
+
+    // 计划未批准 / 依赖未完成：由 task runtime 拒绝，bridge 原样回传，不自行放行
+    startResult = { ok: false, error: "plan_not_approved" };
+    socket.message({ type: "request", id: "blocked", action: "tasks.start", taskId: "t1" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "blocked", ok: false, error: "plan_not_approved" });
+    expect(runTaskNow).toHaveBeenCalledTimes(2);
+
+    socket.message({ type: "request", id: "acc", action: "tasks.accept", taskId: "t1" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "acc", ok: true, data: { taskId: "t1" } });
+    expect(acceptTask).toHaveBeenCalledTimes(1);
+
+    // 后端拒绝验收（计划未批准）：按计划状态给出可读原因
+    acceptResult = null;
+    socket.message({ type: "request", id: "acc-blocked", action: "tasks.accept", taskId: "t1" });
+    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "acc-blocked", ok: false, error: "plan_not_approved" });
+    expect(acceptTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("未知 id、非法参数与不可见会话返回可读错误且不触发副作用", async () => {
+    const socket = await ready("operate");
+    for (const [frame, error] of [
+      [{ id: "x1", action: "sessions.archive", sessionId: "ghost" }, "session unavailable"],
+      [{ id: "x2", action: "sessions.archive" }, "invalid session"],
+      [{ id: "x3", action: "sessions.archive", sessionId: "s1", text: "hi" }, "invalid session"],
+      [{ id: "x4", action: "sessions.archive", sessionId: "s1", taskId: "t1" }, "invalid session"],
+      [{ id: "x5", action: "tasks.get" }, "invalid task"],
+      [{ id: "x6", action: "tasks.get", taskId: "x".repeat(129) }, "invalid task"],
+      [{ id: "x7", action: "tasks.get", taskId: 1 }, "invalid task"],
+      [{ id: "x8", action: "tasks.list", taskId: "t1" }, "invalid request"],
+      [{ id: "x9", action: "tasks.list", sessionId: "s1" }, "invalid request"],
+      [{ id: "x10", action: "tasks.start", taskId: "ghost" }, "task not found"],
+      [{ id: "x11", action: "tasks.accept", taskId: "ghost" }, "task unavailable"],
+    ] as const) {
+      if (frame.id === "x10") startResult = { ok: false, error: "task not found" };
+      if (frame.id === "x11") acceptResult = null;
+      socket.message({ type: "request", ...frame });
+      expect(socket.sent.at(-1)).toEqual({ type: "response", id: frame.id, ok: false, error });
+    }
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(acceptTask).toHaveBeenCalledTimes(1);
+    expect(acceptTask).toHaveBeenCalledWith("ghost");
+    expect(runTaskNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("降级后迟到的归档与任务写请求按新档位拒绝", async () => {
+    const socket = await ready("operate");
+    await bridge.setAccess("view");
+    for (const frame of [
+      { id: "late1", action: "sessions.archive", sessionId: "s1" },
+      { id: "late2", action: "tasks.start", taskId: "t1" },
+      { id: "late3", action: "tasks.accept", taskId: "t1" },
+    ]) {
+      socket.message({ type: "request", ...frame });
+      expect(socket.sent.at(-1)).toMatchObject({ id: frame.id, ok: false, error: "read-only" });
+    }
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(runTaskNow).not.toHaveBeenCalled();
+    expect(acceptTask).not.toHaveBeenCalled();
   });
 });

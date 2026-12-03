@@ -5,6 +5,8 @@ export interface RemoteStatus {
   relayUrl: string;
   deviceId: string;
   deviceName: string;
+  /** 已配对手机档位：view 只读，operate 允许写操作 */
+  access: "view" | "operate";
   status: "disabled" | "connecting" | "connected" | "disconnected" | "error";
   error?: string;
 }
@@ -22,6 +24,9 @@ export const remoteApi = {
     },
     revoke(): Promise<RemoteStatus> {
       return ipcRenderer.invoke("remote:revoke");
+    },
+    setAccess(access: "view" | "operate"): Promise<RemoteStatus> {
+      return ipcRenderer.invoke("remote:set-access", access);
     },
     onStatus(handler: (status: RemoteStatus) => void): () => void {
       const listener = (_event: Electron.IpcRendererEvent, status: RemoteStatus) => handler(status);

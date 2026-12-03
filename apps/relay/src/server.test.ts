@@ -493,3 +493,140 @@ test("catalog, session model, and pending asks route over Bearer HTTP with offli
   assert.equal((await fetch(f.url + "/api/asks", { headers: headersB })).status, 503);
   assert.equal((await post(f.url + "/api/sessions/s1/model", { providerId: "p", modelId: "m" }, headersB)).status, 503);
 });
+
+test("desktop read-only rejection maps to 403 without affecting other requests", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+
+  // 桌面只读拒绝：403 + read-only，与配对失效（401）区分开。
+  const sending = post(f.url + "/api/sessions/s1/messages", { text: "hello" }, headers);
+  const request = await next(a);
+  assert.equal(request.action, "message.send");
+  send(a, { type: "response", id: request.id, ok: false, error: "read-only" });
+  const rejected = await sending;
+  assert.equal(rejected.status, 403);
+  assert.deepEqual(await rejected.json(), { error: "read-only" });
+
+  // 同一配对的只读请求不受影响：中继不缓存、不推断档位。
+  const listing = fetch(f.url + "/api/sessions", { headers });
+  assert.equal((await respond(a, next(a), { sessions: [{ id: "s1", title: "T" }], workspaces: [] })).action, "sessions.list");
+  assert.equal((await listing).status, 200);
+});
+
+test("device access change closes the App connection but keeps the pairing", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  // 桌面每次上线都会声明档位：首次声明只写缓存给 App 读，不断开已有连接。
+  send(a, { type: "device.access", access: "operate" });
+  await issueCode(a);
+  const token = await pair(f.url, a, "a");
+  const phone = await app(f.url, token);
+  assert.deepEqual(await (await fetch(f.url + "/api/status", { headers: auth(token) })).json(),
+    { online: true, paired: true, deviceId: "a", access: "operate" });
+  const closed = once(phone, "close");
+  send(a, { type: "device.access", access: "view" });
+  assert.equal((await closed)[0], 1008);
+  // 中继只断开连接：配对令牌仍然有效，手机可重连继续读，并按新档位渲染。
+  const status = await fetch(f.url + "/api/status", { headers: auth(token) });
+  assert.equal(status.status, 200);
+  assert.deepEqual(await status.json(), { online: true, paired: true, deviceId: "a", access: "view" });
+});
+
+test("task and archive endpoints forward to the paired device and return its payloads", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+
+  const listing = fetch(f.url + "/api/tasks", { headers });
+  const listRequest = next(a);
+  assert.deepEqual(await respond(a, listRequest, { tasks: [{ id: "t1", title: "Ship", status: "idle", updatedAt: 10 }] }),
+    { type: "request", id: (await listRequest).id, action: "tasks.list" });
+  const listed = await listing;
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), { tasks: [{ id: "t1", title: "Ship", status: "idle", updatedAt: 10 }] });
+
+  const detail = fetch(f.url + "/api/tasks/t1", { headers });
+  const detailFrame = await respond(a, next(a),
+    { task: { id: "t1", title: "Ship", goal: "do", status: "idle" }, planState: { status: "pending", blockedReason: "plan_not_approved" } });
+  assert.equal(detailFrame.action, "tasks.get");
+  assert.equal(detailFrame.taskId, "t1");
+  assert.deepEqual(await (await detail).json(),
+    { task: { id: "t1", title: "Ship", goal: "do", status: "idle" }, planState: { status: "pending", blockedReason: "plan_not_approved" } });
+
+  const starting = fetch(f.url + "/api/tasks/t1/start", { method: "POST", headers });
+  const startFrame = await respond(a, next(a), { taskId: "t1" });
+  assert.equal(startFrame.action, "tasks.start");
+  assert.equal(startFrame.taskId, "t1");
+  assert.deepEqual(await (await starting).json(), { ok: true, taskId: "t1" });
+
+  const accepting = fetch(f.url + "/api/tasks/t1/accept", { method: "POST", headers });
+  const acceptFrame = await respond(a, next(a), { taskId: "t1" });
+  assert.equal(acceptFrame.action, "tasks.accept");
+  assert.equal(acceptFrame.taskId, "t1");
+  assert.deepEqual(await (await accepting).json(), { ok: true, taskId: "t1" });
+
+  // 归档没有请求体，因此不要求 JSON 头；中继原样回传桌面的归档结果。
+  const archiving = fetch(f.url + "/api/sessions/s1/archive", { method: "POST", headers });
+  const archiveFrame = await respond(a, next(a), { sessionId: "s1", archived: true });
+  assert.equal(archiveFrame.action, "sessions.archive");
+  assert.equal(archiveFrame.sessionId, "s1");
+  assert.deepEqual(await (await archiving).json(), { sessionId: "s1", archived: true });
+});
+
+test("task gates and archive visibility keep the desktop wording, read-only maps to 403", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+  const rejected = async (response: Promise<Response>, request: Promise<Record<string, unknown>>, error: string) => {
+    const frame = await request;
+    send(a, { type: "response", id: frame.id, ok: false, error });
+    return response;
+  };
+
+  const dependency = await rejected(fetch(f.url + "/api/tasks/t1/start", { method: "POST", headers }), next(a), "前置任务未完成：t0");
+  assert.equal(dependency.status, 409);
+  assert.deepEqual(await dependency.json(), { error: "前置任务未完成：t0" });
+
+  const plan = await rejected(fetch(f.url + "/api/tasks/t1/accept", { method: "POST", headers }), next(a), "plan_not_approved");
+  assert.equal(plan.status, 409);
+  assert.deepEqual(await plan.json(), { error: "plan_not_approved" });
+
+  const ghost = await rejected(fetch(f.url + "/api/tasks/ghost", { headers }), next(a), "task unavailable");
+  assert.equal(ghost.status, 404);
+  assert.deepEqual(await ghost.json(), { error: "task unavailable" });
+
+  const hidden = await rejected(fetch(f.url + "/api/sessions/hidden/archive", { method: "POST", headers }), next(a), "session unavailable");
+  assert.equal(hidden.status, 400);
+  assert.deepEqual(await hidden.json(), { error: "session unavailable" });
+
+  const readonly = await rejected(fetch(f.url + "/api/tasks/t1/start", { method: "POST", headers }), next(a), "read-only");
+  assert.equal(readonly.status, 403);
+  assert.deepEqual(await readonly.json(), { error: "read-only" });
+});
+
+test("task endpoints need pairing, reject unknown paths, and never gate on the cached access tier", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+  const routes: Array<[string, string]> = [["/api/tasks", "GET"], ["/api/tasks/t1", "GET"], ["/api/tasks/t1/start", "POST"],
+    ["/api/tasks/t1/accept", "POST"], ["/api/sessions/s1/archive", "POST"]];
+  for (const [path, method] of routes) assert.equal((await fetch(f.url + path, { method })).status, 401, `${method} ${path}`);
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  for (const [path, method] of [["/api/tasks", "POST"], ["/api/tasks/t1/stop", "POST"], ["/api/tasks/t1/start", "GET"],
+    ["/api/sessions/s1/archive", "GET"], ["/api/tasks/t1/start/extra", "POST"]] as Array<[string, string]>) {
+    assert.equal((await fetch(f.url + path, { method, headers })).status, 404, `${method} ${path}`);
+  }
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 中继只缓存档位供 App 显示：桌面声明 view 后写动作仍照常转发，是否放行由桌面判定。
+  send(a, { type: "device.access", access: "view" });
+  const starting = fetch(f.url + "/api/tasks/t1/start", { method: "POST", headers });
+  const frame = await next(a);
+  assert.equal(frame.action, "tasks.start");
+  send(a, { type: "response", id: frame.id, ok: false, error: "read-only" });
+  const denied = await starting;
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: "read-only" });
+});

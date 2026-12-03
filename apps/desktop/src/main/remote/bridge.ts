@@ -2,7 +2,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import type { AgentStreamEvent, AskUserQuestionEvent, WorkspaceGroup } from "@zen/shared";
+import type {
+  AgentStreamEvent,
+  AskUserQuestionEvent,
+  Task,
+  TaskListResult,
+  TaskPlanState,
+  WorkspaceGroup,
+} from "@zen/shared";
 import type { LarkChatStartResult } from "../agent-runner";
 import type { createSession, getSession } from "../workspace-db";
 
@@ -15,6 +22,28 @@ const CATALOG_TTL = 30_000;
 // 目录自身预算收紧一点，给帧包装留余量；超出则按列表收缩，而不是整帧失败。
 const CATALOG_BUDGET = 24_000;
 type ConnectionStatus = "disabled" | "connecting" | "connected" | "disconnected" | "error";
+/** 手机档位：view 只读，operate 可在只读之上追加写操作 */
+export type DeviceAccess = "view" | "operate";
+/** 手机动作 → 所需档位。只在这里集中声明，表外动作一律拒绝（默认拒绝，新增动作必须显式登记）。 */
+export const REMOTE_ACTION_TIERS: Record<string, DeviceAccess> = {
+  "catalog.list": "view",
+  "sessions.list": "view",
+  "sessions.get": "view",
+  "ask.list": "view",
+  "tasks.list": "view",
+  "tasks.get": "view",
+  "message.send": "operate",
+  "ask.answer": "operate",
+  "session.model": "operate",
+  "sessions.create": "operate",
+  "sessions.archive": "operate",
+  "tasks.start": "operate",
+  "tasks.accept": "operate",
+};
+/** 旧配对记录没有档位字段：一律按只读处理，不得静默提权 */
+function readAccess(value: unknown): DeviceAccess {
+  return value === "operate" ? "operate" : "view";
+}
 
 /** 手机可选模型：只含桌面已启用的供应商与模型 */
 export interface CatalogModel {
@@ -52,12 +81,15 @@ interface DeviceConfig {
   deviceId: string;
   secret: string;
   deviceName: string;
+  /** 已配对手机的档位；缺失按 view 处理（旧记录不静默提权） */
+  access?: DeviceAccess;
 }
 export interface RemoteStatus {
   enabled: boolean;
   relayUrl: string;
   deviceId: string;
   deviceName: string;
+  access: DeviceAccess;
   status: ConnectionStatus;
   error?: string;
 }
@@ -80,6 +112,14 @@ export interface RemoteDeps {
   listCatalog: () => Promise<RemoteCatalog>;
   /** 会话级模型覆盖（null 跟随全局默认时由桌面侧自行处理，这里只接受显式值） */
   setSessionModel: (sessionId: string, providerId: string, modelId: string) => void;
+  /** 任务命令面：直接复用桌面 tasks/service，档位与参数校验仍在本文件 */
+  listTasks: () => TaskListResult;
+  getTaskDetail: (id: string) => { task: Task } | null;
+  getTaskPlanState: (id: string) => TaskPlanState | null;
+  runTaskNow: (id: string) => { ok: boolean; error?: string };
+  acceptTask: (id: string) => Task | null;
+  /** 归档会话：只归档，可见性由本文件按 listGroups 校验后再调用 */
+  archiveSession: (id: string) => void;
   connect?: (url: string) => WebSocket;
 }
 
@@ -146,6 +186,34 @@ function safeSession(session: SessionSnapshot["session"]) {
   };
 }
 
+/** 任务列表一次最多下发的条数：手机只渲染最近任务，避免整帧超限 */
+const TASK_LIST_LIMIT = 100;
+
+/** 列表只要定位与状态：不带依赖图、计划全文、授权目录与执行日志 */
+function safeTaskSummary(task: Task) {
+  return { id: task.id, title: task.title.slice(0, 200), status: task.status, updatedAt: task.updatedAt };
+}
+
+/** 详情只给验收所需字段：不返回 grant（含绝对路径）、attempts、锚会话与 worktree 细节 */
+function safeTaskDetail(task: Task) {
+  return {
+    id: task.id,
+    title: task.title.slice(0, 200),
+    goal: task.goal.slice(0, 2_000),
+    status: task.status,
+    acceptance: task.acceptance,
+    ...(task.priority ? { priority: task.priority } : {}),
+    ...(task.category ? { category: task.category } : {}),
+    dependsOn: (task.dependsOn ?? []).slice(0, 50),
+    ...(task.wait ? { wait: task.wait.kind } : {}),
+    // 只带错误码：错误正文可能含本机绝对路径，留给桌面查看。
+    ...(task.lastError ? { lastError: task.lastError.code.slice(0, 100) } : {}),
+    archived: task.archivedAt !== undefined,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
+}
+
 export class RemoteBridge {
   private config: DeviceConfig | null = null;
   private socket: WebSocket | null = null;
@@ -189,6 +257,8 @@ export class RemoteBridge {
         const next = {
           deviceId: data.deviceId, secret: data.secret, relayUrl: data.relayUrl, deviceName,
           enabled: data.enabled && Boolean(data.relayUrl && deviceName),
+          // 老记录没有档位时保持「字段不存在」，读取侧按 view 处理；不主动写入默认档位。
+          access: data.access === "operate" || data.access === "view" ? data.access as DeviceAccess : undefined,
         };
         if (Object.hasOwn(data, "username") || Object.hasOwn(data, "password") || next.enabled !== data.enabled) {
           await this.save(next);
@@ -212,6 +282,7 @@ export class RemoteBridge {
       relayUrl: this.config?.relayUrl ?? "",
       deviceId: this.config?.deviceId ?? "",
       deviceName: this.config?.deviceName ?? "",
+      access: readAccess(this.config?.access),
       status: this.status,
       ...(this.error ? { error: this.error } : {}),
     };
@@ -246,12 +317,31 @@ export class RemoteBridge {
     return this.getConfig();
   }
 
+  /** 切换已配对手机的档位；降级时立即断开手机现有连接，重连后按新档位判定（不保留旧权限）。 */
+  async setAccess(input: unknown): Promise<RemoteStatus> {
+    if (!this.config) throw new Error("远程配置不可用");
+    if (input !== "view" && input !== "operate") throw new Error("无效的设备权限");
+    const access: DeviceAccess = input === "operate" ? "operate" : "view";
+    if (readAccess(this.config.access) === access) return this.getConfig();
+    const next = { ...this.config, access };
+    await this.save(next);
+    this.config = next;
+    // 中继只做转发：桌面通知它断开该设备的手机连接，档位本身只存在桌面。
+    const socket = this.socket;
+    if (this.ready && socket && socket.readyState === WebSocket.OPEN) {
+      this.send(socket, { type: "device.access", access: input });
+    }
+    this.publish();
+    return this.getConfig();
+  }
+
   async revoke(): Promise<RemoteStatus> {
     if (!this.config) throw new Error("远程配置不可用");
     const socket = this.socket;
     if (!this.ready || !socket || socket.readyState !== WebSocket.OPEN) throw new Error("中继未连接；请先保持远程连接在线，或使用开关暂时关闭");
     if (this.pendingPair || this.pendingRotation) throw new Error("配对或撤销请求进行中，请稍后重试");
-    const next = { ...this.config, enabled: false, secret: randomBytes(32).toString("hex") };
+    // 撤销即回到默认只读：重新配对后不沿用旧档位。
+    const next = { ...this.config, enabled: false, access: "view" as DeviceAccess, secret: randomBytes(32).toString("hex") };
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRotation = null;
@@ -361,6 +451,8 @@ export class RemoteBridge {
           this.status = "connected";
           this.error = undefined;
           this.publish();
+          // 上线即声明当前档位：中继只把它转发给 App 渲染，判定仍只看桌面配置。
+          this.send(socket, { type: "device.access", access: readAccess(this.config?.access) });
         } else if (data.type === "error") {
           this.error = "设备鉴权失败，请检查服务端设置";
           socket.close();
@@ -456,6 +548,13 @@ export class RemoteBridge {
       if (ok && !fits(result)) return this.send(socket, { type: "response", id, ok: false, error: "response too large" });
       this.send(socket, ok ? response(result) : { type: "response", id, ok: false, error });
     };
+    // 授权只在桌面判定：表外动作一律拒绝，只读设备的写动作在产生任何副作用之前拦下。
+    if (typeof action !== "string" || !Object.hasOwn(REMOTE_ACTION_TIERS, action)) {
+      return respond(false, undefined, "unsupported action");
+    }
+    if (REMOTE_ACTION_TIERS[action] === "operate" && readAccess(this.config?.access) !== "operate") {
+      return respond(false, undefined, "read-only");
+    }
     if (action === "catalog.list") {
       if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
           cursor !== undefined || askId !== undefined || answer !== undefined) {
@@ -532,6 +631,58 @@ export class RemoteBridge {
         if (!this.deps.listGroups().some((group) => group.id === workspaceId)) return respond(false, undefined, "workspace unavailable");
         return respond(true, { session: safeSession(this.deps.createSession(workspaceId)) });
       } catch { return respond(false, undefined, "workspace unavailable"); }
+    }
+    if (action === "sessions.archive") {
+      // 只允许归档本设备可见（当前账号、非侧边会话）的会话；不可见与不存在同一回执，不透露其他会话。
+      if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128 ||
+          text !== undefined || workspaceId !== undefined || cursor !== undefined ||
+          askId !== undefined || answer !== undefined || data.taskId !== undefined) {
+        return respond(false, undefined, "invalid session");
+      }
+      const visible = this.deps.listGroups().some((group) => group.sessions.some((item) => item.id === sessionId));
+      if (!visible) return respond(false, undefined, "session unavailable");
+      try {
+        this.deps.archiveSession(sessionId);
+        return respond(true, { sessionId, archived: true });
+      } catch { return respond(false, undefined, "session unavailable"); }
+    }
+    if (action === "tasks.list" || action === "tasks.get" || action === "tasks.start" || action === "tasks.accept") {
+      const taskId = data.taskId;
+      if (taskId !== undefined && (typeof taskId !== "string" || !taskId || taskId.length > 128)) {
+        return respond(false, undefined, "invalid task");
+      }
+      if (sessionId !== undefined || text !== undefined || workspaceId !== undefined || cursor !== undefined ||
+          askId !== undefined || answer !== undefined) return respond(false, undefined, "invalid request");
+      if (action === "tasks.list") {
+        if (taskId !== undefined) return respond(false, undefined, "invalid request");
+        try {
+          const { tasks } = this.deps.listTasks();
+          return respond(true, { tasks: tasks.slice(0, TASK_LIST_LIMIT).map(safeTaskSummary) });
+        } catch { return respond(false, undefined, "tasks unavailable"); }
+      }
+      if (typeof taskId !== "string") return respond(false, undefined, "invalid task");
+      if (action === "tasks.get") {
+        try {
+          const detail = this.deps.getTaskDetail(taskId);
+          if (!detail) return respond(false, undefined, "task unavailable");
+          return respond(true, { task: safeTaskDetail(detail.task), planState: this.deps.getTaskPlanState(taskId) });
+        } catch { return respond(false, undefined, "task unavailable"); }
+      }
+      if (action === "tasks.start") {
+        // 依赖未完成、计划未批准、归档中与并发上限全由 task runtime 判定；这里原样回传原因，不解锁任何门禁。
+        try {
+          const result = this.deps.runTaskNow(taskId);
+          if (!result.ok) return respond(false, undefined, (result.error ?? "task cannot start").slice(0, 200));
+          return respond(true, { taskId });
+        } catch { return respond(false, undefined, "task unavailable"); }
+      }
+      // tasks.accept：验收同样受计划门禁约束，被拒时按计划状态给出可读原因，不自行放行。
+      try {
+        if (this.deps.acceptTask(taskId)) return respond(true, { taskId });
+        if (!this.deps.getTaskDetail(taskId)) return respond(false, undefined, "task unavailable");
+        const blocked = this.deps.getTaskPlanState(taskId)?.blockedReason;
+        return respond(false, undefined, blocked ?? "task not awaiting accept");
+      } catch { return respond(false, undefined, "task unavailable"); }
     }
     if (action === "ask.answer") {
       // 只接受已下发的待答问询，且答案与桌面待答集合一一对应；重复提交会落到「已过期」分支。
