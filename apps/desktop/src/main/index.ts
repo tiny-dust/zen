@@ -51,6 +51,8 @@ import {
 import { registerCacheIpc } from "./cache-ipc";
 import { registerExpertIpc } from "./expert-ipc";
 import { registerTeamIpc } from "./team-ipc";
+import { markInterruptedDiscussions } from "./discussion-store";
+import { registerDiscussionIpc } from "./discussion-ipc";
 import { registerFaviconIpc } from "./favicons";
 import { registerSkillsMarketIpc } from "./skills-market";
 import { registerTerminalIpc } from "./terminal/ipc";
@@ -590,6 +592,13 @@ app.whenReady().then(() => {
   registerExpertIpc();
   // 专家团队：具名成员集合（成员引用专家 id），派活仍由主 Agent 走 spawnAgent
   registerTeamIpc();
+  // 群聊讨论：成员只讨论不执行工具；重启遗留的运行中讨论标 interrupted（不自动重跑）
+  try {
+    markInterruptedDiscussions();
+  } catch (error) {
+    console.warn("[zen] 讨论状态修复失败:", error);
+  }
+  registerDiscussionIpc(broadcast);
   // 站点图标（浏览器历史 / 网络来源）：主进程抓取 + 缓存，渲染层只拿 data URL
   registerFaviconIpc();
   registerSkillsMarketIpc();

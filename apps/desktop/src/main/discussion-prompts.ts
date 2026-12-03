@@ -1,0 +1,249 @@
+import type {
+  Discussion,
+  DiscussionConclusion,
+  DiscussionDisagreement,
+  DiscussionMember,
+  DiscussionParticipation,
+  DiscussionPost,
+} from "@zen/shared";
+import { DISCUSSION_POST_MAX_CHARS } from "@zen/shared";
+
+/**
+ * 讨论的提示词与结论解析：成员/主持人提示、讨论记录渲染、结论 JSON 规范化。
+ * 全部是纯函数，编排与落库不在这里——这样「成员只讨论、不给工具」的约束能被单测直接盯住。
+ */
+
+/** 拼进提示词的讨论记录预算（字）：超出保留最近的轮次 */
+const TRANSCRIPT_MAX_CHARS = 8_000;
+/** 失败原因摘要长度上限（字） */
+const ERROR_MAX_CHARS = 200;
+/** 结论里单个条目的长度上限（字） */
+const CONCLUSION_ITEM_MAX_CHARS = 500;
+/** 结论里单类条目数量上限 */
+const CONCLUSION_ITEM_LIMIT = 20;
+
+export function charLength(text: string): number {
+  return Array.from(text).length;
+}
+
+/** 按字（code point）截断，避免把 emoji / 中文截成半个 */
+export function truncateChars(text: string, max: number): { text: string; truncated: boolean } {
+  const chars = Array.from(text);
+  if (chars.length <= max) {
+    return { text, truncated: false };
+  }
+  return { text: `${chars.slice(0, max).join("")}…`, truncated: true };
+}
+
+/** 错误摘要：单行 + 限长，避免把整段堆栈写进库与界面 */
+export function errorText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const single = raw.replace(/\s+/g, " ").trim() || "未知错误";
+  return truncateChars(single, ERROR_MAX_CHARS).text;
+}
+
+/** 成员系统提示：只讨论、不给工具、不替代主持人 */
+export function buildMemberSystemPrompt(member: DiscussionMember): string {
+  const role = member.role?.trim();
+  return [
+    `你是「${member.name}」${role ? `（${role}）` : ""}，正在参加一场多人讨论。`,
+    "规则：",
+    "- 只讨论：不读文件、不运行命令、不调用工具、不请求审批，也不要假设自己已经执行过任何操作。",
+    "- 只代表你自己：不复述他人发言，不替他人表态，不下最终结论（结论由主持人裁定）。",
+    `- 直接给观点与理由，${DISCUSSION_POST_MAX_CHARS} 字以内；不要客套、不要复述议题。`,
+  ].join("\n");
+}
+
+/** 成员用户提示：议题 + 轮次 + 前几轮发言（本轮他人发言不在内） */
+export function buildMemberPrompt(input: {
+  topic: string;
+  round: number;
+  rounds: number;
+  transcript: string;
+}): string {
+  const body = [`议题：${input.topic}`, `讨论共 ${input.rounds} 轮，现在是第 ${input.round} 轮。`];
+  body.push(
+    input.transcript
+      ? `前几轮已完成发言：\n${input.transcript}`
+      : "这是首轮，还没有任何发言，请直接给出你的判断。",
+  );
+  body.push(`请给出你在第 ${input.round} 轮的观点（${DISCUSSION_POST_MAX_CHARS} 字以内）：`);
+  return body.join("\n\n");
+}
+
+/** 讨论记录渲染：只取成功发言，带轮次与成员名（失败发言单独在面板展示） */
+export function buildTranscript(posts: readonly DiscussionPost[]): string {
+  const lines: string[] = [];
+  let round = 0;
+  for (const post of posts) {
+    if (post.status !== "ok" || !post.text.trim()) {
+      continue;
+    }
+    if (post.round !== round) {
+      round = post.round;
+      lines.push(`第 ${round} 轮`);
+    }
+    lines.push(`- ${post.memberName}：${post.text.trim()}`);
+  }
+  const joined = lines.join("\n");
+  if (charLength(joined) <= TRANSCRIPT_MAX_CHARS) {
+    return joined;
+  }
+  // 超预算保留最近的部分（越靠后的发言越接近当前轮）
+  const tail = Array.from(joined).slice(-TRANSCRIPT_MAX_CHARS).join("");
+  return `（前文过长已截断）\n${tail}`;
+}
+
+/** 主持人提示：只输出 JSON，四项结构；参与情况由主进程按实际发言统计 */
+export function buildSummaryPrompt(discussion: Discussion): { system: string; prompt: string } {
+  const host = discussion.members.find((member) => member.id === discussion.hostId);
+  const system = [
+    `你是本次讨论的主持人「${host?.name ?? "主持人"}」，负责把讨论整理成结构化结论。`,
+    "只依据给定的讨论记录，不编造、不补充记录里没有的事实。",
+    "只输出一个 JSON 对象，不要输出解释、前后缀或代码块围栏。",
+    '结构：{"consensus": string[], "disagreements": [{"topic": string, "positions": [{"memberName": string, "stance": string}]}], "actions": string[], "openQuestions": string[]}',
+    "- consensus：达成一致的要点；",
+    "- disagreements：未达成一致的分歧，每个立场都要写清属于哪位成员（memberName 用记录里的名字）；",
+    "- actions：建议的后续动作（只是建议，不会自动执行）；",
+    "- openQuestions：仍待确认的问题。",
+    "某一项为空就给空数组。",
+  ].join("\n");
+  const transcript = buildTranscript(discussion.posts);
+  const prompt = [
+    `议题：${discussion.topic}`,
+    `已完成 ${discussion.completedRounds} / ${discussion.rounds} 轮。`,
+    `参与成员：${discussion.members.map((member) => member.name).join("、")}`,
+    `讨论记录：\n${transcript || "（无有效发言）"}`,
+  ].join("\n\n");
+  return { system, prompt };
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const items: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const text = truncateChars(entry.trim(), CONCLUSION_ITEM_MAX_CHARS).text;
+    if (text) {
+      items.push(text);
+    }
+    if (items.length >= CONCLUSION_ITEM_LIMIT) {
+      break;
+    }
+  }
+  return items;
+}
+
+function disagreementList(value: unknown): DiscussionDisagreement[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const items: DiscussionDisagreement[] = [];
+  for (const entry of value) {
+    const raw = entry as { topic?: unknown; positions?: unknown } | null;
+    if (!raw || typeof raw !== "object") {
+      continue;
+    }
+    const topic = typeof raw.topic === "string" ? raw.topic.trim() : "";
+    if (!topic || !Array.isArray(raw.positions)) {
+      continue;
+    }
+    const positions: DiscussionDisagreement["positions"] = [];
+    for (const position of raw.positions) {
+      const item = position as { memberName?: unknown; stance?: unknown } | null;
+      if (!item || typeof item.memberName !== "string" || typeof item.stance !== "string") {
+        continue;
+      }
+      const memberName = item.memberName.trim();
+      const stance = item.stance.trim();
+      if (memberName && stance) {
+        positions.push({
+          memberName,
+          stance: truncateChars(stance, CONCLUSION_ITEM_MAX_CHARS).text,
+        });
+      }
+    }
+    if (positions.length) {
+      items.push({ topic: truncateChars(topic, CONCLUSION_ITEM_MAX_CHARS).text, positions });
+    }
+    if (items.length >= CONCLUSION_ITEM_LIMIT) {
+      break;
+    }
+  }
+  return items;
+}
+
+/** 从模型输出里取最外层 JSON 对象（容忍代码块围栏、前后解释文字） */
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 参与情况按库内实际发言统计：不采信模型自述，缺席带原因 */
+export function summarizeParticipation(
+  members: readonly DiscussionMember[],
+  posts: readonly DiscussionPost[],
+): DiscussionParticipation {
+  const present: DiscussionParticipation["present"] = [];
+  const absent: DiscussionParticipation["absent"] = [];
+  for (const member of members) {
+    const mine = posts.filter((post) => post.memberId === member.id);
+    const succeeded = mine.filter((post) => post.status === "ok" && post.text.trim());
+    if (succeeded.length > 0) {
+      present.push({ memberId: member.id, memberName: member.name, posts: succeeded.length });
+      continue;
+    }
+    const lastError = [...mine].reverse().find((post) => post.status === "failed")?.error;
+    absent.push({
+      memberId: member.id,
+      memberName: member.name,
+      reason: lastError ? `发言失败：${lastError}` : "未参与发言",
+    });
+  }
+  return { present, absent };
+}
+
+export interface ConclusionContext {
+  coveredRounds: number;
+  participation: DiscussionParticipation;
+  now: number;
+}
+
+/** 结论规范化：JSON 解析失败或四项全空按失败处理（可重试总结） */
+export function normalizeConclusion(raw: string, context: ConclusionContext): DiscussionConclusion {
+  const object = extractJsonObject(raw);
+  if (!object) {
+    throw new Error("总结未返回可解析的 JSON");
+  }
+  const consensus = stringList(object.consensus);
+  const actions = stringList(object.actions);
+  const openQuestions = stringList(object.openQuestions);
+  const disagreements = disagreementList(object.disagreements);
+  if (!consensus.length && !actions.length && !openQuestions.length && !disagreements.length) {
+    throw new Error("总结内容为空");
+  }
+  return {
+    consensus,
+    disagreements,
+    actions,
+    openQuestions,
+    participation: context.participation,
+    coveredRounds: context.coveredRounds,
+    createdAt: context.now,
+  };
+}
