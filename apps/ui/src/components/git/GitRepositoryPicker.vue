@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { IconGitBranch as GitBranch, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { IconExternalLink as ExternalLink, IconFolderRoot as FolderGit, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import type { GitRepository } from "@zen/shared";
@@ -14,8 +15,16 @@ import {
 } from "@/components/ui/select";
 import { useGitStore } from "@/stores/git";
 
+/**
+ * Git 面板的仓库选择行（Antumi 式）：一行圆角输入样式的下拉（仓库图标 + 仓库 · 分支），
+ * 右侧图标按钮负责「在外部打开仓库目录」与重新扫描。
+ */
 const { t } = useI18n();
 const gitStore = useGitStore();
+
+const current = computed(
+  () => gitStore.repositories.find((item) => item.path === gitStore.selectedRepositoryPath) ?? null,
+);
 
 function location(repo: GitRepository): string {
   if (repo.relativePath === ".") return repo.name;
@@ -40,18 +49,35 @@ async function refresh() {
     gitStore.repositoryError = error instanceof Error ? error.message : String(error);
   }
 }
+
+/** 在系统文件管理器 / 默认应用中打开仓库目录（shell.openPath，非 http 链接） */
+async function openExternally() {
+  const path = current.value?.path;
+  if (!path) {
+    return;
+  }
+  const result = await window.zen?.shell.openPath(path);
+  if (result && !result.ok) {
+    gitStore.repositoryError = result.error ?? t("panels.openFailed");
+  }
+}
 </script>
 
 <template>
   <div class="flex min-w-0 flex-col gap-1">
-    <div class="flex min-w-0 items-center gap-1.5" role="group" :aria-label="t('panels.gitRepositories')">
-      <GitBranch class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+    <div
+      class="flex min-w-0 items-center gap-1 rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-input-bg)] pl-2 pr-1"
+      role="group"
+      :aria-label="t('panels.gitRepositories')"
+    >
+      <FolderGit class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
       <Select :model-value="gitStore.selectedRepositoryPath" @update:model-value="select">
         <SelectTrigger
           size="sm"
-          class="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] bg-[var(--color-input-bg)] text-[11px] text-[var(--color-txt)]"
+          class="min-w-0 flex-1 rounded-none border-0 bg-transparent px-1 text-[12px] text-[var(--color-txt)] focus-visible:border-0 focus-visible:ring-1 focus-visible:ring-[var(--color-accent)]"
           :disabled="gitStore.repositoriesLoading || !gitStore.repositories.length || gitStore.mutationBusy"
           :aria-label="t('panels.selectGitRepository')"
+          :title="current?.path"
         >
           <SelectValue
             :placeholder="gitStore.repositoriesLoading ? t('panels.scanningGitRepositories') : t('panels.noGitRepositories')"
@@ -68,7 +94,18 @@ async function refresh() {
       <Button
         variant="ghost"
         size="icon-xs"
-        class="size-7 flex-none"
+        class="flex-none text-[var(--color-mut)]"
+        :aria-label="t('panels.openRepositoryExternally')"
+        :title="t('panels.openRepositoryExternally')"
+        :disabled="!current"
+        @click="openExternally"
+      >
+        <ExternalLink class="size-3.5" aria-hidden="true" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        class="flex-none text-[var(--color-mut)]"
         :aria-label="t('panels.rescanGitRepositories')"
         :title="t('panels.rescanGitRepositories')"
         :disabled="gitStore.repositoriesLoading || gitStore.mutationBusy"

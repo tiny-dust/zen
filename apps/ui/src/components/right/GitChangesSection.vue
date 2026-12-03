@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconAlertTriangle as TriangleAlert, IconArrowBackUp as Undo2, IconArrowDownBar as ArrowDownToLine, IconArrowUpBar as ArrowUpFromLine, IconBinaryTree as FolderTree, IconCheck as Check, IconChevronDown as ChevronDown, IconCloudDownload as CloudDownload, IconList as List, IconMinus as Minus, IconPlus as Plus, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { IconAlertTriangle as TriangleAlert, IconArrowBackUp as Undo2, IconBinaryTree as FolderTree, IconCheck as Check, IconChevronDown as ChevronDown, IconList as List, IconMinus as Minus, IconPlus as Plus, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -20,11 +20,9 @@ import type { ChangeNode } from "@/components/right/panel-nodes";
  *  点击文件在右侧打开对应侧别的 diff tab（GitPanel 负责 tab 区）。 */
 
 type ViewMode = "tree" | "flat";
-/** 分区头远端同步操作进行中状态（组件局部；fetch/pull/push 一次只跑一个） */
-type SyncOp = "fetch" | "pull" | "push";
 type GroupId = "conflicts" | "staged" | "unstaged";
 
-const props = defineProps<{ open: boolean }>();
+const props = defineProps<{ open: boolean; collapsible?: boolean }>();
 defineEmits<{ toggle: [] }>();
 
 const { t } = useI18n();
@@ -34,7 +32,6 @@ const gitStore = useGitStore();
 const viewMode = ref<ViewMode>("flat");
 const expanded = ref(new Set<string>([""]));
 
-const syncBusy = ref<SyncOp | "">("");
 const abortBusy = ref(false);
 /** 逐文件暂存/取消暂存进行中：期间禁用行内与组内按钮，避免并发 git index 写 */
 const fileBusy = ref(false);
@@ -45,25 +42,6 @@ const groupOpen = ref<Record<GroupId, boolean>>({ conflicts: true, staged: true,
 watch(() => gitStore.cwd(), () => {
   discardTarget.value = null;
 }, { flush: "sync" });
-
-/** fetch / pull / push：互斥执行，结果反馈（toast/冲突提示）在 git store 内统一处理 */
-async function runSync(op: SyncOp) {
-  if (syncBusy.value) {
-    return;
-  }
-  syncBusy.value = op;
-  try {
-    if (op === "fetch") {
-      await gitStore.fetchRemote();
-    } else if (op === "pull") {
-      await gitStore.pull();
-    } else {
-      await gitStore.push();
-    }
-  } finally {
-    syncBusy.value = "";
-  }
-}
 
 async function abortMerge() {
   if (abortBusy.value) {
@@ -239,6 +217,7 @@ const discardDialog = computed(() => {
     :title="t('panels.changesSection')"
     :count="files.length || undefined"
     :open="props.open"
+    :collapsible="props.collapsible !== false"
     @toggle="$emit('toggle')"
   >
     <template #meta>
@@ -248,49 +227,7 @@ const discardDialog = computed(() => {
       </span>
     </template>
     <template #actions>
-      <!-- 远端同步：fetch / pull（落后徽标）/ push（领先徽标） -->
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        :aria-label="t('panels.fetch')"
-        :title="t('panels.fetch')"
-        :disabled="syncBusy !== ''"
-        @click="runSync('fetch')"
-      >
-        <CloudDownload :class="syncBusy === 'fetch' ? 'animate-spin' : ''" />
-      </Button>
-      <Button
-        variant="ghost"
-        class="h-6 w-auto flex-none gap-0.5 rounded-[min(var(--radius-md),10px)] px-1"
-        :aria-label="t('panels.pull')"
-        :title="gitStore.status?.behind ? t('panels.upstreamDiffTitle') : t('panels.pull')"
-        :disabled="syncBusy !== ''"
-        @click="runSync('pull')"
-      >
-        <ArrowDownToLine class="size-3" aria-hidden="true" />
-        <span
-          v-if="gitStore.status?.behind"
-          class="font-[family-name:var(--font-mono)] text-[10px] leading-none text-[var(--color-err)]"
-        >
-          {{ gitStore.status.behind }}
-        </span>
-      </Button>
-      <Button
-        variant="ghost"
-        class="h-6 w-auto flex-none gap-0.5 rounded-[min(var(--radius-md),10px)] px-1"
-        :aria-label="t('panels.push')"
-        :title="gitStore.status?.ahead ? t('panels.upstreamDiffTitle') : t('panels.push')"
-        :disabled="syncBusy !== ''"
-        @click="runSync('push')"
-      >
-        <ArrowUpFromLine class="size-3" aria-hidden="true" />
-        <span
-          v-if="gitStore.status?.ahead"
-          class="font-[family-name:var(--font-mono)] text-[10px] leading-none text-[var(--color-add)]"
-        >
-          {{ gitStore.status.ahead }}
-        </span>
-      </Button>
+      <!-- 远端同步（fetch / pull / push）已上移到面板操作栏，避免同一动作两个入口 -->
       <Button
         variant="ghost"
         size="icon-xs"

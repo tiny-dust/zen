@@ -163,6 +163,8 @@ export interface RemoteStatus {
   relayUrl: string;
   deviceId: string;
   deviceName: string;
+  /** 已配对手机档位：view 只读，operate 允许发消息、审批等写操作 */
+  access: "view" | "operate";
   status: "disabled" | "connecting" | "connected" | "disconnected" | "error";
   error?: string;
 }
@@ -837,6 +839,8 @@ export interface ZenApi {
     setConfig(input: { enabled?: boolean; relayUrl?: string; deviceName?: string }): Promise<RemoteStatus>;
     requestPairCode(): Promise<{ code: string; expiresAt: number }>;
     revoke(): Promise<RemoteStatus>;
+    /** 切换已配对手机档位：降级时桌面会断开手机现有连接 */
+    setAccess(access: "view" | "operate"): Promise<RemoteStatus>;
     onStatus(handler: (status: RemoteStatus) => void): () => void;
   };
   /** 定时/计划任务：到点自动在目标工作区运行 agent 并通知 */

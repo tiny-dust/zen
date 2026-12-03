@@ -296,7 +296,9 @@ export const useGitStore = defineStore("git", () => {
     diffSides.value = Object.fromEntries(
       Object.entries(diffSides.value).filter(([path]) => valid.has(path)),
     );
-    if (activeDiffTab.value !== "graph" && !valid.has(activeDiffTab.value)) {
+    // 图谱 / 变更 / 分支是面板固定视图（"graph" 与 "@xxx"），不是文件路径，不参与失效清理
+    const fixedView = activeDiffTab.value === "graph" || activeDiffTab.value.startsWith("@");
+    if (!fixedView && !valid.has(activeDiffTab.value)) {
       const fallback = diffTabs.value[diffTabs.value.length - 1] ?? "graph";
       activeDiffTab.value = fallback;
       if (fallback === "graph") {

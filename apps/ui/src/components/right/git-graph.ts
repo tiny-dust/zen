@@ -94,7 +94,8 @@ export function computeGraphRows(log: GitLogEntry[]): GraphRow[] {
 
 /** 泳道图渲染参数；色板循环使用主题 token（styles.css 的 --color-graph-*） */
 const GRAPH_UNIT = 16;
-export const GRAPH_ROW_H = 40;
+/** 行高：与提交行 h-9（36px）对齐，紧凑列表不出现半个泳道 */
+export const GRAPH_ROW_H = 36;
 export const GRAPH_DOT_R = 4;
 export const GRAPH_STROKE = 2;
 const LANE_COLORS = [
@@ -167,6 +168,13 @@ export function isBranchTip(row: GraphRow): boolean {
 export function fmtTime(ms: number) {
   const date = new Date(ms);
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:${String(date.getSeconds()).padStart(2, "0")}`;
+}
+
+/** 列表右列的紧凑时间（MM-DD HH:mm）：详情块仍用完整 fmtTime */
+export function fmtShortTime(ms: number) {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function fileBadge(status: string): { text: string; cls: string } {

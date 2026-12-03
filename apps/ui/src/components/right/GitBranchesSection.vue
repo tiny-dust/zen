@@ -11,7 +11,7 @@ import type { GitBranchInfo } from "@zen/shared";
 
 /** Git 面板「分支」分区：本地/远端分支列表，行内切换与合并（替代原合并分支弹窗） */
 
-const props = defineProps<{ open: boolean }>();
+const props = defineProps<{ open: boolean; collapsible?: boolean }>();
 defineEmits<{ toggle: [] }>();
 
 const { t } = useI18n();
@@ -65,6 +65,7 @@ function mergeable(branch: GitBranchInfo): boolean {
     :title="t('panels.branchesSection')"
     :count="localBranches.length + remoteBranches.length || undefined"
     :open="props.open"
+    :collapsible="props.collapsible !== false"
     @toggle="$emit('toggle')"
   >
     <template #actions>

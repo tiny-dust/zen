@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconChevronDown as ChevronDown, IconGitFork as GitGraphIcon, IconGitBranch as GitBranch, IconRefresh as RefreshCw, IconTag as Tag } from "@tabler/icons-vue";
+import { IconChevronDown as ChevronDown, IconGitFork as GitGraphIcon, IconGitBranch as GitBranch, IconRefresh as RefreshCw, IconSearch as Search, IconTag as Tag } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -15,6 +15,7 @@ import {
   detailRowCls,
   fileBadge,
   fmtParents,
+  fmtShortTime,
   fmtTime,
   inEdgePath,
   isBranchTip,
@@ -27,6 +28,7 @@ import {
   throughLines,
 } from "@/components/right/git-graph";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -38,14 +40,31 @@ import {
 } from "@/components/ui/select";
 import { useGitStore } from "@/stores/git";
 
-import type { GitCommitDetail, GitCommitFile, GitLogEntry } from "@zen/shared";
+import type { GitCommitDetail, GitLogEntry } from "@zen/shared";
 
-/** Git 面板「提交历史」图谱 tab：泳道图谱 + 分支筛选 + 行内展开提交详情与文件 diff（固定 tab，不可关闭） */
+/** Git 面板「提交历史」：分支筛选 + 搜索已加载提交 + 泳道图谱 + 行内展开提交详情与文件 diff */
 
 const gitStore = useGitStore();
 const { t } = useI18n();
 
-const graphRows = computed(() => computeGraphRows(gitStore.log));
+/** 搜索只过滤已加载的提交（标题 / 作者 / SHA），不做后端分页查询 */
+const query = ref("");
+
+const filteredLog = computed(() => {
+  const keyword = query.value.trim().toLowerCase();
+  if (!keyword) {
+    return gitStore.log;
+  }
+  return gitStore.log.filter(
+    (entry) =>
+      entry.subject.toLowerCase().includes(keyword) ||
+      entry.author.toLowerCase().includes(keyword) ||
+      entry.hash.toLowerCase().includes(keyword),
+  );
+});
+
+/** 先按搜索过滤再算泳道：过滤后的历史保持连续，不会出现悬空连线 */
+const graphRows = computed(() => computeGraphRows(filteredLog.value));
 
 /** 展开态与详情缓存（按 hash 懒加载一次） */
 const expandedHash = ref("");
@@ -121,6 +140,7 @@ watch(() => gitStore.cwd(), () => {
   openFiles.value = new Set();
   fileDiffs.value = new Map();
   loadingFile.value = "";
+  query.value = "";
 });
 
 /** 分支筛选值：Select 不接受空串 value，用 "all" 哨兵映射 ""（= --all） */
@@ -133,16 +153,21 @@ const branchFilter = computed({
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-1">
-    <!-- 图谱工具行：分支筛选 + 刷新 -->
-    <div class="flex flex-none items-center gap-1">
+  <div class="flex min-h-0 flex-1 flex-col gap-1.5">
+    <!-- 分支区头：标题 + 分支筛选 + 刷新 -->
+    <div class="flex min-w-0 flex-none items-center gap-1">
+      <span class="flex-none text-[12px] font-semibold text-[var(--color-txt-strong)]">
+        {{ t("panels.branchesSection") }}
+      </span>
       <div class="min-w-0 flex-1">
         <Select v-model="branchFilter">
           <SelectTrigger
             size="sm"
-            class="h-7 w-full rounded-md text-[11px]"
+            class="w-full gap-1 rounded-[var(--radius-sm)] text-[11px]"
             :aria-label="t('panels.filterBranches')"
+            :title="t('panels.filterBranches')"
           >
+            <GitBranch class="size-3 flex-none text-[var(--color-mut)]" aria-hidden="true" />
             <SelectValue :placeholder="t('panels.filterBranches')" />
           </SelectTrigger>
           <SelectContent>
@@ -178,6 +203,21 @@ const branchFilter = computed({
       </Button>
     </div>
 
+    <!-- 搜索：只过滤已加载的提交 -->
+    <div class="relative flex-none">
+      <Search
+        class="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-[var(--color-dim)]"
+        aria-hidden="true"
+      />
+      <Input
+        v-model="query"
+        variant="default"
+        class="h-7 rounded-[var(--radius-sm)] pl-6 text-[11px] placeholder:text-[var(--color-composer-placeholder)]"
+        :placeholder="t('panels.searchCommits')"
+        :aria-label="t('panels.searchCommits')"
+      />
+    </div>
+
     <div class="min-h-0 flex-1 overflow-auto">
       <p
         v-if="gitStore.logLoading && !graphRows.length"
@@ -190,14 +230,20 @@ const branchFilter = computed({
         class="m-0 flex items-center gap-1.5 px-1 py-2 text-[12px] text-[var(--color-dim)]"
       >
         <GitGraphIcon class="size-3.5 flex-none" aria-hidden="true" />
-        {{ gitStore.cwd() ? t("panels.noCommits") : t("panels.noGitRepositories") }}
+        {{
+          query.trim()
+            ? t("panels.noSearchResults")
+            : !gitStore.cwd()
+              ? t("panels.noGitRepositories")
+              : t("panels.noCommits")
+        }}
       </p>
       <template v-else>
         <template v-for="row in graphRows" :key="row.entry.hash">
-      <!-- 提交行：点击展开/折叠详情 -->
+      <!-- 提交行：摘要 + ref 徽标在左，作者/时间右列；点击展开/折叠详情 -->
       <Button
         variant="ghost"
-        class="flex h-10 w-full items-center justify-start gap-2 rounded-md pl-1.5 pr-1 text-left font-normal"
+        class="flex h-9 w-full items-center justify-start gap-2 rounded-[var(--radius-sm)] pl-1 pr-1.5 text-left font-normal"
         :class="
           expandedHash === row.entry.hash
             ? 'bg-[var(--color-menu-active)] hover:bg-[var(--color-menu-active)] dark:hover:bg-[var(--color-menu-active)] aria-expanded:bg-[var(--color-menu-active)]'
@@ -258,36 +304,43 @@ const branchFilter = computed({
             :stroke-width="GRAPH_STROKE"
           />
         </svg>
-        <div class="min-w-0 flex-1">
-          <div class="flex min-w-0 items-center gap-1.5">
-            <p
-              class="m-0 min-w-0 flex-1 truncate text-[12px]"
-              :class="isMerge(row) ? 'text-[var(--color-dim)]' : 'text-[var(--color-txt)]'"
-              :title="row.entry.subject"
-            >
-              {{ row.entry.subject }}
-            </p>
-            <span
-              v-for="badge in refBadges(row.entry.refs).slice(0, MAX_BADGES)"
-              :key="badge.label"
-              class="inline-flex flex-none items-center gap-0.5 rounded-full border px-1.5 py-px text-[10px] leading-[1.4]"
-              :class="BADGE_CLS[badge.kind]"
-            >
-              <Tag v-if="badge.kind === 'tag'" class="size-2.5" aria-hidden="true" />
-              <GitBranch v-else class="size-2.5" aria-hidden="true" />
-              {{ badge.label }}
-            </span>
-            <span
-              v-if="refBadges(row.entry.refs).length > MAX_BADGES"
-              class="flex-none text-[10px] text-[var(--color-dim)]"
-            >
-              +{{ refBadges(row.entry.refs).length - MAX_BADGES }}
-            </span>
-          </div>
-          <p class="m-0 truncate text-[10px] text-[var(--color-dim)]">
-            {{ row.entry.hash.slice(0, 7) }} · {{ row.entry.author }} ·
-            {{ fmtTime(row.entry.time) }}
+        <div class="flex min-w-0 flex-1 items-center gap-1.5">
+          <p
+            class="m-0 min-w-0 flex-1 truncate text-[12px]"
+            :class="isMerge(row) ? 'text-[var(--color-dim)]' : 'text-[var(--color-txt)]'"
+            :title="row.entry.subject"
+          >
+            {{ row.entry.subject }}
           </p>
+          <span
+            v-for="badge in refBadges(row.entry.refs).slice(0, MAX_BADGES)"
+            :key="badge.label"
+            class="inline-flex max-w-[45%] flex-none items-center gap-0.5 truncate rounded-full border px-1.5 py-px text-[10px] leading-[1.4]"
+            :class="BADGE_CLS[badge.kind]"
+            :title="badge.label"
+          >
+            <Tag v-if="badge.kind === 'tag'" class="size-2.5 flex-none" aria-hidden="true" />
+            <GitBranch v-else class="size-2.5 flex-none" aria-hidden="true" />
+            <span class="truncate">{{ badge.label }}</span>
+          </span>
+          <span
+            v-if="refBadges(row.entry.refs).length > MAX_BADGES"
+            class="flex-none text-[10px] text-[var(--color-dim)]"
+          >
+            +{{ refBadges(row.entry.refs).length - MAX_BADGES }}
+          </span>
+        </div>
+        <!-- 右列：作者 / 时间（窄面板时按 45% 上限收缩并截断） -->
+        <div class="flex max-w-[45%] flex-none flex-col items-end justify-center gap-0.5">
+          <span class="w-full truncate text-right text-[11px] text-[var(--color-mut)]" :title="row.entry.author">
+            {{ row.entry.author }}
+          </span>
+          <span
+            class="flex-none font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]"
+            :title="fmtTime(row.entry.time)"
+          >
+            {{ fmtShortTime(row.entry.time) }}
+          </span>
         </div>
       </Button>
 
