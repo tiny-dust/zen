@@ -1,8 +1,8 @@
 {
   "name": "@zen/desktop",
-  "version": "0.5.23",
+  "version": "0.5.25",
   "private": true,
-  "productName": "Zen",
+  "productName": "Vela",
   "desktopName": "zen.desktop",
   "main": "out/main/index.js",
   "bin": {
@@ -10,7 +10,7 @@
   },
   "build": {
     "appId": "com.zen.desktop",
-    "productName": "Zen",
+    "productName": "Vela",
     "directories": {
       "output": "release"
     },
