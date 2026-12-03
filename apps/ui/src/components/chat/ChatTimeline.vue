@@ -6,15 +6,24 @@ import { useI18n } from "vue-i18n";
 
 import { Loader } from "@/components/ai-elements/loader";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
+import DiscussionCard from "@/components/chat/DiscussionCard.vue";
+import {
+  collectDiscussionCards,
+  isDiscussionCard,
+  mergeTimelineRows,
+} from "@/components/chat/discussion-cards";
 import ExportSessionDialog from "@/components/session/ExportSessionDialog.vue";
 import { groupTimelineMessages } from "@/components/chat/message-groups";
 import type { TimelineItem } from "@/components/chat/message-groups";
+import TaskForm from "@/components/tasks/TaskForm.vue";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import MessageBubble from "@/components/MessageBubble.vue";
 import { Button } from "@/components/ui/button";
 import { useChatStore } from "@/stores/chat";
 
 import { getMessageRun } from "@zen/shared";
+import type { DiscussionSummary } from "@zen/shared";
+import type { TaskPrefill } from "@/lib/tasks";
 
 const props = defineProps<{
   /** 空会话：时间线只按内容高度占位，让「欢迎区 + 输入框」在对话列里整体居中 */
@@ -30,6 +39,80 @@ const HISTORY_PAGE_SIZE = 80;
 const visibleMessageCount = ref(INITIAL_HISTORY_SIZE);
 const hiddenMessageCount = computed(() => Math.max(0, messages.value.length - visibleMessageCount.value));
 const timelineItems = computed(() => groupTimelineMessages(messages.value.slice(hiddenMessageCount.value)));
+
+/* ------------------------------------------------------------------ */
+/* 群聊讨论摘要卡：历史列表与实时摘要共用一份按 id 去重的集合 */
+/* ------------------------------------------------------------------ */
+
+const discussionCards = ref<DiscussionSummary[]>([]);
+let discussionsUnsub: (() => void) | null = null;
+
+/** 卡片与消息按时间归并；卡片不带 data-mid/data-role，不参与刻度与定位 */
+const timelineRows = computed(() => mergeTimelineRows(timelineItems.value, discussionCards.value));
+
+/**
+ * 历史列表作为基线合并，而不是整表替换：
+ * 实时事件可能先于首屏列表返回（或列表快照更旧），整表替换会把更新的卡片回退、
+ * 甚至删掉只存在于实时事件里的已完成讨论。这里同 id 取 updatedAt 新者。
+ */
+function replaceDiscussionCards(list: DiscussionSummary[], sessionId: string) {
+  if (sessionId !== chatStore.sessionId) {
+    return;
+  }
+  const merged = new Map<string, DiscussionSummary>();
+  for (const item of collectDiscussionCards(list)) {
+    merged.set(item.id, item);
+  }
+  for (const item of discussionCards.value) {
+    const base = merged.get(item.id);
+    if (!base || item.updatedAt > base.updatedAt) {
+      merged.set(item.id, item);
+    }
+  }
+  discussionCards.value = [...merged.values()];
+}
+
+/** 实时摘要按 id upsert：跨会话事件丢弃，旧于现有条目的更新丢弃 */
+function upsertDiscussionCard(summary: DiscussionSummary) {
+  if (summary.sessionId !== chatStore.sessionId) {
+    return;
+  }
+  if (!isDiscussionCard(summary)) {
+    discussionCards.value = discussionCards.value.filter((item) => item.id !== summary.id);
+    return;
+  }
+  const existing = discussionCards.value.find((item) => item.id === summary.id);
+  if (existing && summary.updatedAt < existing.updatedAt) {
+    return;
+  }
+  discussionCards.value = existing
+    ? discussionCards.value.map((item) => (item.id === summary.id ? summary : item))
+    : [...discussionCards.value, summary];
+}
+
+async function loadDiscussionCards() {
+  const bridge = window.zen?.discussions;
+  const sessionId = chatStore.sessionId;
+  if (!bridge || !sessionId) {
+    discussionCards.value = [];
+    return;
+  }
+  try {
+    const list = await bridge.list(sessionId);
+    replaceDiscussionCards(list, sessionId);
+  } catch {
+    // 卡片只是回看入口：读取失败不打断对话，会话信息面板仍可查看讨论
+  }
+}
+
+const taskFormOpen = ref(false);
+const taskPrefill = ref<TaskPrefill | null>(null);
+
+/** 转任务：只打开预填表单（来源=当前会话），创建与启动都由用户决定 */
+function openTaskFromDiscussion(prefill: TaskPrefill) {
+  taskPrefill.value = prefill;
+  taskFormOpen.value = true;
+}
 
 async function loadEarlierMessages() {
   const el = listEl.value;
@@ -62,6 +145,9 @@ watch(() => chatStore.sessionId, () => {
   exportTurnId.value = "";
   stickToBottom.value = true;
   showJump.value = false;
+  // 讨论卡按会话隔离：先清空，再按新会话重取（旧会话的迟到结果由 sessionId 校验丢弃）
+  discussionCards.value = [];
+  void loadDiscussionCards();
   scrollToBottom();
 });
 
@@ -397,9 +483,13 @@ onMounted(() => {
   }
   window.addEventListener("resize", scheduleTicksUpdate);
   void nextTick(scheduleTicksUpdate);
+  void loadDiscussionCards();
+  discussionsUnsub = window.zen?.discussions?.onUpdated?.(upsertDiscussionCard) ?? null;
 });
 onUnmounted(() => {
   resizeObserver?.disconnect();
+  discussionsUnsub?.();
+  discussionsUnsub = null;
   window.removeEventListener("resize", scheduleTicksUpdate);
   for (const frame of [rulerRaf, viewportRaf, bottomRaf]) {
     if (frame) window.cancelAnimationFrame(frame);
@@ -475,9 +565,9 @@ onUnmounted(() => {
 
       <div
         ref="contentEl"
-        class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col gap-4"
+        class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col gap-2.5"
       >
-        <div v-if="messages.length === 0 && !showThinkingHint" class="m-auto text-center text-[var(--color-mut)]">
+        <div v-if="timelineRows.length === 0 && !showThinkingHint" class="m-auto text-center text-[var(--color-mut)]">
           <p class="m-0">{{ t("chat.startConversation") }}</p>
           <p class="mt-2 text-[12px] text-[var(--color-dim)]">
             {{ t("chat.startConversationHint") }}
@@ -501,23 +591,34 @@ onUnmounted(() => {
           >
             {{ lastError }}
           </p>
-          <div
-            v-for="item in timelineItems"
-            :key="item.key"
-            class="chat-item"
-            :data-mid="item.key"
-            :data-role="item.type === 'tools' ? 'tools' : item.message.role"
-            :data-q="tickLabel(item)"
-          >
-            <ToolCallGroup v-if="item.type === 'tools'" :tools="item.tools" />
-            <MessageBubble
-              v-else
-              :message="item.message"
-              :streaming="chatStore.isRunning && item.message.id === messages.at(-1)?.id"
-              :exportable="item.type === 'message' && completedTurnIds.has(item.message.id)"
-              @export-turn="exportTurnId = item.message.id; exportOpen = true"
+          <!-- 消息与讨论摘要卡按时间归并；卡片不带 data-mid/data-role，不参与刻度与定位 -->
+          <template v-for="(row, rowIndex) in timelineRows" :key="row.key">
+            <DiscussionCard
+              v-if="row.type === 'discussion'"
+              :summary="row.summary"
+              @to-task="openTaskFromDiscussion"
             />
-          </div>
+            <div
+              v-else-if="row.type === 'item'"
+              class="chat-item"
+              :class="{
+                'mt-[18px]':
+                  rowIndex > 0 && row.item.type === 'message' && row.item.message.role === 'user',
+              }"
+              :data-mid="row.item.key"
+              :data-role="row.item.type === 'tools' ? 'tools' : row.item.message.role"
+              :data-q="tickLabel(row.item)"
+            >
+              <ToolCallGroup v-if="row.item.type === 'tools'" :tools="row.item.tools" />
+              <MessageBubble
+                v-else
+                :message="row.item.message"
+                :streaming="chatStore.isRunning && row.item.message.id === messages.at(-1)?.id"
+                :exportable="row.item.type === 'message' && completedTurnIds.has(row.item.message.id)"
+                @export-turn="exportTurnId = row.item.message.id; exportOpen = true"
+              />
+            </div>
+          </template>
           <!-- 首个流事件前的思考占位：助手气泡一到就让位（气泡内 loader 接管） -->
           <div
             v-if="showThinkingHint"
@@ -537,6 +638,9 @@ onUnmounted(() => {
       :session-title="chatStore.sessionName"
       :assistant-message-id="exportTurnId"
     />
+
+    <!-- 讨论结论转任务：只预填表单（来源=当前会话），触发方式仍是 manual -->
+    <TaskForm v-model:open="taskFormOpen" :prefill="taskPrefill" />
 
     <!-- 离底较远时出现，回到底部（MiMo 同构圆形按钮） -->
     <Button

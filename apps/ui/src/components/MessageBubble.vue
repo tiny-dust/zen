@@ -4,6 +4,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { showsReasoning, useTranscriptView } from "@/stores/transcript-view";
+import zenLogo from "@/assets/agent-logos/zen.png";
 
 import { Loader } from "@/components/ai-elements/loader";
 import {
@@ -329,6 +330,18 @@ function formatTime(ts: number): string {
     : t("chat.bubble.dateWithTime", { m: date.getMonth() + 1, d: date.getDate(), time: hm });
 }
 
+/**
+ * 头部行里的模型名：只在该条消息确知时显示——消息自带 meta.model，或正在流式生成的这条
+ * （用当前生效模型）。历史消息无法回溯当时模型，宁愿不显示也不臆测。
+ */
+const headModel = computed(() => {
+  const meta = props.message.meta as { model?: unknown } | undefined;
+  if (typeof meta?.model === "string" && meta.model) {
+    return meta.model;
+  }
+  return props.streaming ? chatStore.effectiveModel?.model.name ?? "" : "";
+});
+
 const copied = ref(false);
 
 /** 流式运行时长：每秒跳动的已运行时间，让用户知道回复仍在进行 */
@@ -484,7 +497,7 @@ async function ocrAttachment(path: string) {
   <!-- user：右对齐弱气泡；消息底部常显时间 / 复制 / 编辑 -->
   <div v-if="message.role === 'user'" class="flex w-full flex-col items-end gap-1">
     <div
-      class="max-w-[min(900px,85%)] rounded-2xl border border-[var(--color-line)] bg-[var(--color-side-sel)] px-3.5 py-2 text-[var(--color-txt-strong)]"
+      class="max-w-[85%] rounded-[14px] border border-[var(--color-line)] bg-[var(--color-side-sel)] px-3.5 py-2.5 text-[14px] leading-[1.6] text-[var(--color-txt-strong)]"
     >
       <!-- 插入执行徽标：打断原任务、以最高权重先执行 -->
       <div v-if="insertedBadge" class="mb-1.5 flex justify-end">
@@ -651,6 +664,21 @@ async function ocrAttachment(path: string) {
   </div>
 
   <div v-else class="message-assistant flex min-w-0 max-w-full flex-col items-start gap-2">
+    <!-- 头部行：头像 + 名称 + 模型 · 时间；模型只在该条消息确知时显示 -->
+    <div class="flex min-w-0 max-w-full items-center gap-2">
+      <img :src="zenLogo" alt="" class="size-[18px] flex-none rounded-full object-cover" aria-hidden="true">
+      <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("chat.bubble.assistantName") }}</span>
+      <span class="flex min-w-0 items-center gap-1 text-[12px] text-[var(--color-mut)]">
+        <template v-if="headModel"><span class="truncate">{{ headModel }}</span><span aria-hidden="true">·</span></template>
+        <time
+          class="flex-none"
+          :datetime="new Date(message.createdAt).toISOString()"
+          :title="formatTime(message.createdAt)"
+        >
+          {{ formatTime(message.createdAt) }}
+        </time>
+      </span>
+    </div>
     <template v-for="part in displayParts" :key="part.key">
       <Reasoning
         v-if="part.type === 'reasoning'"
@@ -726,13 +754,6 @@ async function ocrAttachment(path: string) {
         </span>
       </span>
       <span v-else class="flex-none" aria-hidden="true" />
-      <time
-        class="text-[11px]"
-        :datetime="new Date(message.createdAt).toISOString()"
-        :title="formatTime(message.createdAt)"
-      >
-        {{ formatTime(message.createdAt) }}
-      </time>
       <Button
         variant="ghost"
         size="icon-xs"

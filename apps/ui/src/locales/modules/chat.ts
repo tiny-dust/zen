@@ -17,6 +17,16 @@ export default {
     startConversationHint: "在下方输入并发送，Agent 将流式回复。",
     scrollToBottom: "滚到底部",
     loadEarlierMessages: "查看更早消息（还有 {n} 条）",
+    /* 群聊讨论摘要卡（时间线内；状态/结论小节复用 shell.discussion.*） */
+    discussionCard: {
+      kind: "群聊讨论",
+      meta: "{members} 人 · 第 {done}/{total} 轮 · {time}",
+      more: "+{n} 条",
+      emptyConsensus: "无共识条目",
+      loadingDetail: "读取讨论详情…",
+      open: "展开讨论：{topic}",
+      collapse: "收起讨论：{topic}",
+    },
 
     /* 输入框 */
     placeholderIdle:
@@ -400,6 +410,23 @@ export default {
       secondsShort: "{n} 秒",
       minutesSeconds: "{m} 分 {s} 秒",
       elementRevealSource: "点击定位源码文件",
+      assistantName: "Zen",
+    },
+
+    /* 委派（子 Agent）卡：只呈现 spawnAgent 已有的入参/结果字段 */
+    delegate: {
+      title: "委派智能体",
+      detail: "详情",
+      status: {
+        spawning: "派发中",
+        queued: "排队中",
+        waitingDeps: "等待依赖",
+        waitingUser: "等待回答",
+        running: "执行中",
+        done: "已完成",
+        error: "失败",
+        cancelled: "已取消",
+      },
     },
 
     /* 思考块 / 本地图片（ai-elements） */
@@ -442,6 +469,16 @@ export default {
     startConversationHint: "Type below and send — the agent will reply as it streams.",
     scrollToBottom: "Scroll to bottom",
     loadEarlierMessages: "Show earlier messages ({n} remaining)",
+    /* Discussion summary card in the timeline (status/conclusion labels reuse shell.discussion.*) */
+    discussionCard: {
+      kind: "Group discussion",
+      meta: "{members} members · round {done}/{total} · {time}",
+      more: "+{n} more",
+      emptyConsensus: "No consensus items",
+      loadingDetail: "Loading discussion…",
+      open: "Expand discussion: {topic}",
+      collapse: "Collapse discussion: {topic}",
+    },
 
     /* Composer */
     placeholderIdle:
@@ -830,6 +867,23 @@ export default {
       secondsShort: "{n}s",
       minutesSeconds: "{m}m {s}s",
       elementRevealSource: "Click to open the source file",
+      assistantName: "Zen",
+    },
+
+    /* Delegated (sub-agent) card: renders only fields already carried by spawnAgent */
+    delegate: {
+      title: "Delegated agent",
+      detail: "Details",
+      status: {
+        spawning: "Dispatching",
+        queued: "Queued",
+        waitingDeps: "Waiting for deps",
+        waitingUser: "Waiting for answer",
+        running: "Running",
+        done: "Completed",
+        error: "Failed",
+        cancelled: "Cancelled",
+      },
     },
 
     /* Reasoning block / local image (ai-elements) */

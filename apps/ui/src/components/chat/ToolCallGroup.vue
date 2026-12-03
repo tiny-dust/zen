@@ -6,6 +6,7 @@ import { useI18n } from "vue-i18n";
 import { useChatStore } from "@/stores/chat";
 import { toolsExpandedByDefault, useTranscriptView } from "@/stores/transcript-view";
 
+import DelegateCard from "@/components/chat/DelegateCard.vue";
 import { summarizeTools } from "@/components/chat/message-groups";
 import ToolCallRow from "@/components/chat/ToolCallRow.vue";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -24,34 +25,49 @@ watch(
     open.value = next;
   },
 );
-const summary = computed(() => summarizeTools(props.tools));
+// 委派里程碑单独成卡（不折叠），其余工具仍收在同一折叠组里；两组各自保持原时间顺序
+const delegateTools = computed(() => props.tools.filter((tool) => tool.toolName === "spawnAgent"));
+const stepTools = computed(() => props.tools.filter((tool) => tool.toolName !== "spawnAgent"));
+const summary = computed(() => summarizeTools(stepTools.value));
 </script>
 
 <template>
-  <Collapsible v-model:open="open" class="tool-group">
-    <CollapsibleTrigger
-      class="tool-group-trigger"
-      :aria-label="open ? t('chat.tool.collapseRecords', { label: summary.label }) : t('chat.tool.expandRecords', { label: summary.label })"
-    >
-      <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
-      <Loader2 v-if="summary.active" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-      <ListChecks v-else class="size-3.5 shrink-0" aria-hidden="true" />
-      <span class="tool-group-label">{{ summary.label }}</span>
-      <span v-for="status in summary.states" :key="status.state" class="tool-group-state" :data-state="status.state">
-        {{ status.label }}
-      </span>
-    </CollapsibleTrigger>
-    <CollapsibleContent class="tool-group-content">
-      <ToolCallRow v-for="tool in tools" :key="tool.toolCallId" :part="tool" />
-    </CollapsibleContent>
-  </Collapsible>
+  <div class="tool-group">
+    <DelegateCard v-for="tool in delegateTools" :key="tool.toolCallId" :part="tool" />
+    <Collapsible v-if="stepTools.length" v-model:open="open" class="tool-group-steps">
+      <CollapsibleTrigger
+        class="tool-group-trigger"
+        :aria-label="open ? t('chat.tool.collapseRecords', { label: summary.label }) : t('chat.tool.expandRecords', { label: summary.label })"
+      >
+        <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
+        <Loader2 v-if="summary.active" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        <ListChecks v-else class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="tool-group-label">{{ summary.label }}</span>
+        <span v-for="status in summary.states" :key="status.state" class="tool-group-state" :data-state="status.state">
+          {{ status.label }}
+        </span>
+      </CollapsibleTrigger>
+      <CollapsibleContent class="tool-group-content">
+        <ToolCallRow v-for="tool in stepTools" :key="tool.toolCallId" :part="tool" />
+      </CollapsibleContent>
+    </Collapsible>
+  </div>
 </template>
 
 <style scoped>
 .tool-group {
+  display: flex;
   width: 100%;
   min-width: 0;
   max-width: 100%;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 折叠组本体不自带布局，竖排间距由 .tool-group 统一控制 */
+.tool-group-steps {
+  width: 100%;
+  min-width: 0;
 }
 
 .tool-group-trigger {

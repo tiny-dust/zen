@@ -99,7 +99,13 @@ function revealFile() {
       </span>
 
       <span v-if="readRange" class="tool-range">{{ readRange }}</span>
-      <StatusBadge :status="statusTone" :label="statusLabel" :title="statusText" class="flex-none">
+      <StatusBadge
+        :status="statusTone"
+        :label="statusLabel"
+        :title="statusText"
+        class="flex-none"
+        :class="statusTone === 'danger' ? 'border-transparent bg-transparent px-0 text-[var(--color-err)]' : ''"
+      >
         <Loader2 v-if="preparing || running" class="size-3 animate-spin" aria-hidden="true" />
         <Hourglass v-else-if="awaitingApproval" class="size-3" aria-hidden="true" />
         <Check v-else-if="state === 'ok'" class="size-3" aria-hidden="true" />
@@ -131,9 +137,10 @@ function revealFile() {
   max-width: 100%;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 4px 8px;
-  padding: 3px 0;
+  gap: 4px 6px;
+  padding: 2px 0;
   font-size: 12px;
+  line-height: 1.5;
 }
 
 .tool-action {
