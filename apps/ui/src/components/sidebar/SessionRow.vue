@@ -1,12 +1,5 @@
 <script setup lang="ts">
-import {
-  IconAlertTriangle as AlertTriangle,
-  IconDots as Ellipsis,
-  IconLoader2 as LoaderCircle,
-  IconMessage2 as Message,
-  IconPin as Pin,
-  IconPlugConnected as Server,
-} from "@tabler/icons-vue";
+import { IconDots as Ellipsis, IconLoader2 as LoaderCircle, IconPin as Pin, IconPlugConnected as Server } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -14,7 +7,6 @@ import { classes } from "rattail";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { relativeTimeLabel } from "@/lib/relative-time";
 import { useAgentServicesStore } from "@/stores/agent-services";
 import { useSessionStatusStore } from "@/stores/session-status";
 
@@ -55,11 +47,7 @@ const activeServiceCount = computed(() => activeSessionCounts.value[props.sessio
 
 /** 结果未读圆点：会话完成/失败且尚未重新打开；停留在当前会话时不展示 */
 const showResultDot = computed(
-  () =>
-    !props.active &&
-    !running.value &&
-    !needsAction.value &&
-    sessionStatus.hasUnseenResult(props.session.id),
+  () => !props.active && !running.value && !needsAction.value && sessionStatus.hasUnseenResult(props.session.id),
 );
 const resultDotCls = computed(() =>
   runtimeStatus.value === "error" ? "bg-[var(--color-del)]" : "bg-[var(--color-ok)]",
@@ -69,29 +57,13 @@ const resultDotLabel = computed(() =>
 );
 
 /**
- * 第二行元信息（对齐 Antumi）：状态 · 最后活动时间。
- * 状态只取真实运行态（运行中 / 待确认 / 上次结果未读），没有就留空；时间来自会话 updatedAt。
- */
-const statusText = computed(() => {
-  if (running.value) return t("sidebar.running");
-  if (needsAction.value) return t("sidebar.pendingConfirm");
-  if (showResultDot.value) return resultDotLabel.value;
-  return "";
-});
-const metaText = computed(() =>
-  [statusText.value, relativeTimeLabel(props.session.updatedAt || props.session.createdAt, t)]
-    .filter(Boolean)
-    .join(" · "),
-);
-
-/**
- * 行结构（对齐 Antumi）：行首状态/会话图标 + 两行正文（标题 / 状态 · 时间），行尾置顶与「更多」。
- * 当前选中行常显行尾操作，其余行悬停或键盘聚焦时显现。
+ * 行结构（对齐 nomi）：行首一个状态点（运行转圈 / 完成绿点 / 失败红点，不占额外列宽），
+ * 单行标题，行尾只有置顶与「更多」；重命名/分叉/导出/归档/删除都在「更多」与右键的同一个菜单里。
  * 注意必须是 computed：普通 const 只在 setup 时求值一次，切换会话后高亮不会跟随。
  */
 const rowCls = computed(() =>
   classes(
-    "group/session relative flex h-10 w-full items-center gap-1 rounded-[var(--radius-sm)] pr-1 pl-1 text-left text-[13px] transition-colors duration-[var(--motion-fast)]",
+    "group/session relative flex h-8 w-full items-center rounded-[var(--radius-sm)] pr-1 pl-1 text-left text-[13px] transition-colors duration-[var(--motion-fast)]",
     "text-[var(--color-side-item)]",
     [
       !props.active,
@@ -113,8 +85,8 @@ const titleCls = computed(() =>
   ]),
 );
 
-/** 行首图标槽：固定 14px 宽度，图标与标题首行居中对齐 */
-const leadCls = "mt-[5px] flex size-3.5 flex-none items-center justify-center self-start";
+/** 行首状态点：固定 12px 槽位，没有状态时留空，标题始终对齐 */
+const leadCls = "flex size-3 flex-none items-center justify-center";
 
 const tailBtnCls = classes(
   "flex size-5 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mut)]",
@@ -124,8 +96,8 @@ const tailBtnCls = classes(
 
 /** 置顶按钮：置顶时常显，未置顶时 hover / 聚焦才浮现 */
 const pinBtnCls = computed(() => `${tailBtnCls} ${props.session.pinned ? "opacity-100" : "opacity-0"}`);
-/** 「更多」按钮：当前选中行常显，其余 hover / 聚焦时显现 */
-const moreBtnCls = computed(() => `${tailBtnCls} ${props.active ? "opacity-100" : "opacity-0"}`);
+/** 「更多」按钮：默认隐，hover / 聚焦时随 tailBtnCls 显现 */
+const moreBtnCls = `${tailBtnCls} opacity-0`;
 
 function onMore(event: MouseEvent) {
   emit("more", event.currentTarget as HTMLElement);
@@ -155,37 +127,28 @@ function onPeek(event: Event) {
       @update:model-value="emit('toggle-select')"
     />
 
-    <!-- 行首图标：运行中转圈 / 待确认 / 完成未读圆点 / 普通会话图标（读屏只播报真实状态） -->
-    <span v-if="!batchMode" :class="leadCls"
-      :title="running || needsAction || showResultDot ? statusText : undefined"
-      :aria-label="running || needsAction || showResultDot ? statusText : undefined"
-      :role="running || needsAction || showResultDot ? 'status' : undefined">
+    <!-- 行首状态：运行中转圈 / 完成未读绿点 / 失败红点（读屏用 role=status 文本） -->
+    <span v-if="batchMode ? false : running || showResultDot" :class="leadCls"
+      :title="running ? t('sidebar.running') : resultDotLabel"
+      :aria-label="running ? t('sidebar.running') : resultDotLabel" role="status">
       <LoaderCircle v-if="running" class="size-3 shrink-0 animate-spin text-[var(--color-accent)]" aria-hidden="true" />
-      <AlertTriangle v-else-if="needsAction" class="size-3 shrink-0 text-[var(--color-accent-2)]" aria-hidden="true" />
-      <span v-else-if="showResultDot" class="size-1.5 shrink-0 rounded-full" :class="resultDotCls" aria-hidden="true" />
-      <Message v-else class="size-3.5 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
+      <span v-else class="size-1.5 shrink-0 rounded-full" :class="resultDotCls" aria-hidden="true" />
     </span>
 
     <Button
       variant="ghost"
-      class="flex h-full min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 px-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
+      class="h-full flex min-w-0 flex-1 items-center px-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
       @click.stop="batchMode ? emit('toggle-select') : emit('open')"
     >
-      <span class="flex w-full min-w-0 items-center gap-1">
-        <span :class="titleCls" data-session-title :title="session.title">{{ session.title }}</span>
-        <!-- 需要操作：文字 tag 比图标更醒目（askUser 问询 / 工具审批等待） -->
-        <span v-if="needsAction"
-          class="flex h-4 flex-none items-center rounded-full bg-[color-mix(in_srgb,var(--color-accent-2)_16%,transparent)] px-1.5 text-[10px] leading-none font-medium text-[var(--color-accent-2)]"
-          :title="t('sidebar.awaitingConfirmTitle')" :aria-label="t('sidebar.pendingConfirm')" role="status">
-          {{ t("sidebar.pendingConfirm") }}
-        </span>
-      </span>
-      <!-- 第二行：状态 · 时间（都来自真实数据，没有就整行不渲染） -->
-      <span v-if="metaText" data-session-meta :title="metaText"
-        class="block w-full min-w-0 truncate text-[11px] leading-[14px] font-normal text-[var(--color-dim)]">
-        {{ metaText }}
-      </span>
+      <span :class="titleCls">{{ session.title }}</span>
     </Button>
+
+    <!-- 需要操作：文字 tag 比图标更醒目（askUser 问询 / 工具审批等待） -->
+    <span v-if="needsAction"
+      class="mx-1 flex h-4 flex-none items-center rounded-full bg-[color-mix(in_srgb,var(--color-accent-2)_16%,transparent)] px-1.5 text-[10px] leading-none font-medium text-[var(--color-accent-2)]"
+      :title="t('sidebar.awaitingConfirmTitle')" :aria-label="t('sidebar.pendingConfirm')" role="status">
+      {{ t("sidebar.pendingConfirm") }}
+    </span>
 
     <span v-if="activeServiceCount > 0" class="mx-0.5 flex size-4 flex-none items-center justify-center text-[var(--color-accent)]"
       :title="t('sidebar.activeTerminalServices', { n: activeServiceCount })"

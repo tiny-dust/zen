@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconCheck as Check, IconAlertCircle as CircleAlert, IconMessageCircleQuestion as MessageCircleQuestion, IconRobot as Bot, IconRotate as RotateCcw, IconTarget as Target, IconTerminal2 as SquareTerminal } from "@tabler/icons-vue";
+import { IconCheck as Check, IconAlertCircle as CircleAlert, IconMessageCircleQuestion as MessageCircleQuestion, IconRotate as RotateCcw, IconTarget as Target } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Response } from "@/components/ai-elements/response";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
+import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Badge } from "@/components/ui/badge";
 import { SUB_AGENT_STATUS_META, useAgentsStore } from "@/stores/agents";
 
@@ -241,7 +242,7 @@ async function onRetry() {
     <!-- 面板头：是谁 / 什么状态 / 跑了多久 / 并发额度，切换条紧随其后 -->
     <header class="flex flex-none flex-col gap-1.5 border-b border-[var(--color-line-soft)] pb-2">
       <div class="flex min-w-0 items-center gap-2 px-1 text-[var(--font-size-sm)] text-[var(--color-mut)]">
-        <Bot class="size-3.5 flex-none" aria-hidden="true" />
+        <FeatureIcon name="agent" class="size-3.5 flex-none" />
         <span v-if="selected" class="min-w-0 truncate font-medium text-[var(--color-txt-strong)]">
           {{ selected.name }}
         </span>
@@ -404,7 +405,7 @@ async function onRetry() {
           v-if="selected.busyResource === 'terminal'"
           class="m-0 flex items-center gap-1 text-[11px] text-[var(--color-mut)]"
         >
-          <SquareTerminal class="size-3" aria-hidden="true" />
+          <FeatureIcon name="terminal" class="size-3 flex-none" />
           {{ t("panels.busyTerminal") }}
         </p>
       </div>

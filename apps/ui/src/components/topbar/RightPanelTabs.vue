@@ -2,24 +2,16 @@
 import {
   IconBug as Bug,
   IconCheck as Check,
-  IconFolderOpen as FolderOpen,
-  IconGitBranch as GitBranch,
   IconLayoutSidebarRightCollapse as PanelCollapse,
   IconMessagePlus as MessagePlus,
   IconPlus as Plus,
-  IconPlugConnected as Server,
-  IconRobot as Bot,
-  IconSitemap as Workflow,
-  IconSparkles as Sparkles,
-  IconTerminal2 as SquareTerminal,
-  IconWorld as Globe,
   IconX as X,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import type { Component } from "vue";
 
+import FeatureIcon, { type FeatureIconName } from "@/components/icon/FeatureIcon.vue";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -70,24 +62,39 @@ watch(
   { immediate: true },
 );
 
-const PANEL_ITEMS: { kind: ManagedPanelKind; icon: Component }[] = [
-  { kind: "files", icon: FolderOpen },
-  { kind: "browser", icon: Globe },
-  { kind: "git", icon: GitBranch },
-  { kind: "agents", icon: Bot },
-  { kind: "terminals", icon: SquareTerminal },
-  { kind: "services", icon: Server },
-  { kind: "skill", icon: Sparkles },
-  { kind: "workflow", icon: Workflow },
-  { kind: "errors", icon: Bug },
-  { kind: "external", icon: Bot },
-];
+/** 面板标签的双色图标：errors 没有对应语义色，沿用线条 Bug（状态形状保留） */
+const PANEL_FEATURES: Partial<Record<ManagedPanelKind, FeatureIconName>> = {
+  files: "file",
+  browser: "browser",
+  git: "git",
+  agents: "agent",
+  terminals: "terminal",
+  services: "service",
+  skill: "tool",
+  workflow: "trace",
+  external: "agent",
+};
 
-function iconFor(kind: string) {
+const PANEL_ITEMS = (
+  [
+    "files",
+    "browser",
+    "git",
+    "agents",
+    "terminals",
+    "services",
+    "skill",
+    "workflow",
+    "errors",
+    "external",
+  ] as ManagedPanelKind[]
+).map((kind) => ({ kind, feature: PANEL_FEATURES[kind] ?? null }));
+
+function featureFor(kind: string): FeatureIconName | null {
   if (kind === "side-chat") {
-    return MessagePlus;
+    return "chat";
   }
-  return PANEL_ITEMS.find((item) => item.kind === kind)?.icon ?? FolderOpen;
+  return PANEL_FEATURES[kind as ManagedPanelKind] ?? null;
 }
 
 /** 新建侧边对话：主进程建记录（独立落库），再打开它的标签 */
@@ -178,8 +185,14 @@ function closeTab(id: string) {
           @click="rightPanel.activate(tab.id)"
           @keydown="onTabKeydown($event, tab.id)"
         >
-          <component
-            :is="iconFor(tab.kind)"
+          <FeatureIcon
+            v-if="featureFor(tab.kind)"
+            :name="featureFor(tab.kind)!"
+            class="size-3.5 flex-none"
+            :class="tab.kind === 'git' && gitStore.loading ? 'animate-spin' : ''"
+          />
+          <Bug
+            v-else
             class="size-3.5 flex-none"
             :class="tab.kind === 'git' && gitStore.loading ? 'animate-spin' : ''"
             aria-hidden="true"
@@ -255,7 +268,8 @@ function closeTab(id: string) {
             class="gap-2"
             @select="rightPanel.ensureTab(item.kind)"
           >
-            <component :is="item.icon" class="size-4 text-[var(--color-mut)]" aria-hidden="true" />
+            <FeatureIcon v-if="item.feature" :name="item.feature" class="size-4" />
+            <Bug v-else class="size-4 text-[var(--color-mut)]" aria-hidden="true" />
             <span class="flex-1">{{ PANEL_TITLES[item.kind] }}</span>
             <Check v-if="rightPanel.hasKind(item.kind)" class="size-3.5 text-[var(--color-accent)]" aria-hidden="true" />
           </DropdownMenuItem>

@@ -210,11 +210,11 @@ describe("ModelPicker P/A 二级 tab", () => {
     await flushPromises();
     expect(chat.pairMode).toBe(true);
     expect(switchRow().text()).toContain("已开启");
-    // 触发器标出两段：P · / A ·，且来源是回落时标「默认」
+    // 触发器标出两段：P · / A ·，只显示生效模型，不再标「默认」来源
     const trigger = wrapper.get("button[aria-label^='计划 ']");
     expect(trigger.text()).toContain("P ·");
     expect(trigger.text()).toContain("A ·");
-    expect(trigger.text()).toContain("默认");
+    expect(trigger.text()).not.toContain("默认");
     wrapper.unmount();
   });
 

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-  import { IconChevronDown as ChevronDown, IconCopy as Copy, IconExternalLink as ExternalLink, IconFolder as Folder, IconWorld as Globe, IconListCheck as ListChecks, IconLoader2 as LoaderCircle, IconPencil as Pencil, IconPin as Pin, IconPinnedOff as PinOff, IconPlus as Plus, IconTerminal2 as SquareTerminal, IconTrash as Trash2 } from "@tabler/icons-vue";
+  import { IconChevronDown as ChevronDown, IconCopy as Copy, IconExternalLink as ExternalLink, IconListCheck as ListChecks, IconLoader2 as LoaderCircle, IconPencil as Pencil, IconPin as Pin, IconPinnedOff as PinOff, IconTerminal2 as SquareTerminal, IconTrash as Trash2 } from "@tabler/icons-vue";
   import { storeToRefs } from "pinia";
   import { computed, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import FeatureIcon from "@/components/icon/FeatureIcon.vue";
   import SessionRow from "@/components/sidebar/SessionRow.vue";
   import DangerIconButton from "@/components/base/DangerIconButton.vue";
   import { Button } from "@/components/ui/button";
@@ -171,7 +172,7 @@
             <template v-if="isZone">
               <span class="flex size-5 flex-none items-center justify-center rounded-md bg-[var(--color-side-hover)]"
                 aria-hidden="true">
-                <Globe class="size-4 text-[var(--color-mut)]" />
+                <FeatureIcon name="chat" class="size-4" />
               </span>
               <span class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]">
                 {{ group.name }}
@@ -185,7 +186,7 @@
               <ChevronDown
                 class="size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
                 :class="open ? '' : '-rotate-90'" aria-hidden="true" />
-              <Folder class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
+              <FeatureIcon name="project" class="size-3.5 flex-none" muted />
               <span class="min-w-0 flex-1 truncate text-[12px] font-normal">{{ group.name }}</span>
               <span v-if="sessions.length" data-group-count class="flex-none text-[11px] text-[var(--color-dim)]">
                 {{ sessions.length }}
@@ -213,7 +214,7 @@
           <Button variant="ghost" size="icon-sm" data-row-action="new-session"
             class="size-5 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
             :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click.stop="emit('new-session')">
-            <Plus class="size-3.5" aria-hidden="true" />
+            <FeatureIcon name="add" class="size-3.5" />
           </Button>
           <div
             class="flex flex-none items-center gap-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] focus-within:opacity-100 group-hover/row:opacity-100">
@@ -246,7 +247,7 @@
       </ContextMenuTrigger>
       <ContextMenuContent class="text-[12px]">
         <ContextMenuItem @select="emit('new-session')">
-          <Plus class="size-3.5 text-[var(--color-mut)]" aria-hidden="true" />
+          <FeatureIcon name="add" class="size-3.5" />
           {{ t("sidebar.newSession") }}
         </ContextMenuItem>
         <ContextMenuItem v-if="sessions.length" @select="enterBatch()">

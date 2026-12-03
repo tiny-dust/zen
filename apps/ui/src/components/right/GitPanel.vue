@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconChevronDown as ChevronDown, IconFileDiff as FileDiff, IconGitBranch as GitBranchIcon, IconGitFork as GitGraphIcon, IconSparkles as Sparkles, IconX as X } from "@tabler/icons-vue";
+import { IconChevronDown as ChevronDown, IconSparkles as Sparkles, IconX as X } from "@tabler/icons-vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -12,6 +12,7 @@ import GitCommitsSection from "@/components/right/GitCommitsSection.vue";
 import GitStashesSection from "@/components/right/GitStashesSection.vue";
 import DiffView from "@/components/right/DiffView.vue";
 import FileLabel from "@/components/files/FileLabel.vue";
+import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -59,12 +60,12 @@ onMounted(() => {
 onUnmounted(() => gitStore.stopStatusWatch());
 
 const fixedViews = computed(() => [
-  { id: "graph" as const, label: t("panels.graphTab"), icon: GitGraphIcon, count: 0 },
-  { id: "@changes" as const, label: t("panels.changesSection"), icon: FileDiff, count: gitStore.files.length },
+  { id: "graph" as const, label: t("panels.graphTab"), feature: "trace" as const, count: 0 },
+  { id: "@changes" as const, label: t("panels.changesSection"), feature: "file" as const, count: gitStore.files.length },
   {
     id: "@branches" as const,
     label: t("panels.branchesSection"),
-    icon: GitBranchIcon,
+    feature: "git" as const,
     count: gitStore.branches.local.length,
   },
 ]);
@@ -333,7 +334,7 @@ watch(stashesOpen, (open) => {
         :tabindex="gitStore.activeDiffTab === view.id ? 0 : -1"
         @click="activateTab(view.id)"
       >
-        <component :is="view.icon" class="size-3.5 flex-none" aria-hidden="true" />
+        <FeatureIcon :name="view.feature" class="size-3.5 flex-none" />
         <span class="min-w-0 truncate">{{ view.label }}</span>
         <span
           v-if="view.count"

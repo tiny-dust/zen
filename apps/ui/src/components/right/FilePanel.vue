@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconFileCode as FileCode, IconFolderOpen as FolderOpen, IconRefresh as RefreshCw, IconDeviceFloppy as Save } from "@tabler/icons-vue";
+import { IconRefresh as RefreshCw, IconDeviceFloppy as Save } from "@tabler/icons-vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -18,6 +18,7 @@ import FileRenameDialog from "@/components/right/FileRenameDialog.vue";
 import FileTreeNode from "@/components/right/FileTreeNode.vue";
 import FileViewer from "@/components/right/FileViewer.vue";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -559,14 +560,14 @@ async function confirmDelete() {
         v-if="!selected"
         class="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--color-dim)]"
       >
-        <FileCode class="size-5" aria-hidden="true" />
+        <FeatureIcon name="file" class="size-5" />
         <p class="m-0 text-[12px]">{{ t("panels.selectFileHint") }}</p>
       </div>
       <div
         v-else-if="selectedIsDir"
         class="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--color-dim)]"
       >
-        <FolderOpen class="size-5" aria-hidden="true" />
+        <FeatureIcon name="project" class="size-5" />
         <p class="m-0 max-w-full truncate px-2 text-[12px]">
           {{ t("panels.dirLabel", { path: selected }) }}
         </p>

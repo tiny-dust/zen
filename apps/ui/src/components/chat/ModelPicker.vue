@@ -543,7 +543,7 @@ defineExpose({
       <span v-if="!compact && autoRoute && !dualMode" class="shrink-0 text-[var(--color-accent)]" :title="triggerTitle">
         <Sparkles class="size-3" aria-hidden="true" />
       </span>
-      <!-- 双模型：P · / A · 各显示自己的模型（回退到全局默认或会话模型时标「默认」）；单模型：明确写「单模型」 -->
+      <!-- 双模型：P · / A · 直接显示各自生效的模型名（来源不再额外标注）；单模型：明确写「单模型」 -->
       <span v-if="!compact && dualMode && !cliRuntime" class="flex min-w-0 items-center gap-1 font-medium">
         <span
           class="flex min-w-0 items-center gap-0.5"
@@ -551,10 +551,6 @@ defineExpose({
         >
           <span class="shrink-0 text-[10px] text-[var(--color-dim)]">{{ t("chat.model.phasePrefixPlan") }}</span>
           <span class="max-w-[104px] truncate">{{ planSlot.label || t("chat.model.noModel") }}</span>
-          <span
-            v-if="planSlot.source !== 'override'"
-            class="shrink-0 rounded border border-[var(--color-line-strong)] px-1 text-[10px] font-normal text-[var(--color-mut)]"
-          >{{ t("chat.model.defaultTag") }}</span>
         </span>
         <ArrowRight class="size-3 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
         <span
@@ -563,10 +559,6 @@ defineExpose({
         >
           <span class="shrink-0 text-[10px] text-[var(--color-dim)]">{{ t("chat.model.phasePrefixAct") }}</span>
           <span class="max-w-[104px] truncate">{{ actSlot.label || t("chat.model.noModel") }}</span>
-          <span
-            v-if="actSlot.source !== 'override'"
-            class="shrink-0 rounded border border-[var(--color-line-strong)] px-1 text-[10px] font-normal text-[var(--color-mut)]"
-          >{{ t("chat.model.defaultTag") }}</span>
         </span>
       </span>
       <span v-else-if="!compact" class="flex min-w-0 items-center gap-1">

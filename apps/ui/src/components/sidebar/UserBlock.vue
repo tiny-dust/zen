@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { IconAlertTriangle as AlertTriangle, IconCheck as Check, IconExternalLink as ExternalLink, IconHelpCircle as HelpCircle, IconLogout as LogOut, IconSettings as Settings } from "@tabler/icons-vue";
+import { IconAlertTriangle as AlertTriangle, IconCheck as Check, IconExternalLink as ExternalLink, IconHelpCircle as HelpCircle, IconLogout as LogOut } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import zenAvatar from "@/assets/agent-logos/zen.png";
+import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -406,7 +407,7 @@ const accountRowCls =
 
         <DropdownMenuGroup>
           <DropdownMenuItem :class="menuItemCls" @select="openSettings">
-            <Settings class="size-[15px] flex-none text-[var(--color-mut)]" />
+            <FeatureIcon name="settings" class="size-[15px] flex-none" />
             <span>{{ t("sidebar.user.settings") }}</span>
             <DropdownMenuShortcut class="gap-1">
               <Kbd v-for="part in settingsShortcutParts" :key="part">{{ part }}</Kbd>

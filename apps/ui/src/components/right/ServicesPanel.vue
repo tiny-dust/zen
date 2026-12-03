@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { IconLoader2 as Loader2, IconPlugConnected as Server, IconTerminal2 as Terminal, IconX as X } from "@tabler/icons-vue";
+import { IconLoader2 as Loader2, IconTerminal2 as Terminal, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 
+import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Button } from "@/components/ui/button";
 import { useAgentServicesStore } from "@/stores/agent-services";
 
@@ -47,7 +48,7 @@ function startedAtLabel(startedAt: number): string {
           :title="item.command"
           @click="services.toggle(item.id)"
         >
-          <Server class="size-3.5 flex-none text-[var(--color-accent)]" aria-hidden="true" />
+          <FeatureIcon name="service" class="size-3.5 flex-none" />
           <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]">
             {{ item.label }}
           </span>

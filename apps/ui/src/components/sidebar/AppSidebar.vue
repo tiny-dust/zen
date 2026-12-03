@@ -2,10 +2,7 @@
   import {
     IconArchive as Archive,
     IconChevronDown as ChevronDown,
-    IconFilter as Filter,
-    IconFolder as FolderClosed,
     IconLoader2 as LoaderCircle,
-    IconPlus as Plus,
     IconPlugConnected as Server,
     IconSearch as Search,
     IconTrash as Trash2,
@@ -15,6 +12,7 @@
   import { useI18n } from "vue-i18n";
 
   import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+  import FeatureIcon from "@/components/icon/FeatureIcon.vue";
   import ProjectSessionGroup from "@/components/sidebar/ProjectSessionGroup.vue";
   import SessionActionsMenu from "@/components/sidebar/SessionActionsMenu.vue";
   import SessionPeekCard from "@/components/sidebar/SessionPeekCard.vue";
@@ -569,12 +567,12 @@
         :class="filterActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-mut)]'"
         :aria-label="t('sidebar.filter')" :title="t('sidebar.filter')" :aria-expanded="filterOpen"
         aria-controls="sidebar-session-filter" @click="filterOpen = !filterOpen">
-        <Filter class="size-3.5" aria-hidden="true" />
+        <FeatureIcon name="filter" class="size-3.5" :active="filterActive" />
       </Button>
       <Button variant="ghost" size="icon-sm" data-section-action="new-session"
         class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click="onNewSessionHeader">
-        <Plus class="size-3.5" aria-hidden="true" />
+        <FeatureIcon name="add" class="size-3.5" />
       </Button>
     </div>
 
@@ -662,7 +660,7 @@
                 :aria-expanded="workspacesZoneOpen" :aria-label="t('sidebar.workspaces')" @click="toggleWorkspacesZone">
                 <span class="flex size-5 flex-none items-center justify-center rounded-md bg-[var(--color-side-hover)]"
                   aria-hidden="true">
-                  <FolderClosed class="size-4 text-[var(--color-mut)]" />
+                  <FeatureIcon name="workspace" class="size-4" />
                 </span>
                 <span class="min-w-0 flex-1 truncate font-semibold text-[var(--color-txt-strong)]">
                   {{ t("sidebar.workspaces") }}
@@ -691,7 +689,7 @@
               <Button variant="ghost" size="icon-sm" data-row-action="new-workspace"
                 class="size-5 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
                 :aria-label="t('sidebar.newWorkspace')" :title="t('sidebar.newWorkspace')" @click.stop="workspaceStore.create()">
-                <Plus class="size-3.5" aria-hidden="true" />
+                <FeatureIcon name="add" class="size-3.5" />
               </Button>
               <ChevronDown
                 class="mr-1 size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
@@ -769,7 +767,7 @@
 
             <div v-for="group in archivedWorkspaces" :key="group.id"
               class="group/archived flex h-8 items-center gap-2 rounded-sm pr-1 pl-2 text-[13px] text-[var(--color-side-item)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)]">
-              <FolderClosed class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
+              <FeatureIcon name="workspace" class="size-3.5 flex-none" muted />
               <span class="min-w-0 flex-1 truncate">{{ group.name }}</span>
               <span class="flex-none text-[11px] text-[var(--color-dim)]">{{ t("sidebar.archivedTag") }}</span>
               <Button variant="ghost" size="xs"
