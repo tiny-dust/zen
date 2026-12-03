@@ -104,9 +104,11 @@ function buttonLabels(wrapper: ReturnType<typeof mount>) {
 }
 
 describe("remote app 两档权限", () => {
-  it("只读（档位未知时 fail-closed）：常驻提示、隐藏写入口、仍可浏览会话与审批内容", async () => {
+  it("只读（档位未知时 fail-closed）：提示同步中、隐藏写入口、仍可浏览会话与审批内容", async () => {
     const wrapper = await mountPaired();
-    expect(wrapper.text()).toContain("只读 · 在桌面升级后可发送");
+    // 未知档位不能说成「确实只读」，也不能声称「升级桌面后可发送」
+    expect(wrapper.text()).toContain("正在同步桌面权限…");
+    expect(wrapper.text()).not.toContain("升级后可发送");
     expect(buttonLabels(wrapper)).not.toContain("新建会话");
     // 会话与消息照常可读
     expect(wrapper.text()).toContain(session.title);
@@ -133,7 +135,7 @@ describe("remote app 两档权限", () => {
 
   it("operate：显示输入框、发送按钮与新建会话", async () => {
     const wrapper = await mountPaired("operate");
-    expect(wrapper.text()).not.toContain("只读 · 在桌面升级后可发送");
+    expect(wrapper.text()).not.toContain("正在同步桌面权限…");
     expect(buttonLabels(wrapper)).toContain("新建会话");
     await wrapper.get(".remote-session").trigger("click");
     await flushPromises();
@@ -158,13 +160,13 @@ describe("remote app 两档权限", () => {
     expect(wrapper.find(".remote-pair-form").exists()).toBe(false);
     expect(wrapper.text()).toContain(session.title);
     // 服务端拒过一次后按只读渲染
-    expect(wrapper.text()).toContain("只读 · 在桌面升级后可发送");
+    expect(wrapper.text()).toContain("只读 · 在桌面「手机连接」里让该设备可操作后即可发送");
     expect(wrapper.find("textarea").exists()).toBe(false);
   });
 
   it("档位变更被断开：提示后重连按最新档位渲染且不清配对", async () => {
     const wrapper = await mountPaired("operate");
-    expect(wrapper.text()).not.toContain("只读 · 在桌面升级后可发送");
+    expect(wrapper.text()).not.toContain("正在同步桌面权限…");
     vi.useFakeTimers();
     statusAccess = "view";
     // 中继按桌面档位变化主动断开（1008）
@@ -179,6 +181,6 @@ describe("remote app 两档权限", () => {
     expect(reconnected.sent[0]).toEqual({ type: "authenticate", token });
     await vi.advanceTimersByTimeAsync(0);
     expect(wrapper.text()).not.toContain("权限已变更");
-    expect(wrapper.text()).toContain("只读 · 在桌面升级后可发送");
+    expect(wrapper.text()).toContain("只读 · 在桌面「手机连接」里让该设备可操作后即可发送");
   });
 });
