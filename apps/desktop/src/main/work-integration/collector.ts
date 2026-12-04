@@ -1,11 +1,13 @@
-import type { WorkCollectEvent } from "@zen/shared";
+import type { WorkCollectEvent, WorkSourceId, WorkSourceStatus } from "@zen/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
 import {
   fetchMinuteArtifacts,
+  searchDms as searchDmsViaCli,
+  searchGroupMentions as searchGroupMentionsViaCli,
   searchMinutes as searchMinutesViaCli,
-  searchMyMessages as searchMyMessagesViaCli,
 } from "../lark/read";
+import { gateForSource } from "../lark/scopes";
 import { completeOnce } from "../model-api";
 import {
   buildExtractPrompt,
@@ -20,12 +22,13 @@ import { finishRun, startRun, upsertItem } from "./store";
 /** 供测试替换的读取与整理实现；生产默认走 lark-cli 与当前模型 */
 export interface CollectorDeps {
   readAuth: typeof readLarkAuthSnapshot;
-  /** 本人发送 + 明确 @我的群消息（read.ts 内已按 messageId 去重） */
-  searchMyMessages: (openId: string, from: number, to: number) => Promise<RawMessage[]>;
+  /** 群里明确 @ 我的消息 */
+  searchGroupMentions: (from: number, to: number) => Promise<RawMessage[]>;
+  /** 别人发给我的私聊（本机 open_id 用于剔除自己发出的） */
+  searchDms: (selfOpenId: string, from: number, to: number) => Promise<RawMessage[]>;
   searchMinutes: (
     from: number,
     to: number,
-    scope: "owned" | "participated" | "both",
   ) => Promise<Array<{ minuteToken: string; title: string; startedAt: number }>>;
   fetchMinuteArtifacts: typeof fetchMinuteArtifacts;
   extract: (prompt: string) => Promise<string>;
@@ -33,18 +36,23 @@ export interface CollectorDeps {
 
 const defaultDeps: CollectorDeps = {
   readAuth: readLarkAuthSnapshot,
-  searchMyMessages: searchMyMessagesViaCli,
+  searchGroupMentions: searchGroupMentionsViaCli,
+  searchDms: searchDmsViaCli,
   searchMinutes: searchMinutesViaCli,
   fetchMinuteArtifacts,
   extract: (prompt) => completeOnce(prompt, { maxTokens: 2000, timeoutMs: 120_000 }),
 };
 
-/** 权限/登录问题不允许被吞成「成功但 0 条」 */
-const BLOCKING_ERRORS = new Set(["lark_permission_denied", "lark_not_logged_in"]);
-
 function errorCodeOf(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.trim().slice(0, 120) || "unknown";
+}
+
+/** 查了但被拒的错误码：权限不够或登录态失效；其余（超时 / CLI 失败 / 未知）只是读取失败 */
+const DENIED_CODES = ["lark_permission_denied", "lark_not_logged_in"];
+
+function statusOfError(code: string): "denied" | "failed" {
+  return DENIED_CODES.some((denied) => code.startsWith(denied)) ? "denied" : "failed";
 }
 
 let collecting = false;
@@ -59,20 +67,27 @@ export interface CollectResult {
   error?: string;
   itemsNew: number;
   itemsMerged: number;
+  sources: WorkSourceStatus[];
 }
 
+/** 一个来源都没查成：不调模型，批记录里说明原因 */
+const NO_SOURCE_ERROR = "no_granted_source";
+
 /**
- * 收集一次：登录后直接按当前账号收集（本人发送 / 被 @ 的群消息 + 我拥有或参与的妙记），
- * 不再要求用户预选群聊。消息与妙记两条路径互不阻断；权限不足时明确失败，
- * 绝不退回去读整群消息。失败只记批次，不影响已有任务项。
+ * 收集一次（手动与定时共用同一套检查）。
+ *
+ * 权限口径：只使用当前账号已授权的 scope（见 lark/scopes.ts），不申请新授权、不切换身份；
+ * 平台侧是否免审不在本门禁结论范围内。缺 scope 或能力未验证的来源在发请求**之前**
+ * 就被跳过，不换 bot 身份、不遍历整群。
+ * 单个来源不可用不阻断其它合规来源；全部跳过时不调用模型。
  */
 export async function collectNow(options: {
   trigger: "auto" | "manual";
   deps?: Partial<CollectorDeps>;
   onEvent?: (event: WorkCollectEvent) => void;
-} ): Promise<CollectResult> {
+}): Promise<CollectResult> {
   if (collecting) {
-    return { ok: false, error: "already_running", itemsNew: 0, itemsMerged: 0 };
+    return { ok: false, error: "already_running", itemsNew: 0, itemsMerged: 0, sources: [] };
   }
   collecting = true;
   const deps: CollectorDeps = { ...defaultDeps, ...options.deps };
@@ -84,7 +99,13 @@ export async function collectNow(options: {
   try {
     const auth = await deps.readAuth();
     if (!auth.available || !auth.userOpenId) {
-      return { ok: false, error: "lark_not_logged_in", itemsNew: 0, itemsMerged: 0 };
+      return {
+        ok: false,
+        error: "lark_not_logged_in",
+        itemsNew: 0,
+        itemsMerged: 0,
+        sources: [],
+      };
     }
 
     const runId = startRun({
@@ -97,48 +118,77 @@ export async function collectNow(options: {
       options.onEvent?.({ runId, ...event } as WorkCollectEvent);
     emitRun({ phase: "started" });
 
+    const granted = new Set(auth.userScopes);
     const messages: RawMessage[] = [];
     const minutes: RawMinutes[] = [];
-    let skipped = 0;
-    let messagesError: string | null = null;
-    let minutesError: string | null = null;
+    const sources: WorkSourceStatus[] = [];
+    const failureCodes: string[] = [];
 
-    emitRun({ phase: "fetching", detail: "messages" });
-    try {
-      messages.push(...(await deps.searchMyMessages(auth.userOpenId, windowStart, now)));
-    } catch (error) {
-      messagesError = errorCodeOf(error);
-      skipped += 1;
+    /** 只在 gate 通过后才真的发请求；gate 不通过时调用数为 0 */
+    const runSource = async (
+      id: WorkSourceId,
+      fetch: () => Promise<number>,
+    ): Promise<void> => {
+      const gate = gateForSource(id, granted);
+      if (!gate.ok) {
+        // 缺哪些 scope 一并带上，界面才说得清「缺 search:message」而不是只写「已跳过」
+        const reason = gate.missing.length
+          ? `${gate.reason}:${gate.missing.join(",")}`
+          : gate.reason;
+        sources.push({ id, status: "skipped", count: 0, reason });
+        return;
+      }
+      emitRun({ phase: "fetching", detail: id });
+      try {
+        const count = await fetch();
+        sources.push({ id, status: "ok", count, reason: null });
+      } catch (error) {
+        const code = errorCodeOf(error);
+        failureCodes.push(code);
+        // 权限/登录类才算 denied；超时、CLI 失败等只是「读取失败」，不能引导用户去查权限
+        sources.push({ id, status: statusOfError(code), count: 0, reason: code });
+      }
+    };
+
+    await runSource("group_mention", async () => {
+      const found = await deps.searchGroupMentions(windowStart, now);
+      messages.push(...found);
+      return found.length;
+    });
+
+    await runSource("dm", async () => {
+      const found = await deps.searchDms(auth.userOpenId!, windowStart, now);
+      messages.push(...found);
+      return found.length;
+    });
+
+    await runSource("meeting_minutes", async () => {
+      const found = await deps.searchMinutes(windowStart, now);
+      const artifacts = await deps.fetchMinuteArtifacts(found);
+      minutes.push(...artifacts);
+      return artifacts.length;
+    });
+
+    // 飞书项目：scope 未经验证，gate 恒为 false，这里不会发任何请求
+    await runSource("feishu_project", async () => 0);
+
+    // 「查过」= 真的发过请求；成功 0 条也算查过，被拒/失败不算成功
+    const queried = sources.filter((source) => source.status !== "skipped");
+    const succeeded = sources.filter((source) => source.status === "ok");
+
+    // 所有来源都被挡下：明确说明，绝不调模型，也不假装「成功 0 条」
+    if (!queried.length) {
+      finishRun(runId, { ok: false, error: NO_SOURCE_ERROR, sources });
+      emitRun({ phase: "error", detail: NO_SOURCE_ERROR });
+      return { ok: false, runId, error: NO_SOURCE_ERROR, itemsNew: 0, itemsMerged: 0, sources };
     }
 
-    emitRun({ phase: "fetching", detail: "minutes" });
-    try {
-      const found = await deps.searchMinutes(windowStart, now, "both");
-      minutes.push(...(await deps.fetchMinuteArtifacts(found)));
-    } catch (error) {
-      minutesError = errorCodeOf(error);
-      skipped += 1;
-    }
-
-    // 权限/登录问题：明确失败并带上错误码，不静默成功，也不回退到整群读取
-    const blocking = [messagesError, minutesError].find((code) => code && BLOCKING_ERRORS.has(code));
-    if (blocking) {
-      finishRun(runId, {
-        ok: false,
-        error: blocking,
-        minutesCount: minutes.length,
-        messagesScanned: messages.length,
-        itemsSkipped: skipped,
-      });
-      emitRun({ phase: "error", detail: blocking });
-      return { ok: false, runId, error: blocking, itemsNew: 0, itemsMerged: 0 };
-    }
-
-    // 两条路径都失败：本批算失败，不假装收集成功
-    if (messagesError && minutesError) {
-      finishRun(runId, { ok: false, error: messagesError, itemsSkipped: skipped });
-      emitRun({ phase: "error", detail: messagesError });
-      return { ok: false, runId, error: messagesError, itemsNew: 0, itemsMerged: 0 };
+    // 查了但一个都没查成：整批失败，error 取第一个失败码；每处错在哪只记在 sources 里
+    if (!succeeded.length) {
+      const firstFailure = failureCodes[0] ?? "lark_cli_failed";
+      finishRun(runId, { ok: false, error: firstFailure, sources });
+      emitRun({ phase: "error", detail: firstFailure });
+      return { ok: false, runId, error: firstFailure, itemsNew: 0, itemsMerged: 0, sources };
     }
 
     emitRun({
@@ -146,15 +196,17 @@ export async function collectNow(options: {
       stats: { minutes: minutes.length, messages: messages.length, items: 0 },
     });
 
+    // 查了但什么也没拿到：成功 0 条（不是失败），也不调模型；
+    // 部分来源的失败只体现在 sources，不能写成批级 error
     if (!messages.length && !minutes.length) {
       finishRun(runId, {
         ok: true,
         minutesCount: 0,
         messagesScanned: 0,
-        itemsSkipped: skipped,
+        sources,
       });
       emitRun({ phase: "done" });
-      return { ok: true, runId, itemsNew: 0, itemsMerged: 0 };
+      return { ok: true, runId, itemsNew: 0, itemsMerged: 0, sources };
     }
 
     const input: ExtractInput = {
@@ -172,10 +224,10 @@ export async function collectNow(options: {
         error: "extract_failed",
         minutesCount: minutes.length,
         messagesScanned: messages.length,
-        itemsSkipped: skipped,
+        sources,
       });
       emitRun({ phase: "error", detail: "extract_failed" });
-      return { ok: false, runId, error: "extract_failed", itemsNew: 0, itemsMerged: 0 };
+      return { ok: false, runId, error: "extract_failed", itemsNew: 0, itemsMerged: 0, sources };
     }
 
     const drafts = parseExtractResult(raw, settings.maxItemsPerRun);
@@ -184,7 +236,7 @@ export async function collectNow(options: {
     let merged = 0;
     const createdIds: string[] = [];
     for (const draft of drafts) {
-      const sources = draft.sourceIndexes
+      const draftSources = draft.sourceIndexes
         .map((index) => {
           const ref = refs[index];
           if (!ref) {
@@ -192,17 +244,22 @@ export async function collectNow(options: {
           }
           if (ref.kind === "chat") {
             const message = messages[ref.index];
-            return message
-              ? {
-                  kind: "chat" as const,
-                  sourceId: message.messageId,
-                  sourceName: message.chatName,
-                  authorName: message.senderName,
-                  sentAt: message.sentAt,
-                  excerpt: sanitizeOutbound(message.text, 200),
-                  url: null,
-                }
-              : null;
+            if (!message) {
+              return null;
+            }
+            return {
+              kind: "chat" as const,
+              sourceId: message.messageId,
+              // 来源名区分「群 @我」与「私聊」
+              sourceName:
+                message.sourceKind === "dm"
+                  ? `私聊·${message.chatName}`
+                  : message.chatName,
+              authorName: message.senderName,
+              sentAt: message.sentAt,
+              excerpt: sanitizeOutbound(message.text, 200),
+              url: null,
+            };
           }
           const entry = minutes[ref.index - messages.length];
           return entry
@@ -221,7 +278,7 @@ export async function collectNow(options: {
       const result = upsertItem({
         ownerOpenId: auth.userOpenId,
         draft,
-        sources,
+        sources: draftSources,
         selfName: auth.userName ?? null,
       });
       if (result.created) {
@@ -252,14 +309,14 @@ export async function collectNow(options: {
       messagesScanned: messages.length,
       itemsNew: created,
       itemsMerged: merged,
-      itemsSkipped: skipped,
+      sources,
     });
     emitRun({ phase: "done" });
-    return { ok: true, runId, itemsNew: created, itemsMerged: merged };
+    return { ok: true, runId, itemsNew: created, itemsMerged: merged, sources };
   } catch (error) {
     const code = errorCodeOf(error);
     emit({ phase: "error", detail: code });
-    return { ok: false, error: code, itemsNew: 0, itemsMerged: 0 };
+    return { ok: false, error: code, itemsNew: 0, itemsMerged: 0, sources: [] };
   } finally {
     collecting = false;
   }

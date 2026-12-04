@@ -65,6 +65,30 @@ export interface WorkItem {
   sources: WorkItemSource[];
 }
 
+/** 收集来源；顺序即界面展示顺序 */
+export type WorkSourceId = "group_mention" | "dm" | "meeting_minutes" | "feishu_project";
+
+export const WORK_SOURCE_IDS: WorkSourceId[] = [
+  "group_mention",
+  "dm",
+  "meeting_minutes",
+  "feishu_project",
+];
+
+/**
+ * 单个来源在本批的结局：
+ * - ok：真的查了（count 可能是 0）
+ * - skipped：没查（缺已授权 scope / 能力未验证），reason 给出原因码
+ * - denied：查了但被拒（权限或资源不可见），reason 是错误码
+ * - failed：查了但没查成（超时 / CLI 失败 / 未知错误），不是权限问题
+ */
+export interface WorkSourceStatus {
+  id: WorkSourceId;
+  status: "ok" | "skipped" | "denied" | "failed";
+  count: number;
+  reason: string | null;
+}
+
 export interface WorkCollectRun {
   id: string;
   trigger: "auto" | "manual";
@@ -79,8 +103,10 @@ export interface WorkCollectRun {
   itemsNew: number;
   itemsMerged: number;
   itemsSkipped: number;
-  /** 失败或跳过原因码（不落正文） */
+  /** 整批失败时的原因码；部分来源失败只记在 sources 里，不写这里（不落正文） */
   error: string | null;
+  /** 各来源本批的结局（成功 0 条 / 已跳过 / 无权读取 / 读取失败） */
+  sources: WorkSourceStatus[];
 }
 
 export interface WorkIntegrationSettings {

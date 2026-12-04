@@ -5,6 +5,7 @@ import type {
   WorkItem,
   WorkItemSource,
   WorkItemStatus,
+  WorkSourceStatus,
 } from "@zen/shared";
 import { canTransitionWorkItem } from "@zen/shared";
 
@@ -41,7 +42,8 @@ export function ensureWorkIntegrationTables(): void {
       items_new INTEGER NOT NULL DEFAULT 0,
       items_merged INTEGER NOT NULL DEFAULT 0,
       items_skipped INTEGER NOT NULL DEFAULT 0,
-      error TEXT
+      error TEXT,
+      source_status TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_wi_runs_started ON wi_runs(owner_open_id, started_at DESC);
 
@@ -80,6 +82,11 @@ export function ensureWorkIntegrationTables(): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_wi_sources_unique ON wi_sources(item_id, kind, source_id);
   `);
+  // 已存在的库补列（CREATE TABLE IF NOT EXISTS 不会给老表加字段）
+  const runColumns = db.prepare("PRAGMA table_info(wi_runs)").all() as Array<{ name: string }>;
+  if (!runColumns.some((column) => column.name === "source_status")) {
+    db.exec("ALTER TABLE wi_runs ADD COLUMN source_status TEXT");
+  }
   ensured = true;
 }
 
@@ -98,6 +105,7 @@ interface RunRow {
   items_merged: number;
   items_skipped: number;
   error: string | null;
+  source_status: string | null;
 }
 
 interface ItemRow {
@@ -142,7 +150,34 @@ function toRun(row: RunRow): WorkCollectRun {
     itemsMerged: row.items_merged,
     itemsSkipped: row.items_skipped,
     error: row.error,
+    sources: parseSourceStatus(row.source_status),
   };
+}
+
+/** 认识的历史状态值；新增来源结局时必须同步这里，否则老记录会被当成脏数据丢掉 */
+const SOURCE_STATUSES: ReadonlySet<string> = new Set(["ok", "skipped", "denied", "failed"]);
+
+/** 来源结局列是可选 JSON；损坏或缺失都按空列表处理，不影响读历史 */
+function parseSourceStatus(raw: string | null): WorkSourceStatus[] {
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(
+      (entry): entry is WorkSourceStatus =>
+        !!entry &&
+        typeof entry === "object" &&
+        typeof (entry as WorkSourceStatus).id === "string" &&
+        SOURCE_STATUSES.has((entry as WorkSourceStatus).status) &&
+        typeof (entry as WorkSourceStatus).count === "number",
+    );
+  } catch {
+    return [];
+  }
 }
 
 export function startRun(input: {
@@ -170,7 +205,8 @@ export function finishRun(
   const db = getDb();
   db.prepare(
     `UPDATE wi_runs SET finished_at = ?, ok = ?, chat_count = ?, minutes_count = ?,
-       messages_scanned = ?, items_new = ?, items_merged = ?, items_skipped = ?, error = ?
+       messages_scanned = ?, items_new = ?, items_merged = ?, items_skipped = ?, error = ?,
+       source_status = ?
      WHERE id = ?`,
   ).run(
     Date.now(),
@@ -182,12 +218,23 @@ export function finishRun(
     patch.itemsMerged ?? 0,
     patch.itemsSkipped ?? 0,
     patch.error ?? null,
+    patch.sources?.length ? JSON.stringify(patch.sources) : null,
     id,
   );
+  // 只裁本账号的历史：内层子查询也必须限定 owner，否则换号后会用全局最新记录当白名单，
+  // 把另一个账号的老记录误删掉
+  const owner = db.prepare("SELECT owner_open_id FROM wi_runs WHERE id = ?").get(id) as
+    | { owner_open_id: string }
+    | undefined;
+  if (!owner) {
+    return;
+  }
   db.prepare(
-    `DELETE FROM wi_runs WHERE owner_open_id = (SELECT owner_open_id FROM wi_runs WHERE id = ?)
-       AND id NOT IN (SELECT id FROM wi_runs ORDER BY started_at DESC LIMIT ?)`,
-  ).run(id, RUN_HISTORY_LIMIT);
+    `DELETE FROM wi_runs WHERE owner_open_id = ?
+       AND id NOT IN (
+         SELECT id FROM wi_runs WHERE owner_open_id = ? ORDER BY started_at DESC LIMIT ?
+       )`,
+  ).run(owner.owner_open_id, owner.owner_open_id, RUN_HISTORY_LIMIT);
 }
 
 export function listRuns(ownerOpenId: string, limit = 50): WorkCollectRun[] {
