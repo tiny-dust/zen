@@ -34,6 +34,7 @@ function unavailableSnapshot(error: string, cliInstalled = false): LarkAuthSnaps
     userOpenId: null,
     userName: null,
     userAvatarUrl: null,
+    userScopes: [],
     error,
   };
 }
@@ -44,8 +45,24 @@ interface LarkAuthStatusRaw {
   brand?: unknown;
   identities?: {
     bot?: { status?: unknown; available?: unknown };
-    user?: { status?: unknown; available?: unknown; openId?: unknown; userName?: unknown };
+    user?: {
+      status?: unknown;
+      available?: unknown;
+      openId?: unknown;
+      userName?: unknown;
+      scope?: unknown;
+    };
   };
+}
+
+/** `scope` 字段是空格分隔的字符串，也兼容数组形态 */
+function parseScopes(raw: unknown): string[] {
+  const parts = Array.isArray(raw)
+    ? raw.filter((item): item is string => typeof item === "string")
+    : typeof raw === "string"
+      ? raw.split(/\s+/)
+      : [];
+  return parts.map((item) => item.trim()).filter(Boolean);
 }
 
 function asString(value: unknown): string | null {
@@ -126,6 +143,7 @@ async function probeAuthSnapshot(): Promise<LarkAuthSnapshot> {
     userOpenId,
     userName: profile.name ?? asString(user?.userName),
     userAvatarUrl: profile.avatarUrl,
+    userScopes: parseScopes(user?.scope),
     error: null,
   };
 }

@@ -175,6 +175,51 @@ describe("readLarkAuthSnapshot 基础探测", () => {
   });
 });
 
+describe("readLarkAuthSnapshot 解析已授权 scope", () => {
+  it("scope 是空格分隔字符串 → 拆成数组", async () => {
+    state.handlers = [
+      ok(
+        JSON.stringify({
+          identities: {
+            user: { openId: "", scope: "search:message  im:message.p2p_msg:get_as_user\nminutes:minutes.search:read " },
+          },
+        }),
+      ),
+      ok(""),
+    ];
+    const auth = await freshAuth();
+    const snapshot = await auth.readLarkAuthSnapshot();
+    expect(snapshot.userScopes).toEqual([
+      "search:message",
+      "im:message.p2p_msg:get_as_user",
+      "minutes:minutes.search:read",
+    ]);
+  });
+
+  it("scope 是数组 → 原样保留，非字符串项被丢弃", async () => {
+    state.handlers = [
+      ok(
+        JSON.stringify({
+          identities: {
+            user: { scope: ["search:message", 42, null, " minutes:minutes.artifacts:read "] },
+          },
+        }),
+      ),
+      ok(""),
+    ];
+    const auth = await freshAuth();
+    const snapshot = await auth.readLarkAuthSnapshot();
+    expect(snapshot.userScopes).toEqual(["search:message", "minutes:minutes.artifacts:read"]);
+  });
+
+  it("没有 scope 字段 → 空数组（不是 undefined，gate 会当成「一个都没授」）", async () => {
+    state.handlers = [ok(JSON.stringify({ identities: { user: { openId: "ou_x" }, bot: {} } })), ok("")];
+    const auth = await freshAuth();
+    const snapshot = await auth.readLarkAuthSnapshot();
+    expect(snapshot.userScopes).toEqual([]);
+  });
+});
+
 describe("readLarkAuthSnapshot 缓存与去重", () => {
   it("TTL 内二次读取直接走缓存，不重复探测", async () => {
     state.handlers = [ok(JSON.stringify({})), ok("")];
