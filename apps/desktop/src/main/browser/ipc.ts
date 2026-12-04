@@ -122,8 +122,11 @@ export function registerBrowserIpc(
 
   ipcMain.handle(
     "browser:set-bounds",
-    async (_event, bounds: BrowserViewBounds | null, visible?: boolean, scope?: string) => {
-      const service = registry.forScope(scope);
+    async (event, bounds: BrowserViewBounds | null, visible?: boolean, scope?: string) => {
+      const service = serviceFor(event, scope);
+      // 与 open/snapshot 一致先挂宿主窗口：否则 hostWindow 为空时只 setVisible 不 addChildView，
+      // 视图没挂在窗口上 → status.visible=true 但窗口里看不到（面板推 bounds 也无法自愈）
+      attachHost(event, service);
       if (bounds && typeof bounds.x === "number") {
         service.setBounds(bounds);
       }
@@ -138,8 +141,9 @@ export function registerBrowserIpc(
 
   ipcMain.handle(
     "browser:set-visible",
-    async (_event, visible: boolean, scope?: string) => {
-      const service = registry.forScope(scope);
+    async (event, visible: boolean, scope?: string) => {
+      const service = serviceFor(event, scope);
+      attachHost(event, service);
       service.setVisible(Boolean(visible));
       return service.getStatus();
     },

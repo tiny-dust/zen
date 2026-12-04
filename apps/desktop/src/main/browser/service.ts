@@ -27,6 +27,11 @@ export interface BrowserDebugInfo {
   wantVisible: boolean;
   viewBounds: Electron.Rectangle | null;
   viewVisible: boolean | null;
+  /**
+   * 视图是否真的挂在宿主窗口 contentView 的 children 里。
+   * false 且 hasView=true → 「没挂上」；true 但仍看不到 → 「挂了但没显示」。
+   */
+  parented: boolean;
   state: string;
   url: string;
   pageId: number | null;
@@ -226,10 +231,19 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
   debugInfo(): BrowserDebugInfo {
     let viewBounds: Electron.Rectangle | null = null;
     let viewVisible: boolean | null = null;
+    let parented = false;
     try {
       if (this.view) {
         viewBounds = this.view.getBounds();
         viewVisible = this.view.getVisible();
+        // 空白排查关键字段：视图有没有真的挂进宿主窗口（不是「挂了但没显示」）。
+        // 拿不到 children（API 差异/异常）按已挂载处理，避免诊断字段误导排查方向
+        const win = this.hostWindow;
+        parented = true;
+        if (win && !win.isDestroyed()) {
+          const children = win.contentView.children as unknown[] | undefined;
+          if (Array.isArray(children)) parented = children.includes(this.view);
+        }
       }
     } catch {
       // ignore
@@ -244,6 +258,7 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
       wantVisible: this.wantVisible,
       viewBounds,
       viewVisible,
+      parented,
       state: this.state.state,
       url: this.state.url,
       pageId: this.state.pageId,

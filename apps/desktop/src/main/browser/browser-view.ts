@@ -63,6 +63,9 @@ export class BrowserViewManager {
   protected pipWindow: BrowserWindow | null = null;
   /** 画中画顶栏高度（px），页面视图贴在其下方 */
   protected static readonly PIP_TOPBAR = 32;
+  /** 显示路径的可读失败原因（恢复显示时据此清掉旧错误，不误伤导航错误） */
+  private static readonly HOST_UNAVAILABLE = "主窗口不可用，无法显示内嵌浏览器视图";
+  private static readonly VIEW_UNMOUNTED = "内嵌浏览器视图未挂载到窗口，页面无法显示";
   /** 最近一次面板推来的有效几何：agent 在面板收起后仍按该尺寸渲染页面 */
   private lastGoodBounds: BrowserViewBounds | null = null;
   /** 视图当前挂在哪个窗口的 contentView 上（游离态为 null） */
@@ -166,6 +169,8 @@ export class BrowserViewManager {
         }
         // 面板重新展开：退出后台隐藏态，交回面板几何（否则视图永远停在隐藏态，页面加载了也看不见）
         this.pipMode = "off";
+        // 与 pipMode 同时复位：pipHidden 残留会让渲染层 syncBounds 永久早退，再也不推 bounds
+        this.setStatus({ pip: false, pipHidden: false });
       }
       // 画中画悬浮态：视图贴满悬浮窗顶栏下方区域，忽略面板 bounds 推送
       if (this.pipMode === "floating") {
@@ -196,7 +201,19 @@ export class BrowserViewManager {
       }
       // 钳制：不允许盖住窗口 chrome（标题栏/交通灯区），也不越出合理范围
       const win = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : null;
-      const size = win ? win.getContentSize() : ([2000, 1200] as [number, number]);
+      if (!win) {
+        // 没有可挂载的宿主窗口：不能把视图报成可见，否则渲染层会停止自愈
+        this.keepRenderedSize();
+        view.setVisible(false);
+        this.setStatus({
+          visible: false,
+          pip: false,
+          pipHidden: false,
+          error: BrowserViewManager.HOST_UNAVAILABLE,
+        });
+        return;
+      }
+      const size = win.getContentSize();
       const winW = Number(size[0]) || 2000;
       const winH = Number(size[1]) || 1200;
       const minTop = 40; // --titlebar-h 38 + 余量
@@ -208,12 +225,24 @@ export class BrowserViewManager {
       };
       // 面板重新打开时确保视图真的挂在窗口上：agent 后台操作会把它摘出窗口渲染，
       // 只设 bounds/visible 而不重新挂回，页面就是"加载了但看不见"。
-      if (win) {
-        this.attachViewTo(win);
+      this.attachViewTo(win);
+      if (!this.viewParentedTo(win)) {
+        // attachViewTo 会吞掉窗口关闭竞态的异常；这里要给出可读原因，否则用户只看到空白
+        view.setVisible(false);
+        this.setStatus({
+          visible: false,
+          error: BrowserViewManager.VIEW_UNMOUNTED,
+        });
+        return;
       }
       view.setVisible(true);
       view.setBounds(rect);
-      this.setStatus({ visible: true });
+      // 恢复显示时清掉上一次挂载失败的提示，但不误伤导航错误（那由 commitPage 维护）
+      const mountError = this.state.error;
+      const clearMountError =
+        mountError === BrowserViewManager.HOST_UNAVAILABLE ||
+        mountError === BrowserViewManager.VIEW_UNMOUNTED;
+      this.setStatus(clearMountError ? { visible: true, error: undefined } : { visible: true });
     } catch (error) {
       this.setStatus({
         visible: false,
@@ -244,6 +273,23 @@ export class BrowserViewManager {
       this.attachedWindow = win;
     } catch {
       // 窗口正在关闭
+    }
+  }
+
+  /**
+   * 视图是否真的挂在窗口的 contentView 下：区分「没挂上」与「挂了但没显示」。
+   * 只有在能确定没挂上时才返回 false：拿不到 children（API 差异/异常）一律按已挂载处理，
+   * 免得把「判断不了」当成「没挂上」而主动熄灭本来正常的视图。
+   */
+  private viewParentedTo(win: BrowserWindow | null): boolean {
+    const view = this.view;
+    if (!view || !win || win.isDestroyed()) return false;
+    try {
+      const children = win.contentView.children as unknown[] | undefined;
+      if (!Array.isArray(children)) return true;
+      return children.includes(view);
+    } catch {
+      return true;
     }
   }
 
