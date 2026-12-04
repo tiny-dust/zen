@@ -247,7 +247,7 @@ export async function parseThemePack(
   } catch {
     return { ok: false, error: "pack-not-json" };
   }
-  // 主题包可能是 nomi 的字段名（--cd-* token、background.image/opacity）：先映射再按 Zen 规则校验
+  // 主题包可能是 nomi 的字段名（--cd-* token、background.image/opacity）：先映射再按 Vela 规则校验
   const isNomiBackground = (id: string) => /^background\.(png|jpe?g|webp)$/i.test(id) || isValidThemeImageId(id);
   const pack = normalizeThemePack(packFromNomi(raw), isNomiBackground);
   if (!pack) {
@@ -300,8 +300,8 @@ export async function exportThemePack(
   const target = await showSaveDialogSafe(window, {
     defaultPath: `${safeName}${hasBg ? ".nomitheme" : ".nomitheme.json"}`,
     filters: hasBg
-      ? [{ name: "Zen theme", extensions: ["nomitheme"] }]
-      : [{ name: "Zen theme", extensions: ["json"] }],
+      ? [{ name: "Vela theme", extensions: ["nomitheme"] }]
+      : [{ name: "Vela theme", extensions: ["json"] }],
   });
   if (target.canceled || !target.filePath) {
     return { ok: false, canceled: true };

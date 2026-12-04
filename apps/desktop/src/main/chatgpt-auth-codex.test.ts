@@ -156,7 +156,7 @@ describe("Codex CLI 手动回调登录", () => {
     // 回调页是一个真实的本地服务页面，提示用户复制地址栏
     const page = await realFetch(`${start.redirectUri}?code=x&state=y`);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain("复制回 Zen");
+    expect(await page.text()).toContain("复制回 Vela");
 
     const state = authorize.searchParams.get("state")!;
     const status = await codexLoginComplete("p", callbackUrl(start.redirectUri, state));

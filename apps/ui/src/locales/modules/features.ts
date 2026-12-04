@@ -5,7 +5,7 @@ export default {
   "zh-CN": {
     entry: "功能目录",
     title: "功能目录",
-    desc: "Zen 的可选能力清单，安装后即可在此点亮",
+    desc: "Vela 的可选能力清单，安装后即可在此点亮",
     refresh: "刷新",
     statusAvailable: "可用",
     statusNotInstalled: "未安装",
@@ -64,7 +64,7 @@ export default {
   "en-US": {
     entry: "Features",
     title: "Feature Catalog",
-    desc: "Optional Zen capabilities; install one to light it up here",
+    desc: "Optional Vela capabilities; install one to light it up here",
     refresh: "Refresh",
     statusAvailable: "Available",
     statusNotInstalled: "Not installed",

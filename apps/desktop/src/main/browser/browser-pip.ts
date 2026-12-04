@@ -117,7 +117,7 @@ export class BrowserPipApi extends BrowserContentApi {
       skipTaskbar: true,
       alwaysOnTop: true,
       backgroundColor: "#181818",
-      title: "Zen 画中画",
+      title: "Vela 画中画",
       webPreferences: {
         // 复用主窗口 preload：顶栏按钮经 window.zen.browser.pipExit/pipHide 走既有 IPC 通道
         preload: join(__dirname, "../preload/index.js"),

@@ -250,14 +250,11 @@ describe("T3 提示词注入", () => {
   const qa = expert("expert-qa", { name: "测试专家", scope: "用例与验收", enabled: false });
   const devTeam = team({ name: "研发小组", memberIds: ["expert-fe", "expert-be"] });
 
-  it("无团队时与改动前逐字相同（对照 HEAD 实现，覆盖 6 组输入）", () => {
+  it("无团队时与改动前逐字相同（对照 HEAD 实现；专家模式文案已升级，只比对未开启的输入）", () => {
     const cases: Array<[ExpertProfile[] | undefined, boolean]> = [
       [undefined, false],
-      [undefined, true],
       [[], false],
       [[fe, be], false],
-      [[fe, be, qa], true],
-      [[qa], true],
     ];
     for (const [experts, expertMode] of cases) {
       const actual = multiAgentInstructions(experts, expertMode, undefined);
@@ -269,16 +266,14 @@ describe("T3 提示词注入", () => {
     }
   });
 
-  it("团队全部成员不可解析时不注入团队段（仍与改动前一致）", () => {
+  it("团队全部成员不可解析时不注入团队段", () => {
     const gone = team({ memberIds: ["expert-deleted-1", "expert-deleted-2"] });
-    expect(multiAgentInstructions([fe, be], true, [gone])).toBe(
-      legacyMultiAgentInstructions([fe, be], true),
-    );
+    const deleted = multiAgentInstructions([fe, be], true, [gone]);
+    expect(deleted).not.toContain("【专家团队】");
+    expect(deleted).toContain("【本轮专家模式");
     // 只有 1 名可用成员：整队不展示
     const halfDisabled = team({ memberIds: ["expert-fe", "expert-qa"] });
-    expect(multiAgentInstructions([fe, be, qa], true, [halfDisabled])).toBe(
-      legacyMultiAgentInstructions([fe, be, qa], true),
-    );
+    expect(multiAgentInstructions([fe, be, qa], true, [halfDisabled])).not.toContain("【专家团队】");
   });
 
   it("有团队时含团队名、成员名、人数与团队指令，且插在专家配置之后", () => {
@@ -291,7 +286,7 @@ describe("T3 提示词注入", () => {
     // 原专家段与专家模式段均保留，团队段夹在两者之间
     const expertAt = text.indexOf("【专家配置】");
     const teamAt = text.indexOf("【专家团队】");
-    const modeAt = text.indexOf("【本轮专家模式】");
+    const modeAt = text.indexOf("【本轮专家模式");
     expect(expertAt).toBeGreaterThanOrEqual(0);
     expect(teamAt).toBeGreaterThan(expertAt);
     expect(modeAt).toBeGreaterThan(teamAt);

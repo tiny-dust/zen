@@ -297,7 +297,7 @@ export function registerSessionIpc(
       const record = getSession(id)?.session;
       if (!record) return;
       const notification = new Notification({
-        title: record.title.slice(0, 80) || "Zen",
+        title: record.title.slice(0, 80) || "Vela",
         body: body.trim().slice(0, 240),
       });
       notification.on("click", () => {

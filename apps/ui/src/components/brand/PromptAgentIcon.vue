@@ -81,7 +81,7 @@ const logo = computed<LogoSpec>(() => {
     return { kind: "img", title: props.name || "DimAgent", src: dimagentLogo, bg: "#1F1F24", objectFit: "cover" };
   }
   if (key === "zen") {
-    return { kind: "img", title: props.name || "Zen", src: zenLogo, bg: "#1C1C1E", objectFit: "cover" };
+    return { kind: "img", title: props.name || "Vela", src: zenLogo, bg: "#1C1C1E", objectFit: "cover" };
   }
   const brand = SVG_BRANDS[key] ?? SVG_BRANDS.custom!;
   return { kind: "svg", title: brand.title, bg: brand.bg, path: brand.path };

@@ -35,7 +35,7 @@ function showReminder(sessionId: string, title: string, goalText: string, openSe
   }
   try {
     const notification = new Notification({
-      title: title.slice(0, 80) || "Zen",
+      title: title.slice(0, 80) || "Vela",
       body: `目标提醒：${goalText}`.slice(0, 240),
     });
     notification.on("click", () => openSession(sessionId));

@@ -111,7 +111,7 @@ describe("WorktreeList", () => {
     wrapper.unmount();
   });
 
-  it("徽标覆盖主工作树 / Zen / 当前 / 已锁定 / 目录丢失", async () => {
+  it("徽标覆盖主工作树 / Vela 管理 / 当前 / 已锁定 / 目录丢失", async () => {
     stubWorktrees([
       wt(),
       wt({ path: "/tmp/zen-wt", kind: "linked", sessionId: "s1", current: true }),
@@ -123,7 +123,7 @@ describe("WorktreeList", () => {
 
     expect(row(wrapper, repoPath).text()).toContain("主工作树");
     const zenRow = row(wrapper, "/tmp/zen-wt");
-    expect(zenRow.text()).toContain("Zen");
+    expect(zenRow.text()).toContain("Vela");
     expect(zenRow.text()).toContain("当前");
     // current 行给浅底强调
     expect(zenRow.classes()).toContain("bg-[var(--color-sunken)]");

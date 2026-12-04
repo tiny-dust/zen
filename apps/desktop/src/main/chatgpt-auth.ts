@@ -358,11 +358,11 @@ const SUCCESS_PAGE = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>授权已返回</title>
 <style>body{font-family:-apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#1f2328}
 .card{text-align:center}h1{font-size:20px}p{color:#57606a}</style></head>
-<body><div class="card"><h1>授权已返回</h1><p>Zen 正在验证登录结果，可以关闭此页返回应用查看状态。</p></div></body></html>`;
+<body><div class="card"><h1>授权已返回</h1><p>Vela 正在验证登录结果，可以关闭此页返回应用查看状态。</p></div></body></html>`;
 
 const ERROR_PAGE = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>登录失败</title></head>
-<body><h1>登录失败</h1><p id="msg">授权未完成，请回到 Zen 重试。</p>
+<body><h1>登录失败</h1><p id="msg">授权未完成，请回到 Vela 重试。</p>
 <script>const m=new URLSearchParams(location.search).get("error_description")||new URLSearchParams(location.search).get("error");if(m)document.getElementById("msg").textContent=decodeURIComponent(m);</script></body></html>`;
 
 async function exchangeCode(
@@ -563,8 +563,8 @@ code{font-family:ui-monospace,monospace;font-size:12px;background:#f3f2ef;border
 </style></head>
 <body><main>
 <h1>已完成授权</h1>
-<p>把浏览器地址栏里的<strong>完整地址</strong>复制回 Zen，粘贴到「粘贴回调地址」输入框后点击「确认登录」。</p>
-<p>Copy the full URL from the address bar back into Zen, paste it into the callback field, then confirm.</p>
+<p>把浏览器地址栏里的<strong>完整地址</strong>复制回 Vela，粘贴到「粘贴回调地址」输入框后点击「确认登录」。</p>
+<p>Copy the full URL from the address bar back into Vela, paste it into the callback field, then confirm.</p>
 <p><code>http://localhost:1455/auth/callback?code=…</code></p>
 </main></body></html>`;
 
@@ -784,7 +784,7 @@ export async function chatgptLogout(providerId: string): Promise<void> {
       if (!response.ok) throw new Error("ChatGPT 远端登出失败");
     }
   } catch (error) {
-    throw new Error("已在 Zen 中退出登录，但远端撤销未确认；可到 ChatGPT 设置中断开 Zen", { cause: error });
+    throw new Error("已在 Vela 中退出登录，但远端撤销未确认；可到 ChatGPT 设置中断开 Vela", { cause: error });
   } finally {
     await saveTokens(providerId, { ...tokens, accessToken: "", refreshToken: "", idToken: "", expiresAt: 0 });
   }

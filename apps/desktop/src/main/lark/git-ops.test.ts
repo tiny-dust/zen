@@ -203,7 +203,7 @@ describe("commitAll", () => {
     expect(execFileMock).toHaveBeenCalledTimes(1);
   });
 
-  it("add -A + commit（尾注 via Zen/飞书）+ log 摘要", async () => {
+  it("add -A + commit（尾注 via Vela/飞书）+ log 摘要", async () => {
     const calls: string[][] = [];
     mockGit({
       status: () => ({ stdout: " M src/a.ts\n" }),
@@ -223,7 +223,7 @@ describe("commitAll", () => {
     const result = await commitAll("/repo", "修复空指针");
     expect(result.ok).toBe(true);
     expect(result.summary).toContain("abc1234 fix bug");
-    expect(calls[1]).toEqual(["commit", "-m", "修复空指针\n\nvia Zen/飞书"]);
+    expect(calls[1]).toEqual(["commit", "-m", "修复空指针\n\nvia Vela/飞书"]);
     expect(calls[2]).toEqual(["log", "-1", "--oneline", "--shortstat"]);
   });
 

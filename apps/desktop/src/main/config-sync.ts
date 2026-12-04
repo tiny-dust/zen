@@ -247,7 +247,7 @@ export function registerSyncIpc(getMainWindow: () => BrowserWindow | null): void
       if (typeof password !== "string" || password.length < 12) throw new Error("导出密码至少 12 个字符");
       const selected = await showSaveDialogSafe(parent, {
         title: "导出配置", defaultPath: "zen-config.zenbackup",
-        filters: [{ name: "Zen 配置备份", extensions: ["zenbackup"] }],
+        filters: [{ name: "Vela 配置备份", extensions: ["zenbackup"] }],
       });
       if (selected.canceled || !selected.filePath) return { ok: false, canceled: true };
       await exportConfigFile(selected.filePath, password);
@@ -262,7 +262,7 @@ export function registerSyncIpc(getMainWindow: () => BrowserWindow | null): void
       if (typeof password !== "string" || !password) throw new Error("请输入导入密码");
       const selected = await showOpenDialogSafe(parent, {
         title: "导入配置", properties: ["openFile"],
-        filters: [{ name: "Zen 配置备份", extensions: ["zenbackup"] }],
+        filters: [{ name: "Vela 配置备份", extensions: ["zenbackup"] }],
       });
       if (selected.canceled || !selected.filePaths[0]) return { ok: false, canceled: true };
       const path = selected.filePaths[0];

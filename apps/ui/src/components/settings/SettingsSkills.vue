@@ -19,7 +19,7 @@ const { skills, settings } = storeToRefs(agentStore);
 const newSkillPath = ref("");
 
 const SKILL_SYSTEM_DIRS = [
-  { path: "~/.zen/skills", label: "Zen 技能" },
+  { path: "~/.zen/skills", label: "Vela 技能" },
   { path: "~/.claude/skills", label: "Claude Code 兼容" },
   { path: "~/.agents/skills", label: "Agent Skills 通用" },
 ];

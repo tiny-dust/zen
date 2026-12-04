@@ -293,7 +293,7 @@ describe("问询推送文案", () => {
     entry.question.agentName = "主进程飞书桥接";
     entry.question.options = [{ label: "方案 A" }, { label: "方案 B" }];
     const text = buildAskPushText(entry, 1);
-    expect(text).toContain("🔔 Zen 问询 · 重构登录模块");
+    expect(text).toContain("🔔 Vela 问询 · 重构登录模块");
     expect(text).toContain("来自 主进程飞书桥接");
     expect(text).toContain("1. 方案 A");
     expect(text).toContain("2. 方案 B");
@@ -440,7 +440,7 @@ describe("项目/分支/提交指令解析与文案", () => {
       projectOf({ id: "w2", name: "web", path: "/Users/r/Work/web", lastActiveAt: NOW - 2 * 86_400_000 }),
     ];
     const list = buildProjectsReply(projects, NOW);
-    expect(list).toContain("📂 Zen 项目");
+    expect(list).toContain("📂 Vela 项目");
     expect(list).toContain("1. zen · /Users/r/Self/zen · 1 分钟前");
     expect(list).toContain("2. web · /Users/r/Work/web · 2 天前");
     expect(buildProjectsReply([], NOW)).toContain("暂无工作区");
@@ -505,7 +505,7 @@ describe("带参数指令执行（mock deps）", () => {
     });
     await (gateway as unknown as { handleText(text: string): Promise<void> }).handleText("项目");
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("📂 Zen 项目");
+    expect(sent[0]).toContain("📂 Vela 项目");
     expect(sent[0]).toContain("zen · /tmp/zen");
   });
 
@@ -614,7 +614,7 @@ describe("带参数指令执行（mock deps）", () => {
     const defaulted = gatewayOf({
       listProjects: () => [projectOf({ id: "w1", name: "zen", path: "/tmp/zen" })],
       commitProject: vi.fn(async (_path: string, message: string) => {
-        expect(message).toBe("Zen 飞书提交");
+        expect(message).toBe("Vela 飞书提交");
         return { ok: true, summary: "ok" };
       }),
     });
@@ -658,7 +658,7 @@ describe("卡片构建（纯函数）", () => {
     entry.question.agentName = "主进程飞书桥接";
     entry.question.options = [{ label: "方案 A" }, { label: "方案 B" }];
     const card = buildAskPushCard(entry, 1);
-    expect(card.header?.title.content).toContain("🔔 Zen 问询 · 重构登录模块");
+    expect(card.header?.title.content).toContain("🔔 Vela 问询 · 重构登录模块");
     expect(card.header?.template).toBe("wathet");
     const body = JSON.stringify(card);
     expect(body).toContain("**来自** 主进程飞书桥接");
@@ -703,7 +703,7 @@ describe("卡片构建（纯函数）", () => {
 
   it("buildMenuCard：列出现有指令 + 直接对话说明", () => {
     const card = buildMenuCard();
-    expect(card.header?.title.content).toContain("📖 Zen 指令菜单");
+    expect(card.header?.title.content).toContain("📖 Vela 指令菜单");
     const body = JSON.stringify(card);
     for (const cmd of ["列表", "状态", "项目", "对话 <项目名> <消息>", "分支", "切换", "提交", "菜单"]) {
       expect(body).toContain(cmd);
@@ -744,7 +744,7 @@ describe("出站卡片推送与鉴权（mock deps）", () => {
     expect(sent).toHaveLength(1);
     expect(cards).toHaveLength(1);
     expect(cards[0]?.header).toMatchObject({
-      title: { tag: "plain_text", content: "🔔 Zen 问询 · 重构登录模块" },
+      title: { tag: "plain_text", content: "🔔 Vela 问询 · 重构登录模块" },
       template: "wathet",
     });
   });
@@ -858,9 +858,9 @@ describe("出站卡片推送与鉴权（mock deps）", () => {
       .handleText
       .bind(gateway);
     await handleText("菜单");
-    expect(sent[0]).toContain("📖 Zen 指令");
+    expect(sent[0]).toContain("📖 Vela 指令");
     expect(cards[0]?.header).toMatchObject({
-      title: { tag: "plain_text", content: "📖 Zen 指令菜单" },
+      title: { tag: "plain_text", content: "📖 Vela 指令菜单" },
       template: "blue",
     });
     await handleText("帮助");
@@ -1936,7 +1936,7 @@ describe("快捷命令执行与菜单按钮（mock deps）", () => {
     });
     await (gateway as unknown as { handleText(text: string): Promise<void> }).handleText("/st");
     expect(startChat).not.toHaveBeenCalled();
-    expect(sent[sent.length - 1]).toContain("Zen 状态");
+    expect(sent[sent.length - 1]).toContain("Vela 状态");
   });
 
   it("未配置的 /别名 → 提示可用快捷命令，不误开新会话", async () => {
@@ -1983,7 +1983,7 @@ describe("快捷命令执行与菜单按钮（mock deps）", () => {
     (gateway as unknown as { handleCardActionLine(line: string): void }).handleCardActionLine(line);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(sent[sent.length - 1]).toContain("Zen 会话");
+    expect(sent[sent.length - 1]).toContain("Vela 会话");
   });
 });
 
@@ -2204,7 +2204,7 @@ describe("gateway.start 生命周期分支（mock cli/auth/lock）", () => {
     sent.length = 0;
     gateway.onAskResolved("a2");
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(sent).toEqual(["ℹ️ 该问询已在 Zen 内回答"]);
+    expect(sent).toEqual(["ℹ️ 该问询已在 Vela 内回答"]);
   });
 
   it("onSessionDone：清掉该会话全部待答；无登记标题时不推送", async () => {

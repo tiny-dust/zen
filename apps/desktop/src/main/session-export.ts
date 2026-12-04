@@ -381,7 +381,7 @@ export function renderSessionHtml(input: {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="Zen">
+<meta name="generator" content="Vela">
 <title>${escapeHtml(title)}</title>
 <style>${EXPORT_CSS}</style>
 </head>
@@ -389,7 +389,7 @@ export function renderSessionHtml(input: {
 <div class="wrap">
   <header class="head">
     <h1>${escapeHtml(title)}</h1>
-    <div class="meta">${escapeHtml(timeRange)} · ${exportMessages.length} 条消息 · 由 Zen 导出</div>
+    <div class="meta">${escapeHtml(timeRange)} · ${exportMessages.length} 条消息 · 由 Vela 导出</div>
   </header>
   <main class="timeline">
 ${body || `<p class="empty">（无消息）</p>`}
@@ -464,7 +464,7 @@ export function renderSessionMarkdown(input: {
   return [
     `# ${title}`,
     "",
-    `> ${timeRange} · ${items.length} 条消息 · 由 Zen 导出`,
+    `> ${timeRange} · ${items.length} 条消息 · 由 Vela 导出`,
     `> 导出于 ${formatExportTime(exportedAt)}`,
     "",
     "---",

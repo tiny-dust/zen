@@ -12,7 +12,7 @@ export default {
       listening: "正在聆听…",
       transcribeFailed: "语音识别失败",
       emptyResult: "没有识别到内容",
-      micDenied: "语音需要麦克风与语音识别授权。到系统设置 → 隐私与安全性中允许 Zen。",
+      micDenied: "语音需要麦克风与语音识别授权。到系统设置 → 隐私与安全性中允许 Vela。",
       openSettings: "打开系统设置",
     },
     tts: {
@@ -44,7 +44,7 @@ export default {
       transcribeFailed: "Voice recognition failed",
       emptyResult: "Nothing recognized",
       micDenied:
-        "Voice input needs microphone and speech recognition permission. Allow Zen in System Settings → Privacy & Security.",
+        "Voice input needs microphone and speech recognition permission. Allow Vela in System Settings → Privacy & Security.",
       openSettings: "Open System Settings",
     },
     tts: {

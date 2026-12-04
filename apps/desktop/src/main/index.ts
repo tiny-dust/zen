@@ -179,7 +179,7 @@ function createWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     backgroundColor: "#181818",
-    title: isDevRenderer ? "Zen Dev" : "Zen",
+    title: isDevRenderer ? "Vela Dev" : "Vela",
     titleBarStyle: "hidden",
     // 交通灯在 38px 标题栏内垂直居中（--titlebar-h / --titlebar-lead 与之一致）
     trafficLightPosition: { x: 12, y: 13 },
@@ -571,10 +571,10 @@ process.on("unhandledRejection", (reason: unknown) => {
   }
 });
 
-// dev 与生产 app 名称区分（dev 为 Zen Dev），避免安装生产包时与开发包混淆
+// dev 与生产 app 名称区分（dev 为 Vela Dev），避免安装生产包时与开发包混淆
 const isDevRenderer = Boolean(process.env.ELECTRON_RENDERER_URL);
 app.setName(isDevRenderer ? "Vela Dev" : "Vela");
-process.title = isDevRenderer ? "Zen Dev" : "Zen";
+process.title = isDevRenderer ? "Vela Dev" : "Vela";
 // 品牌名改了，但 userData 保持原路径，避免已有登录态/数据库/设置丢失
 app.setPath("userData", join(app.getPath("appData"), "@zen/desktop"));
 
@@ -701,7 +701,7 @@ app.whenReady().then(() => {
   // 启动链路任一环节失败必须可见：否则进程存活但永远不建窗口，用户只看到"点开没反应"。
   console.error("[zen] 启动失败:", error);
   dialog.showErrorBox(
-    "Zen 启动失败",
+    "Vela 启动失败",
     error instanceof Error ? `${error.message}\n\n${error.stack ?? ""}` : String(error),
   );
   app.exit(1);

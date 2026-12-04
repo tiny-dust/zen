@@ -109,7 +109,7 @@ export async function commitAll(projectPath: string, message: string): Promise<C
       return { ok: false, clean: true, error: "没有可提交的变更" };
     }
     await git(projectPath, ["add", "-A"]);
-    await git(projectPath, ["commit", "-m", `${message}\n\nvia Zen/飞书`]);
+    await git(projectPath, ["commit", "-m", `${message}\n\nvia Vela/飞书`]);
     const summary = await git(projectPath, ["log", "-1", "--oneline", "--shortstat"]);
     return { ok: true, summary: truncate(summary) };
   } catch (error) {

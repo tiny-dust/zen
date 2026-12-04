@@ -78,10 +78,10 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
   },
 
   // ---------- 提示词预设（prompt-presets.ts，设置页展示） ----------
-  "preset.zen-default.name": { "zh-CN": "Zen 默认", "en-US": "Zen Default" },
+  "preset.zen-default.name": { "zh-CN": "Vela 默认", "en-US": "Vela Default" },
   "preset.zen-default.description": {
-    "zh-CN": "Zen 自研：融合各家共性实践的中文骨架",
-    "en-US": "Zen original: a Chinese-first skeleton blending common agent practices",
+    "zh-CN": "Vela 自研：融合各家共性实践的中文骨架",
+    "en-US": "Vela original: a Chinese-first skeleton blending common agent practices",
   },
   "preset.codex-style.name": { "zh-CN": "Codex 风格", "en-US": "Codex Style" },
   "preset.codex-style.description": {
@@ -134,8 +134,8 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
     "en-US": "Installation failed",
   },
   "skills.npxNotFound": {
-    "zh-CN": "未找到 npx（Node.js）。请安装 Node.js 后重启 Zen 再试。",
-    "en-US": "npx (Node.js) not found. Please install Node.js and restart Zen.",
+    "zh-CN": "未找到 npx（Node.js）。请安装 Node.js 后重启 Vela 再试。",
+    "en-US": "npx (Node.js) not found. Please install Node.js and restart Vela.",
   },
   "skills.installNoSkillMd": {
     "zh-CN": "安装完成但未找到 SKILL.md，请查看 skills CLI 输出",
@@ -269,26 +269,26 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
 
   // ---------- 飞书网关：列表/状态/项目/分支回复 ----------
   "lark.sessions.empty": {
-    "zh-CN": "📋 Zen 会话：暂无未归档会话。",
-    "en-US": "📋 Zen sessions: no unarchived sessions.",
+    "zh-CN": "📋 Vela 会话：暂无未归档会话。",
+    "en-US": "📋 Vela sessions: no unarchived sessions.",
   },
   "lark.sessions.header": {
-    "zh-CN": "📋 Zen 会话（最近更新）",
-    "en-US": "📋 Zen sessions (recently updated)",
+    "zh-CN": "📋 Vela 会话（最近更新）",
+    "en-US": "📋 Vela sessions (recently updated)",
   },
   "lark.status.empty": {
-    "zh-CN": "📊 Zen 状态：当前没有运行中的会话。",
-    "en-US": "📊 Zen status: no sessions are currently running.",
+    "zh-CN": "📊 Vela 状态：当前没有运行中的会话。",
+    "en-US": "📊 Vela status: no sessions are currently running.",
   },
   "lark.status.header": {
-    "zh-CN": "📊 Zen 运行中的会话",
-    "en-US": "📊 Zen running sessions",
+    "zh-CN": "📊 Vela 运行中的会话",
+    "en-US": "📊 Vela running sessions",
   },
   "lark.projects.empty": {
-    "zh-CN": "📂 Zen 项目：暂无工作区。",
-    "en-US": "📂 Zen projects: no workspaces yet.",
+    "zh-CN": "📂 Vela 项目：暂无工作区。",
+    "en-US": "📂 Vela projects: no workspaces yet.",
   },
-  "lark.projects.header": { "zh-CN": "📂 Zen 项目", "en-US": "📂 Zen Projects" },
+  "lark.projects.header": { "zh-CN": "📂 Vela 项目", "en-US": "📂 Vela Projects" },
   "lark.projects.matchLabel": {
     "zh-CN": "匹配「{query}」的项目",
     "en-US": "projects matching \"{query}\"",
@@ -312,7 +312,7 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
   "lark.branches.current": { "zh-CN": "← 当前", "en-US": "← current" },
 
   // ---------- 飞书网关：帮助/菜单 ----------
-  "lark.help.title": { "zh-CN": "📖 Zen 指令", "en-US": "📖 Zen Commands" },
+  "lark.help.title": { "zh-CN": "📖 Vela 指令", "en-US": "📖 Vela Commands" },
   "lark.cmd.sessions": {
     "zh-CN": "• 列表 / 会话 / sessions — 最近会话清单",
     "en-US": "• sessions — list recent sessions",
@@ -362,7 +362,7 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
     "zh-CN": "收到问询推送时，直接回复文字或选项编号即可写回会话。",
     "en-US": "When you receive a question push, reply with text or an option number to answer it.",
   },
-  "lark.menu.title": { "zh-CN": "📖 Zen 指令菜单", "en-US": "📖 Zen Command Menu" },
+  "lark.menu.title": { "zh-CN": "📖 Vela 指令菜单", "en-US": "📖 Vela Command Menu" },
   "lark.menu.last": {
     "zh-CN": "• 菜单 / 功能列表 / 帮助 / help — 本菜单",
     "en-US": "• menu / help — this menu",
@@ -415,10 +415,10 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
   },
 
   // ---------- 飞书网关：问询推送与回答 ----------
-  "lark.sessionFallback": { "zh-CN": "Zen 会话", "en-US": "Zen session" },
+  "lark.sessionFallback": { "zh-CN": "Vela 会话", "en-US": "Vela session" },
   "lark.ask.title": {
-    "zh-CN": "🔔 Zen 问询 · {title}",
-    "en-US": "🔔 Zen question · {title}",
+    "zh-CN": "🔔 Vela 问询 · {title}",
+    "en-US": "🔔 Vela question · {title}",
   },
   "lark.ask.from": { "zh-CN": "来自 {name}", "en-US": "From {name}" },
   "lark.ask.cardFrom": { "zh-CN": "**来自** {name}", "en-US": "**From** {name}" },
@@ -459,16 +459,16 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
   },
   "lark.ask.cancelledTitle": { "zh-CN": "🔕 已取消 · {title}", "en-US": "🔕 Cancelled · {title}" },
   "lark.ask.cancelledNote": {
-    "zh-CN": "已取消在飞书回答；该问询仍可在 Zen 中回答",
-    "en-US": "Cancelled on Feishu; the question can still be answered in Zen",
+    "zh-CN": "已取消在飞书回答；该问询仍可在 Vela 中回答",
+    "en-US": "Cancelled on Feishu; the question can still be answered in Vela",
   },
   "lark.ask.cancelledPick": {
     "zh-CN": "**本次回答已取消**",
     "en-US": "**This answer was cancelled**",
   },
   "lark.ask.cancelledReply": {
-    "zh-CN": "🔕 已取消回答「{question}」，可在 Zen 中继续回答",
-    "en-US": "🔕 Cancelled answering \"{question}\"; you can still answer in Zen",
+    "zh-CN": "🔕 已取消回答「{question}」，可在 Vela 中继续回答",
+    "en-US": "🔕 Cancelled answering \"{question}\"; you can still answer in Vela",
   },
   "lark.ask.emptyReply": {
     "zh-CN": "⚠️「{question}」还没有选择或输入内容，请补全后点「确认」",
@@ -514,8 +514,8 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
       "Tap a button, or reply with an option number / text; with multiple questions pending, start with #number, e.g. #{seq} <answer>",
   },
   "lark.ask.answeredTitle": {
-    "zh-CN": "✅ Zen 问询 · {title}",
-    "en-US": "✅ Zen question · {title}",
+    "zh-CN": "✅ Vela 问询 · {title}",
+    "en-US": "✅ Vela question · {title}",
   },
   "lark.ask.answeredPick": {
     "zh-CN": "**已选择：** {answer}",
@@ -542,18 +542,18 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
     "en-US": "✅ Answered: {question}",
   },
   "lark.reply.invalid": {
-    "zh-CN": "该问询已失效（可能已在 Zen 内回答或已取消）：{question}",
+    "zh-CN": "该问询已失效（可能已在 Vela 内回答或已取消）：{question}",
     "en-US":
-      "This question is no longer active (it may have been answered in Zen or cancelled): {question}",
+      "This question is no longer active (it may have been answered in Vela or cancelled): {question}",
   },
   "lark.reply.invalidBare": {
-    "zh-CN": "该问询已失效（可能已在 Zen 内回答或已取消）",
-    "en-US": "This question is no longer active (it may have been answered in Zen or cancelled)",
+    "zh-CN": "该问询已失效（可能已在 Vela 内回答或已取消）",
+    "en-US": "This question is no longer active (it may have been answered in Vela or cancelled)",
   },
   "lark.answer.okBare": { "zh-CN": "✅ 已回答", "en-US": "✅ Answered" },
   "lark.ask.resolvedElsewhere": {
-    "zh-CN": "ℹ️ 该问询已在 Zen 内回答",
-    "en-US": "ℹ️ This question was answered in Zen",
+    "zh-CN": "ℹ️ 该问询已在 Vela 内回答",
+    "en-US": "ℹ️ This question was answered in Vela",
   },
   "lark.cmd.pendingReminder": {
     "zh-CN": "⚠️ 还有 {count} 个问询未回答，回复 #序号 可回答",
@@ -637,7 +637,7 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
     "zh-CN": "❌ 切换失败：{error}",
     "en-US": "❌ Switch failed: {error}",
   },
-  "lark.commit.default": { "zh-CN": "Zen 飞书提交", "en-US": "Zen Lark commit" },
+  "lark.commit.default": { "zh-CN": "Vela 飞书提交", "en-US": "Vela Lark commit" },
   "lark.commit.ok": {
     "zh-CN": "✅ 已提交（{project}）\n{summary}",
     "en-US": "✅ Committed ({project})\n{summary}",
@@ -653,14 +653,14 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
 
   // ---------- 飞书网关：网关错误/鉴权/发送 ----------
   "lark.unauthorized": {
-    "zh-CN": "⛔ 无权限：仅绑定的飞书用户可操控 Zen。",
-    "en-US": "⛔ Not authorized: only the linked Lark user can control Zen.",
+    "zh-CN": "⛔ 无权限：仅绑定的飞书用户可操控 Vela。",
+    "en-US": "⛔ Not authorized: only the linked Lark user can control Vela.",
   },
   "lark.lockOccupied": {
     "zh-CN":
-      "飞书桥接已被另一个 Zen 实例占用（PID {pid}），本次未启动事件监听；请退出另一实例或关闭其飞书桥接",
+      "飞书桥接已被另一个 Vela 实例占用（PID {pid}），本次未启动事件监听；请退出另一实例或关闭其飞书桥接",
     "en-US":
-      "The Lark bridge is already held by another Zen instance (PID {pid}); event listening was not started. Quit the other instance or disable its Lark bridge",
+      "The Lark bridge is already held by another Vela instance (PID {pid}); event listening was not started. Quit the other instance or disable its Lark bridge",
   },
   "lark.lockUnknownPid": { "zh-CN": "未知", "en-US": "unknown" },
   "lark.err.cliNotFound": {
@@ -706,16 +706,16 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
   },
   "lark.send.noRecipient": {
     "zh-CN": "未配置允许操控 zen 的飞书用户",
-    "en-US": "No Lark user allowed to control Zen is configured",
+    "en-US": "No Lark user allowed to control Vela is configured",
   },
   "lark.quick.unknown": {
     "zh-CN": "❓ 未识别的快捷命令 /{alias}。可用：{known}",
     "en-US": "❓ Unknown quick command /{alias}. Available: {known}",
   },
   "lark.quick.noneConfigured": {
-    "zh-CN": "❓ 未识别的快捷命令 /{alias}（尚未配置快捷命令，在 Zen 设置 → 飞书桥接 配置）",
+    "zh-CN": "❓ 未识别的快捷命令 /{alias}（尚未配置快捷命令，在 Vela 设置 → 飞书桥接 配置）",
     "en-US":
-      "❓ Unknown quick command /{alias} (no quick commands configured yet; set them up in Zen Settings → Lark Bridge)",
+      "❓ Unknown quick command /{alias} (no quick commands configured yet; set them up in Vela Settings → Lark Bridge)",
   },
 
   // ---------- 飞书网关：测试卡片 ----------

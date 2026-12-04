@@ -428,7 +428,7 @@ function resetLark() {
       <CardContent class="flex flex-col items-start gap-3 p-4">
         <div class="flex items-center gap-2.5">
           <Avatar class="size-10 flex-none rounded-xl">
-            <AvatarImage :src="zenAvatar" alt="Zen" />
+            <AvatarImage :src="zenAvatar" alt="Vela" />
             <AvatarFallback>Z</AvatarFallback>
           </Avatar>
           <div>
