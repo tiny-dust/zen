@@ -7,7 +7,7 @@ import {
   IconBolt as Zap,
   IconX as X,
 } from "@tabler/icons-vue";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -20,6 +20,8 @@ const props = defineProps<{
   items: QueuedMessage[];
   /** 插入执行进行中：按钮禁用，避免并发插入 */
   insertDisabled?: boolean;
+  /** 当前会话是否仍在运行：空闲时主按钮改为「发送」，不再是「插入执行」 */
+  running: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,19 +50,31 @@ function insertBlocked(item: QueuedMessage): boolean {
   return (item.attachments?.length ?? 0) > 0;
 }
 
-/** 插入按钮禁用态与提示：插入执行中 / 带附件 / 正常 */
-function insertButtonHint(item: QueuedMessage): { disabled: boolean; label: string } {
+/** 主按钮禁用态、短文案与悬浮提示：插入执行中 / 空闲可发送 / 带附件 / 正常 */
+function insertButtonHint(item: QueuedMessage): { disabled: boolean; text: string; label: string } {
   if (props.insertDisabled) {
-    return { disabled: true, label: t("chat.queued.inserting") };
+    return { disabled: true, text: t("chat.queued.insert"), label: t("chat.queued.inserting") };
+  }
+  // 空闲：队列没人自动续发，主按钮改为「立即发送这条」（带附件也可发）
+  if (!props.running) {
+    return { disabled: false, text: t("chat.send"), label: t("chat.send") };
   }
   if (insertBlocked(item)) {
-    return { disabled: true, label: t("chat.queued.insertNoAttachments") };
+    return { disabled: true, text: t("chat.queued.insert"), label: t("chat.queued.insertNoAttachments") };
   }
-  return { disabled: false, label: t("chat.queued.insertTitle") };
+  return { disabled: false, text: t("chat.queued.insert"), label: t("chat.queued.insertTitle") };
 }
+
+/** 头部提示：运行中说「任务结束后依次发送」，空闲时如实说还没发 */
+const headerHint = computed(() =>
+  props.running ? t("chat.queued.headerHint") : t("chat.queued.headerHintIdle"),
+);
 
 /** 行内说明：这条现在处于什么状态、接下来会怎样 */
 function stateLine(item: QueuedMessage): string {
+  if (!props.running) {
+    return t("chat.queued.sendsNow");
+  }
   if (insertBlocked(item)) {
     return t("chat.queued.sendsWithAttachments", { n: item.attachments?.length ?? 0 });
   }
@@ -80,7 +94,7 @@ function stateLine(item: QueuedMessage): string {
       <span class="flex-none font-medium text-[var(--color-mut)]">
         {{ t("chat.queued.header", { n: items.length }) }}
       </span>
-      <span class="min-w-0 truncate text-[var(--color-dim)]">{{ t("chat.queued.headerHint") }}</span>
+      <span class="min-w-0 truncate text-[var(--color-dim)]">{{ headerHint }}</span>
     </div>
 
     <div
@@ -116,7 +130,7 @@ function stateLine(item: QueuedMessage): string {
       </div>
 
       <div class="flex flex-none items-center gap-0.5">
-        <!-- 主操作：插入执行（打断当前任务，优先跑这条） -->
+        <!-- 主操作：运行中=插入执行（打断当前任务先跑这条），空闲=发送（立即执行这条） -->
         <Button
           variant="ghost"
           class="h-6 flex-none items-center gap-1 rounded-md border px-1.5 text-[11px] transition-colors"
@@ -131,7 +145,7 @@ function stateLine(item: QueuedMessage): string {
           @click="emit('insert', item.id)"
         >
           <Zap class="size-3" aria-hidden="true" />
-          {{ t("chat.queued.insert") }}
+          {{ insertButtonHint(item).text }}
         </Button>
         <Button
           variant="ghost"

@@ -347,8 +347,10 @@ export default {
       hint: "已加入队列，当前任务结束后自动执行",
       header: "排队中 · {n} 条",
       headerHint: "当前任务结束后依次发送",
+      headerHintIdle: "当前任务已结束，下面这些还没发送",
       position: "第 {n} 位",
       sendsAfterTask: "等待当前任务结束",
+      sendsNow: "已结束的任务不会自动续发 · 点「发送」立即执行",
       sendsWithAttachments: "含 {n} 个附件 · 随队列发送",
     },
 
@@ -481,6 +483,19 @@ export default {
         done: "已完成",
         error: "失败",
         cancelled: "已取消",
+      },
+    },
+
+    /* 输入框上方的派发汇总条：当前会话所有子 Agent 的折叠/展开总览 */
+    delegationSummary: {
+      title: "已派发 {n}",
+      expand: "展开",
+      collapse: "收起",
+      counts: {
+        running: "执行中",
+        waiting: "待你回答",
+        done: "已完成",
+        failed: "失败",
       },
     },
 
@@ -857,8 +872,10 @@ export default {
       hint: "Queued — it will run automatically when the current task finishes",
       header: "Queued · {n}",
       headerHint: "sends in order when the current task ends",
+      headerHintIdle: "The current task has finished — these haven't been sent",
       position: "Position {n}",
       sendsAfterTask: "Waits for the current task",
+      sendsNow: "A finished task won't send these · click Send to run now",
       sendsWithAttachments: "{n} attachment(s) · sends with the queue",
     },
 
@@ -993,6 +1010,19 @@ export default {
         done: "Completed",
         error: "Failed",
         cancelled: "Cancelled",
+      },
+    },
+
+    /* Dispatch summary above the composer: collapsed/expanded overview of this session's sub-agents */
+    delegationSummary: {
+      title: "{n} dispatched",
+      expand: "Expand",
+      collapse: "Collapse",
+      counts: {
+        running: "Running",
+        waiting: "Awaiting answer",
+        done: "Completed",
+        failed: "Failed",
       },
     },
 

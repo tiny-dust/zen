@@ -106,6 +106,15 @@ function lastAssistantOf(messages: ChatMessage[]): ChatMessage | undefined {
 }
 
 /**
+ * 问询来源键：同一来源（同一个子 Agent / 主 Agent）的题目共享一个键。
+ * 不同来源的问询互相独立——答完一个来源的题就投递，不必等另一个来源；
+ * 同来源多题仍走「暂存 + 统一提交」。
+ */
+export function askSourceKey(ask: AskUserQuestionEvent | undefined): string {
+  return ask?.sourceSessionId ?? ask?.agentName ?? "";
+}
+
+/**
  * 运行证据事件：这些事件到达即证明对应会话有活跃 run。用于给「非本 UI 发起」
  * 的运行（计划任务后台执行、渲染层重载后仍在跑的 run）恢复运行态——
  * 本 UI 自己发起的 run 在 send() 时已置 thinking，不依赖这里。
@@ -236,6 +245,27 @@ export function createChatEventGateway(ctx: ChatEventContext) {
   }
 
   /**
+   * 「待确认」自愈：答完的那一刻运行态可能还没回到 running（暂停、状态事件晚到），
+   * resumeStatusIfIdle 会静默跳过，侧栏就一直挂着「待确认」。run 继续产出时按
+   * 手头真实待答项重算一次：还有别的问询/审批就保持，没有就归位到「进行中」。
+   */
+  function settleNeedsAction(id: string, status: AgentRunStatus): void {
+    if (sessionStatusStore.get(id) !== "needs_action") {
+      return;
+    }
+    if (status !== "thinking" && status !== "answering" && status !== "tool-running") {
+      return;
+    }
+    const pending =
+      id === ctx.sessionId.value
+        ? !!ctx.pendingApproval.value || ctx.pendingAsks.value.length > 0
+        : ctx.stashedApprovals.has(id) || (ctx.stashedAsks.get(id)?.length ?? 0) > 0;
+    if (!pending) {
+      sessionStatusStore.set(id, "running");
+    }
+  }
+
+  /**
    * 非当前会话的后台事件：面板数据（Agent 树 / 进程 / 任务清单 / 参考）按会话
    * 写进对应 store 的桶（store 内按 activeKey 分流，不会劫持当前视图），
    * 运行态由 sessionStatusStore 维护并播提示音。子 Agent 会话（sessionId 带 ::）
@@ -310,6 +340,9 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       case "insert_ended":
         backgroundInserts.delete(id);
         break;
+      case "status":
+        settleNeedsAction(id, event.status);
+        break;
       case "approval_request":
       case "ask_user":
         if (event.type === "approval_request") {
@@ -351,7 +384,13 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         } else {
           ctx.stashedApprovals.delete(id);
         }
-        sessionStatusStore.set(id, "running");
+        // 还有别的挂起问询/审批：仍是「待确认」，否则会把还在等答案的会话标成进行中
+        sessionStatusStore.set(
+          id,
+          ctx.stashedApprovals.has(id) || ctx.stashedAsks.get(id)?.length
+            ? "needs_action"
+            : "running",
+        );
         if (!ctx.stashedApprovals.has(id) && !ctx.stashedAsks.get(id)?.length) {
           notifiedBackgroundActions.delete(id);
         }
@@ -637,6 +676,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         } else {
           ctx.isPaused.value = false;
         }
+        settleNeedsAction(ctx.sessionId.value, event.status);
         break;
       case "error":
         ctx.lastError.value = event.message;
@@ -724,6 +764,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.status.value = "thinking";
         ctx.phase.value = "thinking";
         ctx.statusText.value = i18n.global.t("app.chat.insertRunning");
+        settleNeedsAction(ctx.sessionId.value, "thinking");
         break;
       case "insert_ended":
         // 插入阶段结束但原 run 没恢复（取消/失败）：解除锁定，否则之后再也不能插入
@@ -739,6 +780,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.isPaused.value = false;
         ctx.status.value = "thinking";
         ctx.statusText.value = i18n.global.t("app.chat.originalResumed");
+        settleNeedsAction(ctx.sessionId.value, "thinking");
         break;
       case "sub_agent_retry_started":
         // 上一次 done 已结束（也可能是 error）：新回复与旧气泡及 run summary 隔离
@@ -838,8 +880,9 @@ export function createChatEventGateway(ctx: ChatEventContext) {
   }
 
   /**
-   * 暂存一个回答：多问询时先记在本地（可返回修改），等全部答完再统一提交；
-   * 只有一道题时保持「点一下就回答」的即时提交。
+   * 暂存一个回答：同一来源还有其它待答题时先记在本地（可返回修改），
+   * 等该来源全部答完再统一提交；该来源只剩这一题时立即提交。
+   * 来源彼此独立——不能因为别的子 Agent 还有题没答，就把这一题也扣住。
    */
   async function answerAsk(askId: string, answer: string): Promise<void> {
     const trimmed = answer.trim();
@@ -847,15 +890,24 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       return;
     }
     ctx.askAnswers.value = { ...ctx.askAnswers.value, [askId]: trimmed };
-    const others = ctx.pendingAsks.value.filter((item) => item.askId !== askId);
-    if (others.length === 0) {
+    const current = ctx.pendingAsks.value.find((item) => item.askId === askId);
+    const sourceKey = askSourceKey(current);
+    const siblings = ctx.pendingAsks.value.filter(
+      (item) => item.askId !== askId && askSourceKey(item) === sourceKey,
+    );
+    if (siblings.length === 0) {
       await submitAsk(askId, trimmed);
     }
   }
 
-  /** 提交全部已暂存的回答（多问询「提交全部回答」按钮） */
-  async function submitAskAnswers(): Promise<void> {
-    const pending = [...ctx.pendingAsks.value];
+  /**
+   * 提交已暂存的回答。传 sourceKey 时只提交该来源（「提交全部回答」按来源分批），
+   * 不传则提交全部已暂存回答。
+   */
+  async function submitAskAnswers(sourceKey?: string): Promise<void> {
+    const pending = ctx.pendingAsks.value.filter(
+      (ask) => sourceKey === undefined || askSourceKey(ask) === sourceKey,
+    );
     for (const ask of pending) {
       const answer = ctx.askAnswers.value[ask.askId];
       if (answer) {
@@ -871,13 +923,27 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     if (!zen || !askId || !trimmed) {
       return;
     }
+    const index = ctx.pendingAsks.value.findIndex((item) => item.askId === askId);
+    const ask = ctx.pendingAsks.value[index];
     ctx.pendingAsks.value = ctx.pendingAsks.value.filter((item) => item.askId !== askId);
     if (ctx.askAnswers.value[askId] !== undefined) {
       const next = { ...ctx.askAnswers.value };
       delete next[askId];
       ctx.askAnswers.value = next;
     }
-    await zen.agent.resolveAsk(ctx.sessionId.value, { askId, answer: trimmed });
+    try {
+      await zen.agent.resolveAsk(ctx.sessionId.value, { askId, answer: trimmed });
+    } catch (error) {
+      // 投递失败：题目与答案放回原处，用户可以重试，答案不静默丢失
+      if (ask && !ctx.pendingAsks.value.some((item) => item.askId === askId)) {
+        const restored = [...ctx.pendingAsks.value];
+        restored.splice(Math.min(Math.max(index, 0), restored.length), 0, ask);
+        ctx.pendingAsks.value = restored;
+      }
+      ctx.askAnswers.value = { ...ctx.askAnswers.value, [askId]: trimmed };
+      ctx.statusText.value = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
   }
 
   function dismissApproval(): void {

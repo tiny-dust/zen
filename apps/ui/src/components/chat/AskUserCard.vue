@@ -6,15 +6,17 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useChatStore } from "@/stores/chat";
+import { askSourceKey } from "@/stores/chat-events";
 
 import type { AskUserOption, AskUserOptionPriority, AskUserQuestionEvent } from "@zen/shared";
 import { askOptionLabel, askOptionPriority, sortAskOptions } from "@zen/shared";
 
 /**
  * askUser 提问卡片：Agent 请求用户决策时显示在输入框上方。
- * 多问询合并为一张卡：单题展示 + 进度指示。答完一题先暂存（可在卡内返回修改），
- * 自动跳到下一道未答的题；全部答完后点「提交全部回答」一次性交给 Agent。
- * 只有一道题时保持「点一下即回答」的即时提交。
+ * 多问询合并为一张卡：单题展示 + 进度指示。按来源（子 Agent / 主 Agent）分组：
+ * 同一来源多题时答完一题先暂存（可在卡内返回修改），自动跳到本来源下一道未答的题，
+ * 全部答完后点「提交全部回答」一次性交给 Agent；来源只有一题时保持「点一下即回答」的即时提交。
+ * 不同来源互相独立——答完一个来源不必等另一个来源。
  * 优先级落在选项上：每条预设选项带推荐等级徽标（强烈推荐/推荐/一般/不推荐），
  * 列表按推荐度排序，帮助用户一眼看出模型更倾向哪条。
  */
@@ -41,10 +43,23 @@ function isAnswered(ask: AskUserQuestionEvent): boolean {
   return stagedAnswer(ask.askId).length > 0;
 }
 
+/** 全局已答计数：卡头进度展示（可跨来源） */
 const answeredCount = computed(() => asks.value.filter(isAnswered).length);
-const allAnswered = computed(() => asks.value.length > 0 && answeredCount.value === asks.value.length);
-/** 多问询：走「暂存 + 统一提交」，单问询即答 */
-const isBatch = computed(() => asks.value.length > 1);
+
+/**
+ * 与当前题同来源的问询：不同子 Agent 的问询互相独立——
+ * 批量暂存与「提交全部回答」只针对本来源，答完别的来源的题与本来源无关。
+ */
+const sourceAsks = computed(() => {
+  const key = askSourceKey(current.value);
+  return asks.value.filter((item) => askSourceKey(item) === key);
+});
+const answeredInSource = computed(() => sourceAsks.value.filter(isAnswered).length);
+const allAnsweredInSource = computed(
+  () => sourceAsks.value.length > 0 && answeredInSource.value === sourceAsks.value.length,
+);
+/** 本来源多问询：走「暂存 + 统一提交」；本来源只有一题则答完即投递 */
+const isBatch = computed(() => sourceAsks.value.length > 1);
 
 /** 选项推荐等级 → 徽标文案 / 悬浮说明 / 配色；等级是模型对「选项」的推荐，不是问题优先级 */
 const OPTION_LEVEL_LABEL_KEY: Record<AskUserOptionPriority, string> = {
@@ -110,38 +125,53 @@ watch(
   },
 );
 
-/** 跳到下一道未作答的题（从当前题往后找，绕回队首）；都答完则停在当前题 */
+/**
+ * 跳到本来源下一道未作答的题（绕回本来源队首）；本来源都答完则停在当前题，
+ * 让「提交全部回答」栏继续可见——别的子 Agent 的题不在这里顺手接手。
+ */
 function jumpToNextUnanswered(fromId: string) {
   const list = asks.value;
   const from = list.findIndex((item) => item.askId === fromId);
   if (from < 0) {
     return;
   }
-  for (let step = 1; step <= list.length; step += 1) {
-    const index = (from + step) % list.length;
-    const ask = list[index];
+  const sourceKey = askSourceKey(list[from]);
+  const sourceIndices = list
+    .map((item, index) => (askSourceKey(item) === sourceKey ? index : -1))
+    .filter((index) => index >= 0);
+  const start = sourceIndices.indexOf(from);
+  for (let step = 1; step <= sourceIndices.length; step += 1) {
+    const index = sourceIndices[(start + step) % sourceIndices.length];
+    const ask = index === undefined ? undefined : list[index];
     if (ask && !isAnswered(ask)) {
-      currentIndex.value = index;
+      currentIndex.value = index!;
       return;
     }
   }
-  currentIndex.value = Math.min(from, list.length - 1);
+  currentIndex.value = from;
 }
 
 /**
- * 回答当前题：多问询先暂存（可返回修改）并自动跳到下一题；
- * 单问询由 store 立即提交，卡片随之收掉。
+ * 回答当前题：本来源多题时先暂存（可返回修改）并自动跳到下一题；
+ * 本来源只剩这一题时由 store 立即提交，卡片随之收掉。
+ * 投递失败时草稿与暂存答案都保留，用户可以再点一次重试。
  */
 async function answer(ask: AskUserQuestionEvent, value: string) {
   const trimmed = value.trim();
   if (!trimmed) {
     return;
   }
-  await chatStore.answerAsk(ask.askId, trimmed);
+  // 答题前判定：单题来源提交后该题会从队列消失，不能再读 isBatch
+  const batch = isBatch.value;
+  try {
+    await chatStore.answerAsk(ask.askId, trimmed);
+  } catch {
+    return;
+  }
   const draft = draftOf(ask.askId);
   draft.picked = [];
   draft.freeText = "";
-  if (isBatch.value) {
+  if (batch) {
     jumpToNextUnanswered(ask.askId);
   }
 }
@@ -207,14 +237,17 @@ function submitFreeText(ask: AskUserQuestionEvent) {
   void answer(ask, draft.freeText);
 }
 
-/** 统一提交：把所有已暂存的回答一次性交给 Agent */
+/** 统一提交：只提交当前来源已暂存的回答，别的子 Agent 不受影响 */
 async function submitAll() {
-  if (!allAnswered.value || submitting.value) {
+  if (!allAnsweredInSource.value || submitting.value) {
     return;
   }
+  const sourceKey = askSourceKey(current.value);
   submitting.value = true;
   try {
-    await chatStore.submitAskAnswers();
+    await chatStore.submitAskAnswers(sourceKey);
+  } catch {
+    // 投递失败的题已由 store 回填到队列与暂存答案，按钮保持可用以便重试
   } finally {
     submitting.value = false;
   }
@@ -401,7 +434,7 @@ async function submitAll() {
       </div>
     </div>
 
-    <!-- 多问询：统一提交栏（答完全部才可提交，提交前可返回修改） -->
+    <!-- 本来源多问询：统一提交栏（只针对当前来源，答完本来源全部题才可提交） -->
     <div
       v-if="isBatch"
       class="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--color-line-soft)] pt-2.5"
@@ -409,13 +442,13 @@ async function submitAll() {
       <span class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-mut)]" :title="t('chat.ask.submitAllHint')">
         {{ t("chat.ask.submitAllHint") }}
       </span>
-      <Button size="sm" :disabled="!allAnswered || submitting" @click="submitAll">
+      <Button size="sm" :disabled="!allAnsweredInSource || submitting" @click="submitAll">
         <Send class="size-3.5" aria-hidden="true" />
         {{
           submitting
             ? t("chat.ask.submitting")
-            : allAnswered
-              ? t("chat.ask.submitAllCount", { n: answeredCount, total: asks.length })
+            : allAnsweredInSource
+              ? t("chat.ask.submitAllCount", { n: answeredInSource, total: sourceAsks.length })
               : t("chat.ask.submitAll")
         }}
       </Button>

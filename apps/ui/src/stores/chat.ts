@@ -392,7 +392,10 @@ export const useChatStore = defineStore("chat", () => {
    */
   const insertActive = ref(false);
 
-  /** 队列条「插入执行」：打断当前 run，该消息以最高权重先执行，完成后原任务自动续跑 */
+  /**
+   * 队列条主按钮：运行中 = 插入执行（打断当前 run，该消息先跑，完成后原任务自动续跑）；
+   * 空闲 = 立刻发送这一条（任务已在 cancelled/error 等终态结束，没人会再续发队列）。
+   */
   async function insertQueued(id: string) {
     const zen = window.zen;
     const item = queue.queuedMessages.value.find((entry) => entry.id === id);
@@ -400,7 +403,14 @@ export const useChatStore = defineStore("chat", () => {
     if (insertActive.value) {
       return;
     }
-    if (!zen || !item || !isRunning.value) {
+    if (!zen || !item) {
+      return;
+    }
+    // 空闲分支：队列卡在终态时没有续发路径，主按钮承担「发这条」——
+    // 出队并把正文/附件快照放回 composer，走正常发送通道（允许带附件）
+    if (!isRunning.value) {
+      queue.edit(id);
+      await send();
       return;
     }
     // 插入通道只传文本：带附件的排队消息不支持插入执行，UI 已禁用按钮，等队列轮到自动发送

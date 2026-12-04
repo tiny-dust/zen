@@ -8,6 +8,7 @@ import FileIcon from "@/components/files/FileIcon.vue";
 import ComposerEditor from "@/components/chat/ComposerEditor.vue";
 import ImageStudioDialog from "@/components/chat/ImageStudioDialog.vue";
 import AskUserCard from "@/components/chat/AskUserCard.vue";
+import DelegationSummary from "@/components/chat/DelegationSummary.vue";
 import EffortSlider from "@/components/chat/EffortSlider.vue";
 import ModelPicker from "@/components/chat/ModelPicker.vue";
 import PermissionPicker from "@/components/chat/PermissionPicker.vue";
@@ -504,8 +505,9 @@ function removeAttachment(id: string) {
       <!-- Agent 提问卡：贴在输入框上方，回答动作紧邻输入位置 -->
       <AskUserCard v-if="chatStore.pendingAsk" class="mb-2" />
 
-      <!-- 本会话调用感知：Agent 用了哪些技能 / MCP 服务，弹出动效 tag -->
-      <SkillUsageTags />
+      <!-- 派发汇总：当前会话的子 Agent 压成一行（零数据时组件自身不渲染），
+           常驻输入区顶部——消息再刷新也不会把它滚走 -->
+      <DelegationSummary />
 
       <!-- 技能面板：技能目录带 panel.json 就渲染（自带 HTML 走沙箱 iframe，否则内置指标行） -->
       <SkillPanelHost />
@@ -578,7 +580,7 @@ function removeAttachment(id: string) {
       </div>
 
       <!-- 附件区：图片给缩略图（能直接看清是哪张），其它文件给信息行，两类视觉上分开 -->
-      <div v-if="attachments.length" class="mb-2 flex flex-col gap-1.5">
+      <div v-if="attachments.length" data-composer-attachments="" class="mb-2 flex flex-col gap-1.5">
         <div v-if="imageAttachments.length" class="flex flex-wrap items-start gap-1.5">
           <div
             v-for="att in imageAttachments"
@@ -661,8 +663,13 @@ function removeAttachment(id: string) {
         </div>
       </div>
 
+      <!-- 本会话调用感知：Agent 用了哪些技能 / MCP 服务，弹出动效 tag。
+           固定在输入壳正上方：tag 与输入框永远相邻，附件一律排在它之上（无 tag 时自身不渲染） -->
+      <SkillUsageTags />
+
       <!-- 输入壳：细边框 + 圆角，聚焦或拖入文件时描边强调色 -->
       <div
+        data-composer-shell=""
         class="rounded-2xl border bg-[var(--color-composer-surface)] px-3 pb-2.5 pt-3 shadow-[var(--shadow-composer)] transition-colors focus-within:border-[color-mix(in_srgb,var(--color-accent)_45%,var(--color-line))]"
         :class="
           dragging
@@ -696,6 +703,7 @@ function removeAttachment(id: string) {
         <QueuedMessages
           :items="queuedMessages"
           :insert-disabled="chatStore.insertActive"
+          :running="isRunning"
           @promote="chatStore.promoteQueued"
           @edit="chatStore.editQueued"
           @remove="chatStore.removeQueued"

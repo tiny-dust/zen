@@ -9,9 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ChatComposer from "@/components/chat/ChatComposer.vue";
 import { hasOpenOverlayLayer } from "@/composables/useBrowserOverlayAutoGuard";
 import { setAppLocale } from "@/locales";
+import { useAgentsStore } from "@/stores/agents";
 import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
+import { useSkillUsageStore } from "@/stores/skill-usage";
 
 import type { ProviderSummary } from "@zen/shared";
 
@@ -70,7 +72,8 @@ function stubZen() {
 
 const wrappers: ReturnType<typeof mount>[] = [];
 
-function composer() {
+/** 挂载 ChatComposer；传 `{ Xxx: false }` 取消默认 stub，让该组件真实渲染（顺序断言需要） */
+function composer(stubOverrides: Record<string, boolean> = {}) {
   const wrapper = mount(ChatComposer, {
     attachTo: document.body,
     global: {
@@ -86,8 +89,10 @@ function composer() {
         ComposerBranchPicker: true,
         GoalChip: true,
         SkillUsageTags: true,
+        DelegationSummary: true,
         QueuedMessages: true,
         AskUserCard: true,
+        ...stubOverrides,
       },
     },
   });
@@ -378,5 +383,84 @@ describe("ChatComposer 发送交互", () => {
 
     await wrapper.get(".composer-editor").trigger("keydown", { key: "Escape" });
     expect(browser.overlayDepth).toBe(0);
+  });
+});
+
+// 输入区从上到下的固定顺序：提问卡 → 派发汇总 → 技能面板 / 语音 / 元素引用 → 附件 → 技能 tag → 输入壳。
+// 汇总卡与 tag 行都放在输入区容器里（容器本身 flex-none 贴底），消息刷新不会把它们推走。
+describe("ChatComposer 输入区顺序", () => {
+  const TAGS_LABEL = "本会话已调用的技能与 MCP 服务";
+  const imageAttachment = {
+    id: "att-1",
+    name: "shot.png",
+    path: "/cache/shot.png",
+    size: 1024,
+    isImage: true,
+  };
+
+  it("技能 tag 行排在附件之后、输入壳之前，且与输入壳相邻", async () => {
+    const wrapper = composer({ SkillUsageTags: false });
+    const chat = useChatStore();
+    chat.attachments = [imageAttachment];
+    useSkillUsageStore().noteSkills(chat.sessionId, ["demo-skill"]);
+    await wrapper.vm.$nextTick();
+
+    const attachments = wrapper.get("[data-composer-attachments]").element;
+    const tags = wrapper.get(`[aria-label="${TAGS_LABEL}"]`).element;
+    const shell = wrapper.get("[data-composer-shell]").element;
+
+    expect(tags.textContent).toContain("demo-skill");
+    expect(
+      attachments.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(tags.compareDocumentPosition(shell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 中间不夹任何节点：tag 行与输入壳是相邻兄弟
+    expect(tags.nextElementSibling).toBe(shell);
+  });
+
+  it("没有技能 tag 时不渲染 tag 行，附件与输入壳直接相邻", async () => {
+    const wrapper = composer({ SkillUsageTags: false });
+    const chat = useChatStore();
+    chat.attachments = [imageAttachment];
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find(`[aria-label="${TAGS_LABEL}"]`).exists()).toBe(false);
+    const shell = wrapper.get("[data-composer-shell]").element;
+    expect(shell.previousElementSibling).toBe(
+      wrapper.get("[data-composer-attachments]").element,
+    );
+  });
+
+  it("派发汇总卡挂在输入区顶部，排在附件区之前", async () => {
+    const wrapper = composer({ DelegationSummary: false });
+    const chat = useChatStore();
+    const agents = useAgentsStore();
+    agents.ensureSession(chat.sessionId);
+    agents.applySnapshot({
+      sessionId: chat.sessionId,
+      agents: [
+        {
+          id: "agent-1",
+          sessionId: chat.sessionId,
+          parentId: null,
+          name: "前端专家",
+          task: "接入派发汇总卡",
+          status: "running" as const,
+          dependsOn: [],
+          attempts: 1,
+          maxAttempts: 1,
+          log: [],
+        },
+      ],
+      concurrency: { limit: 2, running: 1 },
+    });
+    chat.attachments = [imageAttachment];
+    await wrapper.vm.$nextTick();
+
+    const summary = wrapper.get("[data-delegation-summary]").element;
+    const attachments = wrapper.get("[data-composer-attachments]").element;
+    expect(
+      summary.compareDocumentPosition(attachments) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

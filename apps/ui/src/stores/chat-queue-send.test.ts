@@ -320,6 +320,67 @@ describe("运行中发送 = 排队编排", () => {
   });
 });
 
+describe("空闲时队列主按钮 = 立即发送", () => {
+  it("空闲（任务已在 cancelled 终态）点主按钮：走 agent.run 发出该条、清空队列，不调 agent.insert", async () => {
+    const chat = useChatStore();
+
+    agentRun.mockResolvedValue({ ok: true });
+    chat.input = "长任务";
+    await chat.send();
+
+    chat.input = "排队消息";
+    await chat.send();
+    expect(chat.queuedMessages).toHaveLength(1);
+    expect(chat.isRunning).toBe(true);
+
+    // 任务被取消：会话落 idle，队列按现状保留（这条路径没有续发调度）
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
+    expect(chat.isRunning).toBe(false);
+    expect(chat.queuedMessages).toHaveLength(1);
+
+    const queued = chat.queuedMessages[0]!;
+    await chat.insertQueued(queued.id);
+
+    expect(agentInsert).not.toHaveBeenCalled();
+    const request = agentRun.mock.calls.at(-1)?.[0] as { userMessage: string };
+    expect(request.userMessage).toBe("排队消息");
+    expect(chat.queuedMessages).toHaveLength(0);
+    // 走正常发送通道：本地落下用户气泡
+    expect(chat.messages.some((message) => message.content === "排队消息")).toBe(true);
+  });
+
+  it("空闲 + 带附件：点主按钮允许发送（agentRun 带附件），不被静默丢弃", async () => {
+    const chat = useChatStore();
+
+    agentRun.mockResolvedValue({ ok: true });
+    chat.input = "长任务";
+    await chat.send();
+
+    chat.addAttachment(
+      { name: "截图.png", type: "image/png", size: 10 } as unknown as File,
+      "/tmp/截图.png",
+    );
+    chat.input = "看这张图";
+    await chat.send();
+    expect(chat.queuedMessages[0]?.attachments?.map((item) => item.name)).toEqual(["截图.png"]);
+
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
+    const queued = chat.queuedMessages[0]!;
+    await chat.insertQueued(queued.id);
+
+    expect(agentInsert).not.toHaveBeenCalled();
+    const request = agentRun.mock.calls.at(-1)?.[0] as {
+      userMessage: string;
+      attachments?: Array<{ name: string }>;
+    };
+    expect(request.userMessage).toBe("看这张图");
+    expect(request.attachments?.map((item) => item.name)).toEqual(["截图.png"]);
+    expect(chat.queuedMessages).toHaveLength(0);
+    // 附件随消息发出，composer 不残留
+    expect(chat.attachments).toEqual([]);
+  });
+});
+
 describe("计划模式批准编排", () => {
   it("approvePlan 以「批准执行」消息 + approvePlan 标记发起 run", async () => {
     const chat = useChatStore();

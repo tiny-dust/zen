@@ -732,6 +732,33 @@ describe("createChatEventGateway askUser 暂存回答与统一提交", () => {
     expect(ctx.askAnswers.value).toEqual({});
   });
 
+  it("问询答完后运行仍在继续：侧栏从「待确认」回到「进行中」", () => {
+    const { ctx, handleStreamEvent } = setup();
+    const status = useSessionStatusStore();
+    handleStreamEvent({ type: "ask_user", sessionId: "s1", question: askOf("a1") });
+    expect(status.get("s1")).toBe("needs_action");
+
+    // 答完这一刻运行态还没回到 running（暂停 / 状态事件晚到），旧逻辑会残留「待确认」
+    handleStreamEvent({ type: "ask_resolved", sessionId: "s1", askId: "a1", toolCallId: "tc-a1", answer: "A" });
+    expect(ctx.pendingAsks.value).toHaveLength(0);
+
+    // run 继续产出 → 侧栏必须归位
+    handleStreamEvent({ type: "status", sessionId: "s1", status: "thinking" });
+    expect(status.get("s1")).toBe("running");
+  });
+
+  it("还有第二条问询没答：运行继续也保持「待确认」", () => {
+    const { ctx, handleStreamEvent } = setup();
+    const status = useSessionStatusStore();
+    handleStreamEvent({ type: "ask_user", sessionId: "s1", question: askOf("a1") });
+    handleStreamEvent({ type: "ask_user", sessionId: "s1", question: askOf("a2") });
+    handleStreamEvent({ type: "ask_resolved", sessionId: "s1", askId: "a1", toolCallId: "tc-a1", answer: "A" });
+    expect(ctx.pendingAsks.value.map((item) => item.askId)).toEqual(["a2"]);
+
+    handleStreamEvent({ type: "status", sessionId: "s1", status: "thinking" });
+    expect(status.get("s1")).toBe("needs_action");
+  });
+
   it("ask_resolved 事件清理该题暂存（在 Zen 内或飞书已回答）", async () => {
     const { ctx, handleStreamEvent, answerAsk } = setup();
     ctx.pendingAsks.value = [askOf("a1"), askOf("a2")];
@@ -745,5 +772,77 @@ describe("createChatEventGateway askUser 暂存回答与统一提交", () => {
     });
     expect(ctx.askAnswers.value).toEqual({});
     expect(ctx.pendingAsks.value.map((item) => item.askId)).toEqual(["a2"]);
+  });
+
+  it("不同来源：答一问立即投递，别的来源的题不被扣住", async () => {
+    const { ctx, resolveAsk, answerAsk } = setup();
+    ctx.pendingAsks.value = [
+      { ...askOf("a1"), sourceSessionId: "s1::ui", agentName: "UI/UX 专家" },
+      { ...askOf("a2"), sourceSessionId: "s1::be", agentName: "后端专家" },
+    ];
+    await answerAsk("a1", "A");
+    expect(resolveAsk).toHaveBeenCalledTimes(1);
+    expect(resolveAsk).toHaveBeenCalledWith("s1", { askId: "a1", answer: "A" });
+    expect(ctx.pendingAsks.value.map((item) => item.askId)).toEqual(["a2"]);
+  });
+
+  it("submitAskAnswers 传来源键只提交该来源的暂存", async () => {
+    const { ctx, resolveAsk, answerAsk, submitAskAnswers } = setup();
+    ctx.pendingAsks.value = [
+      { ...askOf("a1"), sourceSessionId: "s1::ui" },
+      { ...askOf("a2"), sourceSessionId: "s1::ui" },
+      { ...askOf("b1"), sourceSessionId: "s1::be" },
+    ];
+    await answerAsk("a1", "A");
+    await answerAsk("b1", "B");
+    // 后端只有一题：答完即投递；UI 还有一题未答，暂存不动
+    expect(resolveAsk).toHaveBeenCalledTimes(1);
+    expect(ctx.askAnswers.value).toEqual({ a1: "A" });
+
+    await answerAsk("a2", "C");
+    await submitAskAnswers("s1::ui");
+    expect(resolveAsk).toHaveBeenNthCalledWith(1, "s1", { askId: "b1", answer: "B" });
+    expect(resolveAsk).toHaveBeenNthCalledWith(2, "s1", { askId: "a1", answer: "A" });
+    expect(resolveAsk).toHaveBeenNthCalledWith(3, "s1", { askId: "a2", answer: "C" });
+    expect(ctx.pendingAsks.value).toHaveLength(0);
+    expect(ctx.askAnswers.value).toEqual({});
+  });
+
+  it("投递失败：题目与答案回填，允许重试", async () => {
+    const { ctx, resolveAsk, answerAsk } = setup();
+    ctx.pendingAsks.value = [{ ...askOf("a1"), sourceSessionId: "s1::ui" }];
+    resolveAsk.mockRejectedValueOnce(new Error("IPC 断了"));
+    await expect(answerAsk("a1", "A")).rejects.toThrow("IPC 断了");
+    expect(ctx.pendingAsks.value.map((item) => item.askId)).toEqual(["a1"]);
+    expect(ctx.askAnswers.value).toEqual({ a1: "A" });
+
+    await answerAsk("a1", "A");
+    expect(ctx.pendingAsks.value).toHaveLength(0);
+    expect(ctx.askAnswers.value).toEqual({});
+  });
+});
+
+describe("createChatEventGateway 后台问询状态", () => {
+  const question = (askId: string): AskUserQuestionEvent => ({
+    askId,
+    toolCallId: `tc-${askId}`,
+    question: `问题 ${askId}`,
+    options: [],
+    allowFreeText: true,
+  });
+
+  it("后台会话答完一题但仍有未答：保持「待确认」，最后一条答完才回「进行中」", () => {
+    const ctx = contextOf();
+    const status = useSessionStatusStore();
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "ask_user", sessionId: "s2", question: question("a1") });
+    handleStreamEvent({ type: "ask_user", sessionId: "s2", question: question("a2") });
+    expect(status.get("s2")).toBe("needs_action");
+
+    handleStreamEvent({ type: "ask_resolved", sessionId: "s2", askId: "a1", toolCallId: "tc-a1", answer: "A" });
+    expect(status.get("s2")).toBe("needs_action");
+
+    handleStreamEvent({ type: "ask_resolved", sessionId: "s2", askId: "a2", toolCallId: "tc-a2", answer: "B" });
+    expect(status.get("s2")).toBe("running");
   });
 });

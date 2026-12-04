@@ -144,4 +144,96 @@ describe("AskUserCard", () => {
     });
     expect(chat.pendingAsks).toHaveLength(0);
   });
+
+  it("不同来源的问询互相独立：答完 A 立即投递，B 的题与草稿原样保留", async () => {
+    const chat = store();
+    chat.pendingAsks = [
+      { ...askOf("a1", "UI 专家的问询"), sourceSessionId: "s1::ui", agentName: "UI/UX 专家" },
+      { ...askOf("a2", "后端的问询"), sourceSessionId: "s1::be", agentName: "后端专家" },
+      { ...askOf("a3", "前端的问询"), sourceSessionId: "s1::fe", agentName: "前端专家" },
+    ];
+    const wrapper = mount(AskUserCard);
+    // 来源各 1 题：没有「提交全部回答」栏，点选项立即投递
+    expect(wrapper.text()).not.toContain("提交全部回答");
+
+    await wrapper.findAll('[role="option"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(resolveAsk).toHaveBeenCalledTimes(1);
+    expect(resolveAsk).toHaveBeenCalledWith(expect.any(String), {
+      askId: "a1",
+      answer: "选项 A",
+    });
+    // 别的来源的题仍在队列里
+    expect(chat.pendingAsks.map((item) => item.askId)).toEqual(["a2", "a3"]);
+    expect(wrapper.text()).toContain("后端的问询");
+
+    // 第二题填一半，切到下一题再切回：草稿仍在，也没有被顺手投递
+    await wrapper.find('input[aria-label="自由回答"]').setValue("半截草稿");
+    await wrapper.find('[aria-label="第 2 问"]').trigger("click");
+    expect(wrapper.text()).toContain("前端的问询");
+    await wrapper.find('[aria-label="第 1 问"]').trigger("click");
+    expect(wrapper.text()).toContain("后端的问询");
+    const input = wrapper.find('input[aria-label="自由回答"]').element as HTMLInputElement;
+    expect(input.value).toBe("半截草稿");
+    expect(resolveAsk).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("同来源多题：答一题只暂存，提交全部才按题序投递", async () => {
+    const chat = store();
+    chat.pendingAsks = [
+      { ...askOf("a1", "UI 第一问"), sourceSessionId: "s1::ui", agentName: "UI/UX 专家" },
+      { ...askOf("a2", "UI 第二问"), sourceSessionId: "s1::ui", agentName: "UI/UX 专家" },
+      { ...askOf("b1", "后端唯一一问"), sourceSessionId: "s1::be", agentName: "后端专家" },
+    ];
+    const wrapper = mount(AskUserCard);
+    await wrapper.findAll('[role="option"]')[0]!.trigger("click");
+    await flushPromises();
+    // 本来源还有一题未答：只暂存
+    expect(resolveAsk).not.toHaveBeenCalled();
+    expect(chat.askAnswers).toEqual({ a1: "选项 A" });
+    expect(wrapper.text()).toContain("UI 第二问");
+
+    const submitAll = () =>
+      wrapper.findAll("button").find((item) => item.text().includes("提交全部回答"))!;
+    expect(submitAll().attributes("disabled")).toBeDefined();
+
+    await wrapper.findAll('[role="option"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(chat.askAnswers).toEqual({ a1: "选项 A", a2: "选项 A" });
+    // 只按本来源的进度显示
+    expect(submitAll().text()).toContain("2/2");
+    expect(submitAll().attributes("disabled")).toBeUndefined();
+
+    await submitAll().trigger("click");
+    await flushPromises();
+    expect(resolveAsk).toHaveBeenCalledTimes(2);
+    expect(resolveAsk).toHaveBeenNthCalledWith(1, expect.any(String), { askId: "a1", answer: "选项 A" });
+    expect(resolveAsk).toHaveBeenNthCalledWith(2, expect.any(String), { askId: "a2", answer: "选项 A" });
+    // 后端那一题不在本来源的提交范围内
+    expect(chat.pendingAsks.map((item) => item.askId)).toEqual(["b1"]);
+    wrapper.unmount();
+  });
+
+  it("投递失败：题目与答案回填，卡片可再次提交", async () => {
+    const chat = store();
+    chat.pendingAsks = [
+      { ...askOf("a1", "唯一一问"), sourceSessionId: "s1::ui", agentName: "UI/UX 专家" },
+    ];
+    resolveAsk.mockRejectedValueOnce(new Error("IPC 断了"));
+    const wrapper = mount(AskUserCard);
+
+    await wrapper.findAll('[role="option"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(chat.pendingAsks.map((item) => item.askId)).toEqual(["a1"]);
+    expect(chat.askAnswers).toEqual({ a1: "选项 A" });
+    expect(wrapper.text()).toContain("唯一一问");
+
+    // 再点一次即可重试，答案不被吞掉
+    await wrapper.findAll('[role="option"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(resolveAsk).toHaveBeenCalledTimes(2);
+    expect(chat.pendingAsks).toHaveLength(0);
+    wrapper.unmount();
+  });
 });
