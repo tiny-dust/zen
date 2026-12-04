@@ -60,12 +60,17 @@ function buttonByText(text: string): HTMLButtonElement {
 }
 
 function setInputValue(selector: string, value: string) {
-  const input = document.querySelector<HTMLInputElement>(selector);
+  const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
   if (!input) {
     throw new Error(`找不到输入框 ${selector}`);
   }
   input.value = value;
   input.dispatchEvent(new Event("input"));
+}
+
+/** 模拟 Electron IPC 的结构化克隆：Vue 响应式 Proxy 过不去，会和真实保存一样抛错 */
+function saveThroughStructuredClone(rows: ExpertProfile[]): ExpertProfile[] {
+  return structuredClone(rows);
 }
 
 beforeEach(() => {
@@ -141,6 +146,66 @@ describe("ExpertsSection", () => {
     expect(nameInput?.value).toBe("数据专家");
     expect(document.querySelector<HTMLInputElement>("#expert-scope")?.value).toBe("检索与清洗");
     expect(document.body.textContent ?? "").toContain("保存失败");
+  });
+
+  // 回归：保存参数含 Vue 响应式 Proxy 时，Electron IPC 结构化克隆会抛
+  // "An object could not be cloned"，用户看到「保存失败」。
+  it("编辑已指定模型的专家并保存：save 参数可直接结构化克隆（回归）", async () => {
+    const { save } = stubZen({
+      experts: [profile({ model: { providerId: "p1", modelId: "m1" } })],
+      save: async (rows) => saveThroughStructuredClone(rows),
+    });
+    await mountSection();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label^="编辑"]')?.click();
+    await flushPromises();
+    setInputValue("#expert-instructions", "第一行指令\n第二行指令");
+    await flushPromises();
+
+    buttonByText("保存").click();
+    await flushPromises();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const received = save.mock.calls[0]![0] as ExpertProfile[];
+    const rows = saveThroughStructuredClone(received);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.instructions).toBe("第一行指令\n第二行指令");
+    expect(rows[0]!.model).toEqual({ providerId: "p1", modelId: "m1" });
+    expect(rows[0]!.enabled).toBe(true);
+    expect(document.body.textContent ?? "").not.toContain("保存失败");
+  });
+
+  it("只编辑一位继承模型的专家：另一位专家原样保留且 save 参数可克隆（回归）", async () => {
+    const other = profile({ id: "expert-2", name: "运维专家", scope: "部署与排障", enabled: false });
+    const { save } = stubZen({
+      experts: [profile(), other],
+      save: async (rows) => saveThroughStructuredClone(rows),
+    });
+    await mountSection();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label^="编辑"]')?.click();
+    await flushPromises();
+    setInputValue("#expert-instructions", "改过的指令\n带换行");
+    await flushPromises();
+
+    buttonByText("保存").click();
+    await flushPromises();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const rows = saveThroughStructuredClone(save.mock.calls[0]![0] as ExpertProfile[]);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((item) => item.id)).toEqual(["expert-1", "expert-2"]);
+    expect(rows[0]!.instructions).toBe("改过的指令\n带换行");
+    expect(rows[0]!.model).toBe(null);
+    expect(rows[1]).toEqual({
+      id: "expert-2",
+      name: "运维专家",
+      scope: "部署与排障",
+      instructions: "你是一名资深前端工程师。",
+      model: null,
+      enabled: false,
+    });
+    expect(document.body.textContent ?? "").not.toContain("保存失败");
   });
 });
 

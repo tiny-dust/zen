@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 
 import type { ExpertProfile } from "@zen/shared";
 
+import { toPlain } from "@/lib/utils";
 import { i18n } from "@/locales";
 
 /**
@@ -60,7 +61,8 @@ export const useExpertsStore = defineStore("experts", () => {
     if (!zen?.experts) {
       throw new Error(i18n.global.t("settings.agent.experts.unavailable"));
     }
-    const rows = await zen.experts.save(next);
+    // 列表内含 Vue 响应式对象（编辑行 draft.model、未编辑行原对象），直接过 IPC 会克隆失败
+    const rows = await zen.experts.save(toPlain(next));
     experts.value = rows;
     loaded.value = true;
     error.value = "";
