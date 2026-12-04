@@ -67,6 +67,7 @@ import { registerMemoryIpc } from "./memory-ipc";
 import { registerSchedulerIpc, shutdownScheduler } from "./scheduler-ipc";
 import { registerTasksIpc, shutdownTasks } from "./tasks-ipc";
 import { registerLarkIpc, shutdownLark, syncLarkGatewayWithSettings } from "./lark/ipc";
+import { registerWorkIntegrationIpc, shutdownWorkIntegration } from "./work-integration/ipc";
 import { registerWindowControlsIpc, registerTitleBarOverlayThemeSync, titleBarOverlayOptions } from "./window-controls";
 import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities/ipc";
 import { unregisterAllGlobalShortcuts } from "./global-shortcuts";
@@ -658,6 +659,7 @@ app.whenReady().then(() => {
   registerSystemAbilitiesIpc();
   // 定时任务：IPC + 每分钟调度循环（含启动补跑错过的 daily 任务）
   registerSchedulerIpc(broadcast, sessions);
+  registerWorkIntegrationIpc(broadcast);
   // 持续任务：IPC + 队列/执行循环（复用旧计划的到期算法，独立于上面的定时任务）
   registerTasksIpc(broadcast, sessions);
   registerWindowControlsIpc();
@@ -721,6 +723,7 @@ app.on("will-quit", () => {
   shutdownSystemAbilities();
   shutdownLark();
   shutdownScheduler();
+  shutdownWorkIntegration();
   shutdownTasks();
   shutdownGoalReminders();
   // 侧聊在跑的 run：取消并清空登记（记录已落库，重启后按记录继续）

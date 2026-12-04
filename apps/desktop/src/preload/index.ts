@@ -13,6 +13,7 @@ import { featureApi } from "./feature";
 import { gitApi } from "./git";
 import { imagesApi } from "./images";
 import { larkApi } from "./lark";
+import { workIntegrationApi } from "./work-integration";
 import { mcpApi } from "./mcp";
 import { memoryApi } from "./memory";
 import { modelsApi } from "./models";
@@ -62,6 +63,7 @@ const zen = {
   ...externalSessionsApi,
   ...syncApi,
   ...larkApi,
+  ...workIntegrationApi,
   ...remoteApi,
   ...workspaceApi,
   ...sessionApi,

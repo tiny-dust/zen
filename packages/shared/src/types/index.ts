@@ -32,6 +32,7 @@ export * from "./error-reports";
 export * from "./external-agent";
 export * from "./side-chat";
 export * from "./git-worktree";
+export * from "./work-integration";
 
 export * from "../theme/custom";
 export * from "../theme/color";
