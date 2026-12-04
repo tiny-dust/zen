@@ -33,6 +33,7 @@ export type {
 export * from "./multi-agent";
 export * from "./resource-lock";
 export * from "./multi-agent-instructions";
+export * from "./expert-enforcement";
 export { SubAgentTranscript } from "./sub-agent-transcript";
 export { runWorkflow, validateWorkflow, workflowEffectKey } from "./workflow";
 export type {

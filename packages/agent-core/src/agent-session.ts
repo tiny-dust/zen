@@ -42,6 +42,7 @@ import type { StreamPartState } from "./agent-stream";
 import { sanitizePersistedModelHistory } from "./model-history";
 import type { PersistedModelHistory } from "./model-history";
 import { expertInstructions, subAgentInstructions } from "./multi-agent-instructions";
+import { EXPERT_DELEGATION_NUDGE, shouldForceExpertDelegation } from "./expert-enforcement";
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 import { SubAgentTranscript } from "./sub-agent-transcript";
 
@@ -314,6 +315,8 @@ export class AgentSession {
    * 载入快照建新基线，旧会话此后的写回会用陈旧历史覆盖新基线（竞态），必须挡住。
    */
   private historyPersistEnabled = true;
+  /** 专家模式纠正只做一次：模型坚持不派发时也要正常收尾，不能卡在循环里 */
+  private expertNudged = false;
 
   constructor(config: AgentSessionConfig) {
     // Claude 新一代模型（fable/opus-5/sonnet-5/4.6+）只认 thinking adaptive + output_config.effort；
@@ -879,6 +882,8 @@ export class AgentSession {
     this.lastCompactStep = -1;
     this.pending = null;
     this.openTools.clear();
+    // 新任务重新计一次：上一轮的纠正不继承
+    this.expertNudged = false;
     this.runActive = true;
     this.controller = new AbortController();
     this.config.emit({ type: "status", sessionId: this.sessionId, status: "thinking" });
@@ -1083,11 +1088,15 @@ export class AgentSession {
   /** 插入 run 结束后恢复原 run：从 checkpoint 续跑（continueLoop） */
   private async finishInsertPhase(): Promise<void> {
     this.inserting = false;
-    if (this.runActive && this.paused) {
-      this.config.emit({ type: "original_resumed", sessionId: this.sessionId });
-      this.paused = false;
-      await this.continueLoop();
+    const resumed = this.runActive && this.paused;
+    // 没恢复时要显式告知渲染层：否则插入锁定（insertActive）永远不解除，表现为「再也不能插入」
+    if (!resumed) {
+      this.config.emit({ type: "insert_ended", sessionId: this.sessionId, resumed: false });
+      return;
     }
+    this.config.emit({ type: "original_resumed", sessionId: this.sessionId });
+    this.paused = false;
+    await this.continueLoop();
   }
 
   private resolvePauseWaiters(): void {
@@ -1482,7 +1491,28 @@ export class AgentSession {
       return;
     }
 
+    // 专家模式硬约束：主 Agent 不派发就交付时，先纠正一次再收尾。
+    // 判定只看调度器真实创建的实例数——「回复里写了由某专家负责」不算派发。
+    if (this.shouldForceExpertDelegation()) {
+      this.expertNudged = true;
+      this.messages.push({ role: "user", content: EXPERT_DELEGATION_NUDGE });
+      this.persistAppend();
+      await this.continueLoop();
+      return;
+    }
+
     this.finishRun("stop");
+  }
+
+  /** 专家模式是否要求本轮必须派发（插入 run 属补充指令，不重复派发） */
+  private shouldForceExpertDelegation(): boolean {
+    return shouldForceExpertDelegation({
+      expertMode: this.config.expertMode === true,
+      multiAgent: this.orchestrator !== null,
+      inserting: this.inserting,
+      delegated: this.orchestrator?.snapshot().agents.length ?? 0,
+      nudged: this.expertNudged,
+    });
   }
 
   /** 步间主动压缩判据：已知窗口 + 本 run 有真实 usage + 压缩后已有新 usage + 达到阈值比例 */

@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { AgentStreamEvent, BrowserAgentBridge } from "@zen/shared";
+import type { AgentStreamEvent, BrowserAgentBridge, ExpertProfile } from "@zen/shared";
 
 import { AgentSession } from "./index";
 
@@ -29,6 +29,8 @@ type RouteKind = "ok" | "http-error" | "write-tool" | "terminal-tool" | "error-t
 const routes = new Map<string, RouteKind>();
 /** tool-loop 路由的请求计数：每次请求返回唯一 toolCallId，模拟持续调工具的模型 */
 let toolLoopSeq = 0;
+/** 按路由记录请求体：专家模式纠正是否真的多发一轮，看这里 */
+const requestBodies = new Map<string, string[]>();
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -197,6 +199,7 @@ function blocksFor(kind: RouteKind): string[] {
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const body = await readBody(req);
   const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+  requestBodies.set(path, [...(requestBodies.get(path) ?? []), body]);
   const route = routes.get(path) ?? "ok";
   const kind = route === "ordered-batch" && body.includes('"call_order_write"') ? "ok" : route;
   if (kind === "http-error") {
@@ -219,11 +222,17 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   res.end();
 }
 
-function createSession(events: AgentStreamEvent[], name: string, kind: RouteKind): AgentSession {
+function createSession(
+  events: AgentStreamEvent[],
+  name: string,
+  kind: RouteKind,
+  extra: { expertMode?: boolean; experts?: ExpertProfile[] } = {},
+): AgentSession {
   // openai-chat → openai-compatible；withVersionSegment 会在 baseUrl 后补 /v1，再拼 /chat/completions
   const path = `/${name}`;
   routes.set(`${path}/v1/chat/completions`, kind);
   return new AgentSession({
+    ...extra,
     sessionId: `life-${name}`,
     workspaceRoot,
     protocol: "openai-chat",
@@ -233,6 +242,11 @@ function createSession(events: AgentStreamEvent[], name: string, kind: RouteKind
     permissionMode: "default",
     emit: (event) => events.push(event),
   });
+}
+
+/** 某路由收到的请求体（按到达顺序），用于断言「有没有为了纠正多跑一轮」 */
+function bodiesOf(name: string): string[] {
+  return requestBodies.get(`/${name}/v1/chat/completions`) ?? [];
 }
 
 function doneReasons(events: AgentStreamEvent[]): string[] {
@@ -292,6 +306,35 @@ describe("AgentSession 状态链路", () => {
     await session.start("hello");
     expect(doneReasons(events)).toEqual(["stop"]);
   });
+
+  it("专家模式开着但主 Agent 直接交付：先纠正一次（要求派发），再收尾", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "life-expert-alone", "ok", {
+      expertMode: true,
+      experts: [
+        { id: "expert-fe", name: "前端专家", scope: "页面实现", instructions: "专注前端", enabled: true },
+      ],
+    });
+    await session.start("把这个页面改一下");
+
+    // 第一轮模型没派发就给了正文：必须被纠正（第二轮请求带纠正消息）
+    const bodies = bodiesOf("life-expert-alone");
+    expect(bodies).toHaveLength(2);
+    // 纠正消息以 user 轮追加：首轮没有，第二轮才有
+    expect(bodies[0]).not.toContain("现在还没有创建任何专家执行实例");
+    expect(bodies[1]).toContain("现在还没有创建任何专家执行实例");
+    // 只纠正一次：纠正后仍然交付就正常收尾，不会无限循环
+    expect(doneReasons(events)).toEqual(["stop"]);
+  }, 15_000);
+
+  it("专家模式关闭：一次请求直接交付，不插入纠正", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "life-expert-off", "ok");
+    await session.start("你好");
+
+    expect(bodiesOf("life-expert-off")).toHaveLength(1);
+    expect(doneReasons(events)).toEqual(["stop"]);
+  }, 15_000);
 
   it("同批次 writeFile 先于 readFile 完成", async () => {
     const events: AgentStreamEvent[] = [];

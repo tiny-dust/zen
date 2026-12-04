@@ -299,7 +299,8 @@ describe("AgentSession.insert 状态链路", () => {
       expect(dones.filter((e) => e.phase === "insert")).toHaveLength(0);
       expect(dones).toEqual([{ type: "done", sessionId: session.sessionId, reason: "cancelled" }]);
       expect(events.some((e) => e.type === "original_resumed")).toBe(false);
-      expect(events.at(-1)?.type).toBe("done");
+      // 不恢复时必须显式收尾，否则渲染层的插入锁定（insertActive）永远不解除
+      expect(events.at(-1)).toMatchObject({ type: "insert_ended", resumed: false });
     },
     15_000,
   );

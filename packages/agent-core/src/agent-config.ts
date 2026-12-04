@@ -139,7 +139,10 @@ export interface AgentSessionConfig {
   multiAgent?: boolean;
   /** 已启用的专家配置：注入主提示词供主 Agent 选择，并按 id/名称解析 spawnAgent.expert */
   experts?: ExpertProfile[];
-  /** 专家模式：本轮要求主 Agent 按专家分工并验收（仅影响提示词，不放宽权限） */
+  /**
+   * 专家模式：本轮要求主 Agent 按专家分工并验收。派发是硬约束（不派发会先被纠正一次），
+   * 但不放宽任何权限——子 Agent 继承父会话的权限与审批。
+   */
   expertMode?: boolean;
   /**
    * 专家团队（用户域配置）：成员引用 experts 的 id，仅用于提示词里的团队名单；

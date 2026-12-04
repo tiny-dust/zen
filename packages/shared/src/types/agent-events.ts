@@ -117,6 +117,8 @@ export interface PhaseModelInfo {
 type AgentStreamEventBody =
   /** run 开始：渲染层据此锁定本轮 run，之后其它 run 的输出一律忽略 */
   | { type: "run_start"; sessionId: string }
+  /** 插入阶段结束：resumed=false 表示原 run 没有恢复（取消/失败），渲染层必须解除插入锁定 */
+  | { type: "insert_ended"; sessionId: string; resumed: boolean }
   | { type: "delta"; sessionId: string; text: string }
   | { type: "reasoning_delta"; sessionId: string; text: string }
   | { type: "reasoning_end"; sessionId: string; durationMs: number }
