@@ -85,6 +85,29 @@ describe("locales/messages", () => {
   });
 });
 
+describe("工作集成（飞书任务）命名空间", () => {
+  // 文件名即命名空间：文件曾叫 work-integration.ts，被注册成 work-integration，
+  // 而组件读的是 workIntegration.*，页面因此直接露出原始键名。
+  it.each([
+    ["zh-CN", "飞书任务"],
+    ["en-US", "Lark tasks"],
+  ] as const)("%s 提供侧栏入口文案", (locale, label) => {
+    i18n.global.locale.value = locale;
+    expect(i18n.global.t("workIntegration.railLabel")).toBe(label);
+  });
+
+  it.each(["zh-CN", "en-US"] as const)("%s 的页面文案均已解析", (locale) => {
+    i18n.global.locale.value = locale;
+    for (const key of [
+      "workIntegration.title",
+      "workIntegration.tabs.items",
+      "workIntegration.item.emptyAll",
+    ]) {
+      expect(i18n.global.t(key), `key=${key}`).not.toEqual(key);
+    }
+  });
+});
+
 describe("专家模式入口文案", () => {
   // 模板用 chat.expertMode 取文案；键放错层级会直接露出键名（曾经放到 chat.model 下）
   it.each(["zh-CN", "en-US"])("%s 在 chat 顶层提供专家模式文案", (locale) => {

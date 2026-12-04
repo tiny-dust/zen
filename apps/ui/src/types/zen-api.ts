@@ -157,6 +157,12 @@ import type {
   SessionGoal,
   SessionGoalRuntime,
   SessionMode,
+  WorkCollectEvent,
+  WorkCollectRun,
+  WorkIntegrationSettings,
+  WorkIntegrationStatus,
+  WorkItem,
+  WorkItemStatus,
 } from "@zen/shared";
 
 export interface RemoteStatus {
@@ -872,6 +878,20 @@ export interface ZenApi {
     remove(id: string): Promise<{ ok: boolean }>;
     decide(id: string, approve: boolean, text?: string): Promise<Task | null>;
     onEvent(handler: (event: TaskStreamEvent) => void): () => void;
+  };
+  /** 工作集成（首期：飞书任务收集与推进） */
+  workIntegration: {
+    status(): Promise<WorkIntegrationStatus>;
+    setSettings(patch: Partial<WorkIntegrationSettings>): Promise<WorkIntegrationSettings>;
+    runNow(): Promise<{ ok: boolean; error?: string }>;
+    listRuns(limit?: number): Promise<WorkCollectRun[]>;
+    listItems(filter?: { from?: number; to?: number; status?: WorkItemStatus }): Promise<WorkItem[]>;
+    setItemStatus(itemId: string, status: WorkItemStatus): Promise<WorkItem | null>;
+    assignWorkspace(itemId: string, workspacePath: string): Promise<WorkItem | null>;
+    advance(itemId: string): Promise<{ ok: boolean; sessionId?: string; reason?: string }>;
+    onChanged(handler: (status: WorkIntegrationStatus) => void): () => void;
+    onItemsChanged(handler: () => void): () => void;
+    onRunEvent(handler: (event: WorkCollectEvent) => void): () => void;
   };
   scheduler: {
     list(): Promise<ScheduledTask[]>;

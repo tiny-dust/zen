@@ -9,6 +9,7 @@ import SchedulerPage from "@/components/sidebar/SchedulerDialog.vue";
 import SkillsPage from "@/components/sidebar/SkillsDialog.vue";
 import SettingsPage from "@/components/settings/SettingsPage.vue";
 import TasksPage from "@/components/tasks/TasksPage.vue";
+import WorkIntegrationPage from "@/components/work-integration/WorkIntegrationPage.vue";
 import { useWorkbenchPageStore } from "@/stores/workbench-page";
 
 /**
@@ -28,4 +29,5 @@ const { page } = storeToRefs(pageStore);
   <ActivityInboxPage v-else-if="page === 'inbox'" />
   <SettingsPage v-else-if="page === 'settings'" />
   <TasksPage v-else-if="page === 'tasks'" />
+  <WorkIntegrationPage v-else-if="page === 'workIntegration'" />
 </template>

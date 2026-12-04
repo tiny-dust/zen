@@ -14,6 +14,7 @@ export type WorkbenchPage =
   | "features"
   | "inbox"
   | "tasks"
+  | "workIntegration"
   | "settings";
 
 export const useWorkbenchPageStore = defineStore("workbenchPage", () => {

@@ -13,6 +13,7 @@ import { storeToRefs } from "pinia";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
+import FeishuLogo from "@/components/brand/FeishuLogo.vue";
 import CollapsedSessionPeek from "@/components/sidebar/CollapsedSessionPeek.vue";
 import ExternalEndpointRail from "@/components/sidebar/ExternalEndpointRail.vue";
 import UserBlock from "@/components/sidebar/UserBlock.vue";
@@ -111,6 +112,30 @@ function isActive(target: WorkbenchPage) {
           class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--color-accent)]"
           aria-hidden="true"
         />
+      </Button>
+
+      <!-- 工作集成：首期只有飞书一项（第二项接入时再抽分组容器） -->
+      <span
+        data-testid="rail-divider-work"
+        class="my-1 h-px w-8 flex-none bg-[var(--color-line-soft)]"
+        aria-hidden="true"
+      />
+      <Button
+        variant="ghost"
+        size="icon"
+        class="size-9 flex-none"
+        :class="
+          isActive('workIntegration')
+            ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+            : 'text-[var(--color-mut)]'
+        "
+        :aria-label="t('workIntegration.railLabel')"
+        :title="t('workIntegration.railLabel')"
+        :aria-current="isActive('workIntegration') ? 'page' : undefined"
+        data-testid="rail-work-integration"
+        @click="pageStore.toggle('workIntegration')"
+      >
+        <FeishuLogo class="size-[22px]" />
       </Button>
 
       <!-- 分类入口与第三方 Agent 之间：与顶部同款的 20px 细分隔线 -->
