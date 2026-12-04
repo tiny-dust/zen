@@ -64,7 +64,7 @@ onMounted(() => {
       v-for="client in CLIENTS"
       :key="client"
       type="button"
-      class="flex size-8 items-center justify-center rounded-lg transition-colors disabled:opacity-35"
+      class="flex size-9 items-center justify-center rounded-lg transition-colors disabled:opacity-35"
       :class="clientFilter === client
         ? 'bg-[var(--color-menu-active)]'
         : 'hover:bg-[var(--color-menu-hover)]'"
@@ -77,7 +77,7 @@ onMounted(() => {
     >
       <VendorLogo
         :vendor="VENDOR[client]"
-        :size="18"
+        :size="20"
         class="ring-1 ring-[var(--color-line-soft)]"
       />
     </button>

@@ -169,7 +169,7 @@ watch(() => remote.asks.value, async (list) => {
     // 正在看这个会话时不需要打扰；其余情况（后台/别的会话）从通知栏提醒。
     if (ask.sessionId === remote.selectedId.value && document.visibilityState === "visible") continue;
     const quick = !ask.multiple && !ask.allowFreeText && ask.options.length > 1 && ask.options.length <= 3;
-    const payload = { id: ask.askId, title: "Zen 需要你的选择", body: ask.question.slice(0, 120) };
+    const payload = { id: ask.askId, title: "Vela 需要你的选择", body: ask.question.slice(0, 120) };
     if (quick) await notifyAskActions(payload, ask.options.map((option) => ({ id: option, label: option.slice(0, 24) })));
     else await notifyAsk(payload);
   }
@@ -304,7 +304,7 @@ const workspaceName = computed(() => {
 });
 
 /** Agent 名只来自中继已下发的事实：助手消息固定是 Zen；项目名取会话所属工作区。 */
-const agentName = "Zen";
+const agentName = "Vela";
 const headerSubtitle = computed(() => {
   if (view.value !== "conversation") return "";
   const workspace = remote.workspaces.value.find(
@@ -420,7 +420,7 @@ const contextTitle = computed(() => {
       <section v-else-if="view === 'pair'" class="remote-center remote-pair">
         <div class="remote-mark" aria-hidden="true">Z</div>
         <h2>在手机上继续对话</h2>
-        <p>在桌面 Zen 的「设置 → 远程」生成配对码。</p>
+        <p>在桌面 Vela 的「设置 → 远程」生成配对码。</p>
         <form class="remote-pair-form" @submit.prevent="pair">
           <label for="remote-code">一次性配对码</label>
           <Input id="remote-code" v-model="code" type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go" maxlength="8" placeholder="8 位数字" :disabled="remote.busy.value" />
@@ -469,7 +469,7 @@ const contextTitle = computed(() => {
               <span class="remote-card-icon" aria-hidden="true"><Download /></span>
               <h2>版本</h2>
             </header>
-            <p class="remote-meta">Zen {{ appUpdate.current.value || '1.2' }}{{ appUpdate.next.value ? ` · 可更新到 ${appUpdate.next.value.versionName}` : '' }}</p>
+            <p class="remote-meta">Vela {{ appUpdate.current.value || '1.2' }}{{ appUpdate.next.value ? ` · 可更新到 ${appUpdate.next.value.versionName}` : '' }}</p>
             <Button variant="outline" class="remote-card-action" @click="checkAppUpdate(remote.pairingOrigin.value)">检查更新</Button>
           </article>
 

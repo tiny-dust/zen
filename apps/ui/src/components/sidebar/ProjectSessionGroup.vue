@@ -1,10 +1,9 @@
 <script setup lang="ts">
-  import { IconChevronDown as ChevronDown, IconCopy as Copy, IconExternalLink as ExternalLink, IconListCheck as ListChecks, IconLoader2 as LoaderCircle, IconPencil as Pencil, IconPin as Pin, IconPinnedOff as PinOff, IconTerminal2 as SquareTerminal, IconTrash as Trash2 } from "@tabler/icons-vue";
+  import { IconChevronDown as ChevronDown, IconCopy as Copy, IconExternalLink as ExternalLink, IconFolder as Folder, IconWorld as Globe, IconListCheck as ListChecks, IconLoader2 as LoaderCircle, IconPencil as Pencil, IconPin as Pin, IconPinnedOff as PinOff, IconPlus as Plus, IconTerminal2 as SquareTerminal, IconTrash as Trash2 } from "@tabler/icons-vue";
   import { storeToRefs } from "pinia";
   import { computed, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
-  import FeatureIcon from "@/components/icon/FeatureIcon.vue";
   import SessionRow from "@/components/sidebar/SessionRow.vue";
   import DangerIconButton from "@/components/base/DangerIconButton.vue";
   import { Button } from "@/components/ui/button";
@@ -156,13 +155,11 @@
 </script>
 
 <template>
-  <!-- 区块头（公共区 / 工作区同级，px-2）与项目头（工作区的子级，额外缩进）共用一套行结构 -->
-  <div class="pb-0.5" :class="isZone ? 'px-2' : 'pr-2 pl-5'">
+  <div class="px-2 pb-0.5">
     <ContextMenu>
       <ContextMenuTrigger as-child>
         <div
           class="group/row flex h-8 items-center rounded-[var(--radius-sm)] pr-1 text-[var(--color-side-item)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt-strong)]"
-          :data-level="isZone ? 'zone' : 'project'"
           :class="isZone ? 'gap-2' : ''">
           <Button variant="ghost"
             class="h-full flex min-w-0 flex-1 items-center gap-1.5 px-1 text-left text-[12px] font-normal hover:bg-transparent dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit"
@@ -172,25 +169,19 @@
             <template v-if="isZone">
               <span class="flex size-5 flex-none items-center justify-center rounded-md bg-[var(--color-side-hover)]"
                 aria-hidden="true">
-                <FeatureIcon name="chat" class="size-4" />
+                <Globe class="size-4 text-[var(--color-mut)]" />
               </span>
               <span class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]">
                 {{ group.name }}
               </span>
-              <span v-if="sessions.length" data-zone-count class="flex-none text-[11px] font-normal text-[var(--color-dim)]">
-                {{ sessions.length }}
-              </span>
             </template>
-            <!-- 分组形态：折叠箭头 + 目录名（图标与字重都比区块头弱一级） -->
+            <!-- 分组形态：折叠箭头 + 目录名 -->
             <template v-else>
               <ChevronDown
                 class="size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
                 :class="open ? '' : '-rotate-90'" aria-hidden="true" />
-              <FeatureIcon name="project" class="size-3.5 flex-none" muted />
-              <span class="min-w-0 flex-1 truncate text-[12px] font-normal">{{ group.name }}</span>
-              <span v-if="sessions.length" data-group-count class="flex-none text-[11px] text-[var(--color-dim)]">
-                {{ sessions.length }}
-              </span>
+              <Folder class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate text-[12px] font-medium">{{ group.name }}</span>
             </template>
           </Button>
           <!-- 折叠态运行汇总：组内会话在跑时组头补 spinner（展开时行内已有指示） -->
@@ -210,14 +201,14 @@
             <SquareTerminal class="size-3 shrink-0" aria-hidden="true" />
             <span v-if="collapsedServiceCount > 1" class="font-[family-name:var(--font-mono)]">{{ collapsedServiceCount }}</span>
           </span>
-          <!-- 新建会话：常显入口（不等悬停）；批量管理/删除仍按需浮现 -->
-          <Button variant="ghost" size="icon-sm" data-row-action="new-session"
-            class="size-5 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
-            :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click.stop="emit('new-session')">
-            <FeatureIcon name="add" class="size-3.5" />
-          </Button>
+          <!-- 悬浮快捷操作：图标按钮 hover 只提亮图标不出底色，键盘聚焦时保持可见 -->
           <div
             class="flex flex-none items-center gap-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] focus-within:opacity-100 group-hover/row:opacity-100">
+            <Button variant="ghost" size="icon-sm"
+              class="size-5 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+              :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click.stop="emit('new-session')">
+              <Plus class="size-3.5" aria-hidden="true" />
+            </Button>
             <Button v-if="sessions.length" variant="ghost" size="icon-sm"
               class="size-5 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
               :aria-label="t('sidebar.batchManage')" :title="t('sidebar.batchManage')" @click.stop="enterBatch()">
@@ -247,7 +238,7 @@
       </ContextMenuTrigger>
       <ContextMenuContent class="text-[12px]">
         <ContextMenuItem @select="emit('new-session')">
-          <FeatureIcon name="add" class="size-3.5" />
+          <Plus class="size-3.5 text-[var(--color-mut)]" aria-hidden="true" />
           {{ t("sidebar.newSession") }}
         </ContextMenuItem>
         <ContextMenuItem v-if="sessions.length" @select="enterBatch()">
@@ -310,9 +301,7 @@
           {{ t("sidebar.batchExit") }}
         </Button>
       </div>
-      <!-- 会话行：比所属区块头/项目头再深一级（zone 12px / project 24px） -->
-      <div class="flex flex-col gap-0.5" data-level="session"
-        :class="[isZone ? 'pl-3' : 'pl-6', truncated && 'session-list-fade']">
+      <div class="flex flex-col gap-0.5" :class="[isZone ? 'pl-3' : 'pl-5', truncated && 'session-list-fade']">
         <SessionRow v-for="session in shownSessions" :key="session.id" :session="session"
           :active="activeSessionId === session.id" :batch-mode="batchMode"
           :selected="selectedIds.has(session.id)" @open="emit('open', session)" @pin="emit('pin', session)"
@@ -340,9 +329,9 @@
 
 <style scoped>
 
-  /* 截断态：5 行（两行式行高 40px）+ 第 6 行露头 12px，底部渐隐提示还有更多 */
+  /* 截断态：5 行 + 第 6 行露头 12px，底部渐隐提示还有更多 */
   .session-list-fade {
-    max-height: calc(40px * 5 + 2px * 5 + 12px);
+    max-height: calc(32px * 5 + 2px * 5 + 12px);
     overflow: hidden;
     mask-image: linear-gradient(to bottom, var(--color-side) calc(100% - 26px), transparent);
     -webkit-mask-image: linear-gradient(to bottom, var(--color-side) calc(100% - 26px), transparent);

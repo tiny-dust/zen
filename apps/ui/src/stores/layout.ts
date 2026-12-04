@@ -2,18 +2,18 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
 /** 常驻导航轨道（nomi 式左侧图标条）：收起会话面板后仍保留 */
-export const NAV_RAIL_W = 52;
+export const NAV_RAIL_W = 70;
 
+/** 会话面板自身宽度（不含轨道）：布局只对总宽做钳制，面板尺寸由它反推 */
+const PANEL_MIN = 180;
+const PANEL_MAX = 420;
 /**
  * 左栏总宽 = 导航轨道 + 会话面板：
- * 最小 232（180 面板 + 52 轨道），最宽 472（420 + 52），默认 312（260 + 52）。
+ * 最小 250（180 面板 + 70 轨道），最宽 490（420 + 70），默认 330（260 + 70）。
  */
-const LEFT_MIN = 232;
-const LEFT_MAX = 472;
-const LEFT_DEFAULT = 312;
-/** 会话面板自身宽度（不含轨道）：布局只对总宽做钳制，面板尺寸由它反推 */
-const PANEL_MIN = LEFT_MIN - NAV_RAIL_W;
-const PANEL_MAX = LEFT_MAX - NAV_RAIL_W;
+const LEFT_MIN = NAV_RAIL_W + PANEL_MIN;
+const LEFT_MAX = NAV_RAIL_W + PANEL_MAX;
+const LEFT_DEFAULT = NAV_RAIL_W + 260;
 
 /** 右侧工具面板：最小 240，最宽为窗口的 75% */
 const RIGHT_MIN = 240;
@@ -26,8 +26,8 @@ const CENTER_MIN = 420;
 /** 中央区里的会话信息卡列宽（宽窗且开启时占位，需一并保底） */
 const SESSION_COL_W = 350;
 /**
- * 信息列最小可用宽度：左 312 + 右 356 + 聊天 560 + 信息列 350 + 手柄 18 = 1596。
- * 旧值 1372 会在 1440 窗口就插进 350px 信息列，把消息列压到 350 上下；留 48px 余量到 1628，
+ * 信息列最小可用宽度：左 330 + 右 356 + 聊天 560 + 信息列 350 + 手柄 18 = 1614。
+ * 旧值 1372 会在 1440 窗口就插进 350px 信息列，把消息列压到 350 上下；留足余量，
  * 不够宽时先隐藏信息卡列，优先保证消息列可读。
  */
 export const WIDE_BREAKPOINT = 1644;

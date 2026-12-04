@@ -23,9 +23,9 @@ import { useSettingsStore } from "@/stores/settings";
 import { useWorkbenchPageStore, type WorkbenchPage } from "@/stores/workbench-page";
 
 /**
- * 52px 常驻分类轨道（对齐 nomi 的 .rail）：分类入口在内容区切页，不弹窗；
+ * 70px 常驻分类轨道（对齐 nomi 的 .rail）：分类入口在内容区切页，不弹窗；
  * 账户与设置固定在轨道底部，会话面板收起后入口仍然可达。
- * 图标 18px / 按钮 32px（--control-h-ms），间距 2px。
+ * 图标 22px / 按钮 36px，间距 2px。
  */
 
 interface RailEntry {
@@ -65,11 +65,11 @@ function isActive(target: WorkbenchPage) {
     :aria-label="t('sidebar.zoneTasks')"
     data-testid="app-rail"
   >
-    <!-- 首图标与右侧会话面板顶行居中对齐：(44 − 32) / 2 = 6px -->
+    <!-- 首图标与右侧会话面板顶行居中对齐：(36 − 36) / 2 = 0，留 6px 上边距与标题行同高 -->
     <Button
       variant="ghost"
       size="icon"
-      class="mt-1.5 flex-none"
+      class="mt-1.5 size-9 flex-none"
       :class="
         isActive('chat')
           ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
@@ -80,10 +80,10 @@ function isActive(target: WorkbenchPage) {
       :aria-current="isActive('chat') ? 'page' : undefined"
       @click="pageStore.close()"
     >
-      <Messages :size="18" aria-hidden="true" />
+      <Messages :size="22" class="size-[22px]" aria-hidden="true" />
     </Button>
 
-    <span class="my-1 h-px w-5 flex-none bg-[var(--color-line-soft)]" aria-hidden="true" />
+    <span class="my-1 h-px w-8 flex-none bg-[var(--color-line-soft)]" aria-hidden="true" />
 
     <div class="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden">
       <!-- 会话面板收起时：悬停「最近会话」浮出可点列表 -->
@@ -94,7 +94,7 @@ function isActive(target: WorkbenchPage) {
         :key="entry.page"
         variant="ghost"
         size="icon"
-        class="relative flex-none"
+        class="relative size-9 flex-none"
         :class="
           isActive(entry.page)
             ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
@@ -105,7 +105,7 @@ function isActive(target: WorkbenchPage) {
         :aria-current="isActive(entry.page) ? 'page' : undefined"
         @click="pageStore.toggle(entry.page)"
       >
-        <component :is="entry.icon" :size="18" aria-hidden="true" />
+        <component :is="entry.icon" :size="22" class="size-[22px]" aria-hidden="true" />
         <span
           v-if="entry.badge"
           class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--color-accent)]"
@@ -116,7 +116,7 @@ function isActive(target: WorkbenchPage) {
       <!-- 分类入口与第三方 Agent 之间：与顶部同款的 20px 细分隔线 -->
       <span
         data-testid="rail-divider"
-        class="my-1 h-px w-5 flex-none bg-[var(--color-line-soft)]"
+        class="my-1 h-px w-8 flex-none bg-[var(--color-line-soft)]"
         aria-hidden="true"
       />
 
@@ -131,12 +131,12 @@ function isActive(target: WorkbenchPage) {
     <Button
       variant="ghost"
       size="icon"
-      class="flex-none text-[var(--color-mut)]"
+      class="size-9 flex-none text-[var(--color-mut)]"
       :aria-label="t('sidebar.user.settings')"
       :title="t('sidebar.user.settings')"
       @click="settingsStore.openSettings('general')"
     >
-      <Settings :size="18" aria-hidden="true" />
+      <Settings :size="22" class="size-[22px]" aria-hidden="true" />
     </Button>
   </nav>
 </template>

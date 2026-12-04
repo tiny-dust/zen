@@ -125,26 +125,12 @@ describe("AppSidebar 会话分区头与层级", () => {
     wrapper.unmount();
   });
 
-  it("公共区与工作区区块头同级，项目缩进一级，会话再深一级", async () => {
+  it("沿用上版分组：会话仍按分组渲染，且不是两行式", async () => {
     const wrapper = await mountSidebar(pinia);
-
-    const zones = wrapper.findAll('[data-level="zone"]');
-    // 公共区 / 工作区 / 已归档三个区块头
-    expect(zones).toHaveLength(3);
-    for (const zone of zones) {
-      expect(zone.classes()).toContain("h-8");
-    }
-
-    const project = wrapper.find('[data-level="project"]');
-    expect(project.exists()).toBe(true);
-    // 项目行容器比区块头多一层左侧缩进
-    expect(project.element.parentElement?.className).toContain("pl-5");
-
-    const sessionLevels = wrapper.findAll('[data-level="session"]');
-    expect(sessionLevels.length).toBeGreaterThanOrEqual(2);
-    // 公共区下的会话：12px 缩进；项目下的会话：24px，明显更深
-    expect(sessionLevels[0]!.classes()).toContain("pl-3");
-    expect(sessionLevels[1]!.classes()).toContain("pl-6");
+    const rows = wrapper.findAllComponents({ name: "SessionRow" });
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    // 上版是单行式：没有独立的「状态 · 时间」第二行
+    expect(wrapper.findAll("[data-session-meta]")).toHaveLength(0);
     wrapper.unmount();
   });
 

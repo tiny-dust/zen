@@ -318,7 +318,7 @@ const accountRowCls =
         >
           <Avatar class="size-7 flex-none rounded-lg">
             <AvatarImage v-if="shownAvatarUrl" :src="shownAvatarUrl" :alt="displayName" />
-            <AvatarImage v-else :src="zenAvatar" alt="Zen" />
+            <AvatarImage v-else :src="zenAvatar" alt="Vela" />
             <AvatarFallback class="text-[11px] font-semibold">{{ initials }}</AvatarFallback>
           </Avatar>
           <span v-if="!props.compact" class="flex min-w-0 flex-1 flex-col items-start">
@@ -342,7 +342,7 @@ const accountRowCls =
           <div class="flex items-center gap-2.5">
             <Avatar class="size-8 flex-none rounded-lg">
               <AvatarImage v-if="shownAvatarUrl" :src="shownAvatarUrl" :alt="displayName" />
-              <AvatarImage v-else :src="zenAvatar" alt="Zen" />
+              <AvatarImage v-else :src="zenAvatar" alt="Vela" />
               <AvatarFallback>{{ initials }}</AvatarFallback>
             </Avatar>
             <div class="min-w-0 flex flex-col">

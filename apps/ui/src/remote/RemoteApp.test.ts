@@ -329,14 +329,14 @@ describe("remote app mobile chat layout", () => {
     const assistant = wrapper.get(".remote-message--assistant");
     expect(assistant.find(".remote-bubble").exists()).toBe(false);
     expect(assistant.find(".remote-message-label img").exists()).toBe(true);
-    expect(assistant.get(".remote-message-name").text()).toBe("Zen");
+    expect(assistant.get(".remote-message-name").text()).toBe("Vela");
     expect(assistant.text()).toContain("看过了");
   });
 
   it("shows the agent and project subtitle, and never fabricates a context percentage", async () => {
     const wrapper = await openConversation([{ id: "a1", role: "assistant", content: "看过了" }]);
 
-    expect(wrapper.get(".remote-head-sub").text()).toBe("Zen · 公共区");
+    expect(wrapper.get(".remote-head-sub").text()).toBe("Vela · 公共区");
     // 中继不下发上下文占用：头部不得出现任何百分比
     expect(wrapper.get(".remote-header").text()).not.toMatch(/\d+\s*%/);
   });
