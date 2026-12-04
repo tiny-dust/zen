@@ -1,3 +1,4 @@
+import { httpFetch, networkErrorMessage } from "./http-fetch";
 import { extractChatText } from "./model-api-transform";
 import { CODEX_API_BASE_URL, resolveChatGptCredentials } from "./chatgpt-auth";
 import { resolveCodexClientVersion } from "./codex-client-version";
@@ -62,7 +63,7 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs = 20_000): Pr
   try {
     let response: Response;
     try {
-      response = await fetch(url, { ...init, signal: controller.signal });
+      response = await httpFetch(url, { ...init, signal: controller.signal });
     } catch (error) {
       if (controller.signal.aborted) {
         throw new Error(
@@ -75,7 +76,7 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs = 20_000): Pr
           "请求头含非法字符（如中文 User-Agent）。请到设置中改为纯 ASCII 后重试。",
         );
       }
-      throw error;
+      throw new Error(networkErrorMessage(error), { cause: error });
     }
     const text = await response.text();
     let data: unknown = null;
@@ -385,12 +386,22 @@ async function streamResponsesText(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ...body, store: false, stream: true }),
-      signal: controller.signal,
-    });
+    let response: Response;
+    try {
+      response = await httpFetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...body, store: false, stream: true }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error(
+          `请求超时（${Math.round(timeoutMs / 1000)} 秒）：模型未响应，请稍后重试`,
+        );
+      }
+      throw new Error(networkErrorMessage(error), { cause: error });
+    }
     if (!response.ok) throw new Error(httpErrorMessage(response.status, await response.text()));
     if (!response.body) throw new Error("模型未返回响应流");
     const reader = response.body.getReader();

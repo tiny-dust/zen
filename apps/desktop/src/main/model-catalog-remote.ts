@@ -1,4 +1,5 @@
 import { CATALOG_VENDORS } from "./model-catalog-data";
+import { httpFetch } from "./http-fetch";
 
 import type { CatalogModel, ModelCapabilities } from "@zen/shared";
 
@@ -154,7 +155,7 @@ export async function fetchRemoteCatalogModels(timeoutMs = 30_000): Promise<Remo
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
-    response = await fetch(MODELS_DEV_API, {
+    response = await httpFetch(MODELS_DEV_API, {
       signal: controller.signal,
       headers: {
         "User-Agent": "zen-desktop",
