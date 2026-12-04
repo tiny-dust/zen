@@ -57,6 +57,49 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
+describe("createChatEventGateway 终态后的问询", () => {
+  it("已取消的会话：迟到的 ask_user 不再弹出可交互问询卡", () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    gateway.handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" } as never);
+    gateway.handleStreamEvent({
+      type: "ask_user",
+      sessionId: "s1",
+      question: { askId: "a1", question: "怎么插入？", options: [] },
+      runId: "run-1",
+    } as never);
+    expect(ctx.pendingAsks.value).toHaveLength(1);
+
+    // 用户取消：整轮结束，问询一并作废
+    gateway.handleStreamEvent({ type: "done", sessionId: "s1", reason: "cancelled", runId: "run-1" } as never);
+    expect(ctx.pendingAsks.value).toHaveLength(0);
+
+    // 迟到的同一轮问询：不能再把卡片补回来
+    gateway.handleStreamEvent({
+      type: "ask_user",
+      sessionId: "s1",
+      question: { askId: "a2", question: "还在吗？", options: [] },
+      runId: "run-1",
+    } as never);
+    expect(ctx.pendingAsks.value).toHaveLength(0);
+  });
+
+  it("下一轮开始后问询恢复正常", () => {
+    const ctx = contextOf();
+    const gateway = createChatEventGateway(ctx);
+    gateway.handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" } as never);
+    gateway.handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" } as never);
+    gateway.handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-2" } as never);
+    gateway.handleStreamEvent({
+      type: "ask_user",
+      sessionId: "s1",
+      question: { askId: "a3", question: "选哪个？", options: [] },
+      runId: "run-2",
+    } as never);
+    expect(ctx.pendingAsks.value).toHaveLength(1);
+  });
+});
+
 describe("createChatEventGateway run 归属", () => {
   it("上一轮迟到的输出不会追加到新问询的回复里", async () => {
     const ctx = contextOf();

@@ -39,6 +39,8 @@ export interface ChatEventContext {
   lastError: Ref<string>;
   isRunning: ComputedRef<boolean>;
   isPaused: Ref<boolean>;
+  /** 暂停请求在途（点一次就有反馈，paused 到达后解除） */
+  pausePending?: Ref<boolean>;
   /** 插入执行进行中：原 run 被打断（checkpoint 保留），插入 run 正在跑 */
   insertActive: Ref<boolean>;
   runSummary: Ref<ChatRunSummary | null>;
@@ -122,6 +124,7 @@ const RUN_EVIDENCE_EVENTS: ReadonlySet<AgentStreamEvent["type"]> = new Set([
   "phase_start",
   "insert_started",
   "original_resumed",
+  "insert_ended",
   "agent_tree",
   "agent_status",
   "status",
@@ -304,6 +307,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         backgroundInserts.add(id);
         break;
       case "original_resumed":
+      case "insert_ended":
         backgroundInserts.delete(id);
         break;
       case "approval_request":
@@ -422,6 +426,12 @@ export function createChatEventGateway(ctx: ChatEventContext) {
    * 不带 runId 的事件（旧主进程、子会话透传）照旧放行。
    */
   let activeRunId: string | null = null;
+  /**
+   * 本轮已收尾：done/error 之后、下一轮 run_start 之前，迟到到达的 ask_user /
+   * approval_request 一律丢弃。否则「已取消」的会话会被补回一张仍可点击的问询卡，
+   * 用户以为还能回答，实际上主进程早已不再等待。
+   */
+  let runClosed = false;
 
   function belongsToActiveRun(event: AgentStreamEvent): boolean {
     const runId = event.runId;
@@ -446,6 +456,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     if (event.type === "run_start") {
       if (event.sessionId === ctx.sessionId.value) {
         activeRunId = event.runId ?? null;
+        runClosed = false;
       }
       return;
     }
@@ -458,6 +469,14 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     }
     if (!belongsToActiveRun(event)) {
       return;
+    }
+    // 本轮已结束：迟到的问询/审批不再展示成可交互卡片
+    if (runClosed && (event.type === "ask_user" || event.type === "approval_request")) {
+      return;
+    }
+    // 插入段的 done 只是阶段收尾（原 run 还要继续），不能把会话标成已结束
+    if (event.type === "error" || (event.type === "done" && event.phase !== "insert")) {
+      runClosed = true;
     }
 
     // 本会话收到运行证据但本地无运行态：run 不是本 UI 发起（计划任务后台启动后
@@ -608,6 +627,9 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.status.value = event.status;
         if (event.status === "paused") {
           ctx.isPaused.value = true;
+          if (ctx.pausePending) {
+            ctx.pausePending.value = false;
+          }
           ctx.statusText.value = i18n.global.t("app.chat.paused");
         } else if (event.status === "awaiting-approval") {
           ctx.isPaused.value = false;
@@ -703,6 +725,12 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.phase.value = "thinking";
         ctx.statusText.value = i18n.global.t("app.chat.insertRunning");
         break;
+      case "insert_ended":
+        // 插入阶段结束但原 run 没恢复（取消/失败）：解除锁定，否则之后再也不能插入
+        ctx.insertActive.value = false;
+        ctx.phase.value = "answering";
+        ctx.statusText.value = "";
+        break;
       case "original_resumed":
         // 插入 run 完成，原 run 从 checkpoint 恢复：回到正常 running 语义。
         // 之后的流式输出要另起新助手气泡，不并进插入 run 的回复
@@ -742,6 +770,9 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.isPaused.value = false;
         ctx.pendingApproval.value = null;
         ctx.pendingAsks.value = [];
+        // 切走时暂存的问询/审批也一并作废：否则切回该会话又被恢复成可交互卡片
+        ctx.stashedAsks.delete(ctx.sessionId.value);
+        ctx.stashedApprovals.delete(ctx.sessionId.value);
         ctx.statusText.value =
           reason === "cancelled"
             ? i18n.global.t("app.chat.cancelled")

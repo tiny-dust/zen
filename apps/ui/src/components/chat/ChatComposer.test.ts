@@ -331,18 +331,17 @@ describe("ChatComposer 发送交互", () => {
     expect(agentRun).not.toHaveBeenCalled();
   });
 
-  it("工具栏常驻底座与权限入口；没有登录账号时不渲染账号入口", async () => {
+  it("工具栏常驻底座与权限入口；账号入口已移除（账号在设置页管理）", async () => {
     const wrapper = composer();
     await flushPromises();
 
     // 默认底座是 Zen 内置（API 模型），按钮上给出真实名称
-    expect(wrapper.get('button[aria-label="底座：Zen 内置"]')).toBeTruthy();
+    expect(wrapper.get('button[aria-label="底座：Vela 内置"]')).toBeTruthy();
     // 权限模式从高级区提到常驻工具栏，只出现一次
     expect(wrapper.findAll("permission-picker-stub")).toHaveLength(1);
-    // 未登录（stub 返回 loggedIn:false）时没有账号入口
     expect(wrapper.find('button[aria-label^="账号"]').exists()).toBe(false);
 
-    // 换成已登录 OAuth 供应商：账号入口按真实邮箱出现
+    // 即使是已登录的 OAuth 供应商，工具栏也不再挂邮箱（避免长文案把右侧模型与发送挤换行）
     chatgptStatus.mockResolvedValue({ loggedIn: true, email: "dev@example.com", expiresAt: 0 });
     useModelsStore().providers = [
       {
@@ -352,7 +351,7 @@ describe("ChatComposer 发送交互", () => {
       },
     ];
     await flushPromises();
-    expect(wrapper.get('button[aria-label="账号：dev@example.com"]')).toBeTruthy();
+    expect(wrapper.find('button[aria-label^="账号"]').exists()).toBe(false);
   });
 
   it.each(["/", "#"])("输入 %s 唤起建议列表时，仅与浏览器相交才隐藏视图", async (trigger) => {

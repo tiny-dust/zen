@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconArrowUp as ArrowUp, IconCheck as Check, IconChevronDown as ChevronDown, IconFolder as Folder, IconPhotoPlus as ImagePlus, IconWorld as Globe, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconPlus as Plus, IconRobot as Bot, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconUserCircle as UserCircle, IconSitemap as Workflow, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
+import { IconArrowUp as ArrowUp, IconCheck as Check, IconChevronDown as ChevronDown, IconFolder as Folder, IconPhotoPlus as ImagePlus, IconWorld as Globe, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconPlus as Plus, IconRobot as Bot, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconSitemap as Workflow, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -44,11 +44,10 @@ import { SLASH_COMMANDS, type SlashCommandId } from "@/lib/slash-commands";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
-import { useSettingsStore } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { ComposerElementMark } from "@/lib/browser-element";
-import type { ChatGptAuthStatus, CliRuntimeId, GeneratedImageRecord, ReasoningEffort } from "@zen/shared";
+import type { CliRuntimeId, GeneratedImageRecord, ReasoningEffort } from "@zen/shared";
 
 const { t } = useI18n();
 const emit = defineEmits<{ openWorkflow: [] }>();
@@ -328,44 +327,6 @@ const baseName = computed(() => {
 
 function onBaseChange(value: unknown) {
   void chatStore.setSessionRuntimeCli(value === "builtin" ? null : (value as CliRuntimeId));
-}
-
-/** 账号：当前底座是已登录的 OAuth 供应商时才有可展示的账号（邮箱/套餐） */
-const accountStatus = ref<ChatGptAuthStatus | null>(null);
-const oauthProviderId = computed(() => {
-  const provider = effectiveModel.value?.provider;
-  if (chatStore.sessionRuntimeCli || provider?.authMode !== "chatgpt-oauth") {
-    return null;
-  }
-  return provider.id;
-});
-
-watch(
-  oauthProviderId,
-  async (providerId) => {
-    accountStatus.value = null;
-    if (!providerId) {
-      return;
-    }
-    try {
-      accountStatus.value = (await window.zen?.models?.chatgptStatus?.(providerId)) ?? null;
-    } catch {
-      accountStatus.value = null;
-    }
-  },
-  { immediate: true },
-);
-
-const accountLabel = computed(() => {
-  const status = accountStatus.value;
-  if (!status?.loggedIn) {
-    return "";
-  }
-  return status.email || status.planType || "";
-});
-
-function openAccountSettings() {
-  useSettingsStore().openSettings("models");
 }
 
 /** 这些面板在「更多选项」折叠里；先展开，等渲染出组件再开弹层 */
@@ -801,20 +762,6 @@ function removeAttachment(id: string) {
               </DropdownMenu>
 
               <PermissionPicker ref="permissionPickerRef" :compact="isCompactBar" />
-
-              <!-- 账号：仅当当前底座是已登录的 OAuth 供应商时出现（邮箱/套餐取自真实登录态） -->
-              <Button
-                v-if="accountLabel"
-                variant="ghost"
-                class="items-center rounded-lg text-[var(--color-mut)] transition-colors hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)]"
-                :class="isCompactBar ? 'size-7 justify-center' : 'h-7 gap-1 px-2'"
-                :aria-label="t('chat.composer.account.label', { name: accountLabel })"
-                :title="t('chat.composer.account.hint', { name: accountLabel })"
-                @click="openAccountSettings"
-              >
-                <UserCircle class="size-4 flex-none" aria-hidden="true" />
-                <span v-if="!isCompactBar" class="max-w-[120px] truncate text-[11px] font-normal">{{ accountLabel }}</span>
-              </Button>
 
               <span class="mx-0.5 h-4 w-px flex-none bg-[var(--color-line)]" aria-hidden="true" />
 

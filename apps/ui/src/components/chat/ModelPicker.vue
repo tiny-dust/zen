@@ -543,7 +543,7 @@ defineExpose({
       <span v-if="!compact && autoRoute && !dualMode" class="shrink-0 text-[var(--color-accent)]" :title="triggerTitle">
         <Sparkles class="size-3" aria-hidden="true" />
       </span>
-      <!-- 双模型：P · / A · 直接显示各自生效的模型名（来源不再额外标注）；单模型：明确写「单模型」 -->
+      <!-- 双模型：P · / A · 直接显示各自生效的模型名；单模型只写模型名（不再挂「单模型 / P/A 不适用」徽标，避免挤换行） -->
       <span v-if="!compact && dualMode && !cliRuntime" class="flex min-w-0 items-center gap-1 font-medium">
         <span
           class="flex min-w-0 items-center gap-0.5"
@@ -561,12 +561,8 @@ defineExpose({
           <span class="max-w-[104px] truncate">{{ actSlot.label || t("chat.model.noModel") }}</span>
         </span>
       </span>
-      <span v-else-if="!compact" class="flex min-w-0 items-center gap-1">
-        <span
-          class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]"
-          :title="cliRuntime ? t('chat.model.pairModeExternal') : t('chat.model.singleHint')"
-        >{{ cliRuntime ? t("chat.model.pairModeNa") : t("chat.model.singleTag") }}</span>
-        <span class="truncate font-medium">{{ displayedModel?.model.name || displayedModel?.provider.name || t("chat.model.noModel") }}</span>
+      <span v-else-if="!compact" class="min-w-0 truncate font-medium">
+        {{ displayedModel?.model.name || displayedModel?.provider.name || t("chat.model.noModel") }}
       </span>
       <svg
         v-if="!compact"

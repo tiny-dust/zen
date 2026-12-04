@@ -274,6 +274,50 @@ describe("运行中发送 = 排队编排", () => {
     expect(chat.queuedMessages).toHaveLength(1);
     expect(chat.isRunning).toBe(true);
   });
+
+  it("已有插入在执行时，第二条插入留在队列、不再进入主进程", async () => {
+    const chat = useChatStore();
+    agentRun.mockResolvedValueOnce({ ok: true });
+    chat.input = "长任务";
+    await chat.send();
+
+    // 第一条插入：主进程接受，insertActive 置位（插入 run 还在跑）
+    agentInsert.mockResolvedValueOnce({ ok: true });
+    chat.input = "第一条插队";
+    await chat.send();
+    const first = chat.queuedMessages[0]!;
+    await chat.insertQueued(first.id);
+    expect(chat.insertActive).toBe(true);
+    agentInsert.mockClear();
+
+    // 第二条插入：必须被拦在 UI 层，不打断正在执行的插入与原任务
+    chat.input = "第二条插队";
+    await chat.send();
+    const second = chat.queuedMessages[0]!;
+    await chat.insertQueued(second.id);
+
+    expect(agentInsert).not.toHaveBeenCalled();
+    expect(chat.queuedMessages).toHaveLength(1);
+    expect(chat.isRunning).toBe(true);
+  });
+
+  it("主进程回报「已有插入任务」时，不清 insertActive、消息退回队列", async () => {
+    const chat = useChatStore();
+    agentRun.mockResolvedValueOnce({ ok: true });
+    chat.input = "长任务";
+    await chat.send();
+
+    chat.input = "竞争插入";
+    await chat.send();
+    const queued = chat.queuedMessages[0]!;
+    agentInsert.mockResolvedValueOnce({ ok: false, error: "已有插入任务在执行，请等它完成后再插入" });
+    await chat.insertQueued(queued.id);
+
+    // 关键：运行态没被清掉，否则队列会立刻续发新 run，把正在跑的插入和原任务一起打断
+    expect(chat.insertActive).toBe(true);
+    expect(chat.isRunning).toBe(true);
+    expect(chat.queuedMessages).toHaveLength(1);
+  });
 });
 
 describe("计划模式批准编排", () => {

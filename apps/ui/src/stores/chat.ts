@@ -269,6 +269,8 @@ export const useChatStore = defineStore("chat", () => {
   /** 兼容单卡视图：队首问询（ChatComposer v-if 用） */
   const pendingAsk = computed(() => pendingAsks.value[0] ?? null);
   const isPaused = ref(false);
+  /** 暂停请求在途：点一次就有反馈，重复点击不重复发请求 */
+  const pausePending = ref(false);
   const branch = ref("");
   const repo = ref("");
   const lastInputTokens = ref<number | null>(null);
@@ -394,6 +396,10 @@ export const useChatStore = defineStore("chat", () => {
   async function insertQueued(id: string) {
     const zen = window.zen;
     const item = queue.queuedMessages.value.find((entry) => entry.id === id);
+    // 已有插入在执行：第二条必须留在队列里等它结束，不能并发进入主进程
+    if (insertActive.value) {
+      return;
+    }
     if (!zen || !item || !isRunning.value) {
       return;
     }
@@ -431,6 +437,19 @@ export const useChatStore = defineStore("chat", () => {
       };
     }
     if (!result.ok) {
+      // 主进程报告「已有插入在执行」：另一条插入仍在跑，本条的 insertActive 不能清，
+      // 否则 isRunning 变 false → 队列立刻续发新 run，把正在执行的插入和原任务一起打断
+      const stillInserting = (result.error ?? "").includes("已有插入任务");
+      if (stillInserting) {
+        const index = messages.value.indexOf(localMessage);
+        if (index >= 0) {
+          messages.value.splice(index, 1);
+        }
+        queue.queuedMessages.value = [item, ...queue.queuedMessages.value];
+        lastError.value = result.error ?? i18n.global.t("app.chat.insertFailed");
+        statusText.value = lastError.value;
+        return;
+      }
       // 插入失败（如正在等审批/提问）：消息退回队首不丢，气泡撤下，错误走 lastError
       insertActive.value = false;
       const index = messages.value.indexOf(localMessage);
@@ -468,6 +487,26 @@ export const useChatStore = defineStore("chat", () => {
       sessionStatusStore.set(sessionId.value, "running");
     }
   });
+  /**
+   * 兜底：会话进入终态（done/error）时，任何挂起问询都随本轮作废。
+   * 主链路在 done 处理里已清；这里覆盖终态被插入段、旧 run 归属或后台恢复吞掉的情况，
+   * 避免「已取消」的会话在输入框上方继续显示可点击的问询卡。
+   */
+  watch(
+    () => sessionStatusStore.get(sessionId.value),
+    (status) => {
+      if (status !== "done" && status !== "error") {
+        return;
+      }
+      if (pendingAsks.value.length) {
+        pendingAsks.value = [];
+      }
+      if (Object.keys(askAnswers.value).length) {
+        askAnswers.value = {};
+      }
+      stashedAsks.delete(sessionId.value);
+    },
+  );
   const hasMessages = computed(() => messages.value.length > 0);
   const canSend = computed(
     () => (input.value.trim().length > 0 || attachments.value.length > 0) && !isRunning.value && !isPreparing.value,
@@ -730,6 +769,7 @@ export const useChatStore = defineStore("chat", () => {
     lastError,
     isRunning,
     isPaused,
+    pausePending,
     insertActive,
     runSummary,
     lastDoneReason,
@@ -1439,7 +1479,24 @@ export const useChatStore = defineStore("chat", () => {
     if (!zen || !isRunning.value) {
       return;
     }
-    const result = await zen.agent.pause(sessionId.value);
+    // 已在暂停中：重复点击不再发请求，避免「多点几次才停」的错觉
+    if (pausePending.value) {
+      return;
+    }
+    pausePending.value = true;
+    statusText.value = i18n.global.t("app.chat.pausing");
+    // 卡死的工具可能永远不给 paused 反馈：超时后明确告知，而不是静默无反应
+    const timer = setTimeout(() => {
+      if (pausePending.value) {
+        pausePending.value = false;
+        statusText.value = i18n.global.t("app.chat.pauseUnconfirmed");
+      }
+    }, 6000);
+    const result = await zen.agent.pause(sessionId.value).finally(() => clearTimeout(timer));
+    if (result.ok) {
+      return;
+    }
+    pausePending.value = false;
     if (!result.ok && result.error === "session not running") {
       // 与 cancel 同源的失联兜底：主进程已无 run，无法暂停，落终态避免卡死
       status.value = "idle";

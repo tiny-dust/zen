@@ -12,6 +12,7 @@ import { useSessionStatusStore } from "@/stores/session-status";
 
 const agentRun = vi.fn();
 const agentInsert = vi.fn();
+const agentPause = vi.fn();
 
 function stubZen() {
   vi.stubGlobal("zen", {
@@ -20,6 +21,7 @@ function stubZen() {
       onEvent: vi.fn(() => () => undefined),
       run: agentRun,
       insert: agentInsert,
+      pause: agentPause,
     },
     session: {
       create: vi.fn(async (_workspaceId: string | null, id?: string) => ({
@@ -302,5 +304,49 @@ describe("专家模式开关", () => {
     expect(JSON.parse(localStorage.getItem("zen.expertMode") ?? "{}")).toEqual({
       [first]: true,
     });
+  });
+});
+
+describe("终态兜底：作废挂起问询", () => {
+  it("会话进入 done 后清空问询与暂存回答", async () => {
+    const chat = useChatStore();
+    chat.pendingAsks = [
+      { askId: "a1", question: "怎么插入？", options: [] },
+    ] as never;
+    chat.askAnswers = { a1: "草稿回答" } as never;
+    expect(chat.pendingAsk).not.toBeNull();
+
+    useSessionStatusStore().set(chat.sessionId, "done");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(chat.pendingAsks).toHaveLength(0);
+    expect(chat.pendingAsk).toBeNull();
+    expect(chat.askAnswers).toEqual({});
+  });
+});
+
+describe("暂停反馈", () => {
+  it("点一次即有反馈，重复点击不重复发请求", async () => {
+    const chat = useChatStore();
+    agentRun.mockResolvedValueOnce({ ok: true });
+    // 造出运行态：send 后 status 进入 thinking（run mock 立即返回，这里手动置位）
+    chat.input = "长任务";
+    await chat.send();
+    chat.isPaused = false;
+    expect(agentPause).not.toHaveBeenCalled();
+
+    let release: (value: { ok: boolean }) => void = () => undefined;
+    agentPause.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    // 运行中才允许暂停：用 pause 直接验证在途去重
+    const first = chat.pause();
+    const second = chat.pause();
+    expect(agentPause).toHaveBeenCalledTimes(1);
+    release({ ok: true });
+    await Promise.all([first, second]);
   });
 });

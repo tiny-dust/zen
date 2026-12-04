@@ -41,7 +41,9 @@ export default {
     addFileTitle: "添加文件（也可直接粘贴文件/图像）",
     moreOptions: "更多选项",
     expertMode: "专家模式",
-    expertModeHint: "开启后主 Agent 拆解任务，把开发工作交给对应专家子 Agent；只影响之后发出的任务",
+    expertModeHint: "开启后每个新任务都必须派给对应专家的子 Agent（不派发会被强制纠正一次）；只影响之后发出的任务",
+    pausing: "正在暂停…",
+    pauseUnconfirmed: "暂停未确认：可再点一次，或直接停止",
     expertModePlanHint: "当前是计划模式：先出派发计划，批准执行后才会真正派子 Agent",
     expertModeOn: "专家模式已开启",
     /* 生图 + 素材库弹层 */
@@ -99,8 +101,8 @@ export default {
     fastModeHint: "加快 Codex 回复，可能消耗更多额度。",
     aiDisclaimer: "内容由 AI 生成，请注意核实",
     background: {
-      done: "后台会话已完成，点击 Zen 查看结果。",
-      error: "后台会话运行失败，请打开 Zen 查看。",
+      done: "后台会话已完成，点击 Vela 查看结果。",
+      error: "后台会话运行失败，请打开 Vela 查看。",
       needsAction: "后台会话需要你的审批或回答。",
       goalPaused: "持续目标已达到自动续跑轮数或预算上限，已暂停。",
       stepLimit: "后台会话达到步数上限，等待你继续。",
@@ -293,7 +295,7 @@ export default {
     /* 系统提示词 */
     prompt: {
       custom: "自定义",
-      zenDefault: "Zen 默认",
+      zenDefault: "Vela 默认",
       select: "选择系统提示词风格",
       label: "系统提示词：{name}",
       style: "系统提示词风格",
@@ -358,7 +360,7 @@ export default {
       base: {
         label: "底座：{name}",
         hint: "本会话底座：{name}，点击切换",
-        builtin: "Zen 内置",
+        builtin: "Vela 内置",
       },
       account: {
         label: "账号：{name}",
@@ -447,7 +449,7 @@ export default {
       secondsShort: "{n} 秒",
       minutesSeconds: "{m} 分 {s} 秒",
       elementRevealSource: "点击定位源码文件",
-      assistantName: "Zen",
+      assistantName: "Vela",
       phasePlanTag: "P · 计划",
       phaseActTag: "A · 执行",
       phasePlanHint: "本段由计划模型执行（模型名取自实际请求）",
@@ -546,7 +548,7 @@ export default {
     addFileTitle: "Add file (you can also paste files or images)",
     moreOptions: "More options",
     expertMode: "Expert mode",
-    expertModeHint: "Main agent splits the task and hands implementation to expert sub-agents; applies to later messages only",
+    expertModeHint: "Every new task must be delegated to the matching expert sub-agent (skipping it is corrected once); applies to later messages only",
     expertModePlanHint: "Plan mode: the dispatch plan comes first; sub-agents start after you approve",
     expertModeOn: "Expert mode on",
     /* Image generation + library dialog */
@@ -599,13 +601,15 @@ export default {
     },
     stop: "Stop",
     resume: "Resume",
+    pausing: "Pausing…",
+    pauseUnconfirmed: "Pause not confirmed — tap again or stop the run",
     send: "Send",
     fastMode: "Fast",
     fastModeHint: "Get faster Codex replies. Fast may use more of your quota.",
     aiDisclaimer: "AI-generated content — please verify",
     background: {
-      done: "A background chat finished. Open Zen to review the result.",
-      error: "A background chat failed. Open Zen to review it.",
+      done: "A background chat finished. Open Vela to review the result.",
+      error: "A background chat failed. Open Vela to review it.",
       needsAction: "A background chat needs your approval or answer.",
       goalPaused: "The ongoing goal reached its auto-run or token limit and is paused.",
       stepLimit: "A background chat reached its step limit and is waiting for you.",
@@ -799,7 +803,7 @@ export default {
     /* System prompt */
     prompt: {
       custom: "Custom",
-      zenDefault: "Zen default",
+      zenDefault: "Vela default",
       select: "Select system prompt style",
       label: "System prompt: {name}",
       style: "System prompt style",
@@ -866,7 +870,7 @@ export default {
       base: {
         label: "Runtime: {name}",
         hint: "Session runtime: {name}. Click to switch",
-        builtin: "Zen built-in",
+        builtin: "Vela built-in",
       },
       account: {
         label: "Account: {name}",
@@ -957,7 +961,7 @@ export default {
       secondsShort: "{n}s",
       minutesSeconds: "{m}m {s}s",
       elementRevealSource: "Click to open the source file",
-      assistantName: "Zen",
+      assistantName: "Vela",
       phasePlanTag: "P · Plan",
       phaseActTag: "A · Act",
       phasePlanHint: "This segment ran on the Plan model (name taken from the actual request)",
