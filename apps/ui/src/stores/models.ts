@@ -33,6 +33,14 @@ export interface LastModelRouting {
   rules: ModelRoutingRuleId[];
 }
 
+/** Electron 会给 invoke 的拒绝值套 "Error invoking remote method 'x': " 前缀，展示前剥掉 */
+function errorText(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) {
+    return fallback;
+  }
+  return err.message.replace(/^Error invoking remote method '[^']+': /, "");
+}
+
 export const useModelsStore = defineStore("models", () => {
   const providers = ref<ProviderSummary[]>([]);
   const selection = ref<ModelSelectionState>({ providerId: null, modelId: null });
@@ -163,7 +171,7 @@ export const useModelsStore = defineStore("models", () => {
         activeProviderId.value = providers.value[0]?.id ?? null;
       }
     } catch (err) {
-      error.value = err instanceof Error ? err.message : i18n.global.t("app.models.loadFailed");
+      error.value = errorText(err, i18n.global.t("app.models.loadFailed"));
     } finally {
       loading.value = false;
     }
@@ -187,7 +195,7 @@ export const useModelsStore = defineStore("models", () => {
     try {
       return await action(zen);
     } catch (err) {
-      error.value = err instanceof Error ? err.message : failMessage;
+      error.value = errorText(err, failMessage);
       return fallback;
     }
   }
@@ -285,7 +293,7 @@ export const useModelsStore = defineStore("models", () => {
     try {
       return await zen.models.previewModels(toPlain(input));
     } catch (err) {
-      error.value = err instanceof Error ? err.message : i18n.global.t("app.models.fetchFailed");
+      error.value = errorText(err, i18n.global.t("app.models.fetchFailed"));
       return null;
     } finally {
       fetching.value = false;
@@ -302,7 +310,7 @@ export const useModelsStore = defineStore("models", () => {
     try {
       return await zen.models.fetchFromProvider(providerId);
     } catch (err) {
-      error.value = err instanceof Error ? err.message : i18n.global.t("app.models.refreshFailed");
+      error.value = errorText(err, i18n.global.t("app.models.refreshFailed"));
       return null;
     } finally {
       fetching.value = false;

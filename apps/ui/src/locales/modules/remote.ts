@@ -15,6 +15,11 @@ const zhCN = {
     readOnlyComposer: "只读模式：可浏览会话与消息；发消息、审批与新建会话请在桌面操作。",
     readOnlyAsk: "只读设备可查看审批内容，回答请在桌面操作。",
     accessChanged: "权限已变更，请重新连接",
+    accessUnknown: "未获取到桌面权限，暂时只读。请确认桌面已上线，且桌面与中继为同一版本后重试。",
+    accessRetry: "重新获取",
+    accessRetryFailed: "重新获取桌面权限失败，请检查网络或桌面是否在线后重试。",
+    accessComposerUnknown: "桌面权限同步完成前不能发送；可浏览会话与审批内容。",
+    accessTasksUnknown: "桌面权限同步完成前不能启动或验收任务；可查看任务与计划。",
   },
   tasks: {
     tab: "任务",
@@ -121,6 +126,11 @@ const enUS: typeof zhCN = {
     readOnlyComposer: "View only: you can browse sessions and messages. Sending, approving and creating sessions happen on the desktop.",
     readOnlyAsk: "A view-only device can read this approval; answer it on the desktop.",
     accessChanged: "Permission changed, please reconnect",
+    accessUnknown: "Desktop permission not received, so this device stays view-only. Check that the desktop is online and on the same version as the relay, then retry.",
+    accessRetry: "Retry",
+    accessRetryFailed: "Could not fetch the desktop permission again. Check your network or whether the desktop is online.",
+    accessComposerUnknown: "Sending is disabled until the desktop permission is synced; sessions and approvals stay readable.",
+    accessTasksUnknown: "Starting or accepting tasks is disabled until the desktop permission is synced; tasks and plans stay readable.",
   },
   tasks: {
     tab: "Tasks",

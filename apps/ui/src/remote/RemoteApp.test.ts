@@ -130,9 +130,11 @@ describe("remote app pairing and conversation", () => {
     await wrapper.get("#remote-code").setValue(code);
     await wrapper.get(".remote-pair-form").trigger("submit");
     await flushPromises();
-    expect(fetchMock).toHaveBeenLastCalledWith(`${origin}/api/pair`, expect.objectContaining({
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/pair`, expect.objectContaining({
       method: "POST", body: JSON.stringify({ code }),
     }));
+    // 配对成功后立即补拉一次桌面档位，避免中继首帧不带 access 时一直停在「正在同步桌面权限…」
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/status`, expect.objectContaining({ headers: expect.objectContaining(bearer) }));
     expect(pairingStore.save).toHaveBeenCalledWith(pairing);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
 

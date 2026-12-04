@@ -39,6 +39,7 @@ class MockSocket {
 
 let storedPairing: typeof pairing | null;
 let statusAccess: "view" | "operate" | undefined;
+let statusFailure: number | null;
 let sendFailure: { status: number; error: string } | null;
 
 function response(status: number, data?: unknown) {
@@ -52,6 +53,7 @@ async function fetchResponse(url: string, options?: RequestInit) {
   if (target.origin !== origin) throw new Error(`Unexpected relay: ${target.origin}`);
   if (headers.get("Authorization") !== `Bearer ${token}`) return response(401);
   if (path === "/api/status") {
+    if (statusFailure) return response(statusFailure, { error: "unavailable" });
     return response(200, { paired: true, online: true, deviceId: pairing.deviceId, ...(statusAccess ? { access: statusAccess } : {}) });
   }
   if (path === "/api/sessions/s1/messages" && options?.method === "POST") {
@@ -71,6 +73,7 @@ beforeEach(() => {
   MockSocket.instances = [];
   storedPairing = null;
   statusAccess = undefined;
+  statusFailure = null;
   sendFailure = null;
   vi.mocked(pairingStore.load).mockReset().mockImplementation(async () => storedPairing);
   vi.mocked(pairingStore.save).mockReset().mockImplementation(async (value) => { storedPairing = value; });
@@ -104,10 +107,13 @@ function buttonLabels(wrapper: ReturnType<typeof mount>) {
 }
 
 describe("remote app 两档权限", () => {
-  it("只读（档位未知时 fail-closed）：提示同步中、隐藏写入口、仍可浏览会话与审批内容", async () => {
+  it("只读（档位未知时 fail-closed）：同步结束后给出明确原因与重试、隐藏写入口、仍可浏览会话与审批内容", async () => {
     const wrapper = await mountPaired();
+    // 补拉已结束但桌面没声明档位：不能永远停在「正在同步」，要给原因和重试入口
+    expect(wrapper.text()).not.toContain("正在同步桌面权限…");
+    expect(wrapper.text()).toContain("未获取到桌面权限");
+    expect(buttonLabels(wrapper)).toContain("重新获取");
     // 未知档位不能说成「确实只读」，也不能声称「升级桌面后可发送」
-    expect(wrapper.text()).toContain("正在同步桌面权限…");
     expect(wrapper.text()).not.toContain("升级后可发送");
     expect(buttonLabels(wrapper)).not.toContain("新建会话");
     // 会话与消息照常可读
@@ -119,7 +125,8 @@ describe("remote app 两档权限", () => {
     expect(wrapper.find("textarea").exists()).toBe(false);
     expect(wrapper.find('[aria-label="发送消息"]').exists()).toBe(false);
     expect(wrapper.find('[aria-label="切换模型"]').exists()).toBe(false);
-    expect(wrapper.text()).toContain("只读模式：可浏览会话与消息");
+    // 未知档位说「同步完成前不能发送」，不把「没同步到」说成「确实只读」
+    expect(wrapper.text()).toContain("桌面权限同步完成前不能发送");
     // 审批内容可看，回答入口不可见
     socketAt().emit({
       type: "ask",
@@ -162,6 +169,39 @@ describe("remote app 两档权限", () => {
     // 服务端拒过一次后按只读渲染
     expect(wrapper.text()).toContain("只读 · 在桌面「手机连接」里让该设备可操作后即可发送");
     expect(wrapper.find("textarea").exists()).toBe(false);
+  });
+
+  it("档位迟到：先显示未获取，中继补发带档位的状态帧后恢复为可操作", async () => {
+    const wrapper = await mountPaired();
+    expect(wrapper.text()).toContain("未获取到桌面权限");
+    socketAt().emit({ type: "status", online: true, access: "operate" });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("未获取到桌面权限");
+    expect(buttonLabels(wrapper)).toContain("新建会话");
+  });
+
+  it("点「重新获取」重跑一次状态补拉，拿到 operate 后放开写入口", async () => {
+    const wrapper = await mountPaired();
+    statusAccess = "operate";
+    const retry = wrapper.findAll("button").find((item) => item.text() === "重新获取");
+    expect(retry).toBeTruthy();
+    await retry!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("未获取到桌面权限");
+    expect(buttonLabels(wrapper)).toContain("新建会话");
+    expect(pairingStore.remove).not.toHaveBeenCalled();
+  });
+
+  it("重新获取失败时给出明确提示，不静默、不清配对", async () => {
+    const wrapper = await mountPaired();
+    statusFailure = 503;
+    const retry = wrapper.findAll("button").find((item) => item.text() === "重新获取");
+    expect(retry).toBeTruthy();
+    await retry!.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("重新获取桌面权限失败");
+    expect(wrapper.text()).toContain("未获取到桌面权限");
+    expect(pairingStore.remove).not.toHaveBeenCalled();
   });
 
   it("档位变更被断开：提示后重连按最新档位渲染且不清配对", async () => {

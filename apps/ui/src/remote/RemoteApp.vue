@@ -368,7 +368,18 @@ const contextTitle = computed(() => {
       aria-live="polite"
     >
       <span class="inline-block size-1.5 flex-none rounded-full bg-[var(--color-accent)]" aria-hidden="true"></span>
-      <span>{{ remote.accessKnown.value ? remoteCopy.app.readOnlyBanner : remoteCopy.app.accessPending }}</span>
+      <span class="min-w-0 flex-1">{{ remote.accessKnown.value
+        ? remoteCopy.app.readOnlyBanner
+        : remote.accessSyncState.value === "unknown" ? remoteCopy.app.accessUnknown : remoteCopy.app.accessPending }}</span>
+      <Button
+        v-if="!remote.accessKnown.value && remote.accessSyncState.value === 'unknown'"
+        variant="ghost"
+        size="sm"
+        class="flex-none"
+        @click="remote.retryAccess()"
+      >
+        {{ remoteCopy.app.accessRetry }}
+      </Button>
     </div>
     <div
       v-if="view !== 'pair' && remote.accessNotice.value"
@@ -493,6 +504,7 @@ const contextTitle = computed(() => {
             :error="remote.taskError.value"
             :online="remote.online.value"
             :read-only="remote.readOnly.value"
+            :access-unknown="!remote.accessKnown.value"
             @refresh="remote.refreshTasks"
             @open="remote.openTask"
             @back="remote.leaveTask"
@@ -625,7 +637,7 @@ const contextTitle = computed(() => {
               </template>
             </section>
 
-            <p v-if="remote.readOnly.value" class="remote-composer-wrap m-0 py-3 text-center text-[12px] text-[var(--color-mut)]">{{ remoteCopy.app.readOnlyComposer }}</p>
+            <p v-if="remote.readOnly.value" class="remote-composer-wrap m-0 py-3 text-center text-[12px] text-[var(--color-mut)]">{{ remote.accessKnown.value ? remoteCopy.app.readOnlyComposer : remoteCopy.app.accessComposerUnknown }}</p>
             <form v-else class="remote-composer-wrap" @submit.prevent="send">
               <div class="remote-dock remote-glass remote-glass--strong">
                 <RemoteComposerTools

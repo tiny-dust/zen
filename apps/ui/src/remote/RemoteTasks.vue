@@ -19,6 +19,8 @@ const props = defineProps<{
   error: string;
   online: boolean;
   readOnly: boolean;
+  /** 桌面档位还没同步到：只读提示要说「未同步完成」而不是「确实是只读」。 */
+  accessUnknown?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -176,7 +178,7 @@ function onTouchEnd() {
         </div>
       </dl>
 
-      <p v-if="readOnly" class="remote-task-readonly">{{ copy.readOnly }}</p>
+      <p v-if="readOnly" class="remote-task-readonly">{{ accessUnknown ? remoteCopy.app.accessTasksUnknown : copy.readOnly }}</p>
       <div v-else class="remote-task-actions">
         <Button size="lg" class="remote-task-action" :disabled="busy || !online" @click="runAction">
           {{ busy ? actionBusyLabel : actionLabel }}

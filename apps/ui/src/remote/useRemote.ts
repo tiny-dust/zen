@@ -260,6 +260,11 @@ export function useRemote(store: PairingStore) {
   const readOnly = computed(() => access.value !== "operate");
   /** 桌面是否已声明过档位：false 表示还没同步到（不是「确实只读」，不能按缺省提示误导用户） */
   const accessKnown = computed(() => access.value !== null);
+  /**
+   * 档位同步进度：syncing 只在请求在途时；请求结束仍未知转 unknown 并给出原因与重试入口，
+   * 否则旧桌面 / 旧中继从不声明档位时，界面会永远停在「正在同步桌面权限…」。
+   */
+  const accessSyncState = shallowRef<"idle" | "syncing" | "unknown">("idle");
   /** 中继按桌面档位变更主动断开（1008）后的内联提示，重连拿到最新状态即清除。 */
   const accessNotice = shallowRef("");
   const sessions = shallowRef<Session[]>([]);
@@ -321,6 +326,7 @@ export function useRemote(store: PairingStore) {
     online.value = false;
     connected.value = false;
     access.value = null;
+    accessSyncState.value = "idle";
     accessNotice.value = "";
     sessions.value = [];
     workspaces.value = [];
@@ -381,6 +387,35 @@ export function useRemote(store: PairingStore) {
     if (!status.paired || status.deviceId !== current.deviceId) throw new RequestError(401);
     online.value = status.online === true;
     if (status.access === "view" || status.access === "operate") access.value = status.access;
+  }
+
+  /**
+   * 补拉一次桌面档位并把同步进度落定：请求结束仍拿不到档位时转 unknown，
+   * 让界面给出「未获取到桌面权限」和重试入口，而不是无限停在「正在同步桌面权限…」。
+   * 失败只影响档位状态（保持未知＝只读），不影响已保存的配对。
+   */
+  async function syncAccess(current = pairing.value) {
+    if (!current || disposed) return;
+    if (access.value !== null) {
+      accessSyncState.value = "idle";
+      return;
+    }
+    accessSyncState.value = "syncing";
+    try {
+      await refreshStatus(current);
+    } catch (cause) {
+      // 重试失败要说出来：否则点了按钮像是没反应。配对失效仍走 fail（清配对），其余只提示。
+      if (isAbort(cause)) return;
+      error.value = remoteCopy.app.accessRetryFailed;
+      if (cause instanceof RequestError && cause.status === 401) { fail(cause); return; }
+    }
+    if (disposed || current !== pairing.value) return;
+    accessSyncState.value = access.value === null ? "unknown" : "idle";
+  }
+
+  /** 用户在只读提示条上点「重新获取」：重跑一次档位补拉。 */
+  function retryAccess() {
+    void syncAccess();
   }
 
   async function refreshSessions() {
@@ -566,6 +601,7 @@ export function useRemote(store: PairingStore) {
           const nextAccess = (frame as { access?: unknown }).access;
           if (nextAccess === "view" || nextAccess === "operate") {
             access.value = nextAccess;
+            accessSyncState.value = "idle";
             accessNotice.value = "";
           }
           connected.value = true;
@@ -653,7 +689,14 @@ export function useRemote(store: PairingStore) {
       const saved = pairing.value ?? await store.load();
       if (disposed || !saved) return;
       pairing.value = saved;
-      await refreshStatus();
+      // 档位补拉期间显示「正在同步」，请求结束仍未知则落定为 unknown（给原因和重试），
+      // 不把「桌面没声明档位」表现成永不结束的同步中。
+      accessSyncState.value = access.value === null ? "syncing" : "idle";
+      try {
+        await refreshStatus();
+      } finally {
+        accessSyncState.value = access.value === null ? "unknown" : "idle";
+      }
       connect();
       if (online.value) {
         await Promise.all([refreshSessions(), refreshCatalog().catch(() => undefined), refreshAsks().catch(() => undefined)]);
@@ -691,6 +734,11 @@ export function useRemote(store: PairingStore) {
       }
       if (disposed) return true;
       pairing.value = next;
+      // 与 start() 共用 refreshStatus 补拉一次桌面档位：中继首帧可能不带 access，不补拉就会一直停在
+      // 「正在同步桌面权限…」。拉取失败只让档位保持未知（按只读渲染），不能让已保存的配对失败；
+      // 迟到的响应由 refreshStatus 内的 disposed / 配对一致性校验丢弃。
+      await refreshStatus(next).catch(() => undefined);
+      accessSyncState.value = access.value === null ? "unknown" : "idle";
       connect();
       return true;
     } catch (cause) {
@@ -908,7 +956,7 @@ export function useRemote(store: PairingStore) {
 
   return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, sessions, visibleSessions, workspaces, workspaceId, selected, selectedId,
     messages, olderCursor, usage, contextPercent, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
-    access, accessKnown, readOnly, accessNotice,
+    access, accessKnown, readOnly, accessNotice, accessSyncState, retryAccess,
     drafts, setDraft, clearDraft,
     asks, currentAsk, answerAsk, catalog, refreshCatalog, setModel, refreshAsks,
     leaveSession, selectSession, loadOlder, createSession, send, archiveSession,
