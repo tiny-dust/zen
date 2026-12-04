@@ -88,10 +88,10 @@ async function pairing(response: Response, deviceId: string, deviceName = device
 async function pair(url: string, ws: WebSocket, deviceId: string) {
   return pairing(await redeem(url, (await issueCode(ws)).code), deviceId);
 }
-async function app(url: string, token: string, origin = androidOrigin, online = true) {
+async function app(url: string, token: string, origin = androidOrigin, online = true, access?: "view" | "operate") {
   const ws = await socket(url, "/ws/browser", { origin });
   send(ws, { type: "authenticate", token });
-  assert.deepEqual(await next(ws), { type: "status", online });
+  assert.deepEqual(await next(ws), { type: "status", online, ...(access ? { access } : {}) });
   return ws;
 }
 async function respond(ws: WebSocket, request: Promise<Record<string, unknown>>, data: object) {
@@ -551,7 +551,7 @@ test("device access change closes the App connection but keeps the pairing", opt
   send(a, { type: "device.access", access: "operate" });
   await issueCode(a);
   const token = await pair(f.url, a, "a");
-  const phone = await app(f.url, token);
+  const phone = await app(f.url, token, androidOrigin, true, "operate");
   assert.deepEqual(await (await fetch(f.url + "/api/status", { headers: auth(token) })).json(),
     { online: true, paired: true, deviceId: "a", access: "operate" });
   const closed = once(phone, "close");
@@ -561,6 +561,66 @@ test("device access change closes the App connection but keeps the pairing", opt
   const status = await fetch(f.url + "/api/status", { headers: auth(token) });
   assert.equal(status.status, 200);
   assert.deepEqual(await status.json(), { online: true, paired: true, deviceId: "a", access: "view" });
+});
+
+test("the first status frame replays the cached access tier to an App that connects later", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const b = await device(f.url, "b");
+  const quiet = await device(f.url, "c");
+  // 桌面先上线并声明档位，手机后配对：只能靠认证后的首帧拿到档位，否则界面一直停在「正在同步桌面权限」。
+  send(a, { type: "device.access", access: "view" });
+  send(b, { type: "device.access", access: "operate" });
+  const tokenA = await pair(f.url, a, "a");
+  const tokenB = await pair(f.url, b, "b");
+  const tokenC = await pair(f.url, quiet, "c");
+
+  const phoneA = await app(f.url, tokenA, androidOrigin, true, "view");
+  const phoneB = await app(f.url, tokenB, iosOrigin, true, "operate");
+  // 缓存按 deviceId 隔离：另一台设备的档位不会串到这台手机上。
+  assert.deepEqual(inbox.get(phoneA)?.frames, []);
+  assert.deepEqual(inbox.get(phoneB)?.frames, []);
+
+  // 桌面尚未声明：首帧省略 access，绝不默认成 operate。
+  const phoneC = await socket(f.url, "/ws/browser", { origin: androidOrigin });
+  send(phoneC, { type: "authenticate", token: tokenC });
+  const firstC = await next(phoneC);
+  assert.equal(firstC.type, "status");
+  assert.equal(firstC.online, true);
+  assert.equal(firstC.access, undefined);
+  assert.notEqual(firstC.access, "operate");
+
+  // 档位变化后旧连接被断开，重连的首帧给的是新值而不是旧缓存。
+  const closedA = once(phoneA, "close");
+  send(a, { type: "device.access", access: "operate" });
+  assert.equal((await closedA)[0], 1008);
+  const reconnectedA = await app(f.url, tokenA, androidOrigin, true, "operate");
+  assert.deepEqual(inbox.get(reconnectedA)?.frames, []);
+  assert.deepEqual(inbox.get(phoneB)?.frames, []);
+});
+
+test("an offline device reports no access tier even when a tier was cached while online", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  send(a, { type: "device.access", access: "operate" });
+  const token = await pair(f.url, a, "a");
+  // 在线时缓存照样回放：手机据此渲染可写。
+  assert.deepEqual(await (await fetch(f.url + "/api/status", { headers: auth(token) })).json(),
+    { online: true, paired: true, deviceId: "a", access: "operate" });
+
+  const closed = once(a, "close");
+  a.close();
+  await closed;
+
+  // 桌面离线后缓存已不代表当前可写：HTTP 与 WS 首帧都省略 access，手机落 unknown 而不是显示可写输入框。
+  assert.deepEqual(await (await fetch(f.url + "/api/status", { headers: auth(token) })).json(),
+    { online: false, paired: true, deviceId: "a" });
+  const phone = await socket(f.url, "/ws/browser", { origin: androidOrigin });
+  send(phone, { type: "authenticate", token });
+  const first = await next(phone);
+  assert.equal(first.type, "status");
+  assert.equal(first.online, false);
+  assert.equal(first.access, undefined);
 });
 
 test("task and archive endpoints forward to the paired device and return its payloads", options, async (t) => {

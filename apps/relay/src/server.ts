@@ -427,7 +427,10 @@ export async function createRelay(options: RelayOptions = {}) {
         clearTimeout(authTimer);
         closeBrowsers(device.deviceId);
         browsers.set(ws, { deviceId: device.deviceId, sessionId: null });
-        send(ws, { type: "status", online: online(device.deviceId) });
+        // 首帧带上已缓存的档位：桌面先上线、手机后连接时只能靠这一帧同步；未缓存则省略，不伪造默认档位。
+        // 桌面离线时缓存已不代表当前可写，一律省略，让手机按「未获取到桌面权限」渲染。
+        const tier = online(device.deviceId) ? accessOf(device.deviceId) : undefined;
+        send(ws, { type: "status", online: online(device.deviceId), ...(tier ? { access: tier } : {}) });
         return;
       }
       if (frame.type !== "subscribe" || (frame.sessionId !== null && !validId(frame.sessionId))) { ws.close(1008); return; }
@@ -508,8 +511,10 @@ export async function createRelay(options: RelayOptions = {}) {
     }
     if (pathname === "/api/status" && method === "GET") {
       if (!device) { json(res, 401, { error: "unauthorized" }); return; }
+      // 桌面离线时缓存档位不再代表当前可写：连同首帧一起省略，手机按「未获取到桌面权限」渲染。
+      const tier = online(device.deviceId) ? accessOf(device.deviceId) : undefined;
       json(res, 200, { online: online(device.deviceId), paired: true, deviceId: device.deviceId,
-        ...(accessOf(device.deviceId) ? { access: accessOf(device.deviceId) } : {}) }); return;
+        ...(tier ? { access: tier } : {}) }); return;
     }
     if (pathname === "/api/logout" && method === "POST") {
       if (!device) { json(res, 401, { error: "unauthorized" }); return; }
