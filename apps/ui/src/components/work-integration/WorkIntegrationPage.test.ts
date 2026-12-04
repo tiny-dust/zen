@@ -19,6 +19,7 @@ function statusOf(available: boolean): WorkIntegrationStatus {
       userOpenId: available ? "ou_me" : null,
       userName: available ? "张三" : null,
       userAvatarUrl: null,
+      userScopes: [],
       error: null,
     },
     settings: {
@@ -117,12 +118,251 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
+  it("收集记录逐条列出各来源的结局：成功 / 跳过 / 无权 / 读取失败", async () => {
+    installApi(true, {
+      listRuns: vi.fn(async () => [
+        {
+          id: "run-1",
+          trigger: "manual" as const,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          ok: true,
+          windowStart: Date.now() - 3_600_000,
+          windowEnd: Date.now(),
+          chatCount: 0,
+          minutesCount: 0,
+          messagesScanned: 0,
+          itemsNew: 0,
+          itemsMerged: 0,
+          // 来源级跳过不占这个字段：跳过数只在各来源行里显示
+          itemsSkipped: 0,
+          error: null,
+          sources: [
+            { id: "group_mention" as const, status: "ok" as const, count: 2, reason: null },
+            { id: "dm" as const, status: "denied" as const, count: 0, reason: "lark_permission_denied" },
+            { id: "meeting_minutes" as const, status: "failed" as const, count: 0, reason: "lark_timeout" },
+            { id: "feishu_project" as const, status: "skipped" as const, count: 0, reason: "scope_unverified" },
+          ],
+        },
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    const runsTab = wrapper.findAll("button").find((entry) => entry.text() === "收集记录");
+    await runsTab?.trigger("click");
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("群聊 @ 我");
+    expect(text).toContain("已查询 2 条");
+    expect(text).toContain("无权读取");
+    expect(text).toContain("读取失败");
+    expect(text).toContain("读取飞书超时");
+    expect(text).toContain("已跳过");
+    expect(text).toContain("该来源所需的权限尚未核实");
+    // 0 条任务的来源级跳过不再冒出一行「跳过 n」
+    expect(text).not.toContain("跳过 0");
+    expect(wrapper.findAll("[data-source]")).toHaveLength(4);
+
+    wrapper.unmount();
+  });
+
+  it("缺 scope 的来源显示缺哪个权限，不露出原始 i18n 键", async () => {
+    installApi(true, {
+      listRuns: vi.fn(async () => [
+        {
+          id: "run-2",
+          trigger: "manual" as const,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          ok: true,
+          windowStart: Date.now() - 3_600_000,
+          windowEnd: Date.now(),
+          chatCount: 0,
+          minutesCount: 0,
+          messagesScanned: 0,
+          itemsNew: 0,
+          itemsMerged: 0,
+          itemsSkipped: 0,
+          error: null,
+          sources: [
+            {
+              id: "group_mention" as const,
+              status: "skipped" as const,
+              count: 0,
+              reason: "scope_not_granted:search:message",
+            },
+          ],
+        },
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    const runsTab = wrapper.findAll("button").find((entry) => entry.text() === "收集记录");
+    await runsTab?.trigger("click");
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("缺少 search:message");
+    expect(text).not.toContain("workIntegration.");
+
+    wrapper.unmount();
+  });
+
   it("未登录时「立即收集」禁用", async () => {
     installApi(false);
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
 
     expect(runButton(wrapper).attributes("disabled")).toBeDefined();
+
+    wrapper.unmount();
+  });
+
+  it("多个缺失 scope 时逐个列全（scope 名本身带冒号也不能解析错）", async () => {
+    installApi(true, {
+      listRuns: vi.fn(async () => [
+        {
+          id: "run-3",
+          trigger: "manual" as const,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          ok: true,
+          windowStart: Date.now() - 3_600_000,
+          windowEnd: Date.now(),
+          chatCount: 0,
+          minutesCount: 0,
+          messagesScanned: 0,
+          itemsNew: 0,
+          itemsMerged: 0,
+          itemsSkipped: 0,
+          error: null,
+          sources: [
+            {
+              id: "dm" as const,
+              status: "skipped" as const,
+              count: 0,
+              reason: "scope_not_granted:search:message,im:message.p2p_msg:get_as_user",
+            },
+            {
+              id: "meeting_minutes" as const,
+              status: "skipped" as const,
+              count: 0,
+              reason: "scope_not_granted:minutes:minutes.artifacts:read",
+            },
+          ],
+        },
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    const runsTab = wrapper.findAll("button").find((entry) => entry.text() === "收集记录");
+    await runsTab?.trigger("click");
+    await flushPromises();
+
+    const text = wrapper.text();
+    // scope 名本身带冒号：整串要原样保留，不能被截成 `im:message.p2p_msg`
+    expect(text).toContain("缺少 search:message, im:message.p2p_msg:get_as_user");
+    expect(text).toContain("缺少 minutes:minutes.artifacts:read");
+    // 一个来源缺失的 scope 列表正好两项，不能多也不能少
+    const dmLine = wrapper.findAll("[data-source]")[0]?.text() ?? "";
+    expect(dmLine.split(",")).toHaveLength(2);
+
+    wrapper.unmount();
+  });
+
+  it("来源原因为 lark_unexpected_response 时显示可读文案，不露出原始码", async () => {
+    installApi(true, {
+      listRuns: vi.fn(async () => [
+        {
+          id: "run-4",
+          trigger: "manual" as const,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          ok: true,
+          windowStart: Date.now() - 3_600_000,
+          windowEnd: Date.now(),
+          chatCount: 0,
+          minutesCount: 0,
+          messagesScanned: 0,
+          itemsNew: 0,
+          itemsMerged: 0,
+          itemsSkipped: 0,
+          error: null,
+          sources: [
+            {
+              id: "meeting_minutes" as const,
+              status: "failed" as const,
+              count: 0,
+              reason: "lark_unexpected_response",
+            },
+          ],
+        },
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    const runsTab = wrapper.findAll("button").find((entry) => entry.text() === "收集记录");
+    await runsTab?.trigger("click");
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("飞书返回了无法识别的数据格式");
+    expect(text).not.toContain("lark_unexpected_response");
+    expect(text).not.toContain("workIntegration.");
+
+    wrapper.unmount();
+  });
+
+  it("四档来源结局各自一种颜色：无权≠读取失败≠跳过≠成功", async () => {
+    installApi(true, {
+      listRuns: vi.fn(async () => [
+        {
+          id: "run-tone",
+          trigger: "manual" as const,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          ok: true,
+          windowStart: Date.now() - 3_600_000,
+          windowEnd: Date.now(),
+          chatCount: 0,
+          minutesCount: 0,
+          messagesScanned: 0,
+          itemsNew: 0,
+          itemsMerged: 0,
+          itemsSkipped: 0,
+          error: null,
+          sources: [
+            { id: "group_mention" as const, status: "ok" as const, count: 1, reason: null },
+            { id: "dm" as const, status: "denied" as const, count: 0, reason: "lark_permission_denied" },
+            { id: "meeting_minutes" as const, status: "failed" as const, count: 0, reason: "lark_timeout" },
+            { id: "feishu_project" as const, status: "skipped" as const, count: 0, reason: "scope_unverified" },
+          ],
+        },
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    const runsTab = wrapper.findAll("button").find((entry) => entry.text() === "收集记录");
+    await runsTab?.trigger("click");
+    await flushPromises();
+
+    const rows = wrapper.findAll("[data-source]");
+    expect(rows).toHaveLength(4);
+    /** 状态文字那个 span 的配色 token */
+    const toneOf = (index: number) =>
+      rows[index]?.findAll("span")[1]?.classes().join(" ") ?? "";
+    expect(toneOf(0)).toContain("--color-ok");
+    expect(toneOf(1)).toContain("--color-del");
+    expect(toneOf(2)).toContain("--color-accent-2");
+    expect(toneOf(3)).toContain("--color-mut");
+    // 四档互不相同，避免「读取失败」被渲染成「无权读取」同一种颜色
+    expect(new Set([toneOf(0), toneOf(1), toneOf(2), toneOf(3)]).size).toBe(4);
 
     wrapper.unmount();
   });

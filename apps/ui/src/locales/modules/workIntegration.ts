@@ -6,7 +6,7 @@ export default {
     railLabel: "飞书任务",
     title: "飞书任务",
     subtitle:
-      "从你自己发送、或被明确提到你的飞书群消息，以及你拥有或参与的会议妙记里整理待办，交给 Vela 在指定目录推进。",
+      "从群里明确 {'@'} 你的消息、别人发给你的私聊，以及你参加的会议纪要里整理待办，交给 Vela 在指定目录推进。只使用本机已授权的飞书权限。",
     tabs: { items: "任务", runs: "收集记录", settings: "设置" },
     identity: {
       checking: "正在检查飞书登录状态…",
@@ -41,7 +41,7 @@ export default {
       lookback: "单次回溯",
       lookbackUnit: "小时",
       privacy:
-        "只读取你发送的、明确提到你的群消息，以及你拥有或参与的会议妙记；不读整群、不读私聊、不读逐字稿。整理时只发送摘录，凭据类内容会被移除。",
+        "只读三类：群里明确 {'@'} 你的消息、别人发给你的私聊、你参加的会议纪要（只取总结与待办）。不读整群、不读逐字稿、不申请新权限；当前账号缺少的权限会直接跳过。整理时只发送摘录，凭据类内容会被移除。",
     },
     range: { today: "今天", week: "本周", all: "全部" },
     status: {
@@ -75,13 +75,33 @@ export default {
       merged: "合并 {n}",
       skipped: "跳过 {n}",
       window: "范围",
+      sourcesTitle: "来源",
+      sources: {
+        group_mention: "群聊 {'@'} 我",
+        dm: "私聊我",
+        meeting_minutes: "我参加的会议纪要",
+        feishu_project: "飞书项目需求/缺陷",
+      },
+      sourceStatus: {
+        ok: "已查询 {n} 条",
+        skipped: "已跳过",
+        denied: "无权读取",
+        failed: "读取失败",
+      },
       errors: {
         lark_permission_denied: "飞书应用缺少读取消息或妙记的权限，请管理员授权后重试",
         lark_not_logged_in: "飞书未登录",
         lark_timeout: "读取飞书超时，下次会重试",
         lark_cli_failed: "调用飞书命令失败，下次会重试",
+        lark_unexpected_response: "飞书返回了无法识别的数据格式，已跳过本次读取",
         extract_failed: "整理任务失败，下次会重试",
         already_running: "正在收集，请稍后",
+        no_granted_source: "当前账号没有任何可用的飞书读取权限，本次未收集（不会申请更多权限）",
+      },
+      reasons: {
+        scope_not_granted: "当前账号未授权该权限，已跳过（不申请扩权）",
+        scope_not_granted_missing: "当前账号缺少 {scopes} 权限，已跳过（不申请扩权）",
+        scope_unverified: "该来源所需的权限尚未核实，已跳过（不申请新权限）",
       },
     },
   },
@@ -89,7 +109,7 @@ export default {
     railLabel: "Lark tasks",
     title: "Lark tasks",
     subtitle:
-      "Turn the Lark group messages you sent or were mentioned in, plus meeting notes you own or attended, into items Vela can push forward in a chosen folder.",
+      "Turn Lark group messages that mention you, direct messages sent to you, and notes from meetings you attended into items Vela can push forward in a chosen folder. Only already-granted Lark scopes are used.",
     tabs: { items: "Tasks", runs: "Collection log", settings: "Settings" },
     identity: {
       checking: "Checking Lark sign-in…",
@@ -124,7 +144,7 @@ export default {
       lookback: "Look back",
       lookbackUnit: "hours",
       privacy:
-        "Only the group messages you sent or were mentioned in, plus meeting notes you own or attended, are read. Whole chats, direct messages and transcripts are not. Only excerpts are sent for extraction and credentials are removed.",
+        "Three sources only: group messages that mention you, direct messages sent to you, and notes from meetings you attended (summary and todos only). Whole chats and transcripts are not read, and no new permissions are requested — scopes this account lacks are simply skipped. Only excerpts are sent for extraction and credentials are removed.",
     },
     range: { today: "Today", week: "This week", all: "All" },
     status: {
@@ -158,14 +178,38 @@ export default {
       merged: "{n} merged",
       skipped: "{n} skipped",
       window: "Window",
+      sourcesTitle: "Sources",
+      sources: {
+        group_mention: "Group {'@'}-mentions",
+        dm: "Direct messages to me",
+        meeting_minutes: "Notes from meetings I attended",
+        feishu_project: "Lark Project issues",
+      },
+      sourceStatus: {
+        ok: "Queried {n}",
+        skipped: "Skipped",
+        denied: "No access",
+        failed: "Read failed",
+      },
+      reasons: {
+        scope_not_granted: "This account has not granted that scope — skipped (no extra permissions requested)",
+        scope_not_granted_missing:
+          "This account is missing {scopes} — skipped (no extra permissions requested)",
+        scope_unverified:
+          "Required scopes for this source are unverified — skipped (no new permissions requested)",
+      },
       errors: {
         lark_permission_denied:
           "Lark is missing permission to read messages or meeting notes. Ask an admin to grant the scope, then retry.",
         lark_not_logged_in: "Lark is not signed in",
         lark_timeout: "Reading from Lark timed out; will retry",
         lark_cli_failed: "Lark command failed; will retry",
+        lark_unexpected_response:
+          "Feishu returned an unrecognized response format — this read was skipped",
         extract_failed: "Extraction failed; will retry",
         already_running: "A collection is already running",
+        no_granted_source:
+          "This account has no usable Lark read scope, so nothing was collected (no extra permissions were requested)",
       },
     },
   },

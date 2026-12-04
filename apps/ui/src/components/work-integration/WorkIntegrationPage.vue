@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { openSessionById } from "@/lib/open-session";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
-import type { WorkItem, WorkItemStatus } from "@zen/shared";
+import type { WorkItem, WorkItemStatus, WorkSourceStatus } from "@zen/shared";
 import type { WorkRange } from "@/stores/work-integration";
 
 const { t } = useI18n();
@@ -41,6 +41,41 @@ const RANGES: WorkRange[] = ["today", "week", "all"];
 
 function statusLabel(value: WorkItemStatus): string {
   return t(`workIntegration.status.${value}`);
+}
+
+/** 来源结局色：无权用错误色；读取失败用警示色，避免让人误以为要去查权限 */
+function sourceTone(status: WorkSourceStatus["status"]): string {
+  if (status === "ok") {
+    return "text-[var(--color-ok)]";
+  }
+  if (status === "denied") {
+    return "text-[var(--color-del)]";
+  }
+  if (status === "failed") {
+    return "text-[var(--color-accent-2)]";
+  }
+  return "text-[var(--color-mut)]";
+}
+
+/** 只有这两个码属于「跳过原因」，其余都按错误码找；分开查避免 i18n 缺键告警 */
+const SKIP_REASONS = new Set(["scope_not_granted", "scope_unverified"]);
+
+/**
+ * 来源原因翻成可读文案；未知码原样透出，不隐藏信息也不显示未解析的键名。
+ * scope 类原因形如 `scope_not_granted:search:message`，冒号后是缺失的 scope 列表。
+ */
+function sourceReason(reason: string): string {
+  const [code, ...rest] = reason.split(":");
+  const missing = rest.join(":").split(",").filter(Boolean);
+  if (code === "scope_not_granted" && missing.length) {
+    return t("workIntegration.runs.reasons.scope_not_granted_missing", {
+      scopes: missing.join(", "),
+    });
+  }
+  const group = SKIP_REASONS.has(reason) ? "reasons" : "errors";
+  const key = `workIntegration.runs.${group}.${reason}`;
+  const text = t(key);
+  return text === key ? reason : text;
 }
 
 async function onRunNow() {
@@ -224,8 +259,33 @@ onBeforeUnmount(() => {
             {{ t("workIntegration.runs.scanned", { messages: run.messagesScanned, minutes: run.minutesCount }) }}
             · {{ t("workIntegration.runs.created", { n: run.itemsNew }) }}
             · {{ t("workIntegration.runs.merged", { n: run.itemsMerged }) }}
-            · {{ t("workIntegration.runs.skipped", { n: run.itemsSkipped }) }}
+            <!-- 只表达「任务项被跳过」；来源级跳过在各来源行里显示 -->
+            <template v-if="run.itemsSkipped > 0">
+              · {{ t("workIntegration.runs.skipped", { n: run.itemsSkipped }) }}
+            </template>
           </p>
+          <ul
+            v-if="run.sources?.length"
+            class="mt-2 flex flex-col gap-0.5 border-t border-[var(--color-line-soft)] pt-2"
+            :aria-label="t('workIntegration.runs.sourcesTitle')"
+          >
+            <li
+              v-for="source in run.sources"
+              :key="source.id"
+              class="flex flex-wrap items-center gap-x-2"
+              :data-source="source.id"
+            >
+              <span class="text-[var(--color-mut)]">{{ t(`workIntegration.runs.sources.${source.id}`) }}</span>
+              <span :class="sourceTone(source.status)">
+                {{
+                  source.status === "ok"
+                    ? t("workIntegration.runs.sourceStatus.ok", { n: source.count })
+                    : t(`workIntegration.runs.sourceStatus.${source.status}`)
+                }}
+              </span>
+              <span v-if="source.reason" class="text-[var(--color-dim)]">{{ sourceReason(source.reason) }}</span>
+            </li>
+          </ul>
           <p v-if="run.error" class="mt-1 text-[var(--color-del)]">
             {{ t(`workIntegration.runs.errors.${run.error}`, run.error) }}
           </p>

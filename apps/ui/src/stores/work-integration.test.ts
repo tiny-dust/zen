@@ -19,6 +19,7 @@ function statusOf(overrides: Partial<WorkIntegrationStatus> = {}): WorkIntegrati
       userOpenId: "ou_me",
       userName: "张三",
       userAvatarUrl: null,
+      userScopes: [],
       error: null,
     },
     settings: {
