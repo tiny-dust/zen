@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { openSessionById } from "@/lib/open-session";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
-import type { WorkItem, WorkItemStatus, WorkSourceStatus } from "@zen/shared";
+import { WORK_ACCESS_DAY_POLICIES } from "@zen/shared";
+import type { WorkAccessDayPolicy, WorkItem, WorkItemStatus, WorkSourceStatus } from "@zen/shared";
 import type { WorkRange } from "@/stores/work-integration";
 
 const { t } = useI18n();
@@ -96,6 +97,11 @@ async function onAdvance(item: WorkItem) {
 
 async function onConfirmDone(item: WorkItem) {
   await store.setItemStatus(item.id, "done");
+}
+
+function onDayPolicyChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value as WorkAccessDayPolicy;
+  void store.setSettings({ accessDayPolicy: value });
 }
 
 async function onPickWorkspace() {
@@ -316,6 +322,29 @@ onBeforeUnmount(() => {
             </select>
             <span>{{ t("workIntegration.settings.intervalHint") }}</span>
           </div>
+          <div class="flex items-center gap-2 text-[12px] text-[var(--color-mut)]">
+            <span>{{ t("workIntegration.settings.dayPolicy") }}</span>
+            <select
+              data-setting="access-day-policy"
+              class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-2 py-1"
+              :aria-label="t('workIntegration.settings.dayPolicy')"
+              :value="settings?.accessDayPolicy"
+              @change="onDayPolicyChange"
+            >
+              <option v-for="policy in WORK_ACCESS_DAY_POLICIES" :key="policy" :value="policy">
+                {{ t(`workIntegration.settings.dayPolicyOptions.${policy}`) }}
+              </option>
+            </select>
+          </div>
+          <p class="text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.settings.dayPolicyHint") }}</p>
+          <!-- 受限提示（不是报错）：例如年度法定日期数据未覆盖时自动收集被暂停 -->
+          <p
+            v-if="status?.dayPolicyNote"
+            data-day-policy-note
+            class="text-[12px] text-[var(--color-accent-2)]"
+          >
+            {{ status.dayPolicyNote }}
+          </p>
         </section>
 
         <section class="flex flex-col gap-2">

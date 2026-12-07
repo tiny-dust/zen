@@ -12,6 +12,7 @@ import type {
 import { readLarkAuthSnapshot } from "../lark/auth";
 import { advanceItem } from "./advance";
 import { collectNow, isCollecting } from "./collector";
+import { dayPolicyNoteOf, isLegalDay } from "./legal-days";
 import { readWorkIntegrationSettings, writeWorkIntegrationSettings } from "./settings";
 import { countItems, listItems, listRuns, updateItem } from "./store";
 
@@ -41,6 +42,8 @@ async function buildStatus(): Promise<WorkIntegrationStatus> {
     lastRun: owner ? (listRuns(owner, 1)[0] ?? null) : null,
     counts: owner ? countItems(owner) : { today: 0, week: 0, pendingConfirm: 0, todo: 0 },
     running: isCollecting(),
+    // 日期策略的受限说明：年度数据未覆盖时告诉用户为什么自动收集没跑
+    dayPolicyNote: dayPolicyNoteOf(Date.now(), settings.accessDayPolicy),
   };
 }
 
@@ -56,6 +59,11 @@ function startTicker(): void {
       return;
     }
     const now = Date.now();
+    // 日期门禁放在间隔判断之前：日期不匹配时连「上次收集时间」都不推进，
+    // 等进入匹配的日期就能按既有间隔正常收集。手动「立即收集」不走这里。
+    if (!isLegalDay(now, settings.accessDayPolicy)) {
+      return;
+    }
     if (now - lastTickAt < settings.intervalMinutes * 60_000) {
       return;
     }

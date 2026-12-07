@@ -33,6 +33,14 @@ export default {
       enabled: "定时收集",
       interval: "收集间隔",
       intervalHint: "只影响多久收一次，不影响页面上按天/周查看。",
+      dayPolicy: "查询日期",
+      dayPolicyHint:
+        "只决定哪天自动收集，多久收一次仍由上面的间隔控制；「立即收集」不受影响。按中国大陆法定节假日判断（含调休补班），时区 Asia/Shanghai。",
+      dayPolicyOptions: {
+        all: "每天",
+        workday: "法定工作日",
+        restday: "法定休息日",
+      },
       autoAdvance: "自动推进",
       autoAdvanceHint: "开启后，只有任务归属明确、目录已授权且目录存在时才会自动创建会话。",
       workspace: "已授权工作目录",
@@ -136,6 +144,14 @@ export default {
       enabled: "Scheduled collection",
       interval: "Interval",
       intervalHint: "Only controls how often collection runs, not the day/week view.",
+      dayPolicy: "Query days",
+      dayPolicyHint:
+        "Only decides which days scheduled collection runs — how often is still set by the interval above, and Collect now is not affected. Uses mainland China statutory holidays (including make-up workdays), time zone Asia/Shanghai.",
+      dayPolicyOptions: {
+        all: "Every day",
+        workday: "Statutory workdays",
+        restday: "Statutory rest days",
+      },
       autoAdvance: "Auto advance",
       autoAdvanceHint: "Creates a session only when the owner is clear, the folder is authorized and it still exists.",
       workspace: "Authorized folder",

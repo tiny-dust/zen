@@ -347,6 +347,24 @@ function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
   return map;
 }
 
+function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
+  return {
+    id: row.id,
+    title: row.title,
+    goal: row.goal,
+    status: row.status as WorkItemStatus,
+    ownerName: row.owner_name,
+    dueAt: row.due_at,
+    projectHint: row.project_hint,
+    workspacePath: row.workspace_path,
+    sessionId: row.session_id,
+    blockedReason: row.blocked_reason,
+    firstSeenAt: row.first_seen_at,
+    lastSeenAt: row.last_seen_at,
+    sources,
+  };
+}
+
 export function listItems(input: {
   ownerOpenId: string;
   from?: number;
@@ -377,25 +395,93 @@ export function listItems(input: {
     )
     .all(...params, input.limit ?? 200) as ItemRow[];
   const sources = sourcesOf(rows.map((row) => row.id));
-  return rows.map((row) => ({
-    id: row.id,
-    title: row.title,
-    goal: row.goal,
-    status: row.status as WorkItemStatus,
-    ownerName: row.owner_name,
-    dueAt: row.due_at,
-    projectHint: row.project_hint,
-    workspacePath: row.workspace_path,
-    sessionId: row.session_id,
-    blockedReason: row.blocked_reason,
-    firstSeenAt: row.first_seen_at,
-    lastSeenAt: row.last_seen_at,
-    sources: sources.get(row.id) ?? [],
-  }));
+  return rows.map((row) => toItem(row, sources.get(row.id) ?? []));
 }
 
+/** 详情按 owner + id 直接查（不再从最近 1000 条里找，老任务也能查到）；他人任务返回 null */
 export function getItem(ownerOpenId: string, id: string): WorkItem | null {
-  return listItems({ ownerOpenId, limit: 1000 }).find((item) => item.id === id) ?? null;
+  ensureWorkIntegrationTables();
+  const row = getDb()
+    .prepare("SELECT * FROM wi_items WHERE owner_open_id = ? AND id = ?")
+    .get(ownerOpenId, id) as ItemRow | undefined;
+  if (!row) {
+    return null;
+  }
+  return toItem(row, sourcesOf([row.id]).get(row.id) ?? []);
+}
+
+/** 手机端单页上限：手机上只做浏览，不需要更大的批 */
+export const WORK_ITEMS_PAGE_MAX = 50;
+const WORK_ITEMS_PAGE_DEFAULT = 20;
+
+/** 键集分页游标：base64url(JSON{t:last_seen_at, i:id})，不可猜也不代表任何权限 */
+function encodeCursor(lastSeenAt: number, id: string): string {
+  return Buffer.from(JSON.stringify({ t: lastSeenAt, i: id }), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw: string): { lastSeenAt: number; id: string } | null {
+  if (!raw || raw.length > 512 || !/^[A-Za-z0-9_-]+$/.test(raw)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const value = parsed as { t?: unknown; i?: unknown };
+    if (typeof value.t !== "number" || !Number.isSafeInteger(value.t) || value.t < 0) {
+      return null;
+    }
+    if (typeof value.i !== "string" || !value.i || value.i.length > 128) {
+      return null;
+    }
+    return { lastSeenAt: value.t, id: value.i };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 手机端只读分页：`last_seen_at DESC, id` 键集分页，避免深翻页与偏移漂移。
+ * 非法游标返回 ok:false（调用方回可识别错误），不静默从头开始。
+ */
+export function listItemsPage(
+  ownerOpenId: string,
+  input: { cursor?: string; limit?: number } = {},
+):
+  | { ok: true; items: WorkItem[]; nextCursor: string | null }
+  | { ok: false; reason: "invalid_cursor" } {
+  ensureWorkIntegrationTables();
+  const limit = Math.min(
+    WORK_ITEMS_PAGE_MAX,
+    Math.max(1, Math.trunc(input.limit ?? WORK_ITEMS_PAGE_DEFAULT)),
+  );
+  const clauses = ["owner_open_id = ?"];
+  const params: Array<string | number> = [ownerOpenId];
+  if (input.cursor !== undefined) {
+    const cursor = decodeCursor(input.cursor);
+    if (!cursor) {
+      return { ok: false, reason: "invalid_cursor" };
+    }
+    clauses.push("(last_seen_at < ? OR (last_seen_at = ? AND id > ?))");
+    params.push(cursor.lastSeenAt, cursor.lastSeenAt, cursor.id);
+  }
+  // 多取一条用于判断是否还有下一页，返回时裁掉
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM wi_items WHERE ${clauses.join(" AND ")}
+       ORDER BY last_seen_at DESC, id LIMIT ?`,
+    )
+    .all(...params, limit + 1) as ItemRow[];
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  const nextCursor = rows.length > limit && last ? encodeCursor(last.last_seen_at, last.id) : null;
+  const sources = sourcesOf(page.map((row) => row.id));
+  return {
+    ok: true,
+    items: page.map((row) => toItem(row, sources.get(row.id) ?? [])),
+    nextCursor,
+  };
 }
 
 /** 状态迁移走白名单；非法迁移返回 null，调用方负责报原因 */

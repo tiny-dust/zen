@@ -230,24 +230,34 @@ function asTimestamp(value: unknown): number | null {
 }
 
 /**
- * 严格解析模型输出：容忍 ```json 包裹与前后废话，但字段一律校验；
- * 任何一条不合法只丢这一条，不整批失败。
+ * 解析结局：
+ * - ok：拿到了 items 数组（可以是合法空数组，表示模型认为没有行动项）；
+ * - invalid：没有 JSON、JSON 损坏或缺少 items 数组——这是整理失败，不能记成「成功 0 条」。
  */
-export function parseExtractResult(raw: string, maxItems: number): WorkItemDraft[] {
-  const start = raw.indexOf("{");
-  const end = raw.lastIndexOf("}");
+export type ExtractParseResult =
+  | { status: "ok"; drafts: WorkItemDraft[] }
+  | { status: "invalid"; reason: "no_json" | "bad_json" | "missing_items" };
+
+/**
+ * 严格解析模型输出：容忍 ```json 包裹与前后废话，但字段一律校验；
+ * 任何一条不合法只丢这一条，不整批失败；整体结构不对则明确报 invalid。
+ */
+export function parseExtractResultStrict(raw: string, maxItems: number): ExtractParseResult {
+  const text = typeof raw === "string" ? raw : "";
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) {
-    return [];
+    return { status: "invalid", reason: "no_json" };
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
+    parsed = JSON.parse(text.slice(start, end + 1));
   } catch {
-    return [];
+    return { status: "invalid", reason: "bad_json" };
   }
-  const items = (parsed as { items?: unknown })?.items;
+  const items = (parsed as { items?: unknown } | null)?.items;
   if (!Array.isArray(items)) {
-    return [];
+    return { status: "invalid", reason: "missing_items" };
   }
   const drafts: WorkItemDraft[] = [];
   for (const entry of items) {
@@ -273,7 +283,16 @@ export function parseExtractResult(raw: string, maxItems: number): WorkItemDraft
       sourceIndexes: indexes,
     });
   }
-  return drafts;
+  return { status: "ok", drafts };
+}
+
+/**
+ * 兼容旧调用：只取条数、不区分解析失败。
+ * 需要区分「合法空 items」与「解析失败」的调用方（collector）用 parseExtractResultStrict。
+ */
+export function parseExtractResult(raw: string, maxItems: number): WorkItemDraft[] {
+  const result = parseExtractResultStrict(raw, maxItems);
+  return result.status === "ok" ? result.drafts : [];
 }
 
 /**

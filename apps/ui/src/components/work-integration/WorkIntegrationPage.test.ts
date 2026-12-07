@@ -7,7 +7,7 @@ import WorkIntegrationPage from "./WorkIntegrationPage.vue";
 
 type WorkApi = NonNullable<Window["zen"]>["workIntegration"];
 
-function statusOf(available: boolean): WorkIntegrationStatus {
+function statusOf(available: boolean, dayPolicyNote: string | null = null): WorkIntegrationStatus {
   return {
     auth: {
       cliInstalled: true,
@@ -29,10 +29,12 @@ function statusOf(available: boolean): WorkIntegrationStatus {
       workspacePath: null,
       maxItemsPerRun: 30,
       lookbackMinutes: 24 * 60,
+      accessDayPolicy: "all",
     },
     lastRun: null,
     counts: { today: 0, week: 0, pendingConfirm: 0, todo: 0 },
     running: false,
+    dayPolicyNote,
   };
 }
 
@@ -64,6 +66,12 @@ function runButton(wrapper: Awaited<ReturnType<typeof mount>>) {
     throw new Error("找不到「立即收集」按钮");
   }
   return button;
+}
+
+async function openSettingsTab(wrapper: Awaited<ReturnType<typeof mount>>) {
+  const settingsTab = wrapper.findAll("button").find((entry) => entry.text() === "设置");
+  await settingsTab?.trigger("click");
+  await flushPromises();
 }
 
 afterEach(() => {
@@ -365,5 +373,53 @@ describe("WorkIntegrationPage", () => {
     expect(new Set([toneOf(0), toneOf(1), toneOf(2), toneOf(3)]).size).toBe(4);
 
     wrapper.unmount();
+  });
+
+  it("设置页可切换查询日期，选「法定工作日」会带 accessDayPolicy 调更新接口", async () => {
+    const api = installApi(true);
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openSettingsTab(wrapper);
+
+    const select = wrapper.find('[data-setting="access-day-policy"]');
+    expect(select.exists()).toBe(true);
+    // 默认「每天」，与引入该配置前行为一致
+    expect((select.element as HTMLSelectElement).value).toBe("all");
+    expect(select.findAll("option").map((option) => option.text())).toEqual([
+      "每天",
+      "法定工作日",
+      "法定休息日",
+    ]);
+    // 原生 select 旁的文字不是 label 关联，补可访问名称
+    expect(select.attributes("aria-label")).toBe("查询日期");
+
+    await select.setValue("workday");
+    await flushPromises();
+
+    expect(api.setSettings).toHaveBeenCalledWith({ accessDayPolicy: "workday" });
+    expect((select.element as HTMLSelectElement).value).toBe("workday");
+
+    wrapper.unmount();
+  });
+
+  it("dayPolicyNote 有值时显示为受限提示，无值不渲染", async () => {
+    const note = "2027 年法定日期数据未覆盖，自动收集已暂停";
+    installApi(true, { status: vi.fn(async () => statusOf(true, note)) });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openSettingsTab(wrapper);
+
+    const hint = wrapper.find("[data-day-policy-note]");
+    expect(hint.text()).toBe(note);
+    // 受限提示不是报错：不用红色
+    expect(hint.classes().join(" ")).not.toContain("--color-del");
+    wrapper.unmount();
+
+    installApi(true);
+    const plain = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openSettingsTab(plain);
+    expect(plain.find("[data-day-policy-note]").exists()).toBe(false);
+    plain.unmount();
   });
 });

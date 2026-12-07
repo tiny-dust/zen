@@ -64,6 +64,7 @@ import {
   OUTBOUND_TITLE_MAX_CHARS,
   OUTBOUND_TOTAL_MAX_CHARS,
   parseExtractResult,
+  parseExtractResultStrict,
   sanitizeOutbound,
 } from "./extract";
 import type { RawMessage } from "./extract";
@@ -71,7 +72,9 @@ import {
   countItems,
   ensureWorkIntegrationTables,
   finishRun,
+  getItem,
   listItems,
+  listItemsPage,
   listRuns,
   resetWorkIntegrationTablesForTest,
   startRun,
@@ -1089,5 +1092,237 @@ describe("collector：纪要形状不认识 → 来源落 failed，不记成成�
     expect(result.error).toBe("lark_unexpected_response");
     expect(listRuns("ou_self")[0]?.ok).toBe(false);
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+  });
+});
+
+describe("extract：区分「合法空 items」与「解析失败」", () => {
+  it("合法空 items → ok 且 0 条", () => {
+    expect(parseExtractResultStrict('{"items":[]}', 10)).toEqual({ status: "ok", drafts: [] });
+  });
+
+  it("没有 JSON → invalid(no_json)", () => {
+    expect(parseExtractResultStrict("抱歉，我无法完成", 10)).toEqual({
+      status: "invalid",
+      reason: "no_json",
+    });
+    expect(parseExtractResultStrict("", 10)).toEqual({ status: "invalid", reason: "no_json" });
+  });
+
+  it("JSON 损坏 → invalid(bad_json)", () => {
+    expect(parseExtractResultStrict('{"items": [}', 10)).toEqual({
+      status: "invalid",
+      reason: "bad_json",
+    });
+  });
+
+  it("缺少 items 数组 → invalid(missing_items)", () => {
+    expect(parseExtractResultStrict('{"foo":1}', 10)).toEqual({
+      status: "invalid",
+      reason: "missing_items",
+    });
+    expect(parseExtractResultStrict('{"items":"oops"}', 10)).toEqual({
+      status: "invalid",
+      reason: "missing_items",
+    });
+  });
+
+  it("旧函数 parseExtractResult 仍返回数组（解析失败为 []）", () => {
+    expect(parseExtractResult("抱歉，我无法完成", 10)).toEqual([]);
+    expect(parseExtractResult('{"items":[]}', 10)).toEqual([]);
+  });
+});
+
+describe("collector：模型输出解析失败不能记成成功 0 条", () => {
+  it("模型返回非 JSON → 整批 ok=false / extract_invalid_response", async () => {
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        searchGroupMentions: vi.fn().mockResolvedValue([message]),
+        extract: vi.fn().mockResolvedValue("抱歉，这批材料我看不出行动项。"),
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("extract_invalid_response");
+    const run = listRuns("ou_self")[0];
+    expect(run?.ok).toBe(false);
+    expect(run?.error).toBe("extract_invalid_response");
+    // 查到的消息仍然如实记录，方便判断「查到了但整理失败」
+    expect(run?.messagesScanned).toBe(1);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+  });
+
+  it("模型返回缺 items 的 JSON → 同样是失败，不写成成功", async () => {
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        searchGroupMentions: vi.fn().mockResolvedValue([message]),
+        extract: vi.fn().mockResolvedValue('{"result":"nothing"}'),
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("extract_invalid_response");
+    expect(listRuns("ou_self")[0]?.ok).toBe(false);
+  });
+
+  it("合法空 items 仍算成功 0 条", async () => {
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        searchGroupMentions: vi.fn().mockResolvedValue([message]),
+        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.itemsNew).toBe(0);
+    const run = listRuns("ou_self")[0];
+    expect(run?.ok).toBe(true);
+    expect(run?.error).toBeNull();
+  });
+});
+
+describe("collector：chatCount 记本批真实会话数", () => {
+  it("群 @ 两个群 + 私聊 → chatCount = 3", async () => {
+    await collectNow({
+      trigger: "manual",
+      deps: {
+        searchGroupMentions: vi
+          .fn()
+          .mockResolvedValue([
+            { ...message, messageId: "om_1", chatId: "oc_a" },
+            { ...message, messageId: "om_2", chatId: "oc_b" },
+          ]),
+        searchDms: vi
+          .fn()
+          .mockResolvedValue([
+            { ...message, messageId: "om_3", chatId: "oc_c", chatName: "李四", sourceKind: "dm" },
+          ]),
+        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+      },
+    });
+
+    expect(listRuns("ou_self")[0]?.chatCount).toBe(3);
+  });
+
+  it("同一群多条消息只算一个会话", async () => {
+    await collectNow({
+      trigger: "manual",
+      deps: {
+        searchGroupMentions: vi
+          .fn()
+          .mockResolvedValue([
+            { ...message, messageId: "om_1", chatId: "oc_a" },
+            { ...message, messageId: "om_2", chatId: "oc_a" },
+          ]),
+        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+      },
+    });
+
+    expect(listRuns("ou_self")[0]?.chatCount).toBe(1);
+  });
+
+  it("成功 0 条时 chatCount 是 0（不是漏写）", async () => {
+    await collectNow({ trigger: "manual" });
+    expect(listRuns("ou_self")[0]?.chatCount).toBe(0);
+  });
+});
+
+describe("collector：lark-cli 以 exit 0 报错（lark_cli_failed）不能记成成功 0 条", () => {
+  it("唯一来源 CLI 失败 → 整批 ok=false，来源落 failed 而不是 denied", async () => {
+    // 只授权群检索：私聊/妙记/飞书项目都会被 gate 跳过，剩下的只有失败的那一条
+    state.granted = ["search:message"];
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { searchGroupMentions: vi.fn().mockRejectedValue(new Error("lark_cli_failed")) },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("lark_cli_failed");
+    const run = listRuns("ou_self")[0];
+    expect(run?.ok).toBe(false);
+    expect(run?.error).toBe("lark_cli_failed");
+    // 命令失败不是权限问题：引导用户去查授权会误导
+    expect(run?.sources.find((source) => source.id === "group_mention")).toEqual({
+      id: "group_mention",
+      status: "failed",
+      count: 0,
+      reason: "lark_cli_failed",
+    });
+    // 其余来源是 scope 不足被跳过，不是「查过 0 条」
+    expect(run?.sources.filter((source) => source.status === "ok")).toHaveLength(0);
+  });
+});
+
+describe("store：手机端直接查详情与键集分页", () => {
+  /** 造 n 条任务项，last_seen_at 依次递增（同一 now 会被去重键区分开） */
+  function seed(owner: string, n: number): string[] {
+    const ids: string[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const { itemId } = upsertItem({
+        ownerOpenId: owner,
+        draft: { ...draft, title: `任务 ${i}` },
+        selfName: "张三",
+        sources: [{ kind: "chat", sourceId: `om_${i}`, sourceName: "项目群",
+          authorName: "李四", sentAt: i, excerpt: `第 ${i} 条`, url: null }],
+        now: 1_000 + i,
+      });
+      ids.push(itemId);
+    }
+    return ids;
+  }
+
+  it("详情按 owner + id 直接查：超过 1000 条时最老的一条仍能查到", () => {
+    const ids = seed("ou_self", 1_001);
+    const oldest = ids[0]!;
+    // 老实现从最近 1000 条里找，最老那条永远查不到
+    expect(getItem("ou_self", oldest)).toMatchObject({ id: oldest, title: "任务 0" });
+    expect(getItem("ou_self", oldest)?.sources).toHaveLength(1);
+    expect(getItem("ou_self", "ghost")).toBeNull();
+  });
+
+  it("换账号后详情查不到：他人任务与不存在任务同为 null", () => {
+    const [first] = seed("ou_a", 1);
+    expect(getItem("ou_a", first!)).not.toBeNull();
+    expect(getItem("ou_b", first!)).toBeNull();
+    expect(listItemsPage("ou_b")).toEqual({ ok: true, items: [], nextCursor: null });
+  });
+
+  it("分页：last_seen_at DESC 键集翻页，末页 nextCursor 为 null", () => {
+    seed("ou_self", 5);
+    const first = listItemsPage("ou_self", { limit: 2 });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.items.map((item) => item.title)).toEqual(["任务 4", "任务 3"]);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = listItemsPage("ou_self", { limit: 2, cursor: first.nextCursor! });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.items.map((item) => item.title)).toEqual(["任务 2", "任务 1"]);
+
+    const third = listItemsPage("ou_self", { limit: 2, cursor: second.nextCursor! });
+    expect(third.ok).toBe(true);
+    if (!third.ok) return;
+    expect(third.items.map((item) => item.title)).toEqual(["任务 0"]);
+    expect(third.nextCursor).toBeNull();
+  });
+
+  it("limit 上限 50：更大的值被收窄", () => {
+    seed("ou_self", 60);
+    const page = listItemsPage("ou_self", { limit: 999 });
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    expect(page.items).toHaveLength(50);
+    expect(page.nextCursor).not.toBeNull();
+  });
+
+  it("非法游标明确报错，不静默从头开始", () => {
+    seed("ou_self", 2);
+    for (const cursor of ["not-a-cursor", "!!!", "", Buffer.from("{\"t\":\"x\"}").toString("base64url"),
+      Buffer.from(JSON.stringify({ t: 1 })).toString("base64url")]) {
+      expect(listItemsPage("ou_self", { cursor })).toEqual({ ok: false, reason: "invalid_cursor" });
+    }
   });
 });

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { WorkIntegrationSettings } from "@zen/shared";
-import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
+import { DEFAULT_WORK_INTEGRATION_SETTINGS, isWorkAccessDayPolicy } from "@zen/shared";
 
 import { zenRoot } from "../zen-dir";
 
@@ -41,6 +41,10 @@ function pickKnownFields(raw: unknown): Partial<WorkIntegrationSettings> {
   }
   if (typeof record["lookbackMinutes"] === "number") {
     picked.lookbackMinutes = record["lookbackMinutes"];
+  }
+  // 枚举校验：不认识的值直接丢掉（沿用默认 all），不让脏配置改变收集节奏
+  if (isWorkAccessDayPolicy(record["accessDayPolicy"])) {
+    picked.accessDayPolicy = record["accessDayPolicy"];
   }
   return picked;
 }

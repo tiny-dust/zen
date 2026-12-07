@@ -29,11 +29,14 @@ function statusOf(overrides: Partial<WorkIntegrationStatus> = {}): WorkIntegrati
       workspacePath: null,
       maxItemsPerRun: 30,
       lookbackMinutes: 24 * 60,
+      accessDayPolicy: "all",
     },
     lastRun: null,
     counts: { today: 0, week: 0, pendingConfirm: 0, todo: 0 },
     running: false,
     ...overrides,
+    // Partial 展开会给可选字段带上 undefined，显式收成 null 便于断言「无提示」
+    dayPolicyNote: overrides.dayPolicyNote ?? null,
   };
 }
 
@@ -97,5 +100,34 @@ describe("useWorkIntegrationStore", () => {
     for (const key of ["chats", "chatsError", "hasScope", "loadChats"]) {
       expect(legacy[key], `不应再暴露 ${key}`).toBeUndefined();
     }
+  });
+
+  it("日期策略与受限提示从 status 原样透传", async () => {
+    const note = "2027 年法定日期数据未覆盖，自动收集已暂停";
+    installApi({
+      status: vi.fn(async () =>
+        statusOf({
+          settings: { ...statusOf().settings, accessDayPolicy: "workday" },
+          dayPolicyNote: note,
+        }),
+      ),
+    });
+    const store = useWorkIntegrationStore();
+
+    await store.refresh();
+
+    expect(store.settings?.accessDayPolicy).toBe("workday");
+    expect(store.status?.dayPolicyNote).toBe(note);
+  });
+
+  it("setSettings 传 accessDayPolicy 后局部替换 settings，其它字段不变", async () => {
+    const api = installApi();
+    const store = useWorkIntegrationStore();
+    await store.refresh();
+
+    await store.setSettings({ accessDayPolicy: "restday" });
+
+    expect(api.setSettings).toHaveBeenCalledWith({ accessDayPolicy: "restday" });
+    expect(store.settings).toEqual({ ...statusOf().settings, accessDayPolicy: "restday" });
   });
 });

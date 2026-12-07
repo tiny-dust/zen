@@ -11,7 +11,7 @@ import { gateForSource } from "../lark/scopes";
 import { completeOnce } from "../model-api";
 import {
   buildExtractPrompt,
-  parseExtractResult,
+  parseExtractResultStrict,
   sanitizeOutbound,
   sourceRefsOf,
 } from "./extract";
@@ -175,6 +175,8 @@ export async function collectNow(options: {
     // 「查过」= 真的发过请求；成功 0 条也算查过，被拒/失败不算成功
     const queried = sources.filter((source) => source.status !== "skipped");
     const succeeded = sources.filter((source) => source.status === "ok");
+    // 本批实际覆盖的会话数（群聊/私聊按 chat_id 去重）；消息为空时就是 0
+    const chatCount = new Set(messages.map((message) => message.chatId)).size;
 
     // 所有来源都被挡下：明确说明，绝不调模型，也不假装「成功 0 条」
     if (!queried.length) {
@@ -186,7 +188,7 @@ export async function collectNow(options: {
     // 查了但一个都没查成：整批失败，error 取第一个失败码；每处错在哪只记在 sources 里
     if (!succeeded.length) {
       const firstFailure = failureCodes[0] ?? "lark_cli_failed";
-      finishRun(runId, { ok: false, error: firstFailure, sources });
+      finishRun(runId, { ok: false, error: firstFailure, sources, chatCount });
       emitRun({ phase: "error", detail: firstFailure });
       return { ok: false, runId, error: firstFailure, itemsNew: 0, itemsMerged: 0, sources };
     }
@@ -201,6 +203,7 @@ export async function collectNow(options: {
     if (!messages.length && !minutes.length) {
       finishRun(runId, {
         ok: true,
+        chatCount,
         minutesCount: 0,
         messagesScanned: 0,
         sources,
@@ -222,6 +225,7 @@ export async function collectNow(options: {
       finishRun(runId, {
         ok: false,
         error: "extract_failed",
+        chatCount,
         minutesCount: minutes.length,
         messagesScanned: messages.length,
         sources,
@@ -230,7 +234,28 @@ export async function collectNow(options: {
       return { ok: false, runId, error: "extract_failed", itemsNew: 0, itemsMerged: 0, sources };
     }
 
-    const drafts = parseExtractResult(raw, settings.maxItemsPerRun);
+    // 模型输出解析不出 items：这是整理失败，不是「成功 0 条」
+    const parsed = parseExtractResultStrict(raw, settings.maxItemsPerRun);
+    if (parsed.status === "invalid") {
+      finishRun(runId, {
+        ok: false,
+        error: "extract_invalid_response",
+        chatCount,
+        minutesCount: minutes.length,
+        messagesScanned: messages.length,
+        sources,
+      });
+      emitRun({ phase: "error", detail: "extract_invalid_response" });
+      return {
+        ok: false,
+        runId,
+        error: "extract_invalid_response",
+        itemsNew: 0,
+        itemsMerged: 0,
+        sources,
+      };
+    }
+    const drafts = parsed.drafts;
     const refs = sourceRefsOf(input);
     let created = 0;
     let merged = 0;
@@ -305,6 +330,7 @@ export async function collectNow(options: {
     });
     finishRun(runId, {
       ok: true,
+      chatCount,
       minutesCount: minutes.length,
       messagesScanned: messages.length,
       itemsNew: created,
