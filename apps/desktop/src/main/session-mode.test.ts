@@ -7,6 +7,7 @@ import {
   appendPlanDirective,
   appendSessionModeDirective,
   buildPlanPrompt,
+  gatePlanPhase,
   isPlanApproval,
   resolveRunSessionMode,
   resolvePhaseModel,
@@ -195,6 +196,44 @@ describe("sessionModeDirective / appendSessionModeDirective", () => {
       approvePlan: true,
     };
     expect(isPlanApproval(req.userMessage, req.approvePlan)).toBe(true);
+  });
+});
+
+describe("gatePlanPhase（P 段准入边界）", () => {
+  it("ok:false 一律 plan_failed（即使有正文/正常 done）", () => {
+    expect(gatePlanPhase({ ok: false, text: "有正文", doneReason: "stop" })).toMatchObject({
+      ok: false,
+      code: "plan_failed",
+    });
+  });
+
+  it("缺 done 事件（暂停/等审批）：plan_not_stopped，错误里带 no_done", () => {
+    const gate = gatePlanPhase({ ok: true, text: "计划正文", doneReason: undefined });
+    expect(gate).toMatchObject({ ok: false, code: "plan_not_stopped" });
+    expect(gate.ok === false ? gate.error : "").toContain("no_done");
+  });
+
+  it("done 非 stop（cancelled / max_steps / error）：plan_not_stopped，错误里带原因", () => {
+    for (const doneReason of ["cancelled", "max_steps", "error"] as const) {
+      const gate = gatePlanPhase({ ok: true, text: "计划正文", doneReason });
+      expect(gate).toMatchObject({ ok: false, code: "plan_not_stopped" });
+      expect(gate.ok === false ? gate.error : "").toContain(doneReason);
+    }
+  });
+
+  it("正文空 / 纯空白：plan_empty", () => {
+    for (const text of [undefined, "", "   \n\t  "]) {
+      expect(gatePlanPhase({ ok: true, text, doneReason: "stop" })).toMatchObject({
+        ok: false,
+        code: "plan_empty",
+      });
+    }
+  });
+
+  it("ok + done(stop) + 正文：放行，返回 trim 后的计划文本", () => {
+    expect(
+      gatePlanPhase({ ok: true, text: "  1. 读文件\n2. 改组件  ", doneReason: "stop" }),
+    ).toEqual({ ok: true, planText: "1. 读文件\n2. 改组件" });
   });
 });
 

@@ -36,8 +36,15 @@ export const agentApi = {
     retrySubAgent(
       sessionId: string,
       agentId: string,
-    ): Promise<{ ok: boolean; error?: string }> {
+    ): Promise<{ ok: boolean; code?: string; error?: string }> {
       return ipcRenderer.invoke("agent:retry-sub-agent", sessionId, agentId);
+    },
+    /** 取消单个子 Agent：只停该子任务，主会话与其它子任务继续（清理未完成会回传原因） */
+    cancelSubAgent(
+      sessionId: string,
+      agentId: string,
+    ): Promise<{ ok: boolean; code?: string; error?: string }> {
+      return ipcRenderer.invoke("agent:cancel-sub-agent", sessionId, agentId);
     },
     insert(sessionId: string, text: string): Promise<{ ok: boolean; error?: string }> {
       return ipcRenderer.invoke("agent:insert", sessionId, text);

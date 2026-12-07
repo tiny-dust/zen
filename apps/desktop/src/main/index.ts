@@ -34,6 +34,8 @@ import { isPetWindow } from "./pet-window";
 import { registerExternalSessionsIpc } from "./external-sessions-ipc";
 import { registerSideChatIpc, shutdownSideChatRuns } from "./side-chat-ipc";
 import { registerSessionIpc } from "./session-ipc";
+import { classifyInsertGuard, insertFailureEvents } from "./insert-guard";
+import { assertRetryAllowed, cancelSubAgent, clearCancelPending } from "./sub-agent-control";
 import { resolvePhaseModel } from "./session-mode";
 import { registerWorkflowIpc } from "./workflow-ipc";
 import { startGoalReminders, shutdownGoalReminders } from "./goal-reminders";
@@ -68,6 +70,9 @@ import { registerSchedulerIpc, shutdownScheduler } from "./scheduler-ipc";
 import { registerTasksIpc, shutdownTasks } from "./tasks-ipc";
 import { registerLarkIpc, shutdownLark, syncLarkGatewayWithSettings } from "./lark/ipc";
 import { registerWorkIntegrationIpc, shutdownWorkIntegration } from "./work-integration/ipc";
+import { readRemoteAutoAdvance } from "./work-integration/remote";
+import { getItem as getRemoteWorkItem, listItemsPage } from "./work-integration/store";
+import { readLarkAuthSnapshot } from "./lark/auth";
 import { registerWindowControlsIpc, registerTitleBarOverlayThemeSync, titleBarOverlayOptions } from "./window-controls";
 import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities/ipc";
 import { unregisterAllGlobalShortcuts } from "./global-shortcuts";
@@ -159,6 +164,27 @@ const remote = new RemoteBridge({
   archiveSession: (id) => setSessionArchived(id, true),
   // 手机端上下文占比：真实模型窗口，解析不出就 null（中继只转发数值，不转发模型配置）
   contextWindowTokens: sessionContextWindow,
+  // 飞书收集任务只读视图：owner 只取桌面当前登录身份，手机传来的身份一律忽略
+  readWorkOwner: async () => {
+    const auth = await readLarkAuthSnapshot();
+    return auth.available ? auth.userOpenId : null;
+  },
+  listWorkItemPage: (ownerOpenId, input) => listItemsPage(ownerOpenId, input),
+  getWorkItem: getRemoteWorkItem,
+  workAutoAdvance: readRemoteAutoAdvance,
+  // 会话运行态只从内存中的 agent 会话读；没有对象就 null（手机端据此显示「状态未同步」）
+  workSessionRunState: (id) => {
+    const state = sessions.get(id)?.getRunState();
+    return state
+      ? {
+          runActive: state.runActive,
+          paused: state.paused,
+          waitingApproval: state.waitingApproval,
+          waitingAskCount: state.waitingAskCount,
+          inserting: state.inserting,
+        }
+      : null;
+  },
 });
 let mainWindow: BrowserWindow | null = null;
 
@@ -168,6 +194,18 @@ function emit(webContents: Electron.WebContents, event: AgentStreamEvent): void 
   remote.forwardAgentEvent(event);
   if (!webContents.isDestroyed()) {
     webContents.send("agent:event", event);
+  }
+}
+
+/**
+ * 插入执行是「立即接受 + 异步完成」：失败必须收尾，否则渲染层的插入锁定解不开。
+ * 日志只带原因（截断，不落正文），事件沿用既有 insert_* 协议。
+ */
+function reportInsertFailure(sessionId: string, webContents: Electron.WebContents, reason: string): void {
+  const detail = reason.trim().slice(0, 200) || "insert failed";
+  console.warn(`[insert] session=${sessionId} failed: ${detail}`);
+  for (const event of insertFailureEvents(sessionId, detail)) {
+    emit(webContents, event);
   }
 }
 
@@ -345,14 +383,27 @@ function registerIpc(): void {
   ipcMain.handle("agent:retry-sub-agent", async (_event, sessionId: string, agentId: string) => {
     const session = sessions.get(sessionId);
     if (!session) {
-      return { ok: false, error: "session not running" };
+      return { ok: false, code: "session_not_running", error: "session not running" };
     }
-    if (typeof agentId !== "string" || !agentId) {
-      return { ok: false, error: "invalid agent id" };
+    // 旧 attempt 还在清理时拒绝重试：原因码供渲染层区分，不做文案匹配
+    const allowed = assertRetryAllowed(session, sessionId, agentId);
+    if (!allowed.ok) {
+      return allowed;
     }
-    return session.retrySubAgent(agentId)
-      ? { ok: true }
-      : { ok: false, error: "子 Agent 不存在或不在可重试状态" };
+    if (!session.retrySubAgent(agentId)) {
+      return { ok: false, code: "not_retryable", error: "子 Agent 不存在或不在可重试状态" };
+    }
+    clearCancelPending(sessionId, agentId);
+    return { ok: true };
+  });
+
+  // 取消单个子 Agent（右栏 Agents 面板「取消」按钮）：只停该子任务，主会话与其它子任务继续
+  ipcMain.handle("agent:cancel-sub-agent", async (_event, sessionId: string, agentId: string) => {
+    const session = sessions.get(sessionId);
+    if (!session) {
+      return { ok: false, code: "session_not_running", error: "session not running" };
+    }
+    return cancelSubAgent(session, sessionId, agentId);
   });
 
   // 插入执行：打断当前 run（保留 checkpoint），插入消息以最高权重先执行，
@@ -360,15 +411,17 @@ function registerIpc(): void {
   // 不落库用户消息；校验通过后落库插入消息并异步驱动 insert，错误经流事件透出。
   ipcMain.handle(
     "agent:insert",
-    async (_event, sessionId: string, text: string) => {
+    async (event, sessionId: string, text: string) => {
       const session = sessions.get(sessionId);
       if (!session) {
-        return { ok: false, error: "session not running" };
+        return { ok: false, code: "session_not_running", error: "session not running" };
       }
       if (typeof text !== "string" || !text.trim()) {
-        return { ok: false, error: "invalid insert request" };
+        return { ok: false, code: "invalid_request", error: "invalid insert request" };
       }
-      const guard = session.canInsert();
+      // 拒绝原因给稳定原因码：「已有插入在执行」这类正常拒绝由渲染层保留队列，
+      // 不靠中文文案匹配（classifyInsertGuard 把运行态还原成 code）
+      const guard = classifyInsertGuard(session);
       if (!guard.ok) {
         return guard;
       }
@@ -379,7 +432,23 @@ function registerIpc(): void {
         createdAt: Date.now(),
         meta: { inserted: true },
       });
-      void session.insert(text).catch(() => undefined);
+      // 立即返回接受，但异步失败必须可见：写日志（不带正文）+ 走既有 insert_* 协议收尾，
+      // 否则渲染层的插入锁定永远解不开（「再次插入会话异常」的成因之一）
+      const sender = event.sender;
+      void session
+        .insert(text)
+        .then((result) => {
+          if (!result.ok) {
+            reportInsertFailure(sessionId, sender, result.error ?? "insert failed");
+          }
+        })
+        .catch((error: unknown) => {
+          reportInsertFailure(
+            sessionId,
+            sender,
+            error instanceof Error ? error.message : "insert failed",
+          );
+        });
       return { ok: true };
     },
   );

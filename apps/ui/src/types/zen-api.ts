@@ -402,8 +402,20 @@ export interface ZenApi {
     cancel(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     pause(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     resume(sessionId: string): Promise<{ ok: boolean; error?: string }>;
-    /** 手动重试失败/取消的子 Agent（右栏 Agents 面板「重试」按钮） */
-    retrySubAgent(sessionId: string, agentId: string): Promise<{ ok: boolean; error?: string }>;
+    /** 手动重试失败/取消的子 Agent（右栏 Agents 面板「重试」按钮）；被拒时带原因码 */
+    retrySubAgent(
+      sessionId: string,
+      agentId: string,
+    ): Promise<{ ok: boolean; code?: string; error?: string }>;
+    /**
+     * 取消单个子 Agent（右栏 Agents 面板「取消」按钮）。
+     * 桌面侧 preload 尚未暴露该通道：缺省时调用点按「不支持」如实报失败，
+     * 不假装已停止。桌面补上 `agent:cancel-sub-agent` 暴露后自动生效。
+     */
+    cancelSubAgent?(
+      sessionId: string,
+      agentId: string,
+    ): Promise<{ ok: boolean; code?: string; error?: string }>;
     /** 插入执行：打断当前 run（保留 checkpoint），插入消息优先执行后自动恢复原 run */
     insert(sessionId: string, text: string): Promise<{ ok: boolean; error?: string }>;
     /** 运行中转向：打断当前 run，新指示以最高权重先执行后按新方向恢复原任务 */

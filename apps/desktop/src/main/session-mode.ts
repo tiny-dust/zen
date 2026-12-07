@@ -1,4 +1,5 @@
 import type {
+  AgentDoneReason,
   AgentRunRequest,
   PermissionMode,
   PhaseModelRef,
@@ -216,6 +217,41 @@ export function buildPlanPrompt(userMessage: string): string {
 
 export const PLAN_SYSTEM_PROMPT =
   "你是负责规划的高级工程师。只产出精炼、可执行的计划，不做实现。";
+
+/** 自动 P → A 的边界判定结果码 */
+export type PlanGateCode = "plan_failed" | "plan_not_stopped" | "plan_empty";
+
+export type PlanGateResult =
+  | { ok: true; planText: string }
+  | { ok: false; code: PlanGateCode; error: string };
+
+/**
+ * 计划段能否进入执行段：只有「执行成功 + 严格 done(stop) + 有正文」才放行。
+ * 暂停 / 等审批 / 取消 / 异常都拿不到 done(stop)，一律不进 A——否则 A 会拿着半截
+ * 计划（或什么都没有）继续跑，用户看到的是「计划没做完就开始改代码」。
+ */
+export function gatePlanPhase(input: {
+  ok: boolean;
+  text?: string;
+  doneReason?: AgentDoneReason;
+}): PlanGateResult {
+  if (!input.ok) {
+    return { ok: false, code: "plan_failed", error: "计划阶段执行失败，未进入执行阶段" };
+  }
+  if (input.doneReason !== "stop") {
+    return {
+      ok: false,
+      code: "plan_not_stopped",
+      // 缺 done 事件（暂停/等审批）与 done(cancelled/max_steps) 都归到这一档，detail 区分
+      error: `计划阶段未正常结束（${input.doneReason ?? "no_done"}），未进入执行阶段`,
+    };
+  }
+  const planText = (input.text ?? "").trim();
+  if (!planText) {
+    return { ok: false, code: "plan_empty", error: "计划阶段没有产出计划正文，未进入执行阶段" };
+  }
+  return { ok: true, planText };
+}
 
 /** 把预生成计划注入执行段系统提示（plan 文本已作为独立消息落库） */
 export function appendPlanDirective(systemPrompt: string, plan: string): string {

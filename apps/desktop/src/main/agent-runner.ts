@@ -70,12 +70,14 @@ import {
   appendGoalDirective,
   appendPlanDirective,
   appendSessionModeDirective,
+  gatePlanPhase,
   isPlanApproval,
   resolvePhaseModel,
   resolvePhaseModelWithSource,
   resolveRunSessionMode,
   shouldAutoPlan,
 } from "./session-mode";
+import { NO_PROGRESS_STEP_LIMIT, PlanProgressGuard } from "./plan-progress-guard";
 
 import type { AgentImageAttachment } from "@zen/agent-core";
 import { expandElementTokens } from "@zen/tools-browser";
@@ -111,6 +113,8 @@ export interface RunAgentOptions {
 export interface AgentRunResult {
   ok: boolean;
   error?: string;
+  /** 稳定原因码（英文）：调用方按码判断收尾方式，不做文案匹配 */
+  code?: string;
 }
 
 /** 助手回复（含思考文本）在 run 真正结束后一次性落库；run summary 本身也算有效内容 */
@@ -493,6 +497,36 @@ async function runCliRuntimeRequest(
   return reason === "error" ? { ok: false, error: result.error } : { ok: true };
 }
 
+/**
+ * 计划段没能正常收尾时的善后（P 不进 A 的收尾路径）：
+ * - 缺 done 事件（暂停 / 等审批）说明计划 run 还挂在主进程里：取消它，由它自己发终态；
+ * - 已经有终态（cancelled / error / max_steps）就不再补第二个 done，只补一条原因说明。
+ */
+async function settlePlanPhaseFailure(
+  request: AgentRunRequest,
+  options: RunAgentOptions,
+  planRun: PhaseRunResult,
+): Promise<void> {
+  const stalled = planRun.code === "plan_stalled";
+  const message = stalled
+    ? `计划阶段连续 ${NO_PROGRESS_STEP_LIMIT} 步没有新进展，已提前结束，未进入执行阶段`
+    : planRun.doneReason === undefined
+      ? "计划阶段没有正常结束，已中止，未进入执行阶段"
+      : `计划阶段结束于 ${planRun.doneReason}，未进入执行阶段`;
+  options.send?.({ type: "error", sessionId: request.sessionId, message });
+  if (planRun.doneReason !== undefined) {
+    return;
+  }
+  const session = options.sessions.get(request.sessionId);
+  if (session?.getRunState().runActive) {
+    // 计划 run 还在跑/等审批：取消（它自己会补 done），渲染层不会停在「运行中」
+    await session.cancel();
+    return;
+  }
+  // 既没有可取消的 run、也没有收到终态：补一个终态，避免 UI 一直转圈
+  options.send?.({ type: "done", sessionId: request.sessionId, reason: "error" });
+}
+
 async function runAgentSinglePhase(
   request: AgentRunRequest,
   options: RunAgentOptions,
@@ -594,6 +628,11 @@ async function runAgentSinglePhase(
   let usageAccountKey: string | null = null;
   const petRunId = randomUUID();
   let petSession: AgentSession | null = null;
+  /** 本段会话实例（计划段无进展时用于收尾）；构造后立即赋值 */
+  let activeSession: AgentSession | null = null;
+  // 自动预规划的无进展上限：只对计划段生效，吃本会话自己的 step/tool 事件
+  const planGuard = phase.phase === "plan" ? new PlanProgressGuard() : null;
+  let planGuardTripped = false;
   const persistRun = () => {
     if (persisted) {
       return;
@@ -622,6 +661,20 @@ async function runAgentSinglePhase(
     options.send?.({ type: "run_start", sessionId: request.sessionId, runId });
   }
   const emitTo = (streamEvent: AgentStreamEvent) => {
+    // 自动 P 无进展上限：只看本会话自己的步/工具事件，超限立即收尾（cancel 会补 done）
+    if (
+      planGuard &&
+      !planGuardTripped &&
+      streamEvent.sessionId === request.sessionId &&
+      (streamEvent.type === "step_start" ||
+        streamEvent.type === "tool_start" ||
+        streamEvent.type === "tool_end")
+    ) {
+      if (planGuard.observe(streamEvent) === "give_up") {
+        planGuardTripped = true;
+        void activeSession?.cancel();
+      }
+    }
     if (phase.collectText && streamEvent.type === "delta") {
       collectedText += streamEvent.text;
     }
@@ -891,14 +944,20 @@ async function runAgentSinglePhase(
           phaseModel: planModel,
           runId,
         });
-        const planText = (planRun.text ?? "").trim();
-        // 计划段失败/取消/暂停/无正文：不再进入执行段
-        if (!planRun.ok || !planText || (planRun.doneReason && planRun.doneReason !== "stop")) {
-          return planRun;
+        // 边界收严：只有严格 done(stop) + 有正文才进入执行段。
+        // 暂停/等审批拿不到 done（doneReason 缺省）、取消/异常/无进展各给可辨认原因。
+        const gate = gatePlanPhase({
+          ok: planRun.ok,
+          text: planRun.text,
+          doneReason: planRun.doneReason,
+        });
+        if (!gate.ok) {
+          await settlePlanPhaseFailure(request, options, planRun);
+          return { ok: false, code: gate.code, error: gate.error };
         }
         options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel, runId });
         return runAgentSinglePhase(request, options, {
-          planContext: planText,
+          planContext: gate.planText,
           phase: "act",
           phaseModel: actModel,
           runId,
@@ -1014,27 +1073,34 @@ async function runAgentSinglePhase(
       },
       // 网络搜索供应商 Key：密文读回，失败按无 key 处理
       webSearchApiKeys: await getWebSearchApiKeys().catch(() => ({})),
-      // 模型历史持久化桥（SQLite）：run 内 append / 压缩 rewrite，存储失败只告警
-      modelHistoryStore: {
-        append: (messages) => {
-          try {
-            appendSessionModelHistory(request.sessionId, messages);
-          } catch (error) {
-            console.warn("[model-history] 追加失败:", error);
-          }
-        },
-        rewrite: (history) => {
-          try {
-            rewriteSessionModelHistory(request.sessionId, history);
-          } catch (error) {
-            console.warn("[model-history] 重写失败:", error);
-          }
-        },
-      },
+      // 模型历史持久化桥（SQLite）：run 内 append / 压缩 rewrite，存储失败只告警。
+      // 计划段例外：只读预规划的对话不写入历史——否则执行段从历史里再拿到一份计划正文
+      //（系统提示已注入一份），同一次请求付两份 token，还会把同一条用户消息写两遍。
+      // 历史只读回放不受影响：计划段照样复用上一轮前缀，缓存命中不变。
+      modelHistoryStore:
+        phase.phase === "plan"
+          ? undefined
+          : {
+              append: (messages) => {
+                try {
+                  appendSessionModelHistory(request.sessionId, messages);
+                } catch (error) {
+                  console.warn("[model-history] 追加失败:", error);
+                }
+              },
+              rewrite: (history) => {
+                try {
+                  rewriteSessionModelHistory(request.sessionId, history);
+                } catch (error) {
+                  console.warn("[model-history] 重写失败:", error);
+                }
+              },
+            },
       emit: emitTo,
     });
     sessions.set(request.sessionId, session);
     petSession = session;
+    activeSession = session;
     registerPetRun(request.sessionId, session, petRunId, request.display?.content ?? request.userMessage);
     await session.start(runUserMessage, request.history, sessionImages, modelHistory ?? undefined);
     // 不在此处 persist：暂停/等审批时 start 会提前返回，终态由 done/error 事件落库
@@ -1061,7 +1127,13 @@ async function runAgentSinglePhase(
         });
       }
     }
-    return { ok: true, text: collectedText, doneReason: phaseDoneReason };
+    return {
+      ok: true,
+      text: collectedText,
+      doneReason: phaseDoneReason,
+      // 计划段因无进展被提前收尾：编排层据此给出可辨认的收尾说明
+      ...(planGuardTripped ? { code: "plan_stalled" } : {}),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : "agent run failed";
     // 走 emitTo 保证落库与飞书网关（done 清理/完成推送）与渲染层口径一致

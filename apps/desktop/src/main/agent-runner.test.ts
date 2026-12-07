@@ -14,6 +14,14 @@ const state = vi.hoisted(() => ({
   /** ./expert-store / ./team-store 的返回值（默认空，按用例覆盖） */
   experts: [] as unknown[],
   teams: [] as unknown[],
+  /**
+   * 按模型覆盖假 AgentSession 的行为：是否发 done / done.reason / delta 正文。
+   * 用于模拟计划段暂停（不发 done）、空计划、取消等边界。
+   */
+  runBehaviors: {} as Record<
+    string,
+    { doneReason?: "stop" | "cancelled" | "error" | "max_steps"; emitDone?: boolean; text?: string }
+  >,
 }));
 
 // 假 AgentSession：构造时拿 emit，start 时直接推一段正文 + done，覆盖两阶段编排
@@ -34,8 +42,21 @@ vi.mock("@zen/agent-core", () => ({
     async cancel() {}
     async start() {
       state.ranModels.push(this.options.model);
-      this.options.emit?.({ type: "delta", sessionId: this.options.sessionId, text: "步骤" });
-      this.options.emit?.({ type: "done", sessionId: this.options.sessionId, reason: state.doneReason });
+      const behavior = state.runBehaviors[this.options.model];
+      this.options.emit?.({
+        type: "delta",
+        sessionId: this.options.sessionId,
+        text: behavior?.text ?? "步骤",
+      });
+      // 模拟计划段暂停/等审批：run 提前返回，没有 done 事件
+      if (behavior?.emitDone === false) {
+        return;
+      }
+      this.options.emit?.({
+        type: "done",
+        sessionId: this.options.sessionId,
+        reason: behavior?.doneReason ?? state.doneReason,
+      });
     }
   },
   runMockAgent: vi.fn(),
@@ -637,5 +658,125 @@ describe("专家团队注入", () => {
     expect(loadTeams).not.toHaveBeenCalled();
     expect(state.sessionConfigs.at(-1)?.teams).toEqual([]);
     vi.mocked(listProviders).mockResolvedValue([]);
+  });
+});
+
+describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
+  const SESSION_ID = "pa-boundary";
+
+  function setupPairSession(): void {
+    state.sessionRecord = {
+      session: {
+        id: SESSION_ID,
+        mode: "interactive",
+        pairMode: true,
+        planModelProviderId: "p-plan",
+        planModelId: "m-plan",
+      },
+      messages: [],
+      taskLists: [],
+    };
+    vi.mocked(listProviders).mockResolvedValue([
+      providerSummary("p-plan", "m-plan"),
+      providerSummary("p-act", "m-act"),
+    ]);
+    state.ranModels = [];
+    state.sessionConfigs = [];
+    state.runBehaviors = {};
+    state.doneReason = "stop";
+  }
+
+  function runPair(events: AgentStreamEvent[]) {
+    return runAgentRequest(
+      {
+        sessionId: SESSION_ID,
+        workspaceId: "common",
+        workspaceRoot: "",
+        userMessage: "做个功能",
+        history: [],
+        providerId: "p-act",
+        model: "m-act",
+      },
+      { sessions: new Map(), send: (event) => events.push(event) },
+    );
+  }
+
+  const actPhaseStarts = (events: AgentStreamEvent[]) =>
+    events.filter((event) => event.type === "phase_start" && event.phase === "act");
+
+  it("P 段没有 done（暂停/等审批）：不进 A，并补终态给 UI", async () => {
+    setupPairSession();
+    // 计划 run 提前返回：没有 done 事件
+    state.runBehaviors["m-plan"] = { emitDone: false, text: "半截计划" };
+    const events: AgentStreamEvent[] = [];
+
+    const result = await runPair(events);
+
+    expect(result).toMatchObject({ ok: false, code: "plan_not_stopped" });
+    // act 段一次都不能跑：既没有执行模型调用，也没有 act 的 phase_start
+    expect(state.ranModels).toEqual(["m-plan"]);
+    expect(state.ranModels).not.toContain("m-act");
+    expect(actPhaseStarts(events)).toHaveLength(0);
+    // 计划 run 还挂着时不能只丢一个错误就完：要补终态，UI 不会一直转圈
+    expect(events.some((event) => event.type === "error")).toBe(true);
+    expect(events.some((event) => event.type === "done" && event.reason === "error")).toBe(true);
+  });
+
+  it("P 段 done 非 stop（cancelled）：不进 A，错误里说明结束原因", async () => {
+    setupPairSession();
+    state.runBehaviors["m-plan"] = { doneReason: "cancelled", text: "半截计划" };
+    const events: AgentStreamEvent[] = [];
+
+    const result = await runPair(events);
+
+    expect(result).toMatchObject({ ok: false, code: "plan_not_stopped" });
+    expect(state.ranModels).toEqual(["m-plan"]);
+    expect(actPhaseStarts(events)).toHaveLength(0);
+    expect(
+      events.some((event) => event.type === "error" && event.message.includes("cancelled")),
+    ).toBe(true);
+  });
+
+  it("P 段正文为空：不进 A", async () => {
+    setupPairSession();
+    state.runBehaviors["m-plan"] = { doneReason: "stop", text: "  \n\t " };
+    const events: AgentStreamEvent[] = [];
+
+    const result = await runPair(events);
+
+    expect(result).toMatchObject({ ok: false, code: "plan_empty" });
+    expect(state.ranModels).toEqual(["m-plan"]);
+    expect(actPhaseStarts(events)).toHaveLength(0);
+  });
+
+  it("P 段成功：A 段执行，计划文本在执行段 systemPrompt 里恰好出现一次", async () => {
+    setupPairSession();
+    const planText = "1. 阅读登录页\n2. 改造表单校验";
+    state.runBehaviors["m-plan"] = { doneReason: "stop", text: planText };
+    state.runBehaviors["m-act"] = { doneReason: "stop", text: "已按计划改完" };
+    const events: AgentStreamEvent[] = [];
+
+    const result = await runPair(events);
+
+    expect(result.ok).toBe(true);
+    expect(state.ranModels).toEqual(["m-plan", "m-act"]);
+    expect(actPhaseStarts(events)).toHaveLength(1);
+
+    const planConfig = state.sessionConfigs[0]!;
+    const actConfig = state.sessionConfigs.at(-1)!;
+    expect(planConfig.model).toBe("m-plan");
+    expect(actConfig.model).toBe("m-act");
+
+    // 计划只注入一次：执行段 systemPrompt 中该正文出现次数必须恰好为 1（不是仅包含）
+    const actPrompt = String(actConfig.systemPrompt ?? "");
+    expect(actPrompt.split(planText)).toHaveLength(2);
+    // 计划段自己不注入计划，避免同一份计划既在输入又在输出里
+    expect(String(planConfig.systemPrompt ?? "")).not.toContain(planText);
+
+    // 计划段的 done(stop) 不推给 UI，只有执行段结束才收尾
+    const dones = events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "done" }> => event.type === "done",
+    );
+    expect(dones.map((event) => event.reason)).toEqual(["stop"]);
   });
 });
