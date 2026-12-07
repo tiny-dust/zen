@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import type { RawMessage, RawMinutes } from "../work-integration/extract";
+import { OUTBOUND_LINK_MAX_CHARS, sanitizeOutbound } from "../work-integration/extract";
 import { resolveLarkCliPath } from "./cli";
 
 const execFileAsync = promisify(execFile);
@@ -34,8 +35,12 @@ async function withSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-/** 权限类报错（缺 scope / 资源不可见）：上层必须明确提示，绝不降级成读整群消息 */
-const PERMISSION_HINTS = /missing scope|permission denied|无权限|access denied|9999167[0-9]|99991663/i;
+/**
+ * 权限类报错（缺 scope / 资源不可见）：上层必须明确提示，绝不降级成读整群消息。
+ * 131006 是 wiki 节点的「当前身份无权访问」，属于资源权限而不是读取故障。
+ */
+const PERMISSION_HINTS =
+  /missing scope|permission denied|无权限|access denied|lacks access|131006|9999167[0-9]|99991663/i;
 /** 登录态失效 */
 const AUTH_HINTS = /not logged in|未登录|session expired|登录已过期|unauthori[sz]ed/i;
 
@@ -772,4 +777,167 @@ export async function fetchMinuteArtifacts(
     throw new Error(firstFailureCode ?? "lark_cli_failed");
   }
   return result;
+}
+
+/* ---------------- 文档 / 知识库链接读取（多链接来源） ---------------- */
+
+/** 不是可读的飞书文档：非飞书站点、非 https、缺 token、不认识的路径 */
+export const SOURCE_UNSUPPORTED = "source_unsupported";
+/** 是飞书链接，但类型不支持读正文（多维表格 / 电子表格 / 幻灯片 / 思维笔记 / Meegle 项目） */
+export const SOURCE_TYPE_UNSUPPORTED = "source_type_unsupported";
+
+/** 只认飞书 / Lark 文档域：其它站点一律不读，绝不把任意网页当文档抓取 */
+const DOC_HOST = /(^|\.)(feishu\.cn|larksuite\.com|larkoffice\.com)$/i;
+/** Meegle（飞书项目）：已知但不属于文档，明确回「类型不支持」 */
+const PROJECT_HOST = /(^|\.)(meegle\.com|project\.feishu\.cn)$/i;
+/** 飞书域上已知、但本功能不读正文的资源类型 */
+const UNSUPPORTED_DOC_TYPES = new Set([
+  "base",
+  "sheets",
+  "slides",
+  "mindnotes",
+  "minutes",
+  "file",
+  "drive",
+  "page",
+]);
+/** 飞书文档 token：字母数字与 _-，长度有限；不接查询串或子路径 */
+const DOC_TOKEN = /^[A-Za-z0-9_-]{4,200}$/;
+
+export type DocLinkTarget =
+  | { readable: true; token: string; wiki: boolean }
+  | { readable: false; code: string };
+
+/**
+ * 按 URL 路径识别链接类型，不发任何请求。
+ * `/docx/`、`/docs/`、`/wiki/` 才读正文；其余一律给出可识别的不支持码。
+ */
+export function classifyDocLink(url: string): DocLinkTarget {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { readable: false, code: SOURCE_UNSUPPORTED };
+  }
+  if (parsed.protocol !== "https:") {
+    return { readable: false, code: SOURCE_UNSUPPORTED };
+  }
+  const host = parsed.hostname;
+  if (PROJECT_HOST.test(host)) {
+    return { readable: false, code: SOURCE_TYPE_UNSUPPORTED };
+  }
+  if (!DOC_HOST.test(host)) {
+    return { readable: false, code: SOURCE_UNSUPPORTED };
+  }
+  const [type, token] = parsed.pathname.split("/").filter(Boolean);
+  if (type === "docx" || type === "docs" || type === "wiki") {
+    return token && DOC_TOKEN.test(token)
+      ? { readable: true, token, wiki: type === "wiki" }
+      : { readable: false, code: SOURCE_UNSUPPORTED };
+  }
+  // 飞书上已知的资源类型才说「类型不支持」，不认识的路径按「不支持」处理，绝不猜
+  return {
+    readable: false,
+    code: type && UNSUPPORTED_DOC_TYPES.has(type) ? SOURCE_TYPE_UNSUPPORTED : SOURCE_UNSUPPORTED,
+  };
+}
+
+export interface FeishuDoc {
+  /** 真实文档 token（wiki 链接是解析后的 obj_token） */
+  token: string;
+  /** 文档标题；读不到时由调用方用来源名兜底 */
+  title: string | null;
+  /** 已脱敏、已截断的正文；空字符串表示文档确实没有内容 */
+  content: string;
+}
+
+/** wiki 节点能按文档读的 obj_type；其余类型交给调用方明确报「类型不支持」 */
+const WIKI_DOC_TYPES = new Set(["docx", "doc"]);
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * 解析 wiki 节点（lark-wiki/references/lark-wiki-node-get.md）：
+ * 先拿真实 obj_token 与 obj_type，才能判断这个节点是不是文档。
+ * `{ok:false}` 已在 cliJson 里转成失败码，这里只处理结构。
+ */
+async function fetchWikiNode(
+  nodeToken: string,
+): Promise<{ objToken: string; objType: string; title: string | null }> {
+  const payload = await cliJson(["wiki", "+node-get", "--node-token", nodeToken]);
+  const root = asRecord(payload);
+  const data = asRecord(root?.["data"]) ?? root;
+  const objToken = data ? str(data, "obj_token", "objToken") : null;
+  const objType = data ? str(data, "obj_type", "objType") : null;
+  if (!objToken || !objType) {
+    throw new Error("lark_unexpected_response");
+  }
+  return { objToken, objType, title: data ? str(data, "title") : null };
+}
+
+/**
+ * 取 `docs +fetch` 的 document 对象（lark-doc/references/lark-doc-fetch.md）：
+ * `{ok:true, identity, data:{document:{document_id, revision_id, content, ...}}}`。
+ * 只认这一层；content 不是字符串说明结构不认识，抛错而不是返回空正文。
+ */
+function documentOf(payload: unknown): Record<string, unknown> {
+  const root = asRecord(payload);
+  if (!root) {
+    throw new Error("lark_unexpected_response");
+  }
+  const data = asRecord(root["data"]);
+  const document = asRecord(data?.["document"]) ?? asRecord(root["document"]);
+  if (document) {
+    if (typeof document["content"] !== "string") {
+      throw new Error("lark_unexpected_response");
+    }
+    return document;
+  }
+  // 没有信封、直接返回 document 本体（历史兼容）：必须有 content 且带已知字段
+  if (typeof root["content"] === "string" && ("document_id" in root || "revision_id" in root)) {
+    return root;
+  }
+  throw new Error("lark_unexpected_response");
+}
+
+/**
+ * 读一篇飞书文档 / 知识库文档的正文。
+ * - 不可读的链接（非飞书站点 / 类型不支持）抛可识别的不支持码，不发任何请求；
+ * - CLI 失败、无权限、未登录、形状不认识都抛归一化错误码，绝不退化成「读到空正文」；
+ * - 正文出境前过 sanitizeOutbound 并截断到 4000 字符（带截断标记）。
+ */
+export async function readFeishuDoc(url: string): Promise<FeishuDoc> {
+  const target = classifyDocLink(url);
+  if (!target.readable) {
+    throw new Error(target.code);
+  }
+  let token = target.token;
+  let nodeTitle: string | null = null;
+  if (target.wiki) {
+    const node = await fetchWikiNode(target.token);
+    if (!WIKI_DOC_TYPES.has(node.objType)) {
+      throw new Error(SOURCE_TYPE_UNSUPPORTED);
+    }
+    token = node.objToken;
+    nodeTitle = node.title;
+  }
+  const payload = await cliJson([
+    "docs",
+    "+fetch",
+    "--doc",
+    token,
+    // markdown 比 docx xml 更适合喂给模型；标题读不到时由调用方兜底
+    "--doc-format",
+    "markdown",
+  ]);
+  const document = documentOf(payload);
+  return {
+    token,
+    title: str(document, "title") ?? nodeTitle,
+    content: sanitizeOutbound(str(document, "content") ?? "", OUTBOUND_LINK_MAX_CHARS),
+  };
 }

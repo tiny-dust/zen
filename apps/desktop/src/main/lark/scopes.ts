@@ -31,10 +31,36 @@ export const UNVERIFIED_SOURCES: ReadonlySet<WorkSourceId> = new Set<WorkSourceI
 
 export type SourceGate =
   | { ok: true }
-  | { ok: false; reason: "scope_not_granted" | "scope_unverified"; missing: string[] };
+  | {
+      ok: false;
+      /**
+       * scope_not_granted：缺已授权 scope（原因里带缺失项）；
+       * scope_unverified：能力/接口未验证（没配置项目地址时的 feishu_project）；
+       * project_unsupported：配置了项目地址，但本机没有可用的项目读取能力（如没装 meegle-cli）。
+       */
+      reason: "scope_not_granted" | "scope_unverified" | "project_unsupported";
+      missing: string[];
+    };
 
-/** 判断某来源能否在「不申请新权限」的前提下调用 */
-export function gateForSource(source: WorkSourceId, granted: Iterable<string>): SourceGate {
+/**
+ * 判断某来源能否在「不申请新权限」的前提下调用。
+ *
+ * 飞书项目仍然是恒跳过（不换身份、不猜接口），但原因要分清楚：
+ * 用户配置了项目地址时如实报「未接通」（project_unsupported），而不是含糊的
+ * 「scope 未验证」——后者看起来像用户少授权，实际是本机没有读取能力。
+ */
+export function gateForSource(
+  source: WorkSourceId,
+  granted: Iterable<string>,
+  options: { projectUrl?: string | null } = {},
+): SourceGate {
+  if (source === "feishu_project") {
+    return {
+      ok: false,
+      reason: options.projectUrl ? "project_unsupported" : "scope_unverified",
+      missing: [],
+    };
+  }
   if (UNVERIFIED_SOURCES.has(source)) {
     return { ok: false, reason: "scope_unverified", missing: [] };
   }
