@@ -69,9 +69,21 @@ import { registerMemoryIpc } from "./memory-ipc";
 import { registerSchedulerIpc, shutdownScheduler } from "./scheduler-ipc";
 import { registerTasksIpc, shutdownTasks } from "./tasks-ipc";
 import { registerLarkIpc, shutdownLark, syncLarkGatewayWithSettings } from "./lark/ipc";
-import { registerWorkIntegrationIpc, shutdownWorkIntegration } from "./work-integration/ipc";
+import {
+  notifyWorkIntegrationChanged,
+  registerWorkIntegrationIpc,
+  shutdownWorkIntegration,
+} from "./work-integration/ipc";
+import { removeMemory as removeWorkMemory } from "./work-integration/memory";
 import { readRemoteAutoAdvance } from "./work-integration/remote";
-import { getItem as getRemoteWorkItem, listItemsPage } from "./work-integration/store";
+import { readRemoteWorkMemory, saveRemoteWorkMemory } from "./work-integration/remote-memory";
+import {
+  deleteItem as deleteRemoteWorkItem,
+  getItem as getRemoteWorkItem,
+  listItemsPage,
+  setItemKind as setRemoteWorkItemKind,
+  updateItem as updateRemoteWorkItem,
+} from "./work-integration/store";
 import { readLarkAuthSnapshot } from "./lark/auth";
 import { registerWindowControlsIpc, registerTitleBarOverlayThemeSync, titleBarOverlayOptions } from "./window-controls";
 import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities/ipc";
@@ -172,6 +184,35 @@ const remote = new RemoteBridge({
   listWorkItemPage: (ownerOpenId, input) => listItemsPage(ownerOpenId, input),
   getWorkItem: getRemoteWorkItem,
   workAutoAdvance: readRemoteAutoAdvance,
+  // 手机端写操作：完成走同一状态机（pending_confirm → done 允许），分类/删除复用桌面 store 实现，
+  // 都不触达飞书原消息；owner 由 bridge 从桌面登录态取得，手机传入的身份字段一律忽略。
+  completeWorkItem: (ownerOpenId, id) => {
+    const item = updateRemoteWorkItem(ownerOpenId, id, { status: "done" });
+    if (item) notifyWorkIntegrationChanged();
+    return Boolean(item);
+  },
+  setWorkItemKind: (ownerOpenId, id, kind) => {
+    const item = setRemoteWorkItemKind(ownerOpenId, id, kind);
+    if (item) notifyWorkIntegrationChanged();
+    return Boolean(item);
+  },
+  deleteWorkItem: (ownerOpenId, id) => {
+    const ok = deleteRemoteWorkItem(ownerOpenId, id);
+    if (ok) notifyWorkIntegrationChanged();
+    return ok;
+  },
+  // 记忆：目录只以 token + 相对标签下发，写入前按当前授权根目录解析 token
+  listWorkMemory: readRemoteWorkMemory,
+  saveWorkMemory: (ownerOpenId, input) => {
+    const result = saveRemoteWorkMemory(ownerOpenId, input);
+    if (result.ok) notifyWorkIntegrationChanged();
+    return result;
+  },
+  removeWorkMemory: (ownerOpenId, id) => {
+    const ok = removeWorkMemory(ownerOpenId, id);
+    if (ok) notifyWorkIntegrationChanged();
+    return ok;
+  },
   // 会话运行态只从内存中的 agent 会话读；没有对象就 null（手机端据此显示「状态未同步」）
   workSessionRunState: (id) => {
     const state = sessions.get(id)?.getRunState();
