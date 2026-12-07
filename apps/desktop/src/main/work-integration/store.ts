@@ -19,7 +19,7 @@ import {
 } from "@zen/shared";
 
 import { getDb } from "../model-db-connection";
-import { dedupeKeyOf } from "./extract";
+import { dedupeKeyOf, isSameTaskTitle } from "./extract";
 import type { WorkItemDraft } from "./extract";
 
 const RUN_HISTORY_LIMIT = 200;
@@ -289,78 +289,48 @@ export function lastRun(ownerOpenId: string): WorkCollectRun | null {
   return listRuns(ownerOpenId, 1)[0] ?? null;
 }
 
-/**
- * 落一条任务项：命中同 owner + 同 dedupe_key 时只合并来源与 last_seen_at，
- * 不新建、不覆盖已有状态（已完成的不会被新消息拉回待推进）。
- *
- * 分类与状态：
- * - 负责人不明（ownerSelf=false）或目标不清晰 → pending_confirm，并记录具体原因；
- * - 其余 → todo；日常任务（daily）同样只置 todo，是否推进由 advance.ts 的门禁决定。
- *
- * 已删除项（tombstone）：命中同一条 dedupe_key 时不恢复、不写来源，直接返回
- * skippedDeleted=true。依据是「用户删除是明确意图」，下一次扫描同一条飞书消息
- * 不应该把任务又变回来；要恢复只能由用户手动重新收集/新建。
- */
-export function upsertItem(input: {
-  ownerOpenId: string;
-  draft: WorkItemDraft;
-  sources: Array<Omit<WorkItemSource, "id">>;
-  selfName: string | null;
-  now?: number;
-}): { itemId: string; created: boolean; skippedDeleted: boolean } {
-  ensureWorkIntegrationTables();
-  const db = getDb();
-  const now = input.now ?? Date.now();
-  const key = dedupeKeyOf(input.draft);
-  const ownerSelf = input.draft.ownerSelf === true;
-  const intentClear = input.draft.intentClear === true;
-  const status: WorkItemStatus = ownerSelf && intentClear ? "todo" : "pending_confirm";
-  const confirmReason: WorkItemConfirmReason | null =
-    status === "pending_confirm" ? (ownerSelf ? "intent_unclear" : "owner_unknown") : null;
-
-  const existing = db
-    .prepare("SELECT id, deleted_at FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
-    .get(input.ownerOpenId, key) as { id: string; deleted_at: number | null } | undefined;
-
-  const itemId = existing?.id ?? randomUUID();
-  if (existing) {
-    if (existing.deleted_at !== null) {
-      return { itemId, created: false, skippedDeleted: true };
-    }
-    db.prepare("UPDATE wi_items SET last_seen_at = ?, updated_at = ? WHERE id = ?").run(
-      now,
-      now,
-      itemId,
-    );
-  } else {
-    db.prepare(
-      `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
-         due_at, project_hint, kind, confirm_reason, first_seen_at, last_seen_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      itemId,
-      input.ownerOpenId,
-      key,
-      input.draft.title,
-      input.draft.goal,
-      status,
-      input.draft.ownerName ?? (ownerSelf ? input.selfName : null),
-      input.draft.dueAt,
-      input.draft.projectHint,
-      input.draft.kind,
-      confirmReason,
-      now,
-      now,
-      now,
-      now,
-    );
+/** 同源候选：来源里已经出现过同一条消息（kind + sourceId）的任务项，老的排前面 */
+function sameSourceCandidates(
+  ownerOpenId: string,
+  sources: Array<Omit<WorkItemSource, "id">>,
+): Array<{ id: string; title: string; deleted_at: number | null }> {
+  if (!sources.length) {
+    return [];
   }
+  const statement = getDb().prepare(
+    `SELECT i.id, i.title, i.deleted_at
+     FROM wi_sources s JOIN wi_items i ON i.id = s.item_id
+     WHERE i.owner_open_id = ? AND s.kind = ? AND s.source_id = ?
+     ORDER BY i.first_seen_at ASC, i.id ASC`,
+  );
+  const found: Array<{ id: string; title: string; deleted_at: number | null }> = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const rows = statement.all(ownerOpenId, source.kind, source.sourceId) as Array<{
+      id: string;
+      title: string;
+      deleted_at: number | null;
+    }>;
+    for (const row of rows) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        found.push(row);
+      }
+    }
+  }
+  return found;
+}
 
-  const insertSource = db.prepare(
+function insertItemSources(
+  itemId: string,
+  sources: Array<Omit<WorkItemSource, "id">>,
+  now: number,
+): void {
+  const insertSource = getDb().prepare(
     `INSERT OR IGNORE INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
        sent_at, excerpt, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  for (const source of input.sources) {
+  for (const source of sources) {
     insertSource.run(
       randomUUID(),
       itemId,
@@ -374,7 +344,330 @@ export function upsertItem(input: {
       now,
     );
   }
+}
+
+/**
+ * 合并时的字段更新（不新建）：标题取本次识别结果，负责人取更完整的一次，
+ * 目标 / 截止日 / 分类只补空；状态、目录、会话、阻塞原因一律不动——
+ * 用户已有的推进进度不能因为又扫到同一条消息被重置。
+ */
+function updateMergedFields(input: {
+  itemId: string;
+  draft: WorkItemDraft;
+  ownerName: string | null;
+  confirmReason: WorkItemConfirmReason | null;
+  now: number;
+}): void {
+  getDb()
+    .prepare(
+      `UPDATE wi_items SET
+         title = ?, owner_name = COALESCE(?, owner_name),
+         goal = CASE WHEN goal = '' THEN ? ELSE goal END,
+         due_at = COALESCE(due_at, ?), project_hint = COALESCE(project_hint, ?),
+         kind = COALESCE(kind, ?),
+         confirm_reason = CASE WHEN status = 'pending_confirm'
+           THEN COALESCE(confirm_reason, ?) ELSE confirm_reason END,
+         last_seen_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(
+      input.draft.title,
+      input.ownerName,
+      input.draft.goal,
+      input.draft.dueAt,
+      input.draft.projectHint,
+      input.draft.kind,
+      input.confirmReason,
+      input.now,
+      input.now,
+      input.itemId,
+    );
+}
+
+/**
+ * 落一条任务项。判定顺序：
+ *
+ * 1. 同源优先于标题：同一 owner 下已有条目引用了相同 (kind, sourceId) 时，先看标题是否
+ *    指向同一件事（isSameTaskTitle）。是 → 合并来源与字段，不新建；不是 → 同一条消息里的
+ *    另一件事，照常新建。
+ * 2. 没有来源（模型没给 sourceIndexes）或同源标题都不同：退回 dedupe_key（归一化标题 + 截止日）。
+ *
+ * 负责人不参与「是否新建」：两次识别一次是「未知」、一次识别出多人，同一条消息也只应该有一条任务；
+ * 负责人只在合并时更新字段。
+ *
+ * 分类与状态（仅新建时决定）：
+ * - 负责人不明（ownerSelf=false）或目标不清晰 → pending_confirm，并记录具体原因；
+ * - 其余 → todo；日常任务（daily）同样只置 todo，是否推进由 advance.ts 的门禁决定。
+ *
+ * 已删除项（tombstone）：命中的是用户删过的条目时不恢复、不写来源，直接返回
+ * skippedDeleted=true。依据是「用户删除是明确意图」，下一次扫描同一条飞书消息
+ * 不应该把任务又变回来；要恢复只能由用户手动重新收集/新建。
+ */
+export function upsertItem(input: {
+  ownerOpenId: string;
+  draft: WorkItemDraft;
+  sources: Array<Omit<WorkItemSource, "id">>;
+  selfName: string | null;
+  now?: number;
+}): { itemId: string; created: boolean; skippedDeleted: boolean } {
+  ensureWorkIntegrationTables();
+  const db = getDb();
+  const now = input.now ?? Date.now();
+  const ownerSelf = input.draft.ownerSelf === true;
+  const intentClear = input.draft.intentClear === true;
+  const status: WorkItemStatus = ownerSelf && intentClear ? "todo" : "pending_confirm";
+  const confirmReason: WorkItemConfirmReason | null =
+    status === "pending_confirm" ? (ownerSelf ? "intent_unclear" : "owner_unknown") : null;
+  const ownerName = input.draft.ownerName ?? (ownerSelf ? input.selfName : null);
+
+  // ① 同源：同一条消息已经落过任务，标题指向同一件事就合并（措辞、负责人变化都不算新任务）
+  const candidates = sameSourceCandidates(input.ownerOpenId, input.sources);
+  const sameTask = candidates.find((candidate) =>
+    isSameTaskTitle(candidate.title, input.draft.title),
+  );
+  if (sameTask) {
+    if (sameTask.deleted_at !== null) {
+      return { itemId: sameTask.id, created: false, skippedDeleted: true };
+    }
+    updateMergedFields({ itemId: sameTask.id, draft: input.draft, ownerName, confirmReason, now });
+    insertItemSources(sameTask.id, input.sources, now);
+    return { itemId: sameTask.id, created: false, skippedDeleted: false };
+  }
+
+  // ② 没有来源或同源标题都不同：按幂等键去重（无来源的草稿走这里，行为与修复前一致）
+  const key = dedupeKeyOf(input.draft);
+  const existing = db
+    .prepare("SELECT id, deleted_at FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
+    .get(input.ownerOpenId, key) as { id: string; deleted_at: number | null } | undefined;
+
+  const itemId = existing?.id ?? randomUUID();
+  if (existing) {
+    if (existing.deleted_at !== null) {
+      return { itemId, created: false, skippedDeleted: true };
+    }
+    updateMergedFields({ itemId, draft: input.draft, ownerName, confirmReason, now });
+  } else {
+    db.prepare(
+      `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
+         due_at, project_hint, kind, confirm_reason, first_seen_at, last_seen_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      itemId,
+      input.ownerOpenId,
+      key,
+      input.draft.title,
+      input.draft.goal,
+      status,
+      ownerName,
+      input.draft.dueAt,
+      input.draft.projectHint,
+      input.draft.kind,
+      confirmReason,
+      now,
+      now,
+      now,
+      now,
+    );
+  }
+
+  insertItemSources(itemId, input.sources, now);
   return { itemId, created: !existing, skippedDeleted: false };
+}
+
+/** 历史合并要读的列（比读路径多 dedupe_key / owner_open_id） */
+interface MergeRow {
+  id: string;
+  owner_open_id: string;
+  dedupe_key: string;
+  title: string;
+  goal: string;
+  status: string;
+  owner_name: string | null;
+  due_at: number | null;
+  project_hint: string | null;
+  workspace_path: string | null;
+  session_id: string | null;
+  kind: string | null;
+  confirm_reason: string | null;
+  first_seen_at: number;
+  last_seen_at: number;
+}
+
+/** 合并后的状态取更靠后的一步：用户已经点过完成/推进的那条不能被待确认盖回去 */
+const MERGE_STATUS_RANK: Record<string, number> = {
+  pending_confirm: 0,
+  todo: 1,
+  advancing: 2,
+  waiting_user: 2,
+  failed: 2,
+  done: 3,
+};
+
+/** 负责人取更完整的一次：非空优先，都非空取更长的名单 */
+function moreCompleteOwner(left: string | null, right: string | null): string | null {
+  if (!left) {
+    return right;
+  }
+  if (!right) {
+    return left;
+  }
+  return right.length > left.length ? right : left;
+}
+
+/**
+ * 把一条历史重复项并进保留项：来源整体搬过去，字段按「不丢用户操作」合并，然后删掉重复行。
+ * 不删飞书消息，也不改保留项的 id（界面里已有的选择、目录、会话都还挂在它身上）。
+ */
+function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
+  const db = getDb();
+  const read = db.prepare("SELECT * FROM wi_items WHERE id = ?");
+  const survivor = read.get(survivorId) as MergeRow | undefined;
+  const duplicate = read.get(duplicateId) as MergeRow | undefined;
+  if (!survivor || !duplicate) {
+    return false;
+  }
+  const status =
+    (MERGE_STATUS_RANK[duplicate.status] ?? 0) > (MERGE_STATUS_RANK[survivor.status] ?? 0)
+      ? duplicate.status
+      : survivor.status;
+  // 标题取更长的那条：模型两次措辞里，长的通常保留了更多细节
+  const title = duplicate.title.length > survivor.title.length ? duplicate.title : survivor.title;
+  const dueAt = survivor.due_at ?? duplicate.due_at;
+  // 目录与会话优先保留已有设置；只有保留项没有时才接重复项的，且会话必须与目录同源
+  const workspacePath = survivor.workspace_path ?? duplicate.workspace_path;
+  const sessionId =
+    survivor.session_id ??
+    (duplicate.workspace_path === workspacePath ? duplicate.session_id : null);
+  // 幂等键换成新格式；被别人占用时保留原键，避免唯一索引冲突
+  const nextKey = dedupeKeyOf({ title, dueAt });
+  const keyTaken = db
+    .prepare("SELECT 1 FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ? AND id <> ?")
+    .get(survivor.owner_open_id, nextKey, survivorId);
+  db.prepare(
+    `UPDATE wi_items SET title = ?, goal = ?, owner_name = ?, due_at = ?, project_hint = ?,
+       status = ?, kind = ?, confirm_reason = ?, workspace_path = ?, session_id = ?,
+       dedupe_key = ?, first_seen_at = ?, last_seen_at = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(
+    title,
+    survivor.goal || duplicate.goal,
+    moreCompleteOwner(survivor.owner_name, duplicate.owner_name),
+    dueAt,
+    survivor.project_hint ?? duplicate.project_hint,
+    status,
+    survivor.kind ?? duplicate.kind,
+    status === "pending_confirm" ? (survivor.confirm_reason ?? duplicate.confirm_reason) : null,
+    workspacePath,
+    sessionId,
+    keyTaken ? survivor.dedupe_key : nextKey,
+    Math.min(survivor.first_seen_at, duplicate.first_seen_at),
+    Math.max(survivor.last_seen_at, duplicate.last_seen_at),
+    Date.now(),
+    survivorId,
+  );
+  // 来源搬过去：两边都有同一条来源时 UPDATE OR IGNORE 跳过，残留行随后删掉
+  db.prepare("UPDATE OR IGNORE wi_sources SET item_id = ? WHERE item_id = ?").run(
+    survivorId,
+    duplicateId,
+  );
+  db.prepare("DELETE FROM wi_sources WHERE item_id = ?").run(duplicateId);
+  db.prepare("DELETE FROM wi_items WHERE id = ?").run(duplicateId);
+  return true;
+}
+
+/**
+ * 历史重复清理：把同一 owner 下「来源相同 + 标题指向同一件事」但 dedupe_key 不同的任务合并。
+ *
+ * 只合并共享同一条 (kind, sourceId) 的条目——没有来源的条目不会被猜着合，
+ * 同一条消息里的两件事也因标题差异大而保持分开。保留较老的一条（id 不变），
+ * 来源并过去，用户改过的分类/状态与已有的目录、会话都留着。
+ *
+ * 幂等：已经合并过的不会再产生变化；由收集流程在结束时调用一次。
+ */
+export function mergeDuplicateItems(ownerOpenId: string): { merged: number } {
+  ensureWorkIntegrationTables();
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM wi_items WHERE owner_open_id = ? AND deleted_at IS NULL
+       ORDER BY first_seen_at ASC, id ASC`,
+    )
+    .all(ownerOpenId) as MergeRow[];
+  if (rows.length < 2) {
+    return { merged: 0 };
+  }
+
+  // 并查集：共享来源且标题指向同一件事的条目归为一组（允许通过多条来源串联）
+  const parent = rows.map((_, index) => index);
+  const find = (start: number): number => {
+    let root = start;
+    while (parent[root] !== root) {
+      root = parent[root]!;
+    }
+    let cursor = start;
+    while (parent[cursor] !== root) {
+      const next = parent[cursor]!;
+      parent[cursor] = root;
+      cursor = next;
+    }
+    return root;
+  };
+  const union = (left: number, right: number): void => {
+    const rootLeft = find(left);
+    const rootRight = find(right);
+    if (rootLeft !== rootRight) {
+      parent[rootRight] = rootLeft;
+    }
+  };
+
+  const sources = sourcesOf(rows.map((row) => row.id));
+  const bySource = new Map<string, number[]>();
+  rows.forEach((row, index) => {
+    for (const source of sources.get(row.id) ?? []) {
+      const sourceKey = `${source.kind}\u0000${source.sourceId}`;
+      const group = bySource.get(sourceKey) ?? [];
+      group.push(index);
+      bySource.set(sourceKey, group);
+    }
+  });
+  for (const group of bySource.values()) {
+    for (let i = 0; i < group.length; i += 1) {
+      for (let j = i + 1; j < group.length; j += 1) {
+        const left = rows[group[i]!]!;
+        const right = rows[group[j]!]!;
+        if (isSameTaskTitle(left.title, right.title)) {
+          union(group[i]!, group[j]!);
+        }
+      }
+    }
+  }
+
+  const clusters = new Map<number, number[]>();
+  rows.forEach((_, index) => {
+    const root = find(index);
+    const members = clusters.get(root) ?? [];
+    members.push(index);
+    clusters.set(root, members);
+  });
+
+  let merged = 0;
+  for (const members of clusters.values()) {
+    if (members.length < 2) {
+      continue;
+    }
+    // rows 已按 first_seen_at 升序：第一条就是较老、要保留的那条
+    const survivorId = rows[members[0]!]!.id;
+    for (const index of members.slice(1)) {
+      if (mergeItemRowInto(survivorId, rows[index]!.id)) {
+        merged += 1;
+      }
+    }
+  }
+  if (merged > 0) {
+    // 只记条数，不记标题/正文，避免日志里出现用户内容
+    console.info(`[work-integration] 合并同源重复任务 ${merged} 条`);
+  }
+  return { merged };
 }
 
 function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {

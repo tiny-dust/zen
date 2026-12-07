@@ -409,16 +409,73 @@ export function parseExtractResult(raw: string, maxItems: number): WorkItemDraft
   return result.status === "ok" ? result.drafts : [];
 }
 
-/**
- * 幂等键：归一化标题 + 负责人 + 截止日。同一条行动项先出现在群聊、
- * 后出现在纪要时命中同一个键 → 合并来源而不是新建任务。
- */
-export function dedupeKeyOf(draft: Pick<WorkItemDraft, "title" | "ownerName" | "dueAt">): string {
-  const title = draft.title
+/** 标题归一化：小写、去空格与标点；幂等键与相似度判定共用同一套规则 */
+function normalizedTitleOf(title: string): string {
+  return title
     .toLowerCase()
     .replace(/[\s\u3000]+/g, "")
     .replace(/[，。、；：！？,.;:!?"'“”’()（）\[\]【】]/g, "");
-  const owner = (draft.ownerName ?? "self").toLowerCase();
+}
+
+/** 字符二元组 Jaccard 阈值：同一件事的两次措辞改写通常过半重合 */
+const TITLE_SIMILARITY_THRESHOLD = 0.5;
+
+/** 包含判定只对足够长的标题生效：过短标题（「优化」「排查」）被包含没有信息量 */
+const CONTAINMENT_MIN_CHARS = 4;
+
+function bigramsOf(text: string): Set<string> {
+  const grams = new Set<string>();
+  for (let i = 0; i < text.length - 1; i += 1) {
+    grams.add(text.slice(i, i + 2));
+  }
+  return grams;
+}
+
+/** 字符二元组 Jaccard：|A∩B| / |A∪B|，两个都用集合算，重复二元组不额外加权 */
+function bigramJaccard(a: string, b: string): number {
+  const left = bigramsOf(a);
+  const right = bigramsOf(b);
+  if (!left.size || !right.size) {
+    return a === b ? 1 : 0;
+  }
+  let intersection = 0;
+  for (const gram of left) {
+    if (right.has(gram)) {
+      intersection += 1;
+    }
+  }
+  return intersection / (left.size + right.size - intersection);
+}
+
+/**
+ * 两个标题是否指向同一件事：归一化后一方完整包含另一方（短标题不参与），
+ * 或字符二元组 Jaccard ≥ 0.5。只用于「同一条消息被两次整理」这类措辞差异，不做语义理解。
+ *
+ * 取值依据（归一化后实测）：现场重复对「下个迭代版本优化BI电量显示…」/「下次迭代优化 BI 电量指示…」
+ * = 0.53；同一条消息里的不同事（「优化 BI 电量显示颜色」/「把 BI 电量接口的超时调到 10 秒」）= 0.13。
+ */
+export function isSameTaskTitle(a: string, b: string): boolean {
+  const left = normalizedTitleOf(a);
+  const right = normalizedTitleOf(b);
+  if (!left || !right) {
+    return false;
+  }
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+  if (shorter.length >= CONTAINMENT_MIN_CHARS && longer.includes(shorter)) {
+    return true;
+  }
+  return bigramJaccard(left, right) >= TITLE_SIMILARITY_THRESHOLD;
+}
+
+/**
+ * 幂等键：归一化标题 + 截止日。同一条行动项先出现在群聊、后出现在纪要时命中同一个键
+ * → 合并来源而不是新建任务。
+ *
+ * 负责人**不**参与：同一条消息两次整理时，负责人可能一次是「未知」、一次识别出多人，
+ * 把它放进键里会让同一件事变成两条任务。负责人只在合并时作为字段更新（见 store.upsertItem）。
+ */
+export function dedupeKeyOf(draft: Pick<WorkItemDraft, "title" | "dueAt">): string {
+  const title = normalizedTitleOf(draft.title);
   const day = draft.dueAt ? new Date(draft.dueAt).toISOString().slice(0, 10) : "nodue";
-  return `${title}|${owner}|${day}`;
+  return `${title}|${day}`;
 }

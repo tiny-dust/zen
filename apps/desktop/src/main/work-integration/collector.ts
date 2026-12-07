@@ -40,7 +40,7 @@ import {
   statusOfError,
 } from "./sources";
 import type { LinkOutcome } from "./sources";
-import { finishRun, startRun, upsertItem } from "./store";
+import { finishRun, mergeDuplicateItems, startRun, upsertItem } from "./store";
 
 /** 供测试替换的读取与整理实现；生产默认走 lark-cli / meegle 与当前模型 */
 export interface CollectorDeps {
@@ -581,6 +581,10 @@ async function persistMaterials(args: {
       merged += 1;
     }
   }
+
+  // 修复前落下的同源重复项在这里合一次（每次收集一次、幂等），
+  // 否则老数据要等用户手动删；只记条数，不记正文。
+  mergeDuplicateItems(args.ownerOpenId);
 
   // 自动推进：只在用户明确开启 + 目录已授权时执行；目录/归属问题由 advanceItem
   // 写 blocked_reason 并停下，不在这里兜底猜路径。

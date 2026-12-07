@@ -82,8 +82,10 @@ import { collectNow } from "./collector";
 import type { WorkItemDraft } from "./extract";
 import {
   ensureWorkIntegrationTables,
+  getItem,
   listItems,
   listRuns,
+  mergeDuplicateItems,
   resetWorkIntegrationTablesForTest,
   upsertItem,
 } from "./store";
@@ -411,5 +413,61 @@ describe("飞书项目：未接通时如实记录，不假装成功 0 条", () =
       count: 0,
       reason: "scope_unverified",
     });
+  });
+});
+
+describe("推进：历史重复合并后仍可推进", () => {
+  it("合并两条同源重复项后，保留项能手动推进且来源仍在", async () => {
+    const insert = state.db!.prepare(
+      `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
+         due_at, project_hint, workspace_path, session_id, kind, confirm_reason,
+         first_seen_at, last_seen_at, created_at, updated_at)
+       VALUES (?, 'ou_self', ?, ?, ?, 'pending_confirm', ?, NULL, NULL, NULL, NULL, 'code', NULL, ?, ?, ?, ?)`,
+    );
+    const sourceId = "om_x100b7e64ef6d90a8cf5cffe4d10fbff";
+    insert.run(
+      "legacy-old",
+      `下次迭代优化bi电量指示颜色更鲜艳图标适当放大|shawn zhu、reynold zhou|nodue`,
+      "下次迭代优化 BI 电量指示（颜色更鲜艳、图标适当放大）",
+      "BI 电量指示优化",
+      "Shawn Zhu、Reynold Zhou",
+      1,
+      1,
+      1,
+      1,
+    );
+    insert.run(
+      "legacy-new",
+      `下个迭代版本优化bi电量显示电量指示颜色更鲜艳适当放大图标|self|nodue`,
+      "下个迭代版本优化BI电量显示：电量指示颜色更鲜艳、适当放大图标",
+      "BI 电量指示优化",
+      null,
+      2,
+      2,
+      2,
+      2,
+    );
+    const insertSource = state.db!.prepare(
+      `INSERT INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
+         sent_at, excerpt, url, created_at) VALUES (?, ?, 'chat', ?, '调度BI大屏', 'Miles Meng', 1, ?, NULL, 1)`,
+    );
+    insertSource.run("s1", "legacy-old", sourceId, "电量指示颜色更鲜艳、图标适当放大");
+    insertSource.run("s2", "legacy-new", sourceId, "电量指示颜色更鲜艳、图标适当放大");
+
+    expect(mergeDuplicateItems("ou_self")).toEqual({ merged: 1 });
+
+    const survivor = getItem("ou_self", "legacy-old")!;
+    expect(survivor.sources).toHaveLength(1);
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId: "legacy-old",
+      trigger: "manual",
+    });
+    expect(result.ok).toBe(true);
+    const request = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    // 合并后的任务照样能带着来源摘录进入计划会话
+    expect(request.userMessage).toContain("电量指示颜色更鲜艳");
+    expect(getItem("ou_self", "legacy-old")?.status).toBe("advancing");
   });
 });

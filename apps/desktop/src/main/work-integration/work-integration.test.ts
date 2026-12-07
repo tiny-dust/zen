@@ -76,6 +76,7 @@ import { collectNow, scanLinkSources } from "./collector";
 import {
   buildExtractPrompt,
   dedupeKeyOf,
+  isSameTaskTitle,
   OUTBOUND_TITLE_MAX_CHARS,
   OUTBOUND_TOTAL_MAX_CHARS,
   parseExtractResult,
@@ -92,6 +93,7 @@ import {
   listItems,
   listItemsPage,
   listRuns,
+  mergeDuplicateItems,
   resetWorkIntegrationTablesForTest,
   startRun,
   updateItem,
@@ -207,8 +209,8 @@ describe("extract：出境前的脱敏与严格解析", () => {
   });
 
   it("同一行动项换空格/标点后仍命中同一去重键", () => {
-    const a = dedupeKeyOf({ title: "补齐登录模块单测", ownerName: "张三", dueAt: null });
-    const b = dedupeKeyOf({ title: "补齐登录模块单测。", ownerName: "张三", dueAt: null });
+    const a = dedupeKeyOf({ title: "补齐登录模块单测", dueAt: null });
+    const b = dedupeKeyOf({ title: "补齐登录模块单测。", dueAt: null });
     expect(a).toBe(b);
   });
 });
@@ -298,6 +300,317 @@ describe("store：去重合并与状态白名单", () => {
     const created = listItems({ ownerOpenId: "ou_self" })[0]!;
     expect(updateItem("ou_self", created.id, { status: "done" })?.status).toBe("done");
     expect(countItems("ou_self").today).toBe(0);
+  });
+});
+
+describe("同源去重：标题措辞与负责人变化都不生成新任务", () => {
+  /** 现场同一条群消息（调度BI大屏 - [功能需求同步群]） */
+  const chat = (sourceId = "om_x100b7e64ef6d90a8cf5cffe4d10fbff") => ({
+    kind: "chat" as const,
+    sourceId,
+    sourceName: "调度BI大屏 - [功能需求同步群]",
+    authorName: "Miles Meng",
+    sentAt: 1_796_540_940_000,
+    excerpt: "![Image](img_v3_02184_fb0fecae)",
+    url: null,
+  });
+  const TITLE_A = "下个迭代版本优化BI电量显示：电量指示颜色更鲜艳、适当放大图标";
+  const TITLE_B = "下次迭代优化 BI 电量指示（颜色更鲜艳、图标适当放大）";
+
+  it("相似度度量：措辞改写判同，同消息里的两件不同事判不同", () => {
+    expect(isSameTaskTitle(TITLE_A, TITLE_B)).toBe(true);
+    expect(isSameTaskTitle("优化 BI 电量显示颜色", "把 BI 电量接口的超时从 3 秒调到 10 秒")).toBe(
+      false,
+    );
+  });
+
+  it("同源同义、标题措辞不同：合并不新建，来源不重复、负责人取更完整的一次", () => {
+    const first = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: TITLE_A, ownerSelf: true, ownerName: null, kind: "code" },
+      selfName: "张三",
+      sources: [chat()],
+    });
+    const second = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: {
+        ...draft,
+        title: TITLE_B,
+        ownerSelf: false,
+        ownerName: "Shawn Zhu、Reynold Zhou、Miles Meng",
+        kind: "code",
+      },
+      selfName: "张三",
+      sources: [chat()],
+    });
+
+    expect(first.created).toBe(true);
+    expect(second.created).toBe(false);
+    expect(second.itemId).toBe(first.itemId);
+
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(1);
+    // 同一条消息只留一条来源
+    expect(items[0]?.sources).toHaveLength(1);
+    expect(items[0]?.ownerName).toBe("Shawn Zhu、Reynold Zhou、Miles Meng");
+    expect(items[0]?.title).toBe(TITLE_B);
+  });
+
+  it("同源但标题差异大（一条消息两件事）：仍建两条，各自带来源", () => {
+    const first = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: "优化 BI 电量显示颜色", sourceIndexes: [0] },
+      selfName: "张三",
+      sources: [chat("om_two_tasks")],
+    });
+    const second = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: "把 BI 电量接口的超时从 3 秒调到 10 秒", sourceIndexes: [0] },
+      selfName: "张三",
+      sources: [chat("om_two_tasks")],
+    });
+
+    expect(second.created).toBe(true);
+    expect(second.itemId).not.toBe(first.itemId);
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(2);
+    expect(items.every((item) => item.sources.length === 1)).toBe(true);
+  });
+
+  it("负责人从「未知」变成具体人：不新建，只更新负责人", () => {
+    const first = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, ownerSelf: true, ownerName: null, sourceIndexes: [] },
+      selfName: "张三",
+      sources: [],
+    });
+    expect(listItems({ ownerOpenId: "ou_self" })[0]?.ownerName).toBe("张三");
+
+    const second = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, ownerSelf: false, ownerName: "李四、王五", sourceIndexes: [] },
+      selfName: "张三",
+      sources: [],
+    });
+
+    expect(second.created).toBe(false);
+    expect(second.itemId).toBe(first.itemId);
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.ownerName).toBe("李四、王五");
+    // 状态不因合并被拉回/推进（合并只更新字段）
+    expect(items[0]?.status).toBe("todo");
+  });
+
+  it("无 sourceIndexes 的草稿：退回幂等键去重，重复落库不崩也不新建", () => {
+    const first = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, sourceIndexes: [] },
+      selfName: "张三",
+      sources: [],
+    });
+    const again = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: "补齐登录模块的单测。", sourceIndexes: [] },
+      selfName: "张三",
+      sources: [],
+    });
+
+    expect(first.created).toBe(true);
+    expect(again.created).toBe(false);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(1);
+  });
+
+  it("合并保留 workspacePath / sessionId / kind，不被新一次识别覆盖", () => {
+    const first = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, sourceIndexes: [0] },
+      selfName: "张三",
+      sources: [chat("om_keep")],
+    });
+    updateItem("ou_self", first.itemId, { workspacePath: "/tmp/zen-bi", sessionId: "s-bi" });
+
+    const second = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: {
+        ...draft,
+        title: "补齐登录模块的单测（含边界用例）",
+        kind: "daily",
+        sourceIndexes: [0],
+      },
+      selfName: "张三",
+      sources: [chat("om_keep")],
+    });
+
+    expect(second.created).toBe(false);
+    const item = getItem("ou_self", first.itemId)!;
+    expect(item.workspacePath).toBe("/tmp/zen-bi");
+    expect(item.sessionId).toBe("s-bi");
+    // 已有分类不因合并被改成 daily
+    expect(item.kind).toBe("code");
+    expect(item.title).toBe("补齐登录模块的单测（含边界用例）");
+  });
+});
+
+describe("历史重复清理：mergeDuplicateItems", () => {
+  /** 修复前的落库格式：dedupe_key = 标题|负责人|截止日，同一消息可落成两条 */
+  function insertLegacyItem(input: {
+    id: string;
+    title: string;
+    ownerKey: string;
+    ownerName: string | null;
+    firstSeenAt: number;
+    status?: string;
+    kind?: string | null;
+    workspacePath?: string | null;
+    sessionId?: string | null;
+  }): void {
+    state.db!
+      .prepare(
+        `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
+           due_at, project_hint, workspace_path, session_id, kind, confirm_reason,
+           first_seen_at, last_seen_at, created_at, updated_at)
+         VALUES (?, 'ou_self', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        `${input.title.toLowerCase().replace(/\s+/g, "")}|${input.ownerKey}|nodue`,
+        input.title,
+        input.title,
+        input.status ?? "pending_confirm",
+        input.ownerName,
+        input.workspacePath ?? null,
+        input.sessionId ?? null,
+        input.kind ?? null,
+        input.firstSeenAt,
+        input.firstSeenAt,
+        input.firstSeenAt,
+        input.firstSeenAt,
+      );
+  }
+
+  function insertLegacySource(itemId: string, sourceId: string, sentAt: number): void {
+    state.db!
+      .prepare(
+        `INSERT INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
+           sent_at, excerpt, url, created_at) VALUES (?, ?, 'chat', ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(
+        `${itemId}-${sourceId}`,
+        itemId,
+        sourceId,
+        "调度BI大屏 - [功能需求同步群]",
+        "Miles Meng",
+        sentAt,
+        "![Image](img_v3_02184_fb0fecae)",
+        sentAt,
+      );
+  }
+
+  /** 现场快照：8 条任务，其中 c2a7… 与 362f… 是同一消息的重复项 */
+  function seedLiveSnapshot(): { survivorId: string; duplicateId: string; sourceId: string } {
+    const items = [
+      ["61249811-9296-4eb5-b51f-4a903f0f4376", "排查安波福 BI 无电量数据的原因", "miles meng、reynold zhou"],
+      ["9b5ad0f8-a8e4-471f-99d0-7306df1ddea0", "确认 BI 电量数据来源及之前可显示、现在缺失的原因", "reynold zhou"],
+      ["111ea35d-e2e5-4c7a-8bef-c1b80ca75372", "回复 Miles Meng：电量上报后端是否在 conductor 中", "reynold zhou"],
+      ["3e36c170-a1d3-4364-921b-c3f0ec6f7daf", "提交工作周报-研发一部", "reynold zhou"],
+      ["85d4ba66-e623-4784-b90b-a6c3ba4c472d", "回复 Jem Gu：确认 2.16 版本是否有运维平台相关需求", "reynold zhou"],
+      ["e95e5b6d-4773-41a5-837f-970294d39c58", "与 Shijie Zhou 电话沟通 BI 电量显示相关事宜", "reynold zhou"],
+    ] as const;
+    items.forEach(([id, title, ownerKey], index) => {
+      insertLegacyItem({ id, title, ownerKey, ownerName: null, firstSeenAt: 1_796_606_343_570 + index });
+    });
+
+    // 重复项：旧的（有目录/会话）在前，新的（标题更长、状态被用户标成 todo）在后
+    const survivorId = "362f7985-b5d1-42d3-933f-3249f8a76bc6";
+    const duplicateId = "c2a7c823-d157-470e-b601-25dd81b4947f";
+    const sourceId = "om_x100b7e64ef6d90a8cf5cffe4d10fbff";
+    insertLegacyItem({
+      id: survivorId,
+      title: "下次迭代优化 BI 电量指示（颜色更鲜艳、图标适当放大）",
+      ownerKey: "shawn zhu、reynold zhou、miles meng",
+      ownerName: "Shawn Zhu、Reynold Zhou、Miles Meng",
+      firstSeenAt: 1_796_606_343_577,
+      kind: "code",
+      workspacePath: "/tmp/zen-bi",
+      sessionId: "s-bi",
+    });
+    insertLegacyItem({
+      id: duplicateId,
+      title: "下个迭代版本优化BI电量显示：电量指示颜色更鲜艳、适当放大图标",
+      ownerKey: "self",
+      ownerName: null,
+      firstSeenAt: 1_796_609_912_780,
+      status: "todo",
+      kind: "code",
+    });
+    insertLegacySource(survivorId, sourceId, 1_796_540_940_000);
+    insertLegacySource(duplicateId, sourceId, 1_796_540_940_000);
+    // 重复项还多引了一条纪要：合并时必须搬过去，不能跟着重复行一起丢掉
+    state.db!
+      .prepare(
+        `INSERT INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
+           sent_at, excerpt, url, created_at) VALUES (?, ?, 'minutes', ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run("mt-row", duplicateId, "mt_1", "会议纪要·周会", null, 2, "纪要点：电量指示优化", 2);
+    return { survivorId, duplicateId, sourceId };
+  }
+
+  it("现场这对历史重复合并后 8 → 7：来源不丢、保留较老 id 与已有目录/会话", () => {
+    const { survivorId, duplicateId } = seedLiveSnapshot();
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(8);
+
+    expect(mergeDuplicateItems("ou_self")).toEqual({ merged: 1 });
+
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(7);
+    expect(items.some((item) => item.id === duplicateId)).toBe(false);
+
+    const survivor = getItem("ou_self", survivorId)!;
+    // 相同来源只留一条，重复项独有的纪要来源必须搬过来，推进材料不能变少
+    expect(survivor.sources.map((source) => source.sourceId).sort()).toEqual(
+      ["mt_1", "om_x100b7e64ef6d90a8cf5cffe4d10fbff"].sort(),
+    );
+    // 较老 id 保留，已有目录/会话不被新条目覆盖
+    expect(survivor.workspacePath).toBe("/tmp/zen-bi");
+    expect(survivor.sessionId).toBe("s-bi");
+    // 标题取更完整的一条
+    expect(survivor.title).toBe("下个迭代版本优化BI电量显示：电量指示颜色更鲜艳、适当放大图标");
+    // 用户已经点过的状态不被待确认盖回去
+    expect(survivor.status).toBe("todo");
+    expect(survivor.kind).toBe("code");
+    expect(survivor.ownerName).toBe("Shawn Zhu、Reynold Zhou、Miles Meng");
+  });
+
+  it("幂等：连跑两次结果不变", () => {
+    seedLiveSnapshot();
+    expect(mergeDuplicateItems("ou_self")).toEqual({ merged: 1 });
+    const after = listItems({ ownerOpenId: "ou_self" }).map((item) => item.id).sort();
+
+    expect(mergeDuplicateItems("ou_self")).toEqual({ merged: 0 });
+    expect(listItems({ ownerOpenId: "ou_self" }).map((item) => item.id).sort()).toEqual(after);
+    expect(after).toHaveLength(7);
+  });
+
+  it("只合并同源近似项：没有来源的条目即便标题很像也不会被猜着合", () => {
+    insertLegacyItem({
+      id: "a1",
+      title: "补齐登录模块的单测",
+      ownerKey: "a",
+      ownerName: null,
+      firstSeenAt: 1,
+      kind: "code",
+    });
+    insertLegacyItem({
+      id: "a2",
+      title: "补齐登录模块的单测",
+      ownerKey: "b",
+      ownerName: null,
+      firstSeenAt: 2,
+      kind: "code",
+    });
+    expect(mergeDuplicateItems("ou_self")).toEqual({ merged: 0 });
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(2);
   });
 });
 
