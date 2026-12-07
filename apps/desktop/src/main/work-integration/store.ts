@@ -3,11 +3,20 @@ import { randomUUID } from "node:crypto";
 import type {
   WorkCollectRun,
   WorkItem,
+  WorkItemConfirmReason,
+  WorkItemFilter,
+  WorkItemKind,
   WorkItemSource,
   WorkItemStatus,
+  WorkItemStatusGroup,
   WorkSourceStatus,
 } from "@zen/shared";
-import { canTransitionWorkItem } from "@zen/shared";
+import {
+  canTransitionWorkItem,
+  isWorkItemKind,
+  isWorkItemStatusGroup,
+  WORK_ITEM_ADVANCING_STATUSES,
+} from "@zen/shared";
 
 import { getDb } from "../model-db-connection";
 import { dedupeKeyOf } from "./extract";
@@ -60,6 +69,9 @@ export function ensureWorkIntegrationTables(): void {
       workspace_path TEXT,
       session_id TEXT,
       blocked_reason TEXT,
+      kind TEXT,
+      confirm_reason TEXT,
+      deleted_at INTEGER,
       first_seen_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
@@ -87,6 +99,17 @@ export function ensureWorkIntegrationTables(): void {
   if (!runColumns.some((column) => column.name === "source_status")) {
     db.exec("ALTER TABLE wi_runs ADD COLUMN source_status TEXT");
   }
+  const itemColumns = db.prepare("PRAGMA table_info(wi_items)").all() as Array<{ name: string }>;
+  const addItemColumn = (name: string, ddl: string): void => {
+    if (!itemColumns.some((column) => column.name === name)) {
+      db.exec(`ALTER TABLE wi_items ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  // 老数据不按标题猜分类：kind 留空，界面显示「待分类」
+  addItemColumn("kind", "TEXT");
+  addItemColumn("confirm_reason", "TEXT");
+  // 软删除：保留行本身就是去重键墓碑，下次扫描同一条消息不会立刻重建
+  addItemColumn("deleted_at", "INTEGER");
   ensured = true;
 }
 
@@ -119,6 +142,9 @@ interface ItemRow {
   workspace_path: string | null;
   session_id: string | null;
   blocked_reason: string | null;
+  kind: string | null;
+  confirm_reason: string | null;
+  deleted_at: number | null;
   first_seen_at: number;
   last_seen_at: number;
 }
@@ -133,6 +159,20 @@ interface SourceRow {
   excerpt: string;
   url: string | null;
 }
+
+/**
+ * 「全部」的业务优先级（0 最高）：
+ * 0 未操作（待确认 / 待分类 kind 为空）→ 1 待推进 todo → 2 推进中（advancing / waiting_user / failed）
+ * → 3 已完成。done 一律排最后，即便它没有分类（用户已经操作过）。
+ * 必须在 SQL 排序里算，LIMIT 截断前生效；同时作为手机端键集游标的排序键一并下发。
+ */
+const WORK_ITEM_PRIORITY_SQL = `CASE
+    WHEN status = 'done' THEN 3
+    WHEN status = 'pending_confirm' OR kind IS NULL THEN 0
+    WHEN status = 'todo' THEN 1
+    ELSE 2
+  END`;
+const WORK_ITEM_ORDER_SQL = `priority ASC, last_seen_at DESC, id ASC`;
 
 function toRun(row: RunRow): WorkCollectRun {
   return {
@@ -252,6 +292,14 @@ export function lastRun(ownerOpenId: string): WorkCollectRun | null {
 /**
  * 落一条任务项：命中同 owner + 同 dedupe_key 时只合并来源与 last_seen_at，
  * 不新建、不覆盖已有状态（已完成的不会被新消息拉回待推进）。
+ *
+ * 分类与状态：
+ * - 负责人不明（ownerSelf=false）或目标不清晰 → pending_confirm，并记录具体原因；
+ * - 其余 → todo；日常任务（daily）同样只置 todo，是否推进由 advance.ts 的门禁决定。
+ *
+ * 已删除项（tombstone）：命中同一条 dedupe_key 时不恢复、不写来源，直接返回
+ * skippedDeleted=true。依据是「用户删除是明确意图」，下一次扫描同一条飞书消息
+ * 不应该把任务又变回来；要恢复只能由用户手动重新收集/新建。
  */
 export function upsertItem(input: {
   ownerOpenId: string;
@@ -259,20 +307,26 @@ export function upsertItem(input: {
   sources: Array<Omit<WorkItemSource, "id">>;
   selfName: string | null;
   now?: number;
-}): { itemId: string; created: boolean } {
+}): { itemId: string; created: boolean; skippedDeleted: boolean } {
   ensureWorkIntegrationTables();
   const db = getDb();
   const now = input.now ?? Date.now();
   const key = dedupeKeyOf(input.draft);
-  // 负责人只有在自己名下、或用户明确承诺时才可执行；其余进待确认
-  const status: WorkItemStatus = input.draft.ownerSelf ? "todo" : "pending_confirm";
+  const ownerSelf = input.draft.ownerSelf === true;
+  const intentClear = input.draft.intentClear === true;
+  const status: WorkItemStatus = ownerSelf && intentClear ? "todo" : "pending_confirm";
+  const confirmReason: WorkItemConfirmReason | null =
+    status === "pending_confirm" ? (ownerSelf ? "intent_unclear" : "owner_unknown") : null;
 
   const existing = db
-    .prepare("SELECT id FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
-    .get(input.ownerOpenId, key) as { id: string } | undefined;
+    .prepare("SELECT id, deleted_at FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
+    .get(input.ownerOpenId, key) as { id: string; deleted_at: number | null } | undefined;
 
   const itemId = existing?.id ?? randomUUID();
   if (existing) {
+    if (existing.deleted_at !== null) {
+      return { itemId, created: false, skippedDeleted: true };
+    }
     db.prepare("UPDATE wi_items SET last_seen_at = ?, updated_at = ? WHERE id = ?").run(
       now,
       now,
@@ -281,8 +335,8 @@ export function upsertItem(input: {
   } else {
     db.prepare(
       `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
-         due_at, project_hint, first_seen_at, last_seen_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         due_at, project_hint, kind, confirm_reason, first_seen_at, last_seen_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       itemId,
       input.ownerOpenId,
@@ -290,9 +344,11 @@ export function upsertItem(input: {
       input.draft.title,
       input.draft.goal,
       status,
-      input.draft.ownerName ?? (input.draft.ownerSelf ? input.selfName : null),
+      input.draft.ownerName ?? (ownerSelf ? input.selfName : null),
       input.draft.dueAt,
       input.draft.projectHint,
+      input.draft.kind,
+      confirmReason,
       now,
       now,
       now,
@@ -318,7 +374,7 @@ export function upsertItem(input: {
       now,
     );
   }
-  return { itemId, created: !existing };
+  return { itemId, created: !existing, skippedDeleted: false };
 }
 
 function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
@@ -334,7 +390,8 @@ function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
     const list = map.get(row.item_id) ?? [];
     list.push({
       id: row.id,
-      kind: row.kind === "minutes" ? "minutes" : "chat",
+      // 只有 link 沿用「文档来源」语义；其余历史数据一律按对话摘录读
+      kind: row.kind === "minutes" ? "minutes" : row.kind === "link" ? "link" : "chat",
       sourceId: row.source_id,
       sourceName: row.source_name,
       authorName: row.author_name,
@@ -347,6 +404,7 @@ function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
   return map;
 }
 
+/** 已删除项不出现在任何读路径（列表 / 详情 / 手机分页 / 推进） */
 function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
   return {
     id: row.id,
@@ -359,25 +417,48 @@ function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
     workspacePath: row.workspace_path,
     sessionId: row.session_id,
     blockedReason: row.blocked_reason,
+    kind: row.kind === "code" || row.kind === "daily" ? row.kind : null,
+    confirmReason:
+      row.confirm_reason === "owner_unknown" ||
+      row.confirm_reason === "intent_unclear" ||
+      row.confirm_reason === "kind_unclear"
+        ? row.confirm_reason
+        : null,
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
     sources,
   };
 }
 
-export function listItems(input: {
-  ownerOpenId: string;
-  from?: number;
-  to?: number;
-  status?: WorkItemStatus;
-  limit?: number;
-}): WorkItem[] {
+export function listItems(input: { ownerOpenId: string } & WorkItemFilter): WorkItem[] {
   ensureWorkIntegrationTables();
-  const clauses = ["owner_open_id = ?"];
+  const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
   const params: Array<string | number> = [input.ownerOpenId];
-  if (input.status) {
-    clauses.push("status = ?");
-    params.push(input.status);
+  // 状态筛选：接受状态分组（界面 Tab）或具体状态；"all" 不过滤
+  if (input.status && input.status !== "all") {
+    if (isWorkItemStatusGroup(input.status)) {
+      if (input.status === "advancing") {
+        clauses.push(
+          `status IN (${WORK_ITEM_ADVANCING_STATUSES.map(() => "?").join(",")})`,
+        );
+        params.push(...WORK_ITEM_ADVANCING_STATUSES);
+      } else {
+        // pending_confirm / done 与具体状态同名，直接等值匹配
+        clauses.push("status = ?");
+        params.push(input.status);
+      }
+    } else {
+      clauses.push("status = ?");
+      params.push(input.status);
+    }
+  }
+  if (input.kind) {
+    if (input.kind === "unclassified") {
+      clauses.push("kind IS NULL");
+    } else {
+      clauses.push("kind = ?");
+      params.push(input.kind);
+    }
   }
   if (input.from !== undefined) {
     // 截止时间优先，无截止时间按首次采集时间归属
@@ -388,21 +469,26 @@ export function listItems(input: {
     clauses.push("COALESCE(due_at, first_seen_at) <= ?");
     params.push(input.to);
   }
+  // 业务优先级在 SQL 里排序：先分组（未操作 → 待推进 → 推进中 → 已完成），
+  // 同组内按最近一次收集时间倒序；否则 LIMIT 会先被时间挤掉，重要任务漏出列表。
   const rows = getDb()
     .prepare(
-      `SELECT * FROM wi_items WHERE ${clauses.join(" AND ")}
-       ORDER BY COALESCE(due_at, first_seen_at) DESC LIMIT ?`,
+      `SELECT * FROM (
+         SELECT wi_items.*, ${WORK_ITEM_PRIORITY_SQL} AS priority
+         FROM wi_items WHERE ${clauses.join(" AND ")}
+       )
+       ORDER BY ${WORK_ITEM_ORDER_SQL} LIMIT ?`,
     )
     .all(...params, input.limit ?? 200) as ItemRow[];
   const sources = sourcesOf(rows.map((row) => row.id));
   return rows.map((row) => toItem(row, sources.get(row.id) ?? []));
 }
 
-/** 详情按 owner + id 直接查（不再从最近 1000 条里找，老任务也能查到）；他人任务返回 null */
+/** 详情按 owner + id 直接查（不再从最近 1000 条里找，老任务也能查到）；他人/已删除任务返回 null */
 export function getItem(ownerOpenId: string, id: string): WorkItem | null {
   ensureWorkIntegrationTables();
   const row = getDb()
-    .prepare("SELECT * FROM wi_items WHERE owner_open_id = ? AND id = ?")
+    .prepare("SELECT * FROM wi_items WHERE owner_open_id = ? AND id = ? AND deleted_at IS NULL")
     .get(ownerOpenId, id) as ItemRow | undefined;
   if (!row) {
     return null;
@@ -414,12 +500,18 @@ export function getItem(ownerOpenId: string, id: string): WorkItem | null {
 export const WORK_ITEMS_PAGE_MAX = 50;
 const WORK_ITEMS_PAGE_DEFAULT = 20;
 
-/** 键集分页游标：base64url(JSON{t:last_seen_at, i:id})，不可猜也不代表任何权限 */
-function encodeCursor(lastSeenAt: number, id: string): string {
-  return Buffer.from(JSON.stringify({ t: lastSeenAt, i: id }), "utf8").toString("base64url");
+/**
+ * 键集分页游标：base64url(JSON{v:2, r:优先级, t:last_seen_at, i:id})，不可猜也不代表任何权限。
+ * r 是「全部」排序的第一排序键（分组序号），不带它翻页会跨组错位；
+ * 旧版 {t,i} 游标不含 r，解码时按非法游标处理（调用方重拉第一页），不静默错序。
+ */
+function encodeCursor(priority: number, lastSeenAt: number, id: string): string {
+  return Buffer.from(JSON.stringify({ v: 2, r: priority, t: lastSeenAt, i: id }), "utf8").toString(
+    "base64url",
+  );
 }
 
-function decodeCursor(raw: string): { lastSeenAt: number; id: string } | null {
+function decodeCursor(raw: string): { priority: number; lastSeenAt: number; id: string } | null {
   if (!raw || raw.length > 512 || !/^[A-Za-z0-9_-]+$/.test(raw)) {
     return null;
   }
@@ -428,26 +520,33 @@ function decodeCursor(raw: string): { lastSeenAt: number; id: string } | null {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }
-    const value = parsed as { t?: unknown; i?: unknown };
+    const value = parsed as { v?: unknown; r?: unknown; t?: unknown; i?: unknown };
+    if (value.v !== 2) {
+      return null;
+    }
+    if (typeof value.r !== "number" || !Number.isSafeInteger(value.r) || value.r < 0 || value.r > 3) {
+      return null;
+    }
     if (typeof value.t !== "number" || !Number.isSafeInteger(value.t) || value.t < 0) {
       return null;
     }
     if (typeof value.i !== "string" || !value.i || value.i.length > 128) {
       return null;
     }
-    return { lastSeenAt: value.t, id: value.i };
+    return { priority: value.r, lastSeenAt: value.t, id: value.i };
   } catch {
     return null;
   }
 }
 
 /**
- * 手机端只读分页：`last_seen_at DESC, id` 键集分页，避免深翻页与偏移漂移。
+ * 手机端只读分页：共用「全部」的业务优先级做键集分页（优先级 → last_seen_at DESC → id），
+ * 避免深翻页与偏移漂移；分组筛选在 SQL 里做，翻页条件与排序键保持一致。
  * 非法游标返回 ok:false（调用方回可识别错误），不静默从头开始。
  */
 export function listItemsPage(
   ownerOpenId: string,
-  input: { cursor?: string; limit?: number } = {},
+  input: { cursor?: string; limit?: number; status?: WorkItemStatusGroup } = {},
 ):
   | { ok: true; items: WorkItem[]; nextCursor: string | null }
   | { ok: false; reason: "invalid_cursor" } {
@@ -456,26 +555,43 @@ export function listItemsPage(
     WORK_ITEMS_PAGE_MAX,
     Math.max(1, Math.trunc(input.limit ?? WORK_ITEMS_PAGE_DEFAULT)),
   );
-  const clauses = ["owner_open_id = ?"];
+  const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
   const params: Array<string | number> = [ownerOpenId];
+  if (input.status && input.status !== "all") {
+    if (input.status === "advancing") {
+      clauses.push(`status IN (${WORK_ITEM_ADVANCING_STATUSES.map(() => "?").join(",")})`);
+      params.push(...WORK_ITEM_ADVANCING_STATUSES);
+    } else {
+      // todo / pending_confirm / done 与具体状态同名，直接等值匹配
+      clauses.push("status = ?");
+      params.push(input.status);
+    }
+  }
+  let cursorClause = "1 = 1";
   if (input.cursor !== undefined) {
     const cursor = decodeCursor(input.cursor);
     if (!cursor) {
       return { ok: false, reason: "invalid_cursor" };
     }
-    clauses.push("(last_seen_at < ? OR (last_seen_at = ? AND id > ?))");
-    params.push(cursor.lastSeenAt, cursor.lastSeenAt, cursor.id);
+    // 排序键是 (priority, last_seen_at DESC, id ASC)，翻页条件必须整组比较
+    cursorClause = `(priority > ? OR (priority = ? AND last_seen_at < ?)
+       OR (priority = ? AND last_seen_at = ? AND id > ?))`;
+    params.push(cursor.priority, cursor.priority, cursor.lastSeenAt, cursor.priority, cursor.lastSeenAt, cursor.id);
   }
   // 多取一条用于判断是否还有下一页，返回时裁掉
   const rows = getDb()
     .prepare(
-      `SELECT * FROM wi_items WHERE ${clauses.join(" AND ")}
-       ORDER BY last_seen_at DESC, id LIMIT ?`,
+      `SELECT * FROM (
+         SELECT wi_items.*, ${WORK_ITEM_PRIORITY_SQL} AS priority
+         FROM wi_items WHERE ${clauses.join(" AND ")}
+       ) WHERE ${cursorClause}
+       ORDER BY ${WORK_ITEM_ORDER_SQL} LIMIT ?`,
     )
-    .all(...params, limit + 1) as ItemRow[];
+    .all(...params, limit + 1) as Array<ItemRow & { priority: number }>;
   const page = rows.slice(0, limit);
   const last = page.at(-1);
-  const nextCursor = rows.length > limit && last ? encodeCursor(last.last_seen_at, last.id) : null;
+  const nextCursor =
+    rows.length > limit && last ? encodeCursor(last.priority, last.last_seen_at, last.id) : null;
   const sources = sourcesOf(page.map((row) => row.id));
   return {
     ok: true,
@@ -498,7 +614,7 @@ export function updateItem(
   ensureWorkIntegrationTables();
   const db = getDb();
   const row = db
-    .prepare("SELECT * FROM wi_items WHERE id = ? AND owner_open_id = ?")
+    .prepare("SELECT * FROM wi_items WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL")
     .get(id, ownerOpenId) as ItemRow | undefined;
   if (!row) {
     return null;
@@ -511,6 +627,11 @@ export function updateItem(
   if (patch.status !== undefined) {
     sets.push("status = ?");
     params.push(patch.status);
+    // confirmReason 只在「待确认」期间有效：离开待确认就清掉，
+    // 否则推进/完成后的卡片还会显示「负责人不明确」，看起来像状态没生效
+    if (patch.status !== "pending_confirm") {
+      sets.push("confirm_reason = NULL");
+    }
   }
   if (patch.workspacePath !== undefined) {
     sets.push("workspace_path = ?");
@@ -529,6 +650,54 @@ export function updateItem(
   return getItem(ownerOpenId, id);
 }
 
+/**
+ * 人工纠正分类：只改本地收集项的 kind，不动状态、不动飞书数据。
+ * 若原来的待确认原因就是「分类不明」，顺手清掉，避免界面继续显示旧原因。
+ */
+export function setItemKind(ownerOpenId: string, id: string, kind: WorkItemKind): WorkItem | null {
+  ensureWorkIntegrationTables();
+  // 渲染层传进来的值不信任：id 必须是字符串、kind 必须是枚举
+  if (typeof id !== "string" || !id || !isWorkItemKind(kind)) {
+    return null;
+  }
+  if (!getItem(ownerOpenId, id)) {
+    return null;
+  }
+  getDb()
+    .prepare(
+      `UPDATE wi_items SET kind = ?, updated_at = ?,
+         confirm_reason = CASE WHEN confirm_reason = 'kind_unclear' THEN NULL ELSE confirm_reason END
+       WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
+    )
+    .run(kind, Date.now(), id, ownerOpenId);
+  return getItem(ownerOpenId, id);
+}
+
+/**
+ * 软删除：保留行（及其 dedupe_key）作为墓碑，防止下次扫描同一条消息立刻重建。
+ * 幂等：已删除再删仍返回 true；他人任务或不存在的 id 返回 false。
+ * 不删除飞书原消息，也不删除来源摘录（只是不再出现在读路径里）。
+ */
+export function deleteItem(ownerOpenId: string, id: string): boolean {
+  ensureWorkIntegrationTables();
+  const db = getDb();
+  const row = db
+    .prepare("SELECT id, deleted_at FROM wi_items WHERE id = ? AND owner_open_id = ?")
+    .get(id, ownerOpenId) as { id: string; deleted_at: number | null } | undefined;
+  if (!row) {
+    return false;
+  }
+  if (row.deleted_at === null) {
+    const now = Date.now();
+    db.prepare("UPDATE wi_items SET deleted_at = ?, updated_at = ? WHERE id = ?").run(
+      now,
+      now,
+      id,
+    );
+  }
+  return true;
+}
+
 export function countItems(ownerOpenId: string, now = Date.now()): {
   today: number;
   week: number;
@@ -542,7 +711,7 @@ export function countItems(ownerOpenId: string, now = Date.now()): {
   // 周一为一周起点
   const weekday = (startOfWeek.getDay() + 6) % 7;
   startOfWeek.setDate(startOfWeek.getDate() - weekday);
-  const base = "owner_open_id = ? AND status != 'done'";
+  const base = "owner_open_id = ? AND status != 'done' AND deleted_at IS NULL";
   const count = (extra: string, ...params: number[]) =>
     (
       getDb()
@@ -554,12 +723,16 @@ export function countItems(ownerOpenId: string, now = Date.now()): {
     week: count("COALESCE(due_at, first_seen_at) >= ?", startOfWeek.getTime()),
     pendingConfirm: (
       getDb()
-        .prepare("SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'pending_confirm'")
+        .prepare(
+          "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'pending_confirm' AND deleted_at IS NULL",
+        )
         .get(ownerOpenId) as { n: number }
     ).n,
     todo: (
       getDb()
-        .prepare("SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'todo'")
+        .prepare(
+          "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'todo' AND deleted_at IS NULL",
+        )
         .get(ownerOpenId) as { n: number }
     ).n,
   };

@@ -10,7 +10,12 @@ vi.mock("../zen-dir", () => ({ zenRoot: () => state.root }));
 
 import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
 
-import { readWorkIntegrationSettings, writeWorkIntegrationSettings } from "./settings";
+import {
+  markDocSourceScanned,
+  readWorkIntegrationSettings,
+  sanitizeDocSources,
+  writeWorkIntegrationSettings,
+} from "./settings";
 
 const settingsFile = () => join(state.root, "work-integration.json");
 
@@ -29,12 +34,17 @@ describe("work-integration 设置读写", () => {
     expect(Object.keys(settings).sort()).toEqual([
       "accessDayPolicy",
       "autoAdvance",
+      "docSources",
       "enabled",
       "intervalMinutes",
       "lookbackMinutes",
       "maxItemsPerRun",
+      "projectUrl",
       "workspacePath",
     ]);
+    // 旧配置没有文档来源与项目地址
+    expect(settings.docSources).toEqual([]);
+    expect(settings.projectUrl).toBeNull();
     // 旧配置没有该字段：默认「每天」，不改变原有收集节奏
     expect(settings.accessDayPolicy).toBe("all");
   });
@@ -66,6 +76,8 @@ describe("work-integration 设置读写", () => {
       maxItemsPerRun: 10,
       lookbackMinutes: 120,
       accessDayPolicy: "all",
+      projectUrl: null,
+      docSources: [],
     });
     expect(Object.keys(settings)).not.toContain("chatScopes");
     expect(Object.keys(settings)).not.toContain("chatNames");
@@ -157,5 +169,197 @@ describe("查询日期策略 accessDayPolicy", () => {
 
     const saved = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>;
     expect(saved["accessDayPolicy"]).toBe("all");
+  });
+});
+
+import type { WorkDocSource } from "@zen/shared";
+import {
+  MAX_WORK_DOC_SOURCES,
+  normalizeWorkLinkUrl,
+  normalizeWorkProjectUrl,
+} from "@zen/shared";
+
+const doc = (patch: Partial<WorkDocSource> = {}): WorkDocSource => ({
+  id: "l1",
+  url: "https://example.feishu.cn/docx/abc",
+  label: "需求文档",
+  intervalMinutes: 30,
+  enabled: true,
+  lastScannedAt: null,
+  ...patch,
+});
+
+describe("旧 sources → docSources 迁移", () => {
+  it("旧配置只有 sources：读成 docSources，projectUrl 为 null", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({
+        enabled: true,
+        sources: [doc(), doc({ id: "l2", label: "技术设计", intervalMinutes: 120 })],
+      }),
+      "utf8",
+    );
+
+    const settings = readWorkIntegrationSettings();
+    expect(settings.docSources).toEqual([
+      doc(),
+      doc({ id: "l2", label: "技术设计", intervalMinutes: 120 }),
+    ]);
+    expect(settings.projectUrl).toBeNull();
+  });
+
+  it("读了之后写回：旧字段 sources 不再出现，改成 docSources", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ enabled: true, sources: [doc()] }),
+      "utf8",
+    );
+
+    writeWorkIntegrationSettings({ intervalMinutes: 45 });
+
+    const saved = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>;
+    expect(saved).not.toHaveProperty("sources");
+    expect(saved["docSources"]).toEqual([doc()]);
+    expect(saved["projectUrl"]).toBeNull();
+    // 再次读取仍一致（迁移是幂等的）
+    expect(readWorkIntegrationSettings().docSources).toEqual([doc()]);
+  });
+
+  it("新配置已有 docSources 时优先，不再看旧 sources", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({
+        docSources: [doc({ id: "new" })],
+        sources: [doc({ id: "old" })],
+      }),
+      "utf8",
+    );
+    expect(readWorkIntegrationSettings().docSources.map((item) => item.id)).toEqual(["new"]);
+  });
+
+  it("旧配置的非法条目在迁移时同样被丢弃（不把 http 当文档）", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({
+        sources: [doc(), doc({ id: "bad", url: "http://example.com/x" })],
+      }),
+      "utf8",
+    );
+    const settings = readWorkIntegrationSettings();
+    expect(settings.docSources).toHaveLength(1);
+    expect(settings.docSources[0]?.id).toBe("l1");
+  });
+});
+
+describe("文档来源：URL 校验与上限", () => {
+  it("只接受 https 且主机名非空、长度 ≤ 500", () => {
+    expect(normalizeWorkLinkUrl("https://example.feishu.cn/docx/abc")).toBe(
+      "https://example.feishu.cn/docx/abc",
+    );
+    for (const bad of [
+      "http://example.feishu.cn/docx/abc",
+      "ftp://example.com/x",
+      "https://",
+      "https:///x",
+      "example.com/x",
+      `https://example.com/${"a".repeat(500)}`,
+      "",
+      123,
+      null,
+    ]) {
+      expect(normalizeWorkLinkUrl(bad)).toBeNull();
+    }
+  });
+
+  it("非法条目被丢弃，不落盘", () => {
+    const result = sanitizeDocSources([
+      doc(),
+      doc({ id: "bad-http", url: "http://example.com/x" }),
+      doc({ id: "bad-empty", url: "https://" }),
+      // 重复 id
+      doc(),
+      // 非法结构
+      null,
+      "not-an-object",
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.id).toBe("l1");
+  });
+
+  it("间隔按 15 分钟下限收敛；条数上限 10 条", () => {
+    const short = sanitizeDocSources([doc({ intervalMinutes: 1 })]);
+    expect(short[0]?.intervalMinutes).toBe(15);
+
+    const many = sanitizeDocSources(
+      Array.from({ length: MAX_WORK_DOC_SOURCES + 5 }, (_, i) =>
+        doc({ id: `l${i}`, url: `https://example.feishu.cn/docx/${i}` }),
+      ),
+    );
+    expect(many).toHaveLength(MAX_WORK_DOC_SOURCES);
+  });
+
+  it("保存后能读回：每条各自保留间隔与扫描时间", () => {
+    const docSources = [doc(), doc({ id: "l2", label: "任务清单", intervalMinutes: 120 })];
+    writeWorkIntegrationSettings({ docSources });
+    const settings = readWorkIntegrationSettings();
+    expect(settings.docSources).toEqual(docSources);
+
+    // 只更新到期的那条，另一条保持不变
+    markDocSourceScanned("l2", 1_700_000_000_000);
+    const after = readWorkIntegrationSettings();
+    expect(after.docSources.find((item) => item.id === "l2")?.lastScannedAt).toBe(
+      1_700_000_000_000,
+    );
+    expect(after.docSources.find((item) => item.id === "l1")?.lastScannedAt).toBeNull();
+    // 不存在的来源静默忽略
+    markDocSourceScanned("ghost", 1);
+    expect(readWorkIntegrationSettings().docSources).toHaveLength(2);
+  });
+
+  it("配置文件里非法的来源又被清理：超过 10 条只留前 10 条", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({
+        docSources: Array.from({ length: MAX_WORK_DOC_SOURCES + 3 }, (_, i) =>
+          doc({ id: `l${i}`, url: `https://example.feishu.cn/docx/${i}` }),
+        ),
+      }),
+      "utf8",
+    );
+    const settings = readWorkIntegrationSettings();
+    expect(settings.docSources).toHaveLength(MAX_WORK_DOC_SOURCES);
+  });
+});
+
+describe("飞书项目地址：单条、与文档地址同规则、不校验域名", () => {
+  it("https 且 ≤500 就能存；不要求飞书域名（私有化部署）", () => {
+    expect(normalizeWorkProjectUrl("https://meegle.example.com/project/123")).toBe(
+      "https://meegle.example.com/project/123",
+    );
+    expect(normalizeWorkProjectUrl("https://project.feishu.cn/abc/def")).toBe(
+      "https://project.feishu.cn/abc/def",
+    );
+    for (const bad of ["http://meegle.example.com/x", "https://", "not-a-url", `https://x/${"a".repeat(500)}`]) {
+      expect(normalizeWorkProjectUrl(bad)).toBeNull();
+    }
+  });
+
+  it("保存后读回单条；传 null / 空串可清除", () => {
+    writeWorkIntegrationSettings({ projectUrl: "https://meegle.example.com/p/1" });
+    expect(readWorkIntegrationSettings().projectUrl).toBe("https://meegle.example.com/p/1");
+
+    writeWorkIntegrationSettings({ projectUrl: null });
+    expect(readWorkIntegrationSettings().projectUrl).toBeNull();
+  });
+
+  it("配置文件里的非法 projectUrl 落回 null（不让脏值参与读取）", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ enabled: true, projectUrl: "http://meegle.example.com/x" }),
+      "utf8",
+    );
+    const settings = readWorkIntegrationSettings();
+    expect(settings.projectUrl).toBeNull();
+    expect(settings.enabled).toBe(true);
   });
 });

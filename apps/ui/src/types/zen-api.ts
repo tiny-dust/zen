@@ -159,10 +159,18 @@ import type {
   SessionMode,
   WorkCollectEvent,
   WorkCollectRun,
+  WorkIntegrationMemoryEntry,
+  WorkIntegrationMemoryInput,
   WorkIntegrationSettings,
   WorkIntegrationStatus,
   WorkItem,
+  WorkItemDeleteResult,
+  WorkItemFilter,
+  WorkItemKind,
   WorkItemStatus,
+  WorkDocSource,
+  WorkLinkSource,
+  WorkMemorySaveResult,
 } from "@zen/shared";
 
 export interface RemoteStatus {
@@ -241,6 +249,36 @@ export interface PlatformInfo {
 export interface GitCompletionModel {
   providerId?: string;
   modelId?: string;
+}
+
+/** 飞书文档地址保存结果（main 侧 wi:doc-sources:set 的返回） */
+export interface WorkDocSourcesSaveResult {
+  ok: boolean;
+  error?: "invalid_input" | "invalid_url" | "interval_too_small" | "limit";
+  settings: WorkIntegrationSettings;
+}
+
+/** 飞书项目地址保存结果（main 侧 wi:project-url:set 的返回，单条） */
+export interface WorkProjectUrlSaveResult {
+  ok: boolean;
+  error?: "invalid_input" | "invalid_url";
+  settings: WorkIntegrationSettings;
+}
+
+/** 推进时带入的材料概况：docs/evidence 是篇数，gaps 是缺口明细（缺文档 / 无权限） */
+export interface WorkAdvanceMaterials {
+  docs: number;
+  evidence: number;
+  gaps: Array<{ label: string; url: string; reason: string }>;
+}
+
+/** 推进结果：失败带原因码；成功时 materials 说明本次带入了哪些材料、缺了哪些 */
+export interface WorkAdvanceResult {
+  ok: boolean;
+  sessionId?: string;
+  reason?: string;
+  error?: string;
+  materials?: WorkAdvanceMaterials;
 }
 
 export interface ZenApi {
@@ -895,12 +933,24 @@ export interface ZenApi {
   workIntegration: {
     status(): Promise<WorkIntegrationStatus>;
     setSettings(patch: Partial<WorkIntegrationSettings>): Promise<WorkIntegrationSettings>;
+    /** 飞书文档地址（多条）严格保存：非法 URL / 间隔过小 / 超上限回 ok:false，不静默丢弃 */
+    setDocSources(docSources: WorkDocSource[]): Promise<WorkDocSourcesSaveResult>;
+    /** 旧名兼容：与 setDocSources 同一条通道 */
+    setSources(sources: WorkLinkSource[]): Promise<WorkDocSourcesSaveResult>;
+    /** 飞书项目地址（唯一）：null 或空串表示清除 */
+    setProjectUrl(projectUrl: string | null): Promise<WorkProjectUrlSaveResult>;
     runNow(): Promise<{ ok: boolean; error?: string }>;
     listRuns(limit?: number): Promise<WorkCollectRun[]>;
-    listItems(filter?: { from?: number; to?: number; status?: WorkItemStatus }): Promise<WorkItem[]>;
+    listItems(filter?: WorkItemFilter): Promise<WorkItem[]>;
     setItemStatus(itemId: string, status: WorkItemStatus): Promise<WorkItem | null>;
+    /** 人工纠正分类（只改本地收集项） */
+    setItemKind(itemId: string, kind: WorkItemKind): Promise<WorkItem | null>;
+    deleteItem(itemId: string): Promise<WorkItemDeleteResult>;
     assignWorkspace(itemId: string, workspacePath: string): Promise<WorkItem | null>;
     advance(itemId: string): Promise<{ ok: boolean; sessionId?: string; reason?: string }>;
+    listMemory(): Promise<WorkIntegrationMemoryEntry[]>;
+    saveMemory(input: WorkIntegrationMemoryInput): Promise<WorkMemorySaveResult>;
+    removeMemory(id: string): Promise<{ ok: boolean }>;
     onChanged(handler: (status: WorkIntegrationStatus) => void): () => void;
     onItemsChanged(handler: () => void): () => void;
     onRunEvent(handler: (event: WorkCollectEvent) => void): () => void;

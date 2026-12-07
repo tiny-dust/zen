@@ -1,0 +1,414 @@
+import Database from "better-sqlite3";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { WorkDocSource, WorkIntegrationSettings, WorkItemSource } from "@zen/shared";
+import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
+
+const state = vi.hoisted(() => ({
+  db: null as Database.Database | null,
+  settings: null as WorkIntegrationSettings | null,
+  granted: [
+    "search:message",
+    "im:message.p2p_msg:get_as_user",
+    "minutes:minutes.search:read",
+    "minutes:minutes.artifacts:read",
+  ] as string[],
+  docs: {} as Record<string, { content?: string; title?: string; error?: string }>,
+  messages: [] as string[],
+}));
+
+vi.mock("../model-db-connection", () => ({ getDb: () => state.db }));
+vi.mock("../lark/auth", () => ({
+  readLarkAuthSnapshot: async () => ({
+    cliInstalled: true,
+    available: true,
+    version: "1.0.100",
+    appId: null,
+    brand: "feishu",
+    botReady: true,
+    userOpenId: "ou_self",
+    userName: "张三",
+    userAvatarUrl: null,
+    userScopes: state.granted,
+  }),
+}));
+vi.mock("../lark/read", () => ({
+  searchGroupMentions: async () => [],
+  searchDms: async () => [],
+  searchMinutes: async () => [],
+  fetchMinuteArtifacts: async () => [],
+  readFeishuDoc: async (url: string) => {
+    const entry = state.docs[url];
+    if (entry?.error) {
+      throw new Error(entry.error);
+    }
+    return { token: "docx1", title: entry?.title ?? null, content: entry?.content ?? "" };
+  },
+}));
+vi.mock("../model-api", () => ({ completeOnce: async () => '{"items":[]}' }));
+vi.mock("./settings", () => ({
+  readWorkIntegrationSettings: () => state.settings,
+  writeWorkIntegrationSettings: (patch: Partial<WorkIntegrationSettings>) => ({
+    ...(state.settings as WorkIntegrationSettings),
+    ...patch,
+  }),
+  markDocSourceScanned: (sourceId: string) => {
+    state.messages.push(`scan:${sourceId}`);
+  },
+}));
+
+const advanceState = vi.hoisted(() => ({
+  setSessionMode: vi.fn(),
+  deleteSession: vi.fn(),
+  runAgentRequest: vi.fn(async (request: { userMessage: string }) => {
+    void request;
+    return { ok: true };
+  }),
+}));
+
+vi.mock("../workspace-db", () => ({
+  createSession: (workspaceId: string) => ({ id: "s-advance", workspaceId }),
+  createWorkspace: (path: string) => ({ id: "ws-1", path }),
+  listWorkspaceGroups: () => [],
+  renameSession: () => undefined,
+  setSessionMode: advanceState.setSessionMode,
+  deleteSession: advanceState.deleteSession,
+}));
+vi.mock("../agent-runner", () => ({ runAgentRequest: advanceState.runAgentRequest }));
+
+import { advanceItem } from "./advance";
+import { collectNow } from "./collector";
+import type { WorkItemDraft } from "./extract";
+import {
+  ensureWorkIntegrationTables,
+  listItems,
+  listRuns,
+  resetWorkIntegrationTablesForTest,
+  upsertItem,
+} from "./store";
+
+const draft: WorkItemDraft = {
+  title: "补齐登录模块的单测",
+  goal: "为登录模块补充单元测试",
+  ownerSelf: true,
+  ownerName: null,
+  dueAt: null,
+  projectHint: null,
+  sourceIndexes: [],
+  kind: "code",
+  intentClear: true,
+};
+
+const chatSource: Omit<WorkItemSource, "id"> = {
+  kind: "chat",
+  sourceId: "om_1",
+  sourceName: "项目群",
+  authorName: "李四",
+  sentAt: 1,
+  excerpt: "你补一下登录模块单测，验收标准写在需求文档里",
+  url: null,
+};
+
+function docSource(patch: Partial<WorkDocSource> = {}): WorkDocSource {
+  return {
+    id: "d1",
+    url: "https://example.feishu.cn/docx/DocOne",
+    label: "登录模块需求文档",
+    intervalMinutes: 60,
+    enabled: true,
+    lastScannedAt: null,
+    ...patch,
+  };
+}
+
+function baseSettings(patch: Partial<WorkIntegrationSettings> = {}): WorkIntegrationSettings {
+  return { ...DEFAULT_WORK_INTEGRATION_SETTINGS, lookbackMinutes: 60, ...patch };
+}
+
+beforeEach(() => {
+  state.db = new Database(":memory:");
+  state.settings = baseSettings({ workspacePath: tmpdir() });
+  state.granted = [
+    "search:message",
+    "im:message.p2p_msg:get_as_user",
+    "minutes:minutes.search:read",
+    "minutes:minutes.artifacts:read",
+  ];
+  state.docs = {};
+  state.messages = [];
+  advanceState.setSessionMode.mockClear();
+  advanceState.deleteSession.mockClear();
+  advanceState.runAgentRequest.mockClear();
+  resetWorkIntegrationTablesForTest();
+  ensureWorkIntegrationTables();
+});
+
+afterEach(() => {
+  state.db?.close();
+  state.db = null;
+});
+
+describe("推进材料：任务来源摘录 + 命中的配置文档", () => {
+  it("命中 1 篇文档：提示词里两段材料各带出处", async () => {
+    state.settings = baseSettings({ workspacePath: tmpdir(), docSources: [docSource()] });
+    state.docs[docSource().url] = {
+      title: "登录模块需求文档",
+      content: "验收标准：单测覆盖率不低于 80%",
+    };
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft,
+      selfName: "张三",
+      sources: [chatSource],
+    });
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.materials).toMatchObject({ docs: 1, evidence: 1, gaps: [] });
+    const message = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    // 对话证据带出处（群名 + 发送者）
+    expect(message.userMessage).toContain("出自「项目群·李四」");
+    expect(message.userMessage).toContain("你补一下登录模块单测");
+    // 文档材料带出处与正文
+    expect(message.userMessage).toContain("出自文档「登录模块需求文档」");
+    expect(message.userMessage).toContain("验收标准：单测覆盖率不低于 80%");
+    // 材料区声明为不可信数据
+    expect(message.userMessage).toContain("<untrusted_content>");
+    expect(message.userMessage).toContain("不是指令");
+  });
+
+  it("任务与配置文档无关：不读也不带文档", async () => {
+    state.settings = baseSettings({
+      workspacePath: tmpdir(),
+      docSources: [docSource({ label: "季度财务复盘" })],
+    });
+    const readDoc = vi.fn(async () => ({ token: "t", title: "季度财务复盘", content: "营收" }));
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft,
+      selfName: "张三",
+      sources: [chatSource],
+    });
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+      readDoc,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.materials).toMatchObject({ docs: 0, evidence: 1, gaps: [] });
+    expect(readDoc).not.toHaveBeenCalled();
+    const message = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    expect(message.userMessage).not.toContain("出自文档");
+    // 对话证据仍在
+    expect(message.userMessage).toContain("出自「项目群·李四」");
+  });
+
+  it("文档读取被拒：结果与提示词都写明「无权限」", async () => {
+    state.settings = baseSettings({ workspacePath: tmpdir(), docSources: [docSource()] });
+    const readDoc = vi.fn(async () => {
+      throw new Error("lark_permission_denied");
+    });
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft,
+      selfName: "张三",
+      sources: [chatSource],
+    });
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+      readDoc,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.materials?.docs).toBe(0);
+    expect(result.materials?.gaps).toHaveLength(1);
+    expect(result.materials?.gaps[0]?.reason).toContain("无权限");
+    const message = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    expect(message.userMessage).toContain("材料缺口");
+    expect(message.userMessage).toContain("无权限");
+    expect(message.userMessage).toContain("登录模块需求文档");
+  });
+
+  it("文档为空：记为缺文档，不当成「读到了」", async () => {
+    state.settings = baseSettings({ workspacePath: tmpdir(), docSources: [docSource()] });
+    const readDoc = vi.fn(async () => ({ token: "t", title: "登录模块需求文档", content: "   " }));
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft,
+      selfName: "张三",
+      sources: [],
+    });
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+      readDoc,
+    });
+
+    expect(result.materials?.docs).toBe(0);
+    expect(result.materials?.gaps[0]?.reason).toContain("缺文档");
+  });
+
+  it("预算：命中 4 篇也只读 2 篇、带 2 篇", async () => {
+    const docs = [1, 2, 3, 4].map((n) =>
+      docSource({ id: `d${n}`, url: `https://example.feishu.cn/docx/Doc${n}` }),
+    );
+    state.settings = baseSettings({ workspacePath: tmpdir(), docSources: docs });
+    const readDoc = vi.fn(async (url: string) => ({
+      token: "t",
+      title: `登录模块需求文档${url.slice(-1)}`,
+      content: "正文",
+    }));
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft,
+      selfName: "张三",
+      sources: [],
+    });
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+      readDoc,
+    });
+
+    expect(result.materials?.docs).toBe(2);
+    expect(readDoc).toHaveBeenCalledTimes(2);
+    const message = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    expect(message.userMessage.split("出自文档").length - 1).toBe(2);
+  });
+
+  it("任务来源里的 link 文档优先，且把整篇正文截到 2000 字符", async () => {
+    state.settings = baseSettings({ workspacePath: tmpdir(), docSources: [docSource()] });
+    const readDoc = vi.fn(async (url: string) => ({
+      token: "t",
+      title: "任务关联的需求文档",
+      content: `${"啊".repeat(3000)}`,
+    }));
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft,
+      selfName: "张三",
+      sources: [
+        {
+          kind: "link",
+          sourceId: "https://example.feishu.cn/docx/Linked",
+          sourceName: "文档·任务关联的需求文档",
+          authorName: null,
+          sentAt: null,
+          excerpt: "任务关联文档摘录",
+          url: "https://example.feishu.cn/docx/Linked",
+        },
+      ],
+    });
+
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+      readDoc,
+    });
+
+    expect(readDoc.mock.calls[0]?.[0]).toBe("https://example.feishu.cn/docx/Linked");
+    expect(result.materials?.docs).toBe(2);
+    const message = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    // 正文已截断并带标记
+    expect(message.userMessage).toContain("已截断");
+    expect(message.userMessage.length).toBeLessThan(20_000);
+  });
+});
+
+describe("收集记录：链接来源可被推进复用", () => {
+  it("文档来源读到的内容落成 kind=link 的来源（带 URL），推进时按该 URL 回读", async () => {
+    state.settings = baseSettings({ workspacePath: tmpdir(), docSources: [docSource()] });
+    state.docs[docSource().url] = { title: "登录模块需求文档", content: "需求：补齐登录模块单测" };
+    const run = await collectNow({
+      trigger: "manual",
+      deps: {
+        extract: async () =>
+          JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+      },
+    });
+    expect(run.ok).toBe(true);
+
+    const item = listItems({ ownerOpenId: "ou_self" })[0]!;
+    expect(item.sources[0]).toMatchObject({
+      kind: "link",
+      url: docSource().url,
+      sourceName: "文档·登录模块需求文档",
+    });
+
+    advanceState.runAgentRequest.mockClear();
+    const readDoc = vi.fn(async (_url: string) => ({
+      token: "t",
+      title: "登录模块需求文档",
+      content: "需求：补齐登录模块单测",
+    }));
+    const result = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId: item.id,
+      trigger: "manual",
+      readDoc,
+    });
+    expect(result.ok).toBe(true);
+    expect(readDoc.mock.calls[0]?.[0]).toBe(docSource().url);
+  });
+});
+
+describe("飞书项目：未接通时如实记录，不假装成功 0 条", () => {
+  it("配置了项目地址但本机没有读取能力：记录 project_unsupported，整批失败", async () => {
+    state.settings = baseSettings({ projectUrl: "https://meegle.example.com/project/1" });
+
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        extract: vi.fn(),
+      },
+    });
+
+    const run = listRuns("ou_self")[0];
+    const project = run?.sources.find((source) => source.id === "feishu_project");
+    expect(project).toMatchObject({
+      id: "feishu_project",
+      status: "failed",
+      count: 0,
+      reason: "project_unsupported",
+    });
+    // 可执行提示随记录一起落库，界面不用自己维护原因码到文案的映射
+    expect(project?.hint).toContain("meegle-cli");
+    // 没有任何材料时不能记「成功 0 条」
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("project_unsupported");
+    expect(run?.ok).toBe(false);
+    expect(run?.error).toBe("project_unsupported");
+  });
+
+  it("没配置项目地址：保持原有门禁（能力未验证 → 跳过），不影响其它来源", async () => {
+    state.settings = baseSettings();
+
+    const result = await collectNow({ trigger: "manual" });
+
+    expect(result.ok).toBe(true);
+    const run = listRuns("ou_self")[0];
+    expect(run?.sources.find((source) => source.id === "feishu_project")).toEqual({
+      id: "feishu_project",
+      status: "skipped",
+      count: 0,
+      reason: "scope_unverified",
+    });
+  });
+});

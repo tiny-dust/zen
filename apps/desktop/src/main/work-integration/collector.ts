@@ -1,12 +1,21 @@
-import type { WorkCollectEvent, WorkSourceId, WorkSourceStatus } from "@zen/shared";
+import type {
+  WorkCollectEvent,
+  WorkDocSource,
+  WorkIntegrationSettings,
+  WorkSourceId,
+  WorkSourceStatus,
+} from "@zen/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
 import {
   fetchMinuteArtifacts,
+  readFeishuDoc,
   searchDms as searchDmsViaCli,
   searchGroupMentions as searchGroupMentionsViaCli,
   searchMinutes as searchMinutesViaCli,
+  SOURCE_UNSUPPORTED,
 } from "../lark/read";
+import type { FeishuDoc } from "../lark/read";
 import { gateForSource } from "../lark/scopes";
 import { completeOnce } from "../model-api";
 import {
@@ -15,8 +24,22 @@ import {
   sanitizeOutbound,
   sourceRefsOf,
 } from "./extract";
-import type { ExtractInput, RawMessage, RawMinutes } from "./extract";
-import { readWorkIntegrationSettings } from "./settings";
+import type { ExtractInput, RawLink, RawMessage, RawMinutes } from "./extract";
+import {
+  PROJECT_NOT_AUTHORIZED,
+  PROJECT_UNSUPPORTED,
+  PROJECT_UNSUPPORTED_HINT,
+  readProjectWorkItems,
+} from "./project";
+import type { ProjectWorkItem } from "./project";
+import { markDocSourceScanned, readWorkIntegrationSettings } from "./settings";
+import {
+  errorCodeOf,
+  readDocSource,
+  selectDueDocSources,
+  statusOfError,
+} from "./sources";
+import type { LinkOutcome } from "./sources";
 import { finishRun, startRun, upsertItem } from "./store";
 
 /** 供测试替换的读取与整理实现；生产默认走 lark-cli 与当前模型 */
@@ -31,6 +54,13 @@ export interface CollectorDeps {
     to: number,
   ) => Promise<Array<{ minuteToken: string; title: string; startedAt: number }>>;
   fetchMinuteArtifacts: typeof fetchMinuteArtifacts;
+  /** 读文档来源里的飞书文档 / 知识库正文 */
+  readFeishuDoc: (url: string) => Promise<FeishuDoc>;
+  /**
+   * 读飞书项目里与本人相关的需求/缺陷。
+   * 默认实现只抛 project_unsupported（本机没有 meegle-cli），接通后替换这里即可。
+   */
+  readProjectWorkItems: (url: string) => Promise<ProjectWorkItem[]>;
   extract: (prompt: string) => Promise<string>;
 }
 
@@ -40,19 +70,16 @@ const defaultDeps: CollectorDeps = {
   searchDms: searchDmsViaCli,
   searchMinutes: searchMinutesViaCli,
   fetchMinuteArtifacts,
+  readFeishuDoc,
+  readProjectWorkItems,
   extract: (prompt) => completeOnce(prompt, { maxTokens: 2000, timeoutMs: 120_000 }),
 };
 
-function errorCodeOf(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.trim().slice(0, 120) || "unknown";
-}
-
-/** 查了但被拒的错误码：权限不够或登录态失效；其余（超时 / CLI 失败 / 未知）只是读取失败 */
-const DENIED_CODES = ["lark_permission_denied", "lark_not_logged_in"];
-
-function statusOfError(code: string): "denied" | "failed" {
-  return DENIED_CODES.some((denied) => code.startsWith(denied)) ? "denied" : "failed";
+/** 一次收集的原始材料：消息、纪要、文档正文 */
+interface Materials {
+  messages: RawMessage[];
+  minutes: RawMinutes[];
+  links: RawLink[];
 }
 
 let collecting = false;
@@ -72,6 +99,17 @@ export interface CollectResult {
 
 /** 一个来源都没查成：不调模型，批记录里说明原因 */
 const NO_SOURCE_ERROR = "no_granted_source";
+
+/** 只认「项目读取未接通/无权限」这类原因码，用于整批判定，不吞其它错误 */
+function isProjectFailure(status: WorkSourceStatus): boolean {
+  return (
+    status.id === "feishu_project" &&
+    status.status !== "ok" &&
+    status.status !== "skipped" &&
+    typeof status.reason === "string" &&
+    status.reason.startsWith("project_")
+  );
+}
 
 /**
  * 收集一次（手动与定时共用同一套检查）。
@@ -119,8 +157,9 @@ export async function collectNow(options: {
     emitRun({ phase: "started" });
 
     const granted = new Set(auth.userScopes);
-    const messages: RawMessage[] = [];
-    const minutes: RawMinutes[] = [];
+    const materials: Materials = { messages: [], minutes: [], links: [] };
+    const messages = materials.messages;
+    const minutes = materials.minutes;
     const sources: WorkSourceStatus[] = [];
     const failureCodes: string[] = [];
 
@@ -129,7 +168,7 @@ export async function collectNow(options: {
       id: WorkSourceId,
       fetch: () => Promise<number>,
     ): Promise<void> => {
-      const gate = gateForSource(id, granted);
+      const gate = gateForSource(id, granted, { projectUrl: settings.projectUrl });
       if (!gate.ok) {
         // 缺哪些 scope 一并带上，界面才说得清「缺 search:message」而不是只写「已跳过」
         const reason = gate.missing.length
@@ -169,14 +208,64 @@ export async function collectNow(options: {
       return artifacts.length;
     });
 
-    // 飞书项目：scope 未经验证，gate 恒为 false，这里不会发任何请求
-    await runSource("feishu_project", async () => 0);
+    // 飞书项目：已配置项目地址时走注入的读取实现。
+    // 本机默认实现直接抛 project_unsupported —— 如实记「未接通」，不伪造需求/缺陷，
+    // 也不记成「成功 0 条」。没配地址时保持原有门禁（能力未验证 → 跳过）。
+    if (settings.projectUrl) {
+      emitRun({ phase: "fetching", detail: "feishu_project" });
+      try {
+        const items = await deps.readProjectWorkItems(settings.projectUrl);
+        sources.push({ id: "feishu_project", status: "ok", count: items.length, reason: null });
+      } catch (error) {
+        const code = errorCodeOf(error);
+        failureCodes.push(code);
+        // 未接通/未授权都给可执行提示；其它错误（超时/未知）不猜原因
+        const hint =
+          code === PROJECT_UNSUPPORTED
+            ? PROJECT_UNSUPPORTED_HINT
+            : code === PROJECT_NOT_AUTHORIZED
+              ? "已检测到项目读取能力，但当前账号没有该项目的访问权限：请在桌面完成项目授权或确认项目地址。"
+              : null;
+        sources.push({
+          id: "feishu_project",
+          status: statusOfError(code),
+          count: 0,
+          reason: code,
+          ...(hint ? { hint } : {}),
+        });
+      }
+    } else {
+      await runSource("feishu_project", async () => 0);
+    }
 
-    // 「查过」= 真的发过请求；成功 0 条也算查过，被拒/失败不算成功
-    const queried = sources.filter((source) => source.status !== "skipped");
-    const succeeded = sources.filter((source) => source.status === "ok");
+    // 内置来源的结局先定格：文档来源的失败只体现在各自那一行，
+    // 不能把整批改判成失败（否则每次定时收集都会多一条红色错误）。
+    const builtinStatuses = [...sources];
+
+    // 文档来源：按各自间隔判断到期，逐条读飞书文档 / 知识库正文。
+    // 单条失败不阻塞其它来源，也不删除任何飞书消息。
+    const dueDocs = selectDueDocSources(settings.docSources, now, {
+      force: options.trigger === "manual",
+    });
+    const linkOutcomes = await scanLinks(dueDocs, deps.readFeishuDoc, emitRun, now);
+    for (const outcome of linkOutcomes) {
+      sources.push(outcome.status);
+      if (outcome.material) {
+        materials.links.push(outcome.material);
+      } else if (outcome.status.status !== "ok") {
+        failureCodes.push(outcome.status.reason ?? "unknown");
+      }
+    }
+
+    // 「查过」= 真的发过请求；成功 0 条也算查过，被拒/失败不算成功。
+    // 文档来源一并计入：只配了文档时不能误判成「一个来源都没查」。
+    const allStatuses = [...builtinStatuses, ...linkOutcomes.map((outcome) => outcome.status)];
+    const queried = allStatuses.filter((source) => source.status !== "skipped");
+    const succeeded = allStatuses.filter((source) => source.status === "ok");
     // 本批实际覆盖的会话数（群聊/私聊按 chat_id 去重）；消息为空时就是 0
     const chatCount = new Set(messages.map((message) => message.chatId)).size;
+    // 项目读取未接通时的原因码：本批若没有其它可用材料，不能记成「成功 0 条」
+    const projectError = sources.find(isProjectFailure)?.reason ?? null;
 
     // 所有来源都被挡下：明确说明，绝不调模型，也不假装「成功 0 条」
     if (!queried.length) {
@@ -193,152 +282,25 @@ export async function collectNow(options: {
       return { ok: false, runId, error: firstFailure, itemsNew: 0, itemsMerged: 0, sources };
     }
 
-    emitRun({
-      phase: "extracting",
-      stats: { minutes: minutes.length, messages: messages.length, items: 0 },
-    });
-
-    // 查了但什么也没拿到：成功 0 条（不是失败），也不调模型；
-    // 部分来源的失败只体现在 sources，不能写成批级 error
-    if (!messages.length && !minutes.length) {
-      finishRun(runId, {
-        ok: true,
-        chatCount,
-        minutesCount: 0,
-        messagesScanned: 0,
-        sources,
-      });
-      emitRun({ phase: "done" });
-      return { ok: true, runId, itemsNew: 0, itemsMerged: 0, sources };
-    }
-
-    const input: ExtractInput = {
+    const persisted = await persistMaterials({
+      runId,
+      ownerOpenId: auth.userOpenId,
       selfName: auth.userName ?? null,
-      messages,
-      minutes,
-      maxItems: settings.maxItemsPerRun,
-    };
-    let raw = "";
-    try {
-      raw = await deps.extract(buildExtractPrompt(input));
-    } catch {
-      finishRun(runId, {
-        ok: false,
-        error: "extract_failed",
-        chatCount,
-        minutesCount: minutes.length,
-        messagesScanned: messages.length,
-        sources,
-      });
-      emitRun({ phase: "error", detail: "extract_failed" });
-      return { ok: false, runId, error: "extract_failed", itemsNew: 0, itemsMerged: 0, sources };
-    }
-
-    // 模型输出解析不出 items：这是整理失败，不是「成功 0 条」
-    const parsed = parseExtractResultStrict(raw, settings.maxItemsPerRun);
-    if (parsed.status === "invalid") {
-      finishRun(runId, {
-        ok: false,
-        error: "extract_invalid_response",
-        chatCount,
-        minutesCount: minutes.length,
-        messagesScanned: messages.length,
-        sources,
-      });
-      emitRun({ phase: "error", detail: "extract_invalid_response" });
-      return {
-        ok: false,
-        runId,
-        error: "extract_invalid_response",
-        itemsNew: 0,
-        itemsMerged: 0,
-        sources,
-      };
-    }
-    const drafts = parsed.drafts;
-    const refs = sourceRefsOf(input);
-    let created = 0;
-    let merged = 0;
-    const createdIds: string[] = [];
-    for (const draft of drafts) {
-      const draftSources = draft.sourceIndexes
-        .map((index) => {
-          const ref = refs[index];
-          if (!ref) {
-            return null;
-          }
-          if (ref.kind === "chat") {
-            const message = messages[ref.index];
-            if (!message) {
-              return null;
-            }
-            return {
-              kind: "chat" as const,
-              sourceId: message.messageId,
-              // 来源名区分「群 @我」与「私聊」
-              sourceName:
-                message.sourceKind === "dm"
-                  ? `私聊·${message.chatName}`
-                  : message.chatName,
-              authorName: message.senderName,
-              sentAt: message.sentAt,
-              excerpt: sanitizeOutbound(message.text, 200),
-              url: null,
-            };
-          }
-          const entry = minutes[ref.index - messages.length];
-          return entry
-            ? {
-                kind: "minutes" as const,
-                sourceId: entry.minuteToken,
-                sourceName: `会议纪要·${entry.title}`,
-                authorName: entry.ownerName,
-                sentAt: entry.startedAt,
-                excerpt: sanitizeOutbound(entry.summary, 200),
-                url: null,
-              }
-            : null;
-        })
-        .filter((source): source is NonNullable<typeof source> => source !== null);
-      const result = upsertItem({
-        ownerOpenId: auth.userOpenId,
-        draft,
-        sources: draftSources,
-        selfName: auth.userName ?? null,
-      });
-      if (result.created) {
-        created += 1;
-        createdIds.push(result.itemId);
-      } else {
-        merged += 1;
-      }
-    }
-
-    // 自动推进：只在用户明确开启 + 目录已授权时执行；目录/归属问题由 advanceItem
-    // 写 blocked_reason 并停下，不在这里兜底猜路径。
-    if (settings.autoAdvance && settings.workspacePath && createdIds.length) {
-      emitRun({ phase: "advancing", detail: `${createdIds.length}` });
-      const { advanceItem } = await import("./advance");
-      for (const itemId of createdIds) {
-        await advanceItem({ ownerOpenId: auth.userOpenId, itemId });
-      }
-    }
-
-    emitRun({
-      phase: "saving",
-      stats: { minutes: minutes.length, messages: messages.length, items: created },
-    });
-    finishRun(runId, {
-      ok: true,
-      chatCount,
-      minutesCount: minutes.length,
-      messagesScanned: messages.length,
-      itemsNew: created,
-      itemsMerged: merged,
+      settings,
+      materials,
       sources,
+      projectError,
+      deps,
+      emitRun,
     });
-    emitRun({ phase: "done" });
-    return { ok: true, runId, itemsNew: created, itemsMerged: merged, sources };
+    return {
+      ok: persisted.ok,
+      runId,
+      error: persisted.error,
+      itemsNew: persisted.itemsNew,
+      itemsMerged: persisted.itemsMerged,
+      sources,
+    };
   } catch (error) {
     const code = errorCodeOf(error);
     emit({ phase: "error", detail: code });
@@ -347,3 +309,319 @@ export async function collectNow(options: {
     collecting = false;
   }
 }
+
+/**
+ * 逐条读取到期文档。单条失败只记自己那一行，不抛给整批；
+ * 成功与失败都写 lastScannedAt，否则失败来源会每轮重扫、成功来源会重复扫。
+ */
+async function scanLinks(
+  due: WorkDocSource[],
+  readDoc: CollectorDeps["readFeishuDoc"],
+  emitRun: (event: Omit<WorkCollectEvent, "runId">) => void,
+  now: number,
+): Promise<LinkOutcome[]> {
+  // 同一链接同一轮只读一次：多个来源填了同一个 URL 时不重复打 CLI
+  const pending = new Map<string, Promise<FeishuDoc>>();
+  const readOnce = (url: string): Promise<FeishuDoc> => {
+    const cached = pending.get(url);
+    if (cached) {
+      return cached;
+    }
+    const started = readDoc(url);
+    pending.set(url, started);
+    return started;
+  };
+  const outcomes: LinkOutcome[] = [];
+  for (const source of due) {
+    emitRun({ phase: "fetching", detail: `link:${source.id}` });
+    outcomes.push(await readDocSource(source, readOnce));
+    markDocSourceScanned(source.id, now);
+  }
+  return outcomes;
+}
+
+/**
+ * 材料 → 模型 → 落库（collectNow 与只扫文档来源的 scanDocSources 共用）。
+ * 一条材料都没有时不调模型：这是「成功 0 条」，不是失败；
+ * 但项目读取未接通时不能这么说（见 projectError）。
+ */
+async function persistMaterials(args: {
+  runId: string;
+  ownerOpenId: string;
+  selfName: string | null;
+  settings: WorkIntegrationSettings;
+  materials: Materials;
+  sources: WorkSourceStatus[];
+  /** 项目读取失败的原因码（project_unsupported 等）；null 表示项目来源正常或未配置 */
+  projectError: string | null;
+  deps: CollectorDeps;
+  emitRun: (event: Omit<WorkCollectEvent, "runId">) => void;
+}): Promise<{ ok: boolean; error?: string; itemsNew: number; itemsMerged: number }> {
+  const { runId, settings, materials, sources, projectError, deps, emitRun } = args;
+  const { messages, minutes, links } = materials;
+  const chatCount = new Set(messages.map((message) => message.chatId)).size;
+
+  emitRun({
+    phase: "extracting",
+    stats: { minutes: minutes.length, messages: messages.length, items: 0 },
+  });
+
+  // 查了但什么也没拿到：成功 0 条（不是失败），也不调模型；
+  // 部分来源的失败只体现在 sources，不能写成批级 error。
+  // 例外：项目来源没接通且本批没有任何材料 —— 不能报「成功 0 条」。
+  if (!messages.length && !minutes.length && !links.length) {
+    if (projectError) {
+      finishRun(runId, {
+        ok: false,
+        error: projectError,
+        chatCount,
+        sources,
+      });
+      emitRun({ phase: "error", detail: projectError });
+      return { ok: false, error: projectError, itemsNew: 0, itemsMerged: 0 };
+    }
+    finishRun(runId, {
+      ok: true,
+      chatCount,
+      minutesCount: 0,
+      messagesScanned: 0,
+      sources,
+    });
+    emitRun({ phase: "done" });
+    return { ok: true, itemsNew: 0, itemsMerged: 0 };
+  }
+
+  const input: ExtractInput = {
+    selfName: args.selfName,
+    messages,
+    minutes,
+    links,
+    maxItems: settings.maxItemsPerRun,
+  };
+  let raw = "";
+  try {
+    raw = await deps.extract(buildExtractPrompt(input));
+  } catch {
+    finishRun(runId, {
+      ok: false,
+      error: "extract_failed",
+      chatCount,
+      minutesCount: minutes.length,
+      messagesScanned: messages.length,
+      sources,
+    });
+    emitRun({ phase: "error", detail: "extract_failed" });
+    return { ok: false, error: "extract_failed", itemsNew: 0, itemsMerged: 0 };
+  }
+
+  // 模型输出解析不出 items：这是整理失败，不是「成功 0 条」
+  const parsed = parseExtractResultStrict(raw, settings.maxItemsPerRun);
+  if (parsed.status === "invalid") {
+    finishRun(runId, {
+      ok: false,
+      error: "extract_invalid_response",
+      chatCount,
+      minutesCount: minutes.length,
+      messagesScanned: messages.length,
+      sources,
+    });
+    emitRun({ phase: "error", detail: "extract_invalid_response" });
+    return { ok: false, error: "extract_invalid_response", itemsNew: 0, itemsMerged: 0 };
+  }
+  const drafts = parsed.drafts;
+  const refs = sourceRefsOf(input);
+  // 文档来源的 count 记「本条文档贡献了几条任务」：读到内容但没提取出任务 → 0，不是失败
+  const linkCounts = new Map<string, number>();
+  const linkOffset = messages.length + minutes.length;
+  for (const draft of drafts) {
+    for (const index of draft.sourceIndexes) {
+      const ref = refs[index];
+      const link = ref?.kind === "link" ? links[ref.index - linkOffset] : undefined;
+      if (link) {
+        linkCounts.set(link.sourceId, (linkCounts.get(link.sourceId) ?? 0) + 1);
+      }
+    }
+  }
+  for (const status of sources) {
+    if (status.status === "ok" && status.id.startsWith("link:")) {
+      status.count = linkCounts.get(status.id.slice("link:".length)) ?? 0;
+    }
+  }
+  let created = 0;
+  let merged = 0;
+  let skipped = 0;
+  const createdIds: string[] = [];
+  for (const draft of drafts) {
+    const draftSources = draft.sourceIndexes
+      .map((index) => {
+        const ref = refs[index];
+        if (!ref) {
+          return null;
+        }
+        if (ref.kind === "chat") {
+          const message = messages[ref.index];
+          if (!message) {
+            return null;
+          }
+          return {
+            kind: "chat" as const,
+            sourceId: message.messageId,
+            // 来源名区分「群 @我」与「私聊」
+            sourceName:
+              message.sourceKind === "dm" ? `私聊·${message.chatName}` : message.chatName,
+            authorName: message.senderName,
+            sentAt: message.sentAt,
+            excerpt: sanitizeOutbound(message.text, 200),
+            url: null,
+          };
+        }
+        // 文档来源：留住文档地址与标题，推进时才能回读原文（不把整篇正文落库）
+        if (ref.kind === "link") {
+          const link = links[ref.index - linkOffset];
+          if (!link) {
+            return null;
+          }
+          return {
+            kind: "link" as const,
+            sourceId: link.url,
+            sourceName: `文档·${link.title}`,
+            authorName: null,
+            sentAt: null,
+            excerpt: sanitizeOutbound(link.content, 200),
+            url: link.url,
+          };
+        }
+        const entry = minutes[ref.index - messages.length];
+        return entry
+          ? {
+              kind: "minutes" as const,
+              sourceId: entry.minuteToken,
+              sourceName: `会议纪要·${entry.title}`,
+              authorName: entry.ownerName,
+              sentAt: entry.startedAt,
+              excerpt: sanitizeOutbound(entry.summary, 200),
+              url: null,
+            }
+          : null;
+      })
+      .filter((source): source is NonNullable<typeof source> => source !== null);
+    const result = upsertItem({
+      ownerOpenId: args.ownerOpenId,
+      draft,
+      sources: draftSources,
+      selfName: args.selfName,
+    });
+    if (result.skippedDeleted) {
+      // 命中已删除项的墓碑：不恢复、不重建，单独计数方便解释「为什么这条没回来」
+      skipped += 1;
+    } else if (result.created) {
+      created += 1;
+      createdIds.push(result.itemId);
+    } else {
+      merged += 1;
+    }
+  }
+
+  // 自动推进：只在用户明确开启 + 目录已授权时执行；目录/归属问题由 advanceItem
+  // 写 blocked_reason 并停下，不在这里兜底猜路径。
+  if (settings.autoAdvance && settings.workspacePath && createdIds.length) {
+    emitRun({ phase: "advancing", detail: `${createdIds.length}` });
+    const { advanceItem } = await import("./advance");
+    for (const itemId of createdIds) {
+      // 这里是「自动推进」而不是用户点某一条的「推进」：负责人/意图不明的条目仍不接手
+      await advanceItem({ ownerOpenId: args.ownerOpenId, itemId, trigger: "auto" });
+    }
+  }
+
+  emitRun({
+    phase: "saving",
+    stats: { minutes: minutes.length, messages: messages.length, items: created },
+  });
+  finishRun(runId, {
+    ok: true,
+    chatCount,
+    minutesCount: minutes.length,
+    messagesScanned: messages.length,
+    itemsNew: created,
+    itemsMerged: merged,
+    itemsSkipped: skipped,
+    sources,
+  });
+  emitRun({ phase: "done" });
+  return { ok: true, itemsNew: created, itemsMerged: merged };
+}
+
+/**
+ * 只扫文档来源（定时器用）：内置来源仍按全局 intervalMinutes 走 collectNow，
+ * 每条文档按自己的 intervalMinutes 到期即可单独触发，互不拖慢。
+ *
+ * 没有到期来源时不写收集记录（避免空记录噪声）；有到期来源时如实记录每条结局，
+ * 单条失败不阻塞其它来源；读到正文后与 collectNow 共用同一套提取与落库。
+ */
+export async function scanDocSources(options: {
+  trigger: "auto" | "manual";
+  now?: number;
+  deps?: Partial<CollectorDeps>;
+  onEvent?: (event: WorkCollectEvent) => void;
+}): Promise<{ ok: boolean; scanned: number; sources: WorkSourceStatus[] }> {
+  if (collecting) {
+    return { ok: false, scanned: 0, sources: [] };
+  }
+  collecting = true;
+  const deps: CollectorDeps = { ...defaultDeps, ...options.deps };
+  const settings = readWorkIntegrationSettings();
+  const now = options.now ?? Date.now();
+  try {
+    const auth = await readLarkAuthSnapshot();
+    if (!auth.available || !auth.userOpenId) {
+      return { ok: false, scanned: 0, sources: [] };
+    }
+    const due = selectDueDocSources(settings.docSources, now, {
+      force: options.trigger === "manual",
+    });
+    if (!due.length) {
+      return { ok: true, scanned: 0, sources: [] };
+    }
+    const runId = startRun({
+      ownerOpenId: auth.userOpenId,
+      trigger: options.trigger,
+      windowStart: now,
+      windowEnd: now,
+    });
+    const emitRun = (event: Omit<WorkCollectEvent, "runId">) =>
+      options.onEvent?.({ runId, ...event } as WorkCollectEvent);
+    emitRun({ phase: "started" });
+
+    const outcomes = await scanLinks(due, deps.readFeishuDoc, emitRun, now);
+    const sources = outcomes.map((outcome) => outcome.status);
+    // 一条都没读成：整批失败，原因取第一条失败来源（可能是权限、CLI 或类型不支持）
+    if (!sources.some((source) => source.status === "ok")) {
+      const firstFailure = sources.find((source) => source.reason)?.reason ?? SOURCE_UNSUPPORTED;
+      finishRun(runId, { ok: false, error: firstFailure, sources });
+      emitRun({ phase: "error", detail: firstFailure });
+      return { ok: false, scanned: sources.length, sources };
+    }
+
+    const persisted = await persistMaterials({
+      runId,
+      ownerOpenId: auth.userOpenId,
+      selfName: auth.userName ?? null,
+      settings,
+      materials: {
+        messages: [],
+        minutes: [],
+        links: outcomes.flatMap((outcome) => (outcome.material ? [outcome.material] : [])),
+      },
+      sources,
+      projectError: null,
+      deps,
+      emitRun,
+    });
+    return { ok: persisted.ok, scanned: sources.length, sources };
+  } finally {
+    collecting = false;
+  }
+}
+
+/** 旧名兼容：定时器/测试仍可能按「链接来源」调用 */
+export const scanLinkSources = scanDocSources;

@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   ] as string[],
   /** 记录真实发起的 lark 读取（只应有按本人查询，没有整群遍历） */
   calls: [] as string[],
+  /** 按 URL 指定的文档读取结果：content 为正文，error 模拟失败码 */
+  docs: {} as Record<string, { content?: string; title?: string; error?: string }>,
 }));
 
 vi.mock("../model-db-connection", () => ({ getDb: () => state.db }));
@@ -47,6 +49,15 @@ vi.mock("../lark/read", () => ({
     return [];
   },
   fetchMinuteArtifacts: async () => [],
+  // 真实实现走 lark-cli；这里按 URL 返回预置正文或失败码
+  readFeishuDoc: async (url: string) => {
+    state.calls.push(`doc:${url}`);
+    const entry = state.docs[url];
+    if (entry?.error) {
+      throw new Error(entry.error);
+    }
+    return { token: "docx1", title: entry?.title ?? null, content: entry?.content ?? "" };
+  },
 }));
 vi.mock("../model-api", () => ({ completeOnce: async () => '{"items":[]}' }));
 vi.mock("./settings", () => ({
@@ -55,9 +66,13 @@ vi.mock("./settings", () => ({
     ...(state.settings as WorkIntegrationSettings),
     ...patch,
   }),
+  // 真实实现落盘到 ~/.zen，这里只记录「哪条来源被标记扫描过」
+  markDocSourceScanned: (sourceId: string) => {
+    state.calls.push(`scan:${sourceId}`);
+  },
 }));
 
-import { collectNow } from "./collector";
+import { collectNow, scanLinkSources } from "./collector";
 import {
   buildExtractPrompt,
   dedupeKeyOf,
@@ -67,7 +82,7 @@ import {
   parseExtractResultStrict,
   sanitizeOutbound,
 } from "./extract";
-import type { RawMessage } from "./extract";
+import type { RawMessage, WorkItemDraft } from "./extract";
 import {
   countItems,
   ensureWorkIntegrationTables,
@@ -97,7 +112,7 @@ function baseSettings(patch: Partial<WorkIntegrationSettings> = {}): WorkIntegra
   return { ...DEFAULT_WORK_INTEGRATION_SETTINGS, lookbackMinutes: 60, ...patch };
 }
 
-const draft = {
+const draft: WorkItemDraft = {
   title: "补齐登录模块的单测",
   goal: "为登录模块补充单元测试",
   ownerSelf: true,
@@ -105,6 +120,8 @@ const draft = {
   dueAt: null,
   projectHint: null,
   sourceIndexes: [0],
+  kind: "code",
+  intentClear: true,
 };
 
 beforeEach(() => {
@@ -117,6 +134,7 @@ beforeEach(() => {
     "minutes:minutes.artifacts:read",
   ];
   state.calls = [];
+  state.docs = {};
   resetWorkIntegrationTablesForTest();
   ensureWorkIntegrationTables();
 });
@@ -526,6 +544,9 @@ describe("collector：只调用已授权 scope 的来源", () => {
 
 const advanceState = vi.hoisted(() => ({
   setSessionMode: vi.fn(),
+  deleteSession: vi.fn(),
+  /** 测试注入：会话刚建好、还没写回任务状态时执行的钩子（模拟并发删除等写回失败） */
+  onCreateSession: null as null | (() => void),
   runAgentRequest: vi.fn(async (request: { userMessage: string }) => {
     void request;
     return { ok: true };
@@ -533,11 +554,15 @@ const advanceState = vi.hoisted(() => ({
 }));
 
 vi.mock("../workspace-db", () => ({
-  createSession: (workspaceId: string) => ({ id: "s-advance", workspaceId }),
+  createSession: (workspaceId: string) => {
+    advanceState.onCreateSession?.();
+    return { id: "s-advance", workspaceId };
+  },
   createWorkspace: (path: string) => ({ id: "ws-1", path }),
   listWorkspaceGroups: () => [],
   renameSession: () => undefined,
   setSessionMode: advanceState.setSessionMode,
+  deleteSession: advanceState.deleteSession,
 }));
 vi.mock("../agent-runner", () => ({ runAgentRequest: advanceState.runAgentRequest }));
 
@@ -694,12 +719,145 @@ describe("advance：自动推进必须只读计划模式", () => {
       workspacePath: null,
       sessionId: null,
       blockedReason: null,
+      kind: "code",
+      confirmReason: null,
       firstSeenAt: 1,
       lastSeenAt: 1,
       sources: [],
     });
     expect(text).toContain("补齐登录模块的单测");
     expect(text).not.toContain("<untrusted_content>");
+  });
+});
+
+describe("advance：本机手动推进不受「负责人/意图不明确」限制，自动推进仍受限", () => {
+  /** 负责人不明 → pending_confirm(owner_unknown)，ownerName 为 null */
+  function seedOwnerUnknown(): string {
+    return upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, ownerSelf: false, ownerName: null },
+      selfName: "张三",
+      sources: [],
+    }).itemId;
+  }
+
+  beforeEach(() => {
+    advanceState.setSessionMode.mockClear();
+    advanceState.deleteSession.mockClear();
+    advanceState.runAgentRequest.mockClear();
+    advanceState.onCreateSession = null;
+    state.settings = baseSettings({ workspacePath: tmpdir() });
+  });
+
+  it("手动推进 owner_unknown：建会话、状态落 advancing、负责人保持 null（推进 ≠ 认领）", async () => {
+    const itemId = seedOwnerUnknown();
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+
+    expect(result).toMatchObject({ ok: true, sessionId: "s-advance" });
+    const item = getItem("ou_self", itemId)!;
+    expect(item.status).toBe("advancing");
+    expect(item.sessionId).toBe("s-advance");
+    expect(item.ownerName).toBeNull();
+    // confirmReason 只描述「待确认期间缺什么」：离开待确认后清空，
+    // 但负责人仍为 null —— 推进 ≠ 认领
+    expect(item.confirmReason).toBeNull();
+    expect(item.blockedReason).toBeNull();
+    expect(advanceState.setSessionMode).toHaveBeenCalledWith("s-advance", "plan");
+  });
+
+  it("同一任务自动推进：仍被跳过，原因可辨认且不建会话", async () => {
+    const itemId = seedOwnerUnknown();
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "auto" });
+
+    expect(result).toMatchObject({ ok: false, reason: "owner_unknown" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    expect(advanceState.runAgentRequest).not.toHaveBeenCalled();
+    const item = getItem("ou_self", itemId)!;
+    expect(item.status).toBe("pending_confirm");
+    expect(item.sessionId).toBeNull();
+    expect(item.blockedReason).toBe("owner_unknown");
+  });
+
+  it("手动推进 intent_unclear：会话以 plan 模式建，指令要求先出澄清计划", async () => {
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, intentClear: false },
+      selfName: "张三",
+      sources: [],
+    });
+    expect(getItem("ou_self", itemId)?.confirmReason).toBe("intent_unclear");
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+
+    expect(result).toMatchObject({ ok: true, sessionId: "s-advance" });
+    expect(advanceState.setSessionMode).toHaveBeenCalledWith("s-advance", "plan");
+    // 先切 plan 再发起 run：不存在「先按默认模式跑一轮」的执行窗口
+    expect(advanceState.setSessionMode.mock.invocationCallOrder[0]).toBeLessThan(
+      advanceState.runAgentRequest.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    );
+    const request = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as {
+      userMessage: string;
+    };
+    expect(request.userMessage).toContain("澄清计划");
+    expect(request.userMessage).toContain("不要猜测后直接动手");
+    expect(request.userMessage).toContain("批准");
+    expect(getItem("ou_self", itemId)?.status).toBe("advancing");
+  });
+
+  it("手动推进未分类（kind=null）：允许，但同样只进计划模式", async () => {
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(itemId);
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(advanceState.setSessionMode).toHaveBeenCalledWith("s-advance", "plan");
+    const request = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    expect(request.userMessage).toContain("澄清计划");
+    const item = getItem("ou_self", itemId)!;
+    expect(item.status).toBe("advancing");
+    expect(item.blockedReason).toBeNull();
+  });
+
+  it("目录未授权：手动推进同样失败，原因可辨认且不建会话", async () => {
+    state.settings = baseSettings({ workspacePath: null });
+    const itemId = seedOwnerUnknown();
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+
+    expect(result).toMatchObject({ ok: false, reason: "not_authorized" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    const item = getItem("ou_self", itemId)!;
+    expect(item.status).toBe("pending_confirm");
+    expect(item.blockedReason).toBe("not_authorized");
+  });
+
+  it("会话已建但状态写不回去：删掉刚建的会话并报错，不静默成功", async () => {
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    // 会话刚建好时任务被并发删除 → updateItem 返回 null
+    advanceState.onCreateSession = () => {
+      state.db!.prepare("DELETE FROM wi_items WHERE id = ?").run(itemId);
+    };
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+
+    expect(result).toMatchObject({ ok: false, reason: "state_update_failed" });
+    // 回滚：刚建的会话被删，且没发起执行
+    expect(advanceState.deleteSession).toHaveBeenCalledWith("s-advance");
+    expect(advanceState.runAgentRequest).not.toHaveBeenCalled();
+    expect(getItem("ou_self", itemId)).toBeNull();
+  });
+
+  it("跨账号隔离：手动推进改不了别人的任务", async () => {
+    const itemId = seedOwnerUnknown();
+
+    const result = await advanceItem({ ownerOpenId: "ou_other", itemId, trigger: "manual" });
+
+    expect(result).toMatchObject({ ok: false, reason: "no_item" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    expect(getItem("ou_self", itemId)?.status).toBe("pending_confirm");
   });
 });
 
@@ -1323,6 +1481,549 @@ describe("store：手机端直接查详情与键集分页", () => {
     for (const cursor of ["not-a-cursor", "!!!", "", Buffer.from("{\"t\":\"x\"}").toString("base64url"),
       Buffer.from(JSON.stringify({ t: 1 })).toString("base64url")]) {
       expect(listItemsPage("ou_self", { cursor })).toEqual({ ok: false, reason: "invalid_cursor" });
+    }
+  });
+});
+
+/* ---------------- 分类 / 待确认原因 / 删除 / 记忆 / 多链接来源 ---------------- */
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import { saveMemory } from "./memory";
+import { isLinkSourceDue, selectDueLinkSources } from "./sources";
+import { deleteItem, setItemKind } from "./store";
+
+describe("状态机：待确认可直接完成，其它非法迁移仍被拒", () => {
+  it("负责人不明 → pending_confirm(owner_unknown)；人工完成不改负责人", () => {
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, ownerSelf: false, ownerName: null },
+      selfName: "张三",
+      sources: [],
+    });
+    const before = getItem("ou_self", itemId)!;
+    expect(before.status).toBe("pending_confirm");
+    expect(before.confirmReason).toBe("owner_unknown");
+    expect(before.ownerName).toBeNull();
+
+    const done = updateItem("ou_self", itemId, { status: "done" });
+    expect(done?.status).toBe("done");
+    // 确认完成 ≠ 认领：负责人字段不变
+    expect(done?.ownerName).toBeNull();
+  });
+
+  it("目标不清晰（intentClear=false）→ pending_confirm(intent_unclear)", () => {
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, intentClear: false },
+      selfName: "张三",
+      sources: [],
+    });
+    const item = getItem("ou_self", itemId)!;
+    expect(item.status).toBe("pending_confirm");
+    expect(item.confirmReason).toBe("intent_unclear");
+    // 也能直接人工完成（第 3 项的核心诉求）
+    expect(updateItem("ou_self", itemId, { status: "done" })?.status).toBe("done");
+  });
+
+  it("只放开 pending_confirm → done：done → advancing 仍非法", () => {
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    expect(updateItem("ou_self", itemId, { status: "done" })).not.toBeNull();
+    expect(updateItem("ou_self", itemId, { status: "advancing" })).toBeNull();
+  });
+});
+
+describe("分类：日常任务与人工纠正", () => {
+  it("daily 任务落 todo（只等用户标记完成），kind 持久化", () => {
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, kind: "daily", title: "提交周报材料" },
+      selfName: "张三",
+      sources: [],
+    });
+    const item = getItem("ou_self", itemId)!;
+    expect(item.kind).toBe("daily");
+    expect(item.status).toBe("todo");
+    // 日常任务也能直接完成
+    expect(updateItem("ou_self", itemId, { status: "done" })?.status).toBe("done");
+  });
+
+  it("advance 门禁：daily 不建会话、不写 blocked_reason", async () => {
+    advanceState.setSessionMode.mockClear();
+    state.settings = baseSettings({ workspacePath: tmpdir() });
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, kind: "daily" },
+      selfName: "张三",
+      sources: [],
+    });
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId });
+    expect(result).toMatchObject({ ok: false, reason: "daily_task" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    expect(getItem("ou_self", itemId)?.blockedReason).toBeNull();
+  });
+
+  it("advance 门禁：历史未分类项（kind=null）不推进，写 kind_unclear", async () => {
+    advanceState.setSessionMode.mockClear();
+    state.settings = baseSettings({ workspacePath: tmpdir() });
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    // 模拟历史数据：老行没有 kind
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(itemId);
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId });
+    expect(result).toMatchObject({ ok: false, reason: "kind_unclear" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    expect(getItem("ou_self", itemId)?.blockedReason).toBe("kind_unclear");
+  });
+
+  it("setItemKind 只改分类、不动状态，并清掉 kind_unclear 原因", () => {
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    state.db!
+      .prepare("UPDATE wi_items SET kind = NULL, status = 'pending_confirm', confirm_reason = 'kind_unclear' WHERE id = ?")
+      .run(itemId);
+
+    const updated = setItemKind("ou_self", itemId, "daily");
+    expect(updated?.kind).toBe("daily");
+    // 人工分类不改变状态
+    expect(updated?.status).toBe("pending_confirm");
+    expect(updated?.confirmReason).toBeNull();
+    // 他人任务改不了
+    expect(setItemKind("ou_b", itemId, "code")).toBeNull();
+  });
+});
+
+describe("删除：软删除 + 去重墓碑", () => {
+  it("删除后列表/详情查不到，重复收集同一条消息不会重建", () => {
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    expect(deleteItem("ou_self", itemId)).toBe(true);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    expect(getItem("ou_self", itemId)).toBeNull();
+
+    const again = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    expect(again.created).toBe(false);
+    expect(again.skippedDeleted).toBe(true);
+    expect(again.itemId).toBe(itemId);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+
+    // 幂等；他人任务 / 不存在的 id 返回 false
+    expect(deleteItem("ou_self", itemId)).toBe(true);
+    expect(deleteItem("ou_other", itemId)).toBe(false);
+    expect(deleteItem("ou_self", "ghost")).toBe(false);
+  });
+
+  it("collector 命中墓碑时计入 itemsSkipped，不新建也不复活", async () => {
+    const deps = {
+      searchGroupMentions: vi.fn().mockResolvedValue([message]),
+      extract: vi.fn().mockResolvedValue(JSON.stringify({ items: [draft] })),
+    };
+    await collectNow({ trigger: "manual", deps });
+    const created = listItems({ ownerOpenId: "ou_self" })[0]!;
+    expect(deleteItem("ou_self", created.id)).toBe(true);
+
+    const second = await collectNow({ trigger: "manual", deps });
+    expect(second.ok).toBe(true);
+    expect(second.itemsNew).toBe(0);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    // 两次运行可能同毫秒，按总数断言
+    expect(listRuns("ou_self").reduce((sum, run) => sum + run.itemsSkipped, 0)).toBe(1);
+  });
+});
+
+describe("筛选：状态分组与分类", () => {
+  function seedItem(patch: Partial<typeof draft> = {}, now?: number): string {
+    return upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, ...patch },
+      selfName: "张三",
+      sources: [],
+      ...(now !== undefined ? { now } : {}),
+    }).itemId;
+  }
+
+  it("status 分组：待推进独立，推进中不再混入 todo，failed 仍归推进中", () => {
+    const todoId = seedItem({ title: "待推进任务" });
+    const pendingId = seedItem({ title: "待确认任务", ownerSelf: false });
+    const doneId = seedItem({ title: "已完成任务" });
+    const failedId = seedItem({ title: "失败任务" });
+    const waitingId = seedItem({ title: "等待用户任务" });
+    updateItem("ou_self", failedId, { status: "advancing" });
+    updateItem("ou_self", failedId, { status: "failed" });
+    updateItem("ou_self", waitingId, { status: "advancing" });
+    updateItem("ou_self", waitingId, { status: "waiting_user" });
+    updateItem("ou_self", doneId, { status: "done" });
+
+    expect(listItems({ ownerOpenId: "ou_self", status: "all" })).toHaveLength(5);
+    expect(listItems({ ownerOpenId: "ou_self", status: "todo" }).map((item) => item.id)).toEqual([
+      todoId,
+    ]);
+    expect(
+      listItems({ ownerOpenId: "ou_self", status: "advancing" }).map((item) => item.id).sort(),
+    ).toEqual([failedId, waitingId].sort());
+    expect(listItems({ ownerOpenId: "ou_self", status: "pending_confirm" }).map((i) => i.id)).toEqual([
+      pendingId,
+    ]);
+    expect(listItems({ ownerOpenId: "ou_self", status: "done" }).map((i) => i.id)).toEqual([doneId]);
+  });
+
+  it("全部排序：未操作 → 待推进 → 推进中 → 已完成，且 LIMIT 截断前就按优先级取", () => {
+    // 时间上 done 最新、待确认最老：只按 last_seen_at 排会把已完成挤到第一页
+    const doneId = seedItem({ title: "已完成任务", kind: "code" }, 600);
+    const advancingId = seedItem({ title: "推进中任务", kind: "code" }, 500);
+    const todoId = seedItem({ title: "待推进任务", kind: "code" }, 400);
+    const legacyId = seedItem({ title: "未分类待推进", kind: "daily" }, 300);
+    const pendingId = seedItem({ title: "待确认任务", ownerSelf: false }, 200);
+    updateItem("ou_self", advancingId, { status: "advancing" });
+    updateItem("ou_self", doneId, { status: "done" });
+    // 历史数据：kind 为空 → 待分类，归到「未操作」
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(legacyId);
+
+    const page = listItems({ ownerOpenId: "ou_self", limit: 3 });
+    expect(page.map((item) => item.id)).toEqual([legacyId, pendingId, todoId]);
+    expect(page.map((item) => item.id)).not.toContain(doneId);
+
+    const all = listItems({ ownerOpenId: "ou_self" });
+    expect(all.map((item) => item.id)).toEqual([legacyId, pendingId, todoId, advancingId, doneId]);
+  });
+
+  it("全部排序：键集分页按优先级翻页，不重不漏", () => {
+    const doneId = seedItem({ title: "已完成任务", kind: "code" }, 600);
+    const advancingId = seedItem({ title: "推进中任务", kind: "code" }, 500);
+    const todoId = seedItem({ title: "待推进任务", kind: "code" }, 400);
+    const legacyId = seedItem({ title: "未分类待推进", kind: "daily" }, 300);
+    const pendingId = seedItem({ title: "待确认任务", ownerSelf: false }, 200);
+    updateItem("ou_self", advancingId, { status: "advancing" });
+    updateItem("ou_self", doneId, { status: "done" });
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(legacyId);
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let guard = 0; guard < 5; guard += 1) {
+      const page = listItemsPage("ou_self", { limit: 2, ...(cursor ? { cursor } : {}) });
+      expect(page.ok).toBe(true);
+      if (!page.ok) return;
+      seen.push(...page.items.map((item) => item.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    // 5 条数据、每页 2 条：跨组翻页也必须完整且有序
+    expect(seen).toEqual([legacyId, pendingId, todoId, advancingId, doneId]);
+  });
+
+  it("counts：待推进与待确认各算各的，已完成不计入", () => {
+    seedItem({ title: "待推进任务" });
+    seedItem({ title: "未分类待推进", kind: "daily" });
+    const legacyId = seedItem({ title: "历史待推进" });
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(legacyId);
+    seedItem({ title: "待确认任务", ownerSelf: false });
+    const doneId = seedItem({ title: "已完成任务" });
+    updateItem("ou_self", doneId, { status: "done" });
+
+    expect(countItems("ou_self")).toMatchObject({ todo: 3, pendingConfirm: 1 });
+    // 待推进 Tab 的集合与 counts.todo 对齐
+    expect(listItems({ ownerOpenId: "ou_self", status: "todo" })).toHaveLength(3);
+    expect(listItems({ ownerOpenId: "ou_self", status: "pending_confirm" })).toHaveLength(1);
+  });
+
+  it("kind 筛选：code / daily / unclassified", () => {
+    seedItem({ title: "代码任务", kind: "code" });
+    seedItem({ title: "日常任务", kind: "daily" });
+    const legacyId = seedItem({ title: "历史任务" });
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(legacyId);
+
+    expect(listItems({ ownerOpenId: "ou_self", kind: "code" }).map((i) => i.title)).toEqual(["代码任务"]);
+    expect(listItems({ ownerOpenId: "ou_self", kind: "daily" }).map((i) => i.title)).toEqual(["日常任务"]);
+    expect(listItems({ ownerOpenId: "ou_self", kind: "unclassified" }).map((i) => i.title)).toEqual([
+      "历史任务",
+    ]);
+  });
+});
+
+describe("多链接来源：到期判定与收集记录", () => {
+  type LinkSource = import("@zen/shared").WorkLinkSource;
+  const link = (patch: Partial<LinkSource> = {}): LinkSource => ({
+    id: "l1",
+    url: "https://example.feishu.cn/docx/abc",
+    label: "需求文档",
+    intervalMinutes: 15,
+    enabled: true,
+    lastScannedAt: null,
+    ...patch,
+  });
+
+  it("到期判定：未扫过到期、超间隔到期、未到期与停用都不扫", () => {
+    const now = 1_000_000_000;
+    expect(isLinkSourceDue(link({ lastScannedAt: null }), now)).toBe(true);
+    expect(isLinkSourceDue(link({ lastScannedAt: 0 }), now)).toBe(true);
+    expect(isLinkSourceDue(link({ lastScannedAt: now - 14 * 60_000 }), now)).toBe(false);
+    expect(isLinkSourceDue(link({ lastScannedAt: now - 16 * 60_000 }), now)).toBe(true);
+    expect(isLinkSourceDue(link({ enabled: false, lastScannedAt: null }), now)).toBe(false);
+    // 手动强制：启用即扫，不看间隔
+    expect(
+      selectDueLinkSources([link({ lastScannedAt: now })], now, { force: true }).map((s) => s.id),
+    ).toEqual(["l1"]);
+  });
+
+  it("一条读到正文、一条类型不支持：各自记录，单条失败不拖垮整批", async () => {
+    state.calls = [];
+    const doc = "文档里的待办：补齐登录模块单测";
+    state.docs = { [link().url]: { content: doc, title: "需求文档" } };
+    state.settings = baseSettings({
+      docSources: [link(), link({ id: "l2", url: "https://example.feishu.cn/base/xyz", label: "任务清单" })],
+    });
+    state.docs["https://example.feishu.cn/base/xyz"] = { error: "source_type_unsupported" };
+    const extract = vi
+      .fn()
+      .mockResolvedValue(JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }));
+
+    const result = await collectNow({ trigger: "manual", deps: { extract } });
+
+    expect(result.ok).toBe(true);
+    const run = listRuns("ou_self")[0];
+    expect(run?.sources.filter((source) => String(source.id).startsWith("link:"))).toEqual([
+      { id: "link:l1", status: "ok", count: 1, reason: null, label: "需求文档" },
+      {
+        id: "link:l2",
+        status: "failed",
+        count: 0,
+        reason: "source_type_unsupported",
+        label: "任务清单",
+      },
+    ]);
+    // 内置来源不受影响
+    expect(run?.sources.filter((source) => source.status === "ok")).toHaveLength(4);
+    // 单来源失败只是各自那一行，批级 error 仍为空
+    expect(run?.error).toBeNull();
+    // 正文作为「文档链接」材料进了模型输入
+    const prompt = extract.mock.calls[0]?.[0] as string;
+    expect(prompt).toContain("文档链接「需求文档」");
+    expect(prompt).toContain(doc);
+    // 两条都各自记录了扫描时间
+    expect(state.calls.filter((call) => call.startsWith("scan:")).sort()).toEqual(["scan:l1", "scan:l2"]);
+  });
+
+  it("同一 URL 配了两条来源：同一轮只读一次", async () => {
+    state.settings = baseSettings({ docSources: [link(), link({ id: "l2" })] });
+    state.docs = { [link().url]: { content: "正文" } };
+
+    await collectNow({ trigger: "manual" });
+
+    expect(state.calls.filter((call) => call === `doc:${link().url}`)).toHaveLength(1);
+    // 两条来源各自有结局，不会因为共享缓存少一行
+    expect(listRuns("ou_self")[0]?.sources.filter((s) => String(s.id).startsWith("link:"))).toHaveLength(2);
+  });
+
+  it("空文档算成功 0 条（不是失败），也不调模型", async () => {
+    state.settings = baseSettings({ docSources: [link()] });
+    state.docs = { [link().url]: { content: "   " } };
+    const extract = vi.fn();
+
+    const result = await collectNow({ trigger: "manual", deps: { extract } });
+
+    expect(result.ok).toBe(true);
+    expect(extract).not.toHaveBeenCalled();
+    expect(listRuns("ou_self")[0]?.sources.find((s) => s.id === "link:l1")).toEqual({
+      id: "link:l1",
+      status: "ok",
+      count: 0,
+      reason: null,
+      label: "需求文档",
+    });
+  });
+
+  it("读到正文但没提取出任务：ok 且 count 0（不是失败）", async () => {
+    state.settings = baseSettings({ docSources: [link()] });
+    state.docs = { [link().url]: { content: "纯背景介绍，没有待办" } };
+    const extract = vi.fn().mockResolvedValue('{"items":[]}');
+
+    const result = await collectNow({ trigger: "manual", deps: { extract } });
+
+    expect(result.ok).toBe(true);
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(listRuns("ou_self")[0]?.sources.find((s) => s.id === "link:l1")).toEqual({
+      id: "link:l1",
+      status: "ok",
+      count: 0,
+      reason: null,
+      label: "需求文档",
+    });
+  });
+
+  it("只扫链接：读到正文也能产出任务（sourceIndexes 指到链接）", async () => {
+    state.settings = baseSettings({ docSources: [link()] });
+    state.docs = { [link().url]: { content: "需求：补齐登录模块单测", title: "需求文档" } };
+    const extract = vi
+      .fn()
+      .mockResolvedValue(JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }));
+
+    const result = await scanLinkSources({ trigger: "manual", deps: { extract } });
+
+    expect(result.ok).toBe(true);
+    expect(result.scanned).toBe(1);
+    expect(extract).toHaveBeenCalledTimes(1);
+    const prompt = extract.mock.calls[0]?.[0] as string;
+    expect(prompt).toContain("文档链接「需求文档」");
+    expect(listItems({ ownerOpenId: "ou_self" }).map((item) => item.title)).toEqual([
+      "补齐登录模块的单测",
+    ]);
+  });
+
+  it("只扫链接：一条都没读成 → 整批失败，原因取第一条", async () => {
+    state.settings = baseSettings({
+      docSources: [link({ url: "https://project.feishu.cn/x/y", label: "项目" })],
+    });
+    state.docs["https://project.feishu.cn/x/y"] = { error: "source_type_unsupported" };
+
+    const result = await scanLinkSources({ trigger: "manual" });
+
+    expect(result.ok).toBe(false);
+    expect(listRuns("ou_self")[0]?.error).toBe("source_type_unsupported");
+  });
+
+  it("链接正文出境前脱敏：凭据与本机路径不出现，且按 4000 字符截断", () => {
+    const long = "啊".repeat(5000);
+    const prompt = buildExtractPrompt({
+      selfName: "张三",
+      messages: [],
+      minutes: [],
+      links: [
+        {
+          sourceId: "l1",
+          url: "https://x.feishu.cn/docx/Z1FjAbCdEf",
+          title: "需求文档",
+          content: `sk-abcdefghijklmnopqrstuvwx 与 /Users/reynold/app/out.log${long}`,
+        },
+      ],
+      maxItems: 5,
+    });
+
+    expect(prompt).toContain("文档链接「需求文档」");
+    expect(prompt).not.toContain("sk-abcdefghijklmnopqrstuvwx");
+    expect(prompt).not.toContain("/Users/reynold");
+    expect(prompt).toContain("[路径已移除]");
+    expect(prompt).toContain("已截断");
+  });
+});
+
+describe("记忆：选目录与版本上下文", () => {
+  it("唯一命中记忆条目 → 用该目录，并把版本作为只读上下文", async () => {
+    advanceState.setSessionMode.mockClear();
+    advanceState.runAgentRequest.mockClear();
+    const root = tmpdir();
+    state.settings = baseSettings({ workspacePath: root });
+    expect(
+      saveMemory("ou_self", {
+        projectName: "Aptiv BI 大屏",
+        aliases: ["aptiv-bi"],
+        workspacePath: root,
+        currentVersion: "dev/2.16.0",
+      }).ok,
+    ).toBe(true);
+
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, projectHint: "aptiv bi 大屏" },
+      selfName: "张三",
+      sources: [],
+    });
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId });
+    expect(result.ok).toBe(true);
+
+    const message = advanceState.runAgentRequest.mock.calls.at(-1)?.[0] as { userMessage: string };
+    expect(message.userMessage).toContain("dev/2.16.0");
+    expect(message.userMessage).toContain("不要切换分支");
+  });
+
+  it("记忆目录不在授权目录内 → not_authorized，不建会话", async () => {
+    advanceState.setSessionMode.mockClear();
+    const root = mkdtempSync(join(tmpdir(), "zen-wi-root-"));
+    const outside = mkdtempSync(join(tmpdir(), "zen-wi-out-"));
+    try {
+      state.settings = baseSettings({ workspacePath: root });
+      expect(
+        saveMemory("ou_self", { projectName: "外部项目", workspacePath: outside }).ok,
+      ).toBe(true);
+      const { itemId } = upsertItem({
+        ownerOpenId: "ou_self",
+        draft: { ...draft, projectHint: "外部项目" },
+        selfName: "张三",
+        sources: [],
+      });
+      const result = await advanceItem({ ownerOpenId: "ou_self", itemId });
+      expect(result).toMatchObject({ ok: false, reason: "not_authorized" });
+      expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("多条记忆同时命中 → ambiguous，不猜目录", async () => {
+    advanceState.setSessionMode.mockClear();
+    const root = tmpdir();
+    state.settings = baseSettings({ workspacePath: root });
+    saveMemory("ou_self", { projectName: "同名项目", workspacePath: root });
+    saveMemory("ou_self", { projectName: "另一个", aliases: ["同名项目"], workspacePath: root });
+    const { itemId } = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, projectHint: "同名项目" },
+      selfName: "张三",
+      sources: [],
+    });
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId });
+    expect(result).toMatchObject({ ok: false, reason: "ambiguous" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+  });
+});
+
+describe("extract：分类字段的枚举校验", () => {
+  const base = { title: "任务", goal: "目标", ownerSelf: true, sourceIndexes: [0] };
+
+  it("prompt 里说明 code / daily 的区别与 intentClear", () => {
+    const prompt = buildExtractPrompt({
+      selfName: "张三",
+      messages: [{ ...message, sentAt: 1 }],
+      minutes: [],
+      maxItems: 5,
+    });
+    expect(prompt).toContain("\"kind\":\"code\"|\"daily\"");
+    expect(prompt).toContain("intentClear");
+    expect(prompt).toContain("code = 需要改仓库或排查代码");
+    expect(prompt).toContain("daily = 沟通、跟进、确认、提交材料");
+  });
+
+  it("合法枚举原样保留", () => {
+    const [code] = parseExtractResult(
+      JSON.stringify({ items: [{ ...base, kind: "code", intentClear: true }] }),
+      5,
+    );
+    expect(code).toMatchObject({ kind: "code", intentClear: true });
+
+    const [daily] = parseExtractResult(
+      JSON.stringify({ items: [{ ...base, kind: "daily", intentClear: true }] }),
+      5,
+    );
+    expect(daily).toMatchObject({ kind: "daily", intentClear: true });
+  });
+
+  it("非法 / 缺失 kind → daily 且 intentClear=false（落待确认，不自动推进）", () => {
+    for (const item of [
+      { ...base, kind: "ops", intentClear: true },
+      { ...base, kind: 3, intentClear: true },
+      { ...base, intentClear: true },
+    ]) {
+      const [draft] = parseExtractResult(JSON.stringify({ items: [item] }), 5);
+      expect(draft).toMatchObject({ kind: "daily", intentClear: false });
+    }
+  });
+
+  it("kind 合法但 intentClear 缺失/非 true → intentClear=false", () => {
+    for (const item of [
+      { ...base, kind: "code" },
+      { ...base, kind: "code", intentClear: "yes" },
+    ]) {
+      const [draft] = parseExtractResult(JSON.stringify({ items: [item] }), 5);
+      expect(draft).toMatchObject({ kind: "code", intentClear: false });
     }
   });
 });
