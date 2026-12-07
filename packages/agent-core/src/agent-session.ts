@@ -43,6 +43,7 @@ import { sanitizePersistedModelHistory } from "./model-history";
 import type { PersistedModelHistory } from "./model-history";
 import { expertInstructions, subAgentInstructions } from "./multi-agent-instructions";
 import { EXPERT_DELEGATION_NUDGE, shouldForceExpertDelegation } from "./expert-enforcement";
+import type { AgentCancelResult } from "./multi-agent";
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 import { SubAgentTranscript } from "./sub-agent-transcript";
 
@@ -587,6 +588,29 @@ export class AgentSession {
       this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
       this.finishRun("error");
     }
+  }
+
+  /**
+   * 取消单个子 Agent（UI Agents 面板「取消」）：只影响该子任务，不动主会话与其他子任务。
+   * 返回真实收尾结果——清理未确认时 ok=false 并带原因，不假报「已安全停止」。
+   * 子会话仍复用父会话资源锁，取消时该锁由子会话自己的 tool 收尾路径释放。
+   */
+  async cancelSubAgent(nameOrId: string): Promise<AgentCancelResult> {
+    if (!this.orchestrator) {
+      return {
+        agentId: nameOrId,
+        ok: false,
+        status: "unknown",
+        error: "多 Agent 已禁用，无法取消子任务",
+      };
+    }
+    const nodes = this.orchestrator.list();
+    const target =
+      nodes.find((node) => node.id === nameOrId) ?? nodes.find((node) => node.name === nameOrId);
+    if (!target) {
+      return { agentId: nameOrId, ok: false, status: "unknown", error: "未找到该子任务" };
+    }
+    return await this.orchestrator.cancelAgent(target.id);
   }
 
   /** 只读运行状态快照（外部集成如飞书桥接展示会话状态用，不改变任何行为） */

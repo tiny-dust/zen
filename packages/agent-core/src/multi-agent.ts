@@ -34,6 +34,13 @@ import { multiAgentInstructions, subAgentInstructions } from "./multi-agent-inst
  * ## 状态机（SubAgentStatus）
  * waiting_deps → queued → running ⇄ waiting_user → done | error | cancelled
  * running / waiting_user 占用并发槽；waiting_user 不得显示成假「运行中」。
+ *
+ * ## 单个子任务取消（cancelAgent）
+ * - queued / waiting_deps：直接标记 cancelled，不启动、不占并发槽；依赖它的节点按依赖失败收尾。
+ * - running / waiting_user：abort 该次 attempt 的 controller（子会话据此取消并清理 ask/未完成工具），
+ *   然后等 attempt 真正 settle 才回报；等不到就如实回报「清理未完成」，不假报已停止。
+ * - 每次尝试都有 attempt 标识：旧 attempt 的迟到回调（日志/时间线/waiting_user）不得改写新尝试。
+ * - 取消期间与清理未完成前禁止 retry。
  */
 
 /** 子 Agent 并发上限，避免模型/API/文件系统资源被并行打爆 */
@@ -88,6 +95,21 @@ export interface MultiAgentDeps {
   subAgentIdleTimeoutMs?: number;
   /** @deprecated 兼容旧字段：等价于 subAgentIdleTimeoutMs */
   subAgentTimeoutMs?: number;
+  /** 单个子任务取消后等待 attempt 真正 settle 的时限（毫秒），缺省 SUB_AGENT_CANCEL_SETTLE_MS */
+  cancelSettleTimeoutMs?: number;
+}
+
+/** 取消 running 子 Agent 时，等其 attempt 收尾的默认时限（超时即如实回报清理未完成） */
+export const SUB_AGENT_CANCEL_SETTLE_MS = 3_000;
+
+/** 单个子任务取消结果（上层 IPC 直接透传：ok=false 时 error 说明为什么没停住） */
+export interface AgentCancelResult {
+  agentId: string;
+  ok: boolean;
+  /** 取消请求处理后的真实状态；未找到节点时为 "unknown" */
+  status: SubAgentStatus | "unknown";
+  /** ok=false 时的原因（未找到 / 已结束 / 清理未确认） */
+  error?: string;
 }
 
 function now(): number {
@@ -96,6 +118,48 @@ function now(): number {
 
 function truncate(text: string, limit = 400): string {
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+const INTERRUPTED = Symbol("interrupted");
+
+/** 与 abort 竞速：signal 中止时立即返回 INTERRUPTED，不取消被等的任务 */
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | typeof INTERRUPTED> {
+  if (!signal) {
+    return await promise;
+  }
+  if (signal.aborted) {
+    return INTERRUPTED;
+  }
+  let onAbort!: () => void;
+  const aborted = new Promise<typeof INTERRUPTED>((resolve) => {
+    onAbort = () => resolve(INTERRUPTED);
+  });
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** 在时限内等 promise settle；超时返回 false（如实回报，不假定已停止） */
+async function settleWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
+  } finally {
+    if (timer != null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 /**
@@ -111,8 +175,14 @@ export class MultiAgentOrchestrator {
   private readonly aborts = new Map<string, AbortController>();
   /** 节点 id → 派发时选中的专家（重试沿用，轨迹快照只在 node.expert） */
   private readonly expertProfiles = new Map<string, ExpertProfile>();
+  /** 节点 id → 当前 attempt 标识：旧 attempt 的迟到回调据此丢弃 */
+  private readonly attemptIds = new Map<string, number>();
+  /** 取消中（已 abort，但 attempt 尚未确认 settle）：期间禁止重试 */
+  private readonly cancelling = new Set<string>();
+  private attemptSeq = 0;
   private readonly limit: number;
   private readonly idleTimeoutMs: number;
+  private readonly cancelSettleTimeoutMs: number;
   private pumping = false;
   private disposed = false;
 
@@ -121,6 +191,7 @@ export class MultiAgentOrchestrator {
     this.limit = deps.concurrencyLimit ?? MAX_CONCURRENT_SUBAGENTS;
     this.idleTimeoutMs =
       deps.subAgentIdleTimeoutMs ?? deps.subAgentTimeoutMs ?? SUB_AGENT_IDLE_TIMEOUT_MS;
+    this.cancelSettleTimeoutMs = deps.cancelSettleTimeoutMs ?? SUB_AGENT_CANCEL_SETTLE_MS;
     deps.resourceLock.onHold = (ownerId, label) => {
       for (const agent of this.nodes.values()) {
         if (agent.status === "running" || agent.status === "waiting_user") {
@@ -257,6 +328,10 @@ export class MultiAgentOrchestrator {
     if (agent.status !== "error" && agent.status !== "cancelled") {
       return false;
     }
+    // 取消中 / 清理未确认：旧 attempt 可能仍在跑，重试会与之并发改写同一节点
+    if (this.cancelling.has(agentId)) {
+      return false;
+    }
     if (this.hasFailedDependency(agent)) {
       return false;
     }
@@ -334,6 +409,12 @@ export class MultiAgentOrchestrator {
     if (agent.status !== "queued" || this.disposed) {
       return;
     }
+    // attempt 标识：旧 attempt 的迟到回调（日志 / 时间线 / waiting_user / 终态）一律丢弃，
+    // 不允许它改写已经重试过的新尝试
+    const attemptId = ++this.attemptSeq;
+    this.attemptIds.set(agent.id, attemptId);
+    const isCurrent = () => this.attemptIds.get(agent.id) === attemptId;
+
     agent.status = "running";
     agent.waitingUser = false;
     agent.attempts += 1;
@@ -400,8 +481,19 @@ export class MultiAgentOrchestrator {
 
       touch();
 
+      /** 只有当前 attempt 能广播节点状态（旧 attempt 的迟到回调一律丢弃） */
+      const publish = () => {
+        if (!isCurrent()) {
+          return;
+        }
+        this.emitStatus(agent);
+        this.emitTree();
+      };
+      /** 该节点是否处于「用户要求取消」状态（含 abort 后未 settle 的窗口） */
+      const isCancelRequested = () => this.cancelling.has(agent.id);
+
       const setWaitingUser = (waiting: boolean) => {
-        if (finished || waitingUser === waiting) {
+        if (finished || waitingUser === waiting || !isCurrent()) {
           return;
         }
         waitingUser = waiting;
@@ -415,12 +507,11 @@ export class MultiAgentOrchestrator {
           this.appendLog(agent, "已收到用户回答");
           touch();
         }
-        this.emitStatus(agent);
-        this.emitTree();
+        publish();
       };
 
       const setToolRunning = (running: boolean) => {
-        if (finished || toolBusy === running) {
+        if (finished || toolBusy === running || !isCurrent()) {
           return;
         }
         toolBusy = running;
@@ -440,37 +531,52 @@ export class MultiAgentOrchestrator {
               task: agent.task,
               signal: controller.signal,
               onLog: (text) => {
+                if (!isCurrent()) {
+                  return;
+                }
                 this.appendLog(agent, text);
                 touch();
-                this.emitStatus(agent);
+                publish();
               },
               onProgress: () => touch(),
               onToolRunning: setToolRunning,
               onWaitingUser: setWaitingUser,
               // 子 Agent 消息流：写入节点并广播（调用方已按 delta 节流）
               onTranscript: (entries) => {
+                if (!isCurrent()) {
+                  return;
+                }
                 agent.transcript = entries;
                 touch();
-                this.emitStatus(agent);
+                publish();
               },
               expert: this.expertProfiles.get(agent.id),
             })
             .then((result): RaceOutcome => ({ type: "result", ...result }))
-            .catch((error): RaceOutcome => ({
-              type: "result",
-              ok: false,
-              text: "",
-              error: error instanceof Error ? error.message : String(error),
-            })),
+            .catch(
+              (error): RaceOutcome => ({
+                type: "result",
+                ok: false,
+                text: "",
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ),
           timeoutPromise,
         ]);
         finished = true;
         clearIdle();
+        if (!isCurrent()) {
+          return;
+        }
         if (raced.type === "timeout") {
           const message = `子任务空闲超时（${Math.round(this.idleTimeoutMs / 60_000)} 分钟无进展），已自动取消`;
+          this.appendLog(agent, message);
+          if (isCancelRequested()) {
+            this.markCancelled(agent, "已取消该子任务");
+            return;
+          }
           agent.error = message;
           agent.waitingUser = false;
-          this.appendLog(agent, message);
           if (agent.attempts < agent.maxAttempts) {
             agent.status = "queued";
             this.appendLog(agent, "将重试");
@@ -482,13 +588,9 @@ export class MultiAgentOrchestrator {
           return;
         }
         const result = raced;
-        if (controller.signal.aborted && !result.ok) {
-          agent.status = "cancelled";
-          agent.reason = "cancelled";
-          agent.error = result.error || "已取消";
-          agent.waitingUser = false;
-          agent.endedAt = now();
-          this.appendLog(agent, agent.error);
+        // 取消优先：被取消的 attempt 即便返回失败也不重试、不算 error
+        if (!result.ok && (isCancelRequested() || controller.signal.aborted)) {
+          this.markCancelled(agent, result.error || "已取消");
           return;
         }
         if (result.ok) {
@@ -514,11 +616,19 @@ export class MultiAgentOrchestrator {
       } catch (error) {
         finished = true;
         clearIdle();
+        if (!isCurrent()) {
+          return;
+        }
         agent.waitingUser = false;
+        const message = error instanceof Error ? error.message : String(error);
         if (timedOut) {
-          const message = `子任务空闲超时（${Math.round(this.idleTimeoutMs / 60_000)} 分钟无进展），已自动取消`;
-          agent.error = message;
-          this.appendLog(agent, message);
+          const timeoutMessage = `子任务空闲超时（${Math.round(this.idleTimeoutMs / 60_000)} 分钟无进展），已自动取消`;
+          this.appendLog(agent, timeoutMessage);
+          if (isCancelRequested()) {
+            this.markCancelled(agent, "已取消该子任务");
+            return;
+          }
+          agent.error = timeoutMessage;
           if (agent.attempts < agent.maxAttempts) {
             agent.status = "queued";
             this.appendLog(agent, "将重试");
@@ -529,26 +639,52 @@ export class MultiAgentOrchestrator {
           }
           return;
         }
-        agent.error = error instanceof Error ? error.message : String(error);
-        agent.status = controller.signal.aborted ? "cancelled" : "error";
-        agent.reason = controller.signal.aborted ? "cancelled" : "error";
+        this.appendLog(agent, `异常：${message}`);
+        if (isCancelRequested() || controller.signal.aborted) {
+          this.markCancelled(agent, message || "已取消");
+          return;
+        }
+        agent.error = message;
+        agent.status = "error";
+        agent.reason = "error";
         agent.endedAt = now();
-        this.appendLog(agent, `异常：${agent.error}`);
       } finally {
         finished = true;
         clearIdle();
-        agent.waitingUser = false;
-        this.aborts.delete(agent.id);
         // 父 signal 监听只在 run 期间挂，结束后摘除防泄漏
         parentSignal?.removeEventListener("abort", onParentAbort);
-        this.emitStatus(agent);
-        this.emitTree();
+        if (isCurrent()) {
+          agent.waitingUser = false;
+          if (this.aborts.get(agent.id) === controller) {
+            this.aborts.delete(agent.id);
+          }
+          // attempt 已确认 settle：解除「取消中」，此后允许重试
+          this.cancelling.delete(agent.id);
+          this.emitStatus(agent);
+          this.emitTree();
+        }
         void this.pump();
       }
     })();
     this.runs.set(agent.id, promise);
     await promise;
-    this.runs.delete(agent.id);
+    // 只清理自己这一份记录：新 attempt 可能已登记新的 promise / controller
+    if (this.runs.get(agent.id) === promise) {
+      this.runs.delete(agent.id);
+    }
+  }
+
+  /** 写终态「已取消」；已是终态的节点不再改（幂等） */
+  private markCancelled(agent: AgentNodeState, message: string): void {
+    if (TERMINAL_STATUSES.has(agent.status)) {
+      return;
+    }
+    agent.status = "cancelled";
+    agent.reason = "cancelled";
+    agent.error = message;
+    agent.waitingUser = false;
+    agent.endedAt = now();
+    this.appendLog(agent, message);
   }
 
   /** 汇总结果：供主 Agent 的 collectAgentResults / waitForAgents 使用 */
@@ -559,14 +695,19 @@ export class MultiAgentOrchestrator {
     return list;
   }
 
-  async waitForAgents(ids?: string[]): Promise<AgentNodeState[]> {
+  /**
+   * 等目标子 Agent 到达终态。传入 signal 只打断「等待」本身，
+   * 不会隐式取消任何子任务（取消走 cancelAgent / cancelAll）。
+   */
+  async waitForAgents(ids?: string[], signal?: AbortSignal): Promise<AgentNodeState[]> {
     const targets = ids?.length
       ? ids.map((id) => this.nodes.get(id)).filter((item): item is AgentNodeState => Boolean(item))
       : [...this.nodes.values()];
+    const interrupted = () => this.disposed || signal?.aborted === true;
     // 依赖仍 waiting 的先 pump
     await this.pump();
     for (;;) {
-      if (this.disposed) {
+      if (interrupted()) {
         return this.collect(ids);
       }
       const pending = targets.filter((item) => !TERMINAL_STATUSES.has(item.status));
@@ -574,13 +715,16 @@ export class MultiAgentOrchestrator {
         return this.collect(ids);
       }
       await this.pump();
-      if (this.disposed) {
+      if (interrupted()) {
         return this.collect(ids);
       }
-      await Promise.all(
-        pending.map((item) => this.runs.get(item.id) ?? Promise.resolve()),
-      );
-      if (this.disposed) {
+      const running = pending
+        .map((item) => this.runs.get(item.id))
+        .filter((item): item is Promise<void> => Boolean(item));
+      if (running.length) {
+        await raceAbort(Promise.all(running), signal);
+      }
+      if (interrupted()) {
         return this.collect(ids);
       }
       // 仍有非终态（如仅 waiting_deps 未入队）时短轮询，避免死等
@@ -588,19 +732,18 @@ export class MultiAgentOrchestrator {
       if (still.some((item) => this.runs.has(item.id))) {
         continue;
       }
-      await new Promise((r) => setTimeout(r, 50));
+      await raceAbort(new Promise((resolve) => setTimeout(resolve, 50)), signal);
     }
   }
 
   async cancelAll(): Promise<void> {
     for (const agent of this.nodes.values()) {
       if (!TERMINAL_STATUSES.has(agent.status)) {
-        agent.status = "cancelled";
-        agent.reason = "cancelled";
-        agent.error = "主会话已取消";
-        agent.waitingUser = false;
-        agent.endedAt = now();
-        this.appendLog(agent, agent.error);
+        if (agent.status === "running" || agent.status === "waiting_user") {
+          // 未确认停止前禁止重试（settle 时由 runOne 解除）
+          this.cancelling.add(agent.id);
+        }
+        this.markCancelled(agent, "主会话已取消");
         this.emitStatus(agent);
       }
     }
@@ -609,6 +752,69 @@ export class MultiAgentOrchestrator {
     }
     this.aborts.clear();
     this.emitTree();
+  }
+
+  /**
+   * 取消单个子任务（UI Agents 面板「取消」）：只影响该节点，不动其他子任务与主会话。
+   * 返回真实收尾结果——清理未确认时 ok=false 并给出原因，不假报「已安全停止」。
+   */
+  async cancelAgent(agentId: string): Promise<AgentCancelResult> {
+    const agent = this.nodes.get(agentId);
+    if (!agent) {
+      return { agentId, ok: false, status: "unknown", error: "未找到该子任务" };
+    }
+    if (agent.status === "cancelled") {
+      // 重复取消幂等
+      return { agentId, ok: true, status: "cancelled" };
+    }
+    if (TERMINAL_STATUSES.has(agent.status)) {
+      return {
+        agentId,
+        ok: false,
+        status: agent.status,
+        error: `子任务已结束（${agent.status}），无法取消`,
+      };
+    }
+    if (agent.status === "queued" || agent.status === "waiting_deps") {
+      // 还没跑：直接终止，不启动、不占并发槽
+      this.markCancelled(agent, "已取消该子任务（未执行）");
+      this.emitStatus(agent);
+      this.emitTree();
+      return { agentId, ok: true, status: agent.status };
+    }
+
+    // running / waiting_user：abort 该 attempt，等它真正 settle 再回报
+    this.cancelling.add(agentId);
+    const run = this.runs.get(agentId);
+    this.aborts.get(agentId)?.abort();
+    if (!run) {
+      // 收尾窗口内的极端情况：没有可等的执行体，直接标记
+      this.markCancelled(agent, "已取消该子任务");
+      this.cancelling.delete(agentId);
+      this.emitStatus(agent);
+      this.emitTree();
+      return { agentId, ok: true, status: agent.status };
+    }
+    const settled = await settleWithin(run, this.cancelSettleTimeoutMs);
+    if (!settled) {
+      return {
+        agentId,
+        ok: false,
+        status: agent.status,
+        error: `取消已发出，但子任务未在 ${this.cancelSettleTimeoutMs}ms 内停止（工具或子进程可能仍在运行，已禁用重试）`,
+      };
+    }
+    this.cancelling.delete(agentId);
+    if (!TERMINAL_STATUSES.has(agent.status)) {
+      this.markCancelled(agent, "已取消该子任务");
+      this.emitStatus(agent);
+      this.emitTree();
+    }
+    // 取消流程可能已把状态改成 cancelled，收窄类型只是为了重新读取真实终态
+    const finalStatus = agent.status as SubAgentStatus;
+    return finalStatus === "cancelled"
+      ? { agentId, ok: true, status: finalStatus }
+      : { agentId, ok: false, status: finalStatus, error: "子任务在取消生效前已结束" };
   }
 
   dispose(): void {

@@ -1,3 +1,5 @@
+import { getEventListeners } from "node:events";
+
 import { describe, expect, it } from "vitest";
 
 import { ResourceLock } from "./resource-lock";
@@ -5,7 +7,9 @@ import { ResourceLock } from "./resource-lock";
 /**
  * 独占资源锁：
  * - 同一时刻只有一个持有者，任务串行执行
- * - 等锁阶段可被 abort 中断（抛错并放行队列），已持锁任务不受影响
+ * - 等锁阶段可被 abort 中断（立即 reject、不执行 fn），但队位保持：后继不得越过持锁者
+ * - 持锁执行中被 abort 只通知 signal；fn settle 后才释放锁并放行队列（不假装释放）
+ * - release 幂等；abort 监听在等待/执行结束后移除
  * - onHold 通知占用变化；currentHolder 反映持有者
  */
 
@@ -87,5 +91,190 @@ describe("ResourceLock", () => {
     ).rejects.toThrow("task failed");
     expect(lock.currentHolder).toBeNull();
     await expect(lock.run("next", "write", async () => "ok")).resolves.toBe("ok");
+  });
+
+  it("持锁任务永不结束：取消排队者立即 reject，后继仍不得越过持锁者", async () => {
+    const lock = new ResourceLock();
+    const events: string[] = [];
+    let finishA!: () => void;
+
+    const a = lock.run("a", "write", async () => {
+      events.push("a-start");
+      await new Promise<void>((resolve) => {
+        finishA = resolve;
+      });
+      events.push("a-end");
+      return "a";
+    });
+    await delay(0);
+    expect(lock.currentHolder).toBe("a");
+
+    const bController = new AbortController();
+    const b = lock.run(
+      "b",
+      "write",
+      async () => {
+        events.push("b-start");
+        return "b";
+      },
+      bController.signal,
+    );
+    const c = lock.run("c", "write", async () => {
+      events.push("c-start");
+      return "c";
+    });
+
+    await delay(5);
+    bController.abort();
+    // 排队者立刻返回（不执行 fn）
+    await expect(b).rejects.toThrow("已中断（暂停或取消）");
+    // 持锁者仍在执行：后继 C 不得开始
+    await delay(20);
+    expect(events).toEqual(["a-start"]);
+    expect(lock.currentHolder).toBe("a");
+
+    finishA();
+    await expect(a).resolves.toBe("a");
+    await expect(c).resolves.toBe("c");
+    expect(events).toEqual(["a-start", "a-end", "c-start"]);
+    expect(lock.currentHolder).toBeNull();
+  });
+
+  it("取消持锁任务：只通知 signal，fn settle 前不放行队列", async () => {
+    const lock = new ResourceLock();
+    const controller = new AbortController();
+    const order: string[] = [];
+
+    const a = lock.run(
+      "a",
+      "terminal",
+      async (signal) => {
+        order.push("a-start");
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener("abort", () => setTimeout(resolve, 30), { once: true });
+        });
+        order.push("a-settled");
+        return "a";
+      },
+      controller.signal,
+    );
+    const c = lock.run("c", "write", async () => {
+      order.push("c-start");
+      return "c";
+    });
+
+    await delay(5);
+    controller.abort();
+    // 已通知 signal，但锁还没释放：仍由 A 持有
+    expect(lock.currentHolder).toBe("a");
+    await delay(15);
+    expect(order).toEqual(["a-start"]);
+
+    await expect(a).resolves.toBe("a");
+    await expect(c).resolves.toBe("c");
+    expect(order).toEqual(["a-start", "a-settled", "c-start"]);
+    expect(lock.currentHolder).toBeNull();
+  });
+
+  it("持锁任务忽略 abort：锁保持占用，不假装释放", async () => {
+    const lock = new ResourceLock();
+    const controller = new AbortController();
+    const holds: Array<string | null> = [];
+    lock.onHold = (ownerId) => holds.push(ownerId);
+    let finishA!: () => void;
+
+    const a = lock.run(
+      "a",
+      "write",
+      async () => {
+        await new Promise<void>((resolve) => {
+          finishA = resolve;
+        });
+        return "a";
+      },
+      controller.signal,
+    );
+    await delay(5);
+    controller.abort();
+    await delay(20);
+    // 执行方不理会 abort：锁仍归 A，队列不放行
+    expect(lock.currentHolder).toBe("a");
+    expect(holds).toEqual(["a"]);
+
+    finishA();
+    await expect(a).resolves.toBe("a");
+    expect(lock.currentHolder).toBeNull();
+    expect(holds).toEqual(["a", null]);
+  });
+
+  it("重复取消与重复 release 幂等：onHold 只收尾一次，后继照常执行", async () => {
+    const lock = new ResourceLock();
+    const holds: Array<string | null> = [];
+    lock.onHold = (ownerId) => holds.push(ownerId);
+    const controller = new AbortController();
+    let finishA!: () => void;
+
+    const a = lock.run("a", "write", async () => {
+      await new Promise<void>((resolve) => {
+        finishA = resolve;
+      });
+      return "a";
+    });
+    const b = lock.run("b", "write", async () => "b", controller.signal);
+    await delay(5);
+    controller.abort();
+    controller.abort();
+    await expect(b).rejects.toThrow("已中断（暂停或取消）");
+
+    finishA();
+    await a;
+    await expect(lock.run("c", "write", async () => "c")).resolves.toBe("c");
+    expect(holds).toEqual(["a", null, "c", null]);
+    expect(lock.currentHolder).toBeNull();
+  });
+
+  it("失败路径只释放一次，后续任务正常串行", async () => {
+    const lock = new ResourceLock();
+    const holds: Array<string | null> = [];
+    lock.onHold = (ownerId) => holds.push(ownerId);
+
+    await expect(
+      lock.run("bad", "write", async () => {
+        throw new Error("task failed");
+      }),
+    ).rejects.toThrow("task failed");
+    await expect(lock.run("ok", "terminal", async () => "ok")).resolves.toBe("ok");
+    expect(holds).toEqual(["bad", null, "ok", null]);
+  });
+
+  it("abort 监听在等待结束/任务结束后移除（不泄漏）", async () => {
+    const lock = new ResourceLock();
+    const waitingSignal = new AbortController();
+    const holdingSignal = new AbortController();
+    let finishA!: () => void;
+
+    const a = lock.run(
+      "a",
+      "write",
+      async () => {
+        await new Promise<void>((resolve) => {
+          finishA = resolve;
+        });
+        return "a";
+      },
+      holdingSignal.signal,
+    );
+    await delay(0);
+    expect(getEventListeners(holdingSignal.signal, "abort")).toHaveLength(1);
+
+    const b = lock.run("b", "write", async () => "b", waitingSignal.signal);
+    expect(getEventListeners(waitingSignal.signal, "abort")).toHaveLength(1);
+    waitingSignal.abort();
+    await expect(b).rejects.toThrow("已中断（暂停或取消）");
+    expect(getEventListeners(waitingSignal.signal, "abort")).toHaveLength(0);
+
+    finishA();
+    await a;
+    expect(getEventListeners(holdingSignal.signal, "abort")).toHaveLength(0);
   });
 });

@@ -24,6 +24,22 @@ function createOrchestrator(
   });
 }
 
+/** 轮询到允许重试为止（验证「旧 attempt 确认停止后才可重试」） */
+async function retryWhenSettled(
+  orchestrator: MultiAgentOrchestrator,
+  agentId: string,
+  timeoutMs = 2000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (orchestrator.retry(agentId)) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return false;
+}
+
 describe("MultiAgentOrchestrator 空闲超时与保活", () => {
   it("无进展时按空闲超时取消，重试耗尽后标记失败", async () => {
     let calls = 0;
@@ -469,7 +485,8 @@ describe("MultiAgentOrchestrator 手动重试与结果保留", () => {
     const [cancelled] = await orchestrator.waitForAgents([spawned.id]);
     expect(cancelled?.status).toBe("cancelled");
 
-    expect(orchestrator.retry(spawned.id)).toBe(true);
+    // 取消后旧 attempt 仍在收尾：必须等它确认停止才允许重试
+    expect(await retryWhenSettled(orchestrator, spawned.id)).toBe(true);
     const [retried] = await orchestrator.waitForAgents([spawned.id]);
     expect(retried?.status).toBe("done");
     expect(retried?.result).toBe("恢复执行");
@@ -595,5 +612,207 @@ describe("MultiAgentOrchestrator 专家派发", () => {
     const execute = spawnTool(orchestrator);
     await execute({ name: "通用任务", task: "y" }, { toolCallId: "c", messages: [] });
     expect(orchestrator.list()[0]?.expert).toBeUndefined();
+  });
+});
+
+type RunChildSpec = Parameters<
+  ConstructorParameters<typeof MultiAgentOrchestrator>[0]["runChild"]
+>[0];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe("MultiAgentOrchestrator 单个子任务取消", () => {
+  it("取消 running 的 A 不影响 B；重复取消幂等", async () => {
+    const orchestrator = createOrchestrator(
+      (spec) =>
+        new Promise((resolve) => {
+          if (spec.task === "hang") {
+            spec.signal.addEventListener(
+              "abort",
+              () => resolve({ ok: false, text: "", error: "cancelled" }),
+              { once: true },
+            );
+            return;
+          }
+          setTimeout(() => resolve({ ok: true, text: `${spec.name}-done` }), 30);
+        }),
+      { subAgentIdleTimeoutMs: 10_000, cancelSettleTimeoutMs: 1000 },
+    );
+
+    const a = orchestrator.spawn({ name: "A", task: "hang", maxAttempts: 3 });
+    const b = orchestrator.spawn({ name: "B", task: "short", maxAttempts: 3 });
+    await sleep(10);
+    expect(orchestrator.list().map((node) => node.status)).toEqual(["running", "running"]);
+
+    expect(await orchestrator.cancelAgent(a.id)).toMatchObject({ ok: true, status: "cancelled" });
+    // 重复取消幂等
+    expect(await orchestrator.cancelAgent(a.id)).toMatchObject({ ok: true, status: "cancelled" });
+
+    const [nodeB] = await orchestrator.waitForAgents([b.id]);
+    expect(nodeB?.status).toBe("done");
+    expect(nodeB?.result).toContain("B-done");
+    // 被取消的 A 不被自动重试
+    expect(orchestrator.list().find((node) => node.id === a.id)?.attempts).toBe(1);
+  });
+
+  it("取消 queued 子任务：不启动、不占并发槽", async () => {
+    const calls: string[] = [];
+    const orchestrator = createOrchestrator(
+      (spec) =>
+        new Promise((resolve) => {
+          calls.push(spec.name);
+          spec.signal.addEventListener(
+            "abort",
+            () => resolve({ ok: false, text: "", error: "cancelled" }),
+            { once: true },
+          );
+        }),
+      { concurrencyLimit: 1, subAgentIdleTimeoutMs: 10_000 },
+    );
+
+    const running = orchestrator.spawn({ name: "A", task: "hold" });
+    await sleep(10);
+    const queued = orchestrator.spawn({ name: "B", task: "queued-hold" });
+    expect(orchestrator.list().find((node) => node.id === queued.id)?.status).toBe("queued");
+
+    expect(await orchestrator.cancelAgent(queued.id)).toMatchObject({
+      ok: true,
+      status: "cancelled",
+    });
+    await sleep(20);
+    // 被取消的 queued 任务从未启动
+    expect(calls).toEqual(["A"]);
+    expect(orchestrator.list().find((node) => node.id === queued.id)?.status).toBe("cancelled");
+
+    expect(await orchestrator.cancelAgent(running.id)).toMatchObject({ ok: true });
+  });
+
+  it("清理未确认时如实回报失败并禁止重试", async () => {
+    const orchestrator = createOrchestrator(() => new Promise(() => {}), {
+      subAgentIdleTimeoutMs: 10_000,
+      cancelSettleTimeoutMs: 40,
+    });
+    const spawned = orchestrator.spawn({ name: "stubborn", task: "x", maxAttempts: 3 });
+    await sleep(10);
+
+    const result = await orchestrator.cancelAgent(spawned.id);
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe("running");
+    expect(result.error).toContain("未在 40ms 内停止");
+    // 不假报已停止，也不允许重试（旧 attempt 仍在跑）
+    expect(orchestrator.list()[0]?.status).toBe("running");
+    expect(orchestrator.retry(spawned.id)).toBe(false);
+  });
+
+  it("取消后可重试，但必须等旧 attempt 确认停止", async () => {
+    let calls = 0;
+    const orchestrator = createOrchestrator(
+      (spec) => {
+        calls += 1;
+        if (calls > 1) {
+          return Promise.resolve({ ok: true, text: "retried" });
+        }
+        return new Promise((resolve) => {
+          spec.signal.addEventListener(
+            "abort",
+            () => resolve({ ok: false, text: "", error: "cancelled" }),
+            { once: true },
+          );
+        });
+      },
+      { subAgentIdleTimeoutMs: 10_000 },
+    );
+
+    const spawned = orchestrator.spawn({ name: "A", task: "x" });
+    await sleep(10);
+    expect(await orchestrator.cancelAgent(spawned.id)).toMatchObject({ ok: true });
+    expect(await retryWhenSettled(orchestrator, spawned.id)).toBe(true);
+    const [node] = await orchestrator.waitForAgents([spawned.id]);
+    expect(node?.status).toBe("done");
+    expect(node?.result).toBe("retried");
+  });
+
+  it("旧 attempt 的迟到回调不改写新尝试状态", async () => {
+    const specs: RunChildSpec[] = [];
+    const orchestrator = createOrchestrator(
+      async (spec) => {
+        specs.push(spec);
+        if (specs.length === 1) {
+          return { ok: false, text: "", error: "第一次失败" };
+        }
+        await sleep(40);
+        return { ok: true, text: "第二次成功" };
+      },
+      { subAgentIdleTimeoutMs: 10_000 },
+    );
+
+    const spawned = orchestrator.spawn({ name: "retry", task: "x", maxAttempts: 2 });
+    const deadline = Date.now() + 2000;
+    while (specs.length < 2 && Date.now() < deadline) {
+      await sleep(5);
+    }
+    expect(specs).toHaveLength(2);
+
+    // 旧 attempt 迟到的日志 / 时间线 / waiting_user 都不该影响新 attempt
+    specs[0]!.onLog("迟到的旧日志");
+    specs[0]!.onTranscript?.([{ id: "old", t: 0, kind: "text", text: "旧时间线" }]);
+    specs[0]!.onWaitingUser(true);
+
+    expect(orchestrator.list()[0]?.status).toBe("running");
+    const [node] = await orchestrator.waitForAgents([spawned.id]);
+    expect(node?.status).toBe("done");
+    expect(node?.result).toBe("第二次成功");
+    expect(node?.log.some((line) => line.text.includes("迟到的旧日志"))).toBe(false);
+    expect(node?.transcript?.some((entry) => entry.text === "旧时间线") ?? false).toBe(false);
+    expect(node?.waitingUser).toBe(false);
+  });
+
+  it("waitForAgents 的 signal 只打断等待，不取消子任务", async () => {
+    let cancelled = false;
+    const orchestrator = createOrchestrator(
+      (spec) =>
+        new Promise((resolve) => {
+          spec.signal.addEventListener(
+            "abort",
+            () => {
+              cancelled = true;
+              resolve({ ok: false, text: "", error: "cancelled" });
+            },
+            { once: true },
+          );
+        }),
+      { subAgentIdleTimeoutMs: 10_000 },
+    );
+
+    const spawned = orchestrator.spawn({ name: "A", task: "x" });
+    await sleep(10);
+
+    const controller = new AbortController();
+    const waiting = orchestrator.waitForAgents([spawned.id], controller.signal);
+    await sleep(5);
+    controller.abort();
+    const nodes = await waiting;
+    expect(nodes[0]?.status).toBe("running");
+    expect(cancelled).toBe(false);
+    expect(orchestrator.list()[0]?.status).toBe("running");
+
+    expect(await orchestrator.cancelAgent(spawned.id)).toMatchObject({ ok: true });
+  });
+
+  it("取消已结束的子任务被拒绝并给出原因；未知 id 返回 unknown", async () => {
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "ok" }));
+    const spawned = orchestrator.spawn({ name: "A", task: "x" });
+    await orchestrator.waitForAgents([spawned.id]);
+
+    const result = await orchestrator.cancelAgent(spawned.id);
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe("done");
+    expect(result.error).toContain("无法取消");
+    expect(await orchestrator.cancelAgent("missing-id")).toMatchObject({
+      ok: false,
+      status: "unknown",
+    });
   });
 });

@@ -1009,6 +1009,42 @@ describe("AgentSession 子 Agent 派生", () => {
   });
 });
 
+  it("cancelSubAgent 只取消指定子任务，并清理其挂起问询", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "sess-cancel-sub", "spawn-ask");
+    await session.start("子任务要提问");
+    await pollUntil(() => events.some((event) => event.type === "ask_user"));
+
+    const agentId = session.agentTree?.agents[0]?.id;
+    const ask = events.find((event) => event.type === "ask_user");
+    expect(agentId).toBeTruthy();
+
+    const result = await session.cancelSubAgent(agentId!);
+    expect(result).toMatchObject({ ok: true, status: "cancelled" });
+    expect(session.agentTree?.agents[0]?.status).toBe("cancelled");
+    // 子会话已清理：已取消子任务的挂起问询不能再被回答
+    if (ask?.type === "ask_user") {
+      expect(session.resolveAsk(ask.question.askId, "A")).toBe(false);
+    }
+    // 重复取消幂等
+    expect(await session.cancelSubAgent(agentId!)).toMatchObject({ ok: true, status: "cancelled" });
+    // 主会话本身没有被取消
+    expect(session.getRunState().runActive).toBe(false);
+  });
+
+  it("cancelSubAgent 对未知目标与禁用多 Agent 如实回报失败原因", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "sess-cancel-missing", "text");
+    const missing = await session.cancelSubAgent("nope");
+    expect(missing).toMatchObject({ ok: false, status: "unknown" });
+    expect(missing.error).toContain("未找到");
+
+    const single = createSession(events, "sess-cancel-disabled", "text", { multiAgent: false });
+    const disabled = await single.cancelSubAgent("nope");
+    expect(disabled.ok).toBe(false);
+    expect(disabled.error).toContain("多 Agent 已禁用");
+  });
+
 describe("AgentSession 上下文超限自动恢复", () => {
   it("首次超限报错 → 确定性裁剪历史 → 重试成功并上报 context_overflow", async () => {
     const events: AgentStreamEvent[] = [];
