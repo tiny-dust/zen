@@ -14,6 +14,7 @@ import type {
   WorkItemKind,
   WorkItemStatus,
   WorkMemorySaveResult,
+  WorkProjectListResult,
 } from "@zen/shared";
 
 /** 文档来源保存结果：非法输入整体拒绝并回原因 */
@@ -23,10 +24,10 @@ export interface WorkDocSourcesSaveResult {
   settings: WorkIntegrationSettings;
 }
 
-/** 项目地址保存结果：单条、同 URL 规则 */
+/** 项目设置保存结果：单条；invalid_project_key 表示空间标识格式不对 */
 export interface WorkProjectUrlSaveResult {
   ok: boolean;
-  error?: "invalid_input" | "invalid_url";
+  error?: "invalid_input" | "invalid_url" | "invalid_project_key";
   settings: WorkIntegrationSettings;
 }
 
@@ -47,9 +48,20 @@ export const workIntegrationApi = {
     setSources(docSources: WorkDocSource[]): Promise<WorkDocSourcesSaveResult> {
       return ipcRenderer.invoke("wi:doc-sources:set", { docSources });
     },
-    /** 飞书项目地址（唯一）：null / 空串表示清除 */
+    /** 旧字段兼容：只传链接时主进程会尽力解析成 projectKey */
     setProjectUrl(projectUrl: string | null): Promise<WorkProjectUrlSaveResult> {
       return ipcRenderer.invoke("wi:project-url:set", { projectUrl });
+    },
+    /** 选中的飞书项目空间（simple_name / project_key）；null 表示清除 */
+    setProject(
+      projectKey: string | null,
+      projectName?: string | null,
+    ): Promise<WorkProjectUrlSaveResult> {
+      return ipcRenderer.invoke("wi:project-url:set", { projectKey, projectName });
+    },
+    /** 可读取的项目空间列表（主进程执行 meegle，渲染层不 exec） */
+    listProjects(): Promise<WorkProjectListResult> {
+      return ipcRenderer.invoke("wi:projects:list");
     },
     runNow(): Promise<{ ok: boolean; error?: string }> {
       return ipcRenderer.invoke("wi:run-now");

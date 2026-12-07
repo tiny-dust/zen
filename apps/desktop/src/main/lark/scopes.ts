@@ -45,16 +45,20 @@ export type SourceGate =
 /**
  * 判断某来源能否在「不申请新权限」的前提下调用。
  *
- * 飞书项目仍然是恒跳过（不换身份、不猜接口），但原因要分清楚：
- * 用户配置了项目地址时如实报「未接通」（project_unsupported），而不是含糊的
- * 「scope 未验证」——后者看起来像用户少授权，实际是本机没有读取能力。
+ * 飞书项目走 meegle CLI（本机登录态），不经过 lark scope：
+ * - 已选好空间（projectKey）→ 放行，读取能力与失败原因由项目读取实现自己报；
+ * - 只有旧链接（还没解析成空间）→ 如实报「未接通」（project_unsupported）；
+ * - 什么都没配 → scope_unverified（能力未验证）。
  */
 export function gateForSource(
   source: WorkSourceId,
   granted: Iterable<string>,
-  options: { projectUrl?: string | null } = {},
+  options: { projectKey?: string | null; projectUrl?: string | null } = {},
 ): SourceGate {
   if (source === "feishu_project") {
+    if (typeof options.projectKey === "string" && options.projectKey.trim()) {
+      return { ok: true };
+    }
     return {
       ok: false,
       reason: options.projectUrl ? "project_unsupported" : "scope_unverified",

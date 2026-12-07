@@ -59,9 +59,11 @@ export interface WorkItemSource {
   id: string;
   /**
    * chat / minutes：对话与纪要摘录；
-   * link：来源是一篇文档（url 是文档地址，excerpt 是正文开头），推进时据此回读原文。
+   * link：来源是一篇文档（url 是文档地址，excerpt 是正文开头），推进时据此回读原文；
+   * project：来源是飞书项目的一张工单（excerpt 是状态/类型/关联关系，url 是工单链接），
+   * 推进时只带这些结构化摘要，不回读整篇正文。
    */
-  kind: "chat" | "minutes" | "link";
+  kind: "chat" | "minutes" | "link" | "project";
   /** chat_id / minute_token */
   sourceId: string;
   /** 会话名或「会议纪要·标题」 */
@@ -212,6 +214,49 @@ export function normalizeWorkLinkUrl(value: unknown): string | null {
  */
 export const normalizeWorkProjectUrl = normalizeWorkLinkUrl;
 
+/* ---------------- 飞书项目（Meegle）空间 ----------------
+ * 读取工单的唯一依据是空间标识（`simple_name` 或 `project_key`），不是链接：
+ * `meegle workitem query --project-key <key>` 需要一个明确的空间。
+ */
+
+/** 空间标识：simple_name（字母/数字/下划线/中划线，如 ips_project）或 project_key（24 位十六进制） */
+export const WORK_PROJECT_KEY_MAX_LENGTH = 64;
+
+/** 空间标识只接受这些字符；返回 null 表示不合法（空串、超长、含空格或引号都拒绝） */
+export function normalizeWorkProjectKey(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const key = value.trim();
+  if (!key || key.length > WORK_PROJECT_KEY_MAX_LENGTH) {
+    return null;
+  }
+  return /^[A-Za-z0-9_-]+$/.test(key) ? key : null;
+}
+
+/** 空间摘要：`meegle project search` 的一条结果，供设置里的项目选择器 */
+export interface WorkProjectSummary {
+  /** 空间展示名（中文名或英文名，由用户自己起） */
+  name: string;
+  /** project_key（`meegle url decode` 之外的另一种标识） */
+  key: string;
+  /** simple_name：URL 里的空间段，也是 --project-key 最常用的取值 */
+  simpleName: string;
+}
+
+/**
+ * 项目列表读取结果：
+ * - ok：`projects` 可能为空数组（当前账号确实没有可访问空间）；
+ * - 失败：`error` 是可识别原因码（meegle_cli_missing 等），绝不冒充「0 个空间」。
+ */
+export interface WorkProjectListResult {
+  ok: boolean;
+  projects: WorkProjectSummary[];
+  error?: string;
+  /** 人可读的可执行提示（安装 CLI / 登录），不含凭据 */
+  hint?: string | null;
+}
+
 export interface WorkIntegrationSettings {
   /** 定时收集开关（与自动推进独立） */
   enabled: boolean;
@@ -226,8 +271,15 @@ export interface WorkIntegrationSettings {
   /** 只在匹配的日期自动收集；旧配置缺该字段时为 all */
   accessDayPolicy: WorkAccessDayPolicy;
   /**
-   * 唯一的飞书项目地址（读需求/缺陷）；null 表示未配置。
-   * 本机没装 meegle-cli 时只显示「项目读取未接通」，不会假装读到 0 条。
+   * 飞书项目空间（simple_name / project_key）；null 表示未配置。
+   * 这是读取需求/缺陷的主字段：配置后按「当前负责 + 我参与、未关闭/未完成」读取。
+   */
+  projectKey?: string | null;
+  /** 空间展示名；只用于界面显示，读取时按 projectKey。未知为 null */
+  projectName?: string | null;
+  /**
+   * 旧字段：手填的项目链接。保留仅为兼容旧配置读取，
+   * 读取设置时会尝试用 `meegle url decode` 把它迁移成 projectKey；写回不再更新它。
    */
   projectUrl: string | null;
   /**
@@ -245,6 +297,8 @@ export const DEFAULT_WORK_INTEGRATION_SETTINGS: WorkIntegrationSettings = {
   maxItemsPerRun: 30,
   lookbackMinutes: 24 * 60,
   accessDayPolicy: "all",
+  projectKey: null,
+  projectName: null,
   projectUrl: null,
   docSources: [],
 };

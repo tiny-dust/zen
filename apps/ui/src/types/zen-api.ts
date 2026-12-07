@@ -171,6 +171,8 @@ import type {
   WorkDocSource,
   WorkLinkSource,
   WorkMemorySaveResult,
+  WorkProjectListResult,
+  WorkProjectSummary,
 } from "@zen/shared";
 
 export interface RemoteStatus {
@@ -258,10 +260,13 @@ export interface WorkDocSourcesSaveResult {
   settings: WorkIntegrationSettings;
 }
 
-/** 飞书项目地址保存结果（main 侧 wi:project-url:set 的返回，单条） */
-export interface WorkProjectUrlSaveResult {
+/**
+ * 飞书项目空间保存结果（main 侧 wi:project-url:set 的返回，单条）。
+ * `invalid_project_key`：空间标识不符合 `^[A-Za-z0-9_-]{1,64}$`。
+ */
+export interface WorkProjectSaveResult {
   ok: boolean;
-  error?: "invalid_input" | "invalid_url";
+  error?: "invalid_input" | "invalid_url" | "invalid_project_key";
   settings: WorkIntegrationSettings;
 }
 
@@ -937,8 +942,13 @@ export interface ZenApi {
     setDocSources(docSources: WorkDocSource[]): Promise<WorkDocSourcesSaveResult>;
     /** 旧名兼容：与 setDocSources 同一条通道 */
     setSources(sources: WorkLinkSource[]): Promise<WorkDocSourcesSaveResult>;
-    /** 飞书项目地址（唯一）：null 或空串表示清除 */
-    setProjectUrl(projectUrl: string | null): Promise<WorkProjectUrlSaveResult>;
+    /** 可读取的飞书项目空间列表（「最近访问」口径）；失败回原因码 + 提示，不冒充空列表 */
+    listProjects(): Promise<WorkProjectListResult>;
+    /** 选中的飞书项目空间（simple_name / project_key）+ 展示名；projectKey 传 null 表示清除 */
+    setProject(
+      projectKey: string | null,
+      projectName?: string | null,
+    ): Promise<WorkProjectSaveResult>;
     runNow(): Promise<{ ok: boolean; error?: string }>;
     listRuns(limit?: number): Promise<WorkCollectRun[]>;
     listItems(filter?: WorkItemFilter): Promise<WorkItem[]>;
