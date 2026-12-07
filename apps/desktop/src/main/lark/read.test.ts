@@ -77,6 +77,9 @@ function respondByQuery(handler: (args: string[]) => { stdout?: string } | Error
   };
 }
 
+/** 跨时区用例会临时改 TZ，每个用例结束后恢复，避免污染后续断言 */
+const ORIGINAL_TZ = process.env.TZ;
+
 beforeEach(() => {
   state.cliPath = "/tmp/lark-cli";
   state.calls = [];
@@ -84,6 +87,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (ORIGINAL_TZ === undefined) {
+    delete process.env.TZ;
+  } else {
+    process.env.TZ = ORIGINAL_TZ;
+  }
   vi.clearAllMocks();
 });
 
@@ -420,6 +428,28 @@ describe("fetchMinuteArtifacts：读正文的错误不能吞", () => {
     expect(artifacts[0]?.todos).toEqual([]);
   });
 
+  it("每一条都读失败时上抛，不返回「成功 0 条」", async () => {
+    state.respond = () => {
+      const error = new Error("command failed") as Error & { stderr?: string };
+      error.stderr = "internal server error (500)";
+      return error;
+    };
+
+    // 单条可以跳过，但「全部都没读到」不能记成「确实没有行动项」
+    await expect(fetchMinuteArtifacts(found)).rejects.toThrow("lark_cli_failed");
+    expect(state.calls).toHaveLength(2);
+  });
+
+  it("检索阶段解析到的所有者会带进 RawMinutes.ownerName", async () => {
+    state.respond = () => json(minuteDetail({ summary: "结论" }));
+
+    const artifacts = await fetchMinuteArtifacts([
+      { minuteToken: "mt_1", title: "周会", startedAt: 1, ownerName: "Tina Guo" },
+    ]);
+
+    expect(artifacts[0]?.ownerName).toBe("Tina Guo");
+  });
+
   it("产物在 artifacts 下：summary 是字符串，todos 取每条 content", async () => {
     state.respond = () =>
       json(
@@ -518,5 +548,309 @@ describe("fetchMinuteArtifacts：读正文的错误不能吞", () => {
 
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]).toMatchObject({ title: "周会", summary: "结论", todos: ["补单测", "更新文档"] });
+  });
+});
+
+describe("响应形状：能解析才返回数据，解析不了就报错", () => {
+  it("CLI 信封 {ok:true, identity, data:{items}} 能取到消息", async () => {
+    state.respond = respondByQuery(() =>
+      json({ ok: true, identity: "user", data: { items: [message({ message_id: "om_env" })] } }),
+    );
+
+    const messages = await searchGroupMentions(1, 2);
+
+    expect(messages.map((item) => item.messageId)).toEqual(["om_env"]);
+  });
+
+  it("{ok:false}（exit code 0）不能当成「0 条」：抛 lark_cli_failed", async () => {
+    state.respond = respondByQuery(() =>
+      json({ ok: false, identity: "user", error: { code: 12345, message: "internal error" } }),
+    );
+
+    await expect(searchGroupMentions(1, 2)).rejects.toThrow("lark_cli_failed");
+    // 命令失败时立刻停下，不做第二次请求
+    expect(state.calls).toHaveLength(1);
+  });
+
+  it("结构不认识（{foo:1} / {}）同样抛错，不谎报成功 0 条", async () => {
+    state.respond = respondByQuery(() => json({ foo: 1 }));
+    await expect(searchGroupMentions(1, 2)).rejects.toThrow("lark_unexpected_response");
+
+    state.calls = [];
+    state.respond = respondByQuery(() => json({}));
+    await expect(searchDms(SELF, 1, 2)).rejects.toThrow("lark_unexpected_response");
+  });
+
+  it("合法空结果仍是 []：{items:[]} / 直接空数组", async () => {
+    state.respond = respondByQuery(() => json({ items: [] }));
+    await expect(searchGroupMentions(1, 2)).resolves.toEqual([]);
+
+    state.respond = respondByQuery(() => json([]));
+    await expect(searchGroupMentions(1, 2)).resolves.toEqual([]);
+  });
+
+  it("直接返回数组形状也能解析", async () => {
+    state.respond = respondByQuery(() => json([message({ message_id: "om_arr" })]));
+    const messages = await searchGroupMentions(1, 2);
+    expect(messages.map((item) => item.messageId)).toEqual(["om_arr"]);
+  });
+
+  it("create_time 是 ISO8601 字符串时不被静默丢弃", async () => {
+    state.respond = respondByQuery(() =>
+      json({
+        ok: true,
+        identity: "user",
+        data: {
+          items: [
+            message({ message_id: "om_iso", create_time: "2026-03-24T10:00:00+08:00" }),
+            message({ message_id: "om_epoch", create_time: "1700000000000" }),
+            message({ message_id: "om_bad_time", create_time: "昨天下午" }),
+          ],
+        },
+      }),
+    );
+
+    const messages = await searchGroupMentions(1, 2);
+
+    // 解析不出时间的条目仍是脏数据，继续丢弃
+    expect(messages.map((item) => item.messageId)).toEqual(["om_iso", "om_epoch"]);
+    expect(messages[0]?.sentAt).toBe(Date.parse("2026-03-24T10:00:00+08:00"));
+    expect(messages[1]?.sentAt).toBe(1_700_000_000_000);
+  });
+
+  it("纪要 +detail 的 CLI 信封被显式解开后取正文", async () => {
+    state.respond = () =>
+      json({
+        ok: true,
+        identity: "user",
+        data: {
+          minutes: [
+            { minute_token: "mt_1", title: "周会", artifacts: { summary: "结论", todos: [{ content: "补单测" }] } },
+          ],
+        },
+      });
+
+    const artifacts = await fetchMinuteArtifacts([{ minuteToken: "mt_1", title: "周会", startedAt: 1 }]);
+
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({ summary: "结论", todos: ["补单测"] });
+  });
+
+  it("纪要 +detail 返回 {ok:false} 时抛错，不记成「确实没内容」", async () => {
+    state.respond = () => json({ ok: false, identity: "user", error: { code: 20001 } });
+
+    await expect(fetchMinuteArtifacts([{ minuteToken: "mt_1", title: "周会", startedAt: 1 }])).rejects.toThrow(
+      "lark_cli_failed",
+    );
+  });
+
+  it("纪要 +search 的 CLI 信封同样能取到条目", async () => {
+    state.respond = respondByQuery(() =>
+      json({ ok: true, identity: "user", data: { items: [{ minute_token: "mt_env", title: "评审" }] } }),
+    );
+
+    const minutes = await searchMinutes(1, 2);
+
+    expect(minutes.map((item) => item.minuteToken)).toEqual(["mt_env"]);
+  });
+});
+
+/**
+ * 以下 fixture 照抄 2026-12-04 实测的 `lark-cli ... --as user --format json` 输出：
+ * - `create_time` 是 `YYYY-MM-DD HH:mm`（+08:00 本地时间，无时区偏移）
+ * - `minutes +search` 的条目只有 token / display_info / meta_data，没有 title / start_time
+ */
+function realMessagesPayload(): Record<string, unknown> {
+  return {
+    ok: true,
+    identity: "user",
+    data: {
+      has_more: false,
+      messages: [
+        {
+          chat_id: "oc_real",
+          chat_name: "项目群",
+          chat_type: "group",
+          content: "你来补登录模块单测",
+          create_time: "2026-12-04 15:54",
+          message_id: "om_real",
+          msg_type: "text",
+          sender: { id: "ou_other", name: "李四" },
+        },
+      ],
+    },
+  };
+}
+
+function realMinutesSearchPayload(): Record<string, unknown> {
+  return {
+    ok: true,
+    data: {
+      has_more: false,
+      items: [
+        {
+          token: "mt_real",
+          display_info: "周会\n2 人参与",
+          meta_data: {
+            app_link: "https://example.feishu.cn/minutes/obcnxxx",
+            description: "所有者: Tina Guo 开始时间: 2026.12.02 19:31:03 时长: 28 分 59 秒",
+          },
+        },
+      ],
+      page_token: "",
+    },
+  };
+}
+
+describe("真实 CLI 响应（2026-12-04 实测形状）", () => {
+  it("im +messages-search：create_time 为 `YYYY-MM-DD HH:mm` 时能收到 1 条（旧实现全丢）", async () => {
+    state.respond = respondByQuery(() => json(realMessagesPayload()));
+
+    const messages = await searchGroupMentions(
+      Date.parse("2026-12-04T00:00:00+08:00"),
+      Date.parse("2026-12-05T00:00:00+08:00"),
+    );
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      messageId: "om_real",
+      chatId: "oc_real",
+      chatName: "项目群",
+      senderName: "李四",
+      senderId: "ou_other",
+      text: "你来补登录模块单测",
+      sourceKind: "group_mention",
+    });
+    expect(messages[0]?.sentAt).toBe(1_796_370_840_000);
+  });
+
+  it("minutes +search：标题/开始时间/所有者从 display_info 与 description 兜底", async () => {
+    state.respond = respondByQuery(() => json(realMinutesSearchPayload()));
+
+    const minutes = await searchMinutes(1, 2);
+
+    expect(minutes).toEqual([
+      {
+        minuteToken: "mt_real",
+        // display_info 第一行；`2 人参与` 属于第二行
+        title: "周会",
+        startedAt: Date.parse("2026-12-02T19:31:03+08:00"),
+        ownerName: "Tina Guo",
+      },
+    ]);
+  });
+
+  it("minutes +search：display_info/description 缺失时回退 token + 窗口起点", async () => {
+    state.respond = respondByQuery(() =>
+      json({ ok: true, data: { has_more: false, items: [{ token: "mt_bare" }] } }),
+    );
+
+    const minutes = await searchMinutes(111, 222);
+
+    expect(minutes).toEqual([{ minuteToken: "mt_bare", title: "mt_bare", startedAt: 111, ownerName: null }]);
+  });
+
+  it("minutes +detail：真实信封 data.minutes[].artifacts 能取到总结与待办", async () => {
+    state.respond = () =>
+      json({
+        ok: true,
+        data: {
+          minutes: [
+            {
+              minute_token: "mt_real",
+              title: "周会",
+              note_id: "note_1",
+              artifacts: { summary: "确认登录方案", todos: [{ content: "补单测" }] },
+            },
+          ],
+        },
+      });
+
+    const artifacts = await fetchMinuteArtifacts([
+      { minuteToken: "mt_real", title: "周会", startedAt: 1, ownerName: "Tina Guo" },
+    ]);
+
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({
+      minuteToken: "mt_real",
+      title: "周会",
+      ownerName: "Tina Guo",
+      summary: "确认登录方案",
+      todos: ["补单测"],
+    });
+  });
+});
+
+describe("时间解析：固定 Asia/Shanghai，不随系统时区漂移", () => {
+  const TIME_ZONES = ["UTC", "America/Los_Angeles", "Asia/Tokyo"];
+
+  async function sentAtOf(createTime: string): Promise<number | null> {
+    state.respond = respondByQuery(() =>
+      json({ ok: true, data: { messages: [message({ message_id: "om_tz", create_time: createTime })] } }),
+    );
+    const messages = await searchGroupMentions(1, 2);
+    return messages[0]?.sentAt ?? null;
+  }
+
+  it.each(TIME_ZONES)("TZ=%s 时 `2026-12-04 15:54` 仍是 +08:00 的时刻", async (tz) => {
+    process.env.TZ = tz;
+
+    expect(await sentAtOf("2026-12-04 15:54")).toBe(1_796_370_840_000);
+    expect(await sentAtOf("2026-12-04 15:54:30")).toBe(1_796_370_870_000);
+    expect(await sentAtOf("2026-12-04")).toBe(1_796_313_600_000);
+    // 不带偏移的 ISO 变体同样按 +08:00，不交给 Date.parse 按本地时区解释
+    expect(await sentAtOf("2026-12-04T15:54")).toBe(1_796_370_840_000);
+  });
+
+  it("字段越界的字符串按脏数据丢弃，不交给 Date 自动进位", async () => {
+    state.respond = respondByQuery(() =>
+      json({
+        ok: true,
+        data: {
+          messages: [
+            message({ message_id: "om_bad_day", create_time: "2026-02-31 10:00" }),
+            message({ message_id: "om_bad_hour", create_time: "2026-12-04 25:00" }),
+            message({ message_id: "om_ok", create_time: "2026-12-04 15:54" }),
+          ],
+        },
+      }),
+    );
+
+    const messages = await searchGroupMentions(1, 2);
+
+    expect(messages.map((item) => item.messageId)).toEqual(["om_ok"]);
+  });
+});
+
+describe("CLI 以 exit 0 返回 {ok:false} 时的错误码归类", () => {
+  it("error.message 命中缺 scope → lark_permission_denied", async () => {
+    state.respond = respondByQuery(() =>
+      json({
+        ok: false,
+        error: { type: "api", subtype: "permission", message: "missing scope: minutes:minutes.search:read" },
+      }),
+    );
+
+    await expect(searchMinutes(1, 2)).rejects.toThrow("lark_permission_denied");
+  });
+
+  it("error.hint 说明未登录 → lark_not_logged_in", async () => {
+    state.respond = respondByQuery(() =>
+      json({ ok: false, error: { type: "auth", message: "unexpected failure", hint: "not logged in, run lark-cli auth login" } }),
+    );
+
+    await expect(searchGroupMentions(1, 2)).rejects.toThrow("lark_not_logged_in");
+  });
+
+  it("只有无权限错误码 99991672 时也能判成 lark_permission_denied", async () => {
+    state.respond = respondByQuery(() => json({ ok: false, error: { code: 99991672 } }));
+
+    await expect(searchGroupMentions(1, 2)).rejects.toThrow("lark_permission_denied");
+  });
+
+  it("error 是字符串时同样抛 lark_cli_failed", async () => {
+    state.respond = respondByQuery(() => json({ ok: false, error: "invalid argument: --page-size" }));
+
+    await expect(searchGroupMentions(1, 2)).rejects.toThrow("lark_cli_failed");
   });
 });

@@ -70,6 +70,44 @@ function cliErrorCode(error: unknown): string {
   return "lark_cli_failed";
 }
 
+/**
+ * 参数错误 / 无权限 / 登录失效时 lark-cli 仍以 exit code 0 返回
+ * `{ok:false, error:{type, subtype, message, hint}}`，此时 execFile 不会报错。
+ * 必须在解析层就转成失败，否则下游会把「命令失败」当成「查到了 0 条」。
+ */
+function cliFailureCodeOf(record: Record<string, unknown>): string {
+  const detail: string[] = [];
+  const error = record["error"];
+  if (typeof error === "string") {
+    detail.push(error);
+  } else if (error && typeof error === "object" && !Array.isArray(error)) {
+    const fields = error as Record<string, unknown>;
+    // 错误码也参与判定：99991672 这类无权限码本身就能说明是缺 scope
+    const code = fields["code"];
+    if (typeof code === "number" || (typeof code === "string" && code.trim())) {
+      detail.push(String(code));
+    }
+    for (const key of ["type", "subtype", "message", "hint"]) {
+      const value = fields[key];
+      if (typeof value === "string" && value.trim()) {
+        detail.push(value.trim());
+      }
+    }
+  }
+  return cliErrorCode(new Error(detail.join(" ") || "lark cli reported ok:false"));
+}
+
+/** CLI 明确报错（`ok:false`）一律上抛；没有 ok 字段的响应保持原有形状解析 */
+function assertCliOk(payload: unknown): void {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return;
+  }
+  const record = payload as Record<string, unknown>;
+  if (record["ok"] === false) {
+    throw new Error(cliFailureCodeOf(record));
+  }
+}
+
 /** 读类命令一律 --as user：读取失败不得静默回退 bot 身份 */
 async function cliJson(args: string[]): Promise<unknown> {
   const cliPath = resolveLarkCliPath();
@@ -82,41 +120,81 @@ async function cliJson(args: string[]): Promise<unknown> {
         timeout: READ_TIMEOUT_MS,
         maxBuffer: MAX_BUFFER,
       });
-      return JSON.parse(String(stdout)) as unknown;
+      const parsed = JSON.parse(String(stdout)) as unknown;
+      assertCliOk(parsed);
+      return parsed;
     } catch (error) {
+      // 已经是归一化错误码时原样上抛，别二次包装成 lark_cli_failed
+      const code = error instanceof Error ? error.message.trim() : "";
+      if (/^lark_[a-z_]+$/.test(code)) {
+        throw error;
+      }
       throw new Error(cliErrorCode(error));
     }
   });
 }
 
-/** 兼容 {items:[...]} / {data:{items:[...]}} / 直接数组 三种返回形状 */
+/**
+ * 取数组结果。只认已确认的形状：直接数组、`{items:[...]}`、`{data:{items:[...]}}`
+ * （`{ok, identity, data}` / `{result: ...}` 这类信封只沿 data / result 向下解一层层）。
+ * - 合法空数组（`[]` / `{items:[]}`）→ 返回 []，表示「确实没有数据」；
+ * - `{ok:false}` 或结构不认识 → 抛 lark_unexpected_response。
+ * 猜不出结构时返回 []，会把「解析失败」谎报成「成功 0 条」，所以这里必须上抛。
+ */
 function pickArray(payload: unknown, keys: string[]): Array<Record<string, unknown>> {
-  const queue: unknown[] = [payload];
-  let guard = 0;
-  while (queue.length && guard < 50) {
-    guard += 1;
-    const node = queue.shift();
-    if (Array.isArray(node)) {
-      if (node.length && typeof node[0] === "object") {
-        return node as Array<Record<string, unknown>>;
-      }
-      continue;
+  const found = findArray(payload, keys, 0);
+  if (!found) {
+    throw new Error("lark_unexpected_response");
+  }
+  return found;
+}
+
+/** 只在已知信封层（data / result）向下找，不遍历任意字段猜结构 */
+function findArray(
+  node: unknown,
+  keys: string[],
+  depth: number,
+): Array<Record<string, unknown>> | null {
+  if (depth > 3) {
+    return null;
+  }
+  if (Array.isArray(node)) {
+    if (!node.length) {
+      return [];
     }
-    if (node && typeof node === "object") {
-      const record = node as Record<string, unknown>;
-      for (const key of keys) {
-        if (Array.isArray(record[key])) {
-          return record[key] as Array<Record<string, unknown>>;
-        }
-      }
-      for (const value of Object.values(record)) {
-        if (value && typeof value === "object") {
-          queue.push(value);
-        }
+    const [first] = node;
+    if (!first || typeof first !== "object" || Array.isArray(first)) {
+      return null;
+    }
+    // 非对象元素当不了消息/纪要，直接丢掉
+    return node.filter(
+      (entry): entry is Record<string, unknown> =>
+        !!entry && typeof entry === "object" && !Array.isArray(entry),
+    );
+  }
+  if (!node || typeof node !== "object") {
+    return null;
+  }
+  const record = node as Record<string, unknown>;
+  // CLI 明确报错：不能当成「查到了 0 条」
+  if (record["ok"] === false) {
+    throw new Error("lark_unexpected_response");
+  }
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) {
+      return findArray(value, keys, depth + 1);
+    }
+  }
+  for (const key of ["data", "result"]) {
+    if (key in record) {
+      const nested = findArray(record[key], keys, depth + 1);
+      if (nested) {
+        return nested;
       }
     }
   }
-  return [];
+  return null;
 }
 
 function str(record: Record<string, unknown>, ...keys: string[]): string | null {
@@ -129,16 +207,94 @@ function str(record: Record<string, unknown>, ...keys: string[]): string | null 
   return null;
 }
 
-/** 秒/毫秒都兼容；返回毫秒 */
+/**
+ * 时间字段归一化成毫秒：兼容 epoch 秒 / epoch 毫秒 / ISO8601 字符串。
+ * 只认数字会把 ISO 时间的消息静默过滤掉（读到了却当成没读到）。
+ */
 function timeOf(record: Record<string, unknown>, ...keys: string[]): number | null {
   for (const key of keys) {
     const raw = record[key];
-    const value = typeof raw === "string" ? Number(raw) : raw;
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-      return value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+    if (typeof raw === "number") {
+      const ms = epochMsOf(raw);
+      if (ms !== null) {
+        return ms;
+      }
+      continue;
+    }
+    if (typeof raw === "string") {
+      const text = raw.trim();
+      if (!text) {
+        continue;
+      }
+      const ms = epochMsOf(Number(text)) ?? parseLarkLocalMs(text) ?? parseIsoMsOf(text);
+      if (ms !== null) {
+        return ms;
+      }
     }
   }
   return null;
+}
+
+/** epoch 秒（< 1e12）与毫秒都认；非法值返回 null */
+function epochMsOf(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0) {
+    return null;
+  }
+  return value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+}
+
+/**
+ * 飞书 CLI 输出的时间字段是 **+08:00 本地时间、且不带偏移**
+ * （实测 `im +messages-search` 的 `create_time` 是 `2026-12-04 15:54`）。
+ * 用 `Date.parse` 会按系统时区解释，同一字符串在 UTC / 东京 / 洛杉矶会落在不同时刻，
+ * 所以这里按固定 +08:00 拼成 ISO 再解析。
+ */
+const LARK_LOCAL_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+const SHANGHAI_OFFSET_MINUTES = 8 * 60;
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** `YYYY-MM-DD[ HH:mm[:ss]]` 按上海时区解析；字段越界返回 null，不交给 Date 自动进位 */
+function parseLarkLocalMs(text: string): number | null {
+  const match = LARK_LOCAL_TIME.exec(text);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? "0");
+  const minute = Number(match[5] ?? "0");
+  const second = Number(match[6] ?? "0");
+  // 少这一关 `2026-02-31` 会被 Date 解释成 3 月 3 日，脏数据被当成合法时间
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth(year, month) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const ms =
+    Date.UTC(year, month - 1, day, hour, minute, second) - SHANGHAI_OFFSET_MINUTES * 60_000;
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+/** 带显式时区偏移（Z / ±hh:mm）的 ISO8601：不带偏移的串不按系统时区猜 */
+const ISO_WITH_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/** ISO8601 字符串（带偏移或 Z）→ 毫秒；解析不出来返回 null */
+function parseIsoMsOf(text: string): number | null {
+  if (!ISO_WITH_ZONE.test(text)) {
+    return null;
+  }
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 /** 本地时区 ISO8601（`+messages-search` 只收带偏移的时间，不收 epoch 秒） */
@@ -272,6 +428,8 @@ interface FoundMinute {
   minuteToken: string;
   title: string;
   startedAt: number;
+  /** 纪要所有者（`description` 里的「所有者:」）；检索接口没有独立字段 */
+  ownerName: string | null;
 }
 
 /**
@@ -303,6 +461,92 @@ function nextPageTokenOf(payload: unknown): string | null {
   return null;
 }
 
+/**
+ * `minutes +search` 的条目只有 `token / display_info / meta_data`，没有 `title`、`start_time`
+ * （2026-12-04 实测）。标题与开始时间只能从这两处文本兜底，提取不到才用 token + 窗口起点。
+ */
+const MINUTE_START_IN_DESCRIPTION = /开始时间[:：]\s*([\d.]{8,10}\s*[\d:]{5,8})/;
+const MINUTE_OWNER_IN_DESCRIPTION =
+  /所有者[:：]\s*([^\n]+?)(?=\s*(?:开始时间[:：]|时长[:：]|参与者[:：]|会议[:：]|$))/;
+
+/** display_info 是自由文本，可能多行：取第一条非空行当标题 */
+function firstLineOf(text: string): string | null {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+function minuteDisplayTextOf(record: Record<string, unknown>): string | null {
+  const display = record["display_info"] ?? record["displayInfo"];
+  if (typeof display === "string") {
+    return display;
+  }
+  if (display && typeof display === "object" && !Array.isArray(display)) {
+    return str(display as Record<string, unknown>, "title", "name", "text");
+  }
+  return null;
+}
+
+/** 描述文本：优先 `meta_data.description`，扁平 `description` 也认 */
+function minuteDescriptionOf(record: Record<string, unknown>): string | null {
+  const meta = record["meta_data"] ?? record["metaData"];
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    const text = str(meta as Record<string, unknown>, "description");
+    if (text) {
+      return text;
+    }
+  }
+  return str(record, "description");
+}
+
+/** 标题：display_info 首行 → title/topic → token */
+function minuteTitleOf(record: Record<string, unknown>, fallback: string): string {
+  const displayText = minuteDisplayTextOf(record);
+  const displayTitle = displayText ? firstLineOf(displayText) : null;
+  return displayTitle ?? str(record, "title", "topic") ?? fallback;
+}
+
+/** `2026.12.02 19:31:03` → 固定 +08:00 的毫秒（补零后复用同一套本地时间解析） */
+function parseMinuteDescriptionTime(text: string): number | null {
+  const normalized = text
+    .trim()
+    .replace(/[.\-/]/g, "-")
+    .replace(/^(\d{4})-(\d{1,2})-(\d{1,2})/, (_all, year: string, month: string, day: string) =>
+      `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`,
+    );
+  return parseLarkLocalMs(normalized);
+}
+
+/** 开始时间：独立字段 → 描述里的「开始时间:」；都没有返回 null，由调用方回退窗口起点 */
+function minuteStartedAtOf(
+  record: Record<string, unknown>,
+  description: string | null,
+): number | null {
+  const direct = timeOf(record, "start_time", "startTime", "create_time");
+  if (direct !== null) {
+    return direct;
+  }
+  const match = description ? MINUTE_START_IN_DESCRIPTION.exec(description) : null;
+  return match ? parseMinuteDescriptionTime(match[1] ?? "") : null;
+}
+
+/** 所有者：独立字段 → 描述里的「所有者:」 */
+function minuteOwnerOf(
+  record: Record<string, unknown>,
+  description: string | null,
+): string | null {
+  const direct = str(record, "owner_name", "ownerName", "owner");
+  if (direct) {
+    return direct;
+  }
+  const match = description ? MINUTE_OWNER_IN_DESCRIPTION.exec(description) : null;
+  return match?.[1]?.trim() || null;
+}
+
 /** 收集一页纪要，按 token 去重后追加 */
 function collectMinutes(
   records: Array<Record<string, unknown>>,
@@ -316,10 +560,12 @@ function collectMinutes(
       continue;
     }
     seen.add(minuteToken);
+    const description = minuteDescriptionOf(record);
     found.push({
       minuteToken,
-      title: str(record, "title", "topic") ?? minuteToken,
-      startedAt: timeOf(record, "start_time", "startTime", "create_time") ?? from,
+      title: minuteTitleOf(record, minuteToken),
+      startedAt: minuteStartedAtOf(record, description) ?? from,
+      ownerName: minuteOwnerOf(record, description),
     });
   }
 }
@@ -395,26 +641,57 @@ function assertMinuteShape(record: Record<string, unknown>): Record<string, unkn
 
 /**
  * 取第一条纪要对象。
+ * - CLI 信封 `{ok:true, identity, data:{...}}` 显式解开后取纪要；
  * - 空数组 / 空对象 / 只有 title 没有产物：返回 null，由调用方当作「确实没内容」跳过；
- * - `minutes` 存在但不是数组，或首元素非空却无已知字段：形状不认识，抛 lark_unexpected_response。
+ * - `ok:false`、`minutes` 存在但不是数组、首元素非空却无已知字段：
+ *   形状不认识，抛 lark_unexpected_response。
  */
 function minuteRecordOf(payload: unknown): Record<string, unknown> | null {
-  if (Array.isArray(payload)) {
-    const first: unknown = payload[0];
+  return minuteRecordNode(payload, 0);
+}
+
+/** 信封最多套三层，超过就是结构不认识，不再继续猜 */
+const MAX_MINUTE_ENVELOPE_DEPTH = 3;
+
+function minuteRecordNode(node: unknown, depth: number): Record<string, unknown> | null {
+  if (depth > MAX_MINUTE_ENVELOPE_DEPTH) {
+    throw new Error("lark_unexpected_response");
+  }
+  if (Array.isArray(node)) {
+    const first: unknown = node[0];
     return first && typeof first === "object" && !Array.isArray(first)
       ? assertMinuteShape(first as Record<string, unknown>)
       : null;
   }
-  if (!payload || typeof payload !== "object") {
+  if (!node || typeof node !== "object") {
     throw new Error("lark_unexpected_response");
   }
-  const record = payload as Record<string, unknown>;
+  const record = node as Record<string, unknown>;
+  // CLI 明确报错：当成「没有内容」会把读取失败伪装成成功
+  if (record["ok"] === false) {
+    throw new Error("lark_unexpected_response");
+  }
   // 键名在已知字段里不代表值可用：`minutes: "oops"` 只会静默产出空结果
   if ("minutes" in record) {
     if (!Array.isArray(record["minutes"])) {
       throw new Error("lark_unexpected_response");
     }
-    return minuteRecordOf(record["minutes"]);
+    return minuteRecordNode(record["minutes"], depth + 1);
+  }
+  if (MINUTE_DETAIL_KEYS.some((key) => key in record)) {
+    return assertMinuteShape(record);
+  }
+  // CLI 信封层：内容在 data 里；data 为空说明确实没取到纪要
+  if ("data" in record) {
+    const data = record["data"];
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return record["ok"] === true ? null : assertMinuteShape(record);
+    }
+    return minuteRecordNode(data, depth + 1);
+  }
+  // 只有信封字段（如 {ok:true}）：CLI 成功但没有内容
+  if (record["ok"] === true) {
+    return null;
   }
   return assertMinuteShape(record);
 }
@@ -429,9 +706,16 @@ function minuteArtifactsOf(record: Record<string, unknown>): Record<string, unkn
 
 /** 只取总结与待办产物，不取逐字稿（体积大，且可能落盘） */
 export async function fetchMinuteArtifacts(
-  minutes: Array<{ minuteToken: string; title: string; startedAt: number }>,
+  minutes: Array<{
+    minuteToken: string;
+    title: string;
+    startedAt: number;
+    ownerName?: string | null;
+  }>,
 ): Promise<RawMinutes[]> {
   const result: RawMinutes[] = [];
+  let failures = 0;
+  let firstFailureCode: string | null = null;
   for (const minute of minutes) {
     try {
       const payload = await cliJson([
@@ -464,7 +748,8 @@ export async function fetchMinuteArtifacts(
       result.push({
         minuteToken: minute.minuteToken,
         title: minute.title,
-        ownerName: null,
+        // 检索阶段从「所有者:」解析到的名字要带下去，否则界面显示不出负责人
+        ownerName: minute.ownerName ?? null,
         startedAt: minute.startedAt,
         summary,
         todos,
@@ -477,8 +762,14 @@ export async function fetchMinuteArtifacts(
         throw error;
       }
       // 单条超时、单条 5xx 等按跳过处理，不影响整批
+      failures += 1;
+      firstFailureCode ??= code || "lark_cli_failed";
       continue;
     }
+  }
+  // 每一条都读失败时不能返回空数组：那会被上层记成「成功 0 条、只是没有行动项」
+  if (minutes.length > 0 && result.length === 0 && failures === minutes.length) {
+    throw new Error(firstFailureCode ?? "lark_cli_failed");
   }
   return result;
 }
