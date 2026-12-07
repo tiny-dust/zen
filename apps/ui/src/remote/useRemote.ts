@@ -1,14 +1,18 @@
 import type {
   RemoteWorkAutoAdvance,
   RemoteWorkFeed,
-  RemoteWorkItemDetail,
   RemoteWorkItemSession,
   RemoteWorkItemSource,
   RemoteWorkItemSummary,
+  RemoteWorkMemoryDirectory,
+  RemoteWorkMemoryEntry,
+  RemoteWorkMemoryList,
   RemoteWorkSessionState,
+  WorkItemConfirmReason,
+  WorkItemKind,
   WorkItemStatus,
 } from "@zen/shared";
-import { WORK_ITEM_STATUSES } from "@zen/shared";
+import { WORK_ITEM_STATUSES, isWorkItemConfirmReason, isWorkItemKind } from "@zen/shared";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 
 import { remoteCopy } from "./copy";
@@ -42,7 +46,8 @@ export function readPairing(value: unknown): Pairing | null {
     typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null;
   try { return { origin: relayOrigin(origin), deviceId, deviceName, token }; } catch { return null; }
 }
-type Workspace = { id: string; name: string };
+/** 中继下发的分组：kind 来自桌面（common | workspace），缺失时按 id 判断公共区。 */
+type Workspace = { id: string; name: string; kind?: "common" | "workspace" };
 type Session = { id: string; title: string; state: string; updatedAt?: string; workspaceId?: string | null };
 /**
  * 中继下发的工具段：只有状态与展示摘要。
@@ -151,12 +156,45 @@ function readTaskDetail(value: unknown): RemoteTaskDetail | null {
   };
 }
 
-/* ---------------- 飞书收集（只读） ----------------
+/* ---------------- 飞书收集 ----------------
  * 类型由 @zen/shared 定义，这里只做字段校验，避免中继/桌面版本不一致时把脏数据渲染出来。
+ * kind / confirmReason 是后加字段：旧桌面不下发时按 null（待分类 / 无原因）渲染，不按标题猜。
  */
 const WORK_SESSION_STATES: RemoteWorkSessionState[] = [
   "created", "running", "waiting_approval", "waiting_user", "ended", "failed", "unknown",
 ];
+
+/** 列表项：在 shared 摘要上补分类与待确认原因，供手机区分代码/日常与展示原因。 */
+export type RemoteWorkItem = RemoteWorkItemSummary & {
+  kind: WorkItemKind | null;
+  confirmReason: WorkItemConfirmReason | null;
+};
+
+export type RemoteWorkItemDetailView = {
+  item: RemoteWorkItem & {
+    goal: string;
+    /** 已归一为原因码；未知原因一律 run_failed */
+    blockedReason: string | null;
+    sources: RemoteWorkItemSource[];
+  };
+  session: RemoteWorkItemSession | null;
+};
+
+/** 列表 Tab：服务端按 status 分组筛选，手机不做本地假过滤。 */
+export type RemoteWorkFilter = "all" | "advancing" | "pending_confirm" | "done";
+
+/** 记忆保存入参：目录只回传桌面下发的 token，绝不传绝对路径。 */
+export type RemoteWorkMemoryInput = {
+  id?: string;
+  projectName: string;
+  aliases?: string[];
+  currentVersion?: string | null;
+  enabled?: boolean;
+  dirToken: string;
+};
+
+/** 与桌面一致的目录 token 形态；不合规一律当未选目录。 */
+const WORK_DIR_TOKEN = /^[0-9a-f]{16}$/;
 
 function textOrNull(value: unknown) {
   return typeof value === "string" && value ? value : null;
@@ -166,7 +204,7 @@ function numberOrNull(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function readWorkSummary(value: unknown): RemoteWorkItemSummary | null {
+function readWorkSummary(value: unknown): RemoteWorkItem | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   if (typeof raw.id !== "string" || !raw.id) return null;
@@ -182,6 +220,8 @@ function readWorkSummary(value: unknown): RemoteWorkItemSummary | null {
     projectHint: textOrNull(raw.projectHint),
     updatedAt,
     hasSession: raw.hasSession === true,
+    kind: isWorkItemKind(raw.kind) ? raw.kind : null,
+    confirmReason: isWorkItemConfirmReason(raw.confirmReason) ? raw.confirmReason : null,
   };
 }
 
@@ -231,18 +271,18 @@ function readWorkSession(value: unknown): RemoteWorkItemSession | null {
   };
 }
 
-function readWorkFeed(value: unknown): RemoteWorkFeed | null {
+function readWorkFeed(value: unknown): Omit<RemoteWorkFeed, "items"> & { items: RemoteWorkItem[] } | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const auto = readWorkAuto(raw.auto);
   if (typeof raw.accountScope !== "string" || !raw.accountScope || !auto) return null;
   const items = Array.isArray(raw.items)
-    ? raw.items.map(readWorkSummary).filter((item): item is RemoteWorkItemSummary => item !== null)
+    ? raw.items.map(readWorkSummary).filter((item): item is RemoteWorkItem => item !== null)
     : [];
   return { accountScope: raw.accountScope, items, nextCursor: textOrNull(raw.nextCursor), auto };
 }
 
-function readWorkDetail(value: unknown): RemoteWorkItemDetail | null {
+function readWorkDetail(value: unknown): RemoteWorkItemDetailView | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const summary = readWorkSummary(raw.item);
@@ -260,6 +300,52 @@ function readWorkDetail(value: unknown): RemoteWorkItemDetail | null {
     },
     session: readWorkSession(raw.session),
   };
+}
+
+function readWorkDir(value: unknown): RemoteWorkMemoryDirectory | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.token !== "string" || !WORK_DIR_TOKEN.test(raw.token)) return null;
+  if (typeof raw.label !== "string") return null;
+  const children = Array.isArray(raw.children)
+    ? raw.children.map(readWorkDir).filter((child): child is RemoteWorkMemoryDirectory => child !== null)
+    : [];
+  return { token: raw.token, label: raw.label, ...(children.length ? { children } : {}) };
+}
+
+function readWorkMemoryEntry(value: unknown): RemoteWorkMemoryEntry | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id || typeof raw.projectName !== "string") return null;
+  // 目录只在同时有合法 token 与 label 时才可展示/回传；否则留给用户另选。
+  const dirToken = typeof raw.dirToken === "string" && WORK_DIR_TOKEN.test(raw.dirToken) ? raw.dirToken : null;
+  return {
+    id: raw.id,
+    projectName: raw.projectName,
+    aliases: Array.isArray(raw.aliases) ? raw.aliases.filter((item): item is string => typeof item === "string") : [],
+    currentVersion: textOrNull(raw.currentVersion),
+    enabled: raw.enabled === true,
+    dirToken,
+    dirLabel: dirToken ? textOrNull(raw.dirLabel) : null,
+  };
+}
+
+function readWorkMemory(value: unknown): RemoteWorkMemoryList | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.entries) || !Array.isArray(raw.roots)) return null;
+  return {
+    entries: raw.entries.map(readWorkMemoryEntry).filter((entry): entry is RemoteWorkMemoryEntry => entry !== null),
+    roots: raw.roots.map(readWorkDir).filter((dir): dir is RemoteWorkMemoryDirectory => dir !== null),
+  };
+}
+
+/** 保存结果可能是 HTTP 错误，也可能是 200 + {ok:false,error}；统一归一成 true 或原因码。 */
+function readMemorySaveResult(value: unknown): true | string {
+  if (!value || typeof value !== "object") return "invalid_input";
+  const raw = value as Record<string, unknown>;
+  if (raw.ok === true) return true;
+  return typeof raw.error === "string" && raw.error ? raw.error : "invalid_input";
 }
 
 class RequestError extends Error {
@@ -392,6 +478,10 @@ export function useRemote(store: PairingStore) {
   const sessions = shallowRef<Session[]>([]);
   const workspaces = shallowRef<Workspace[]>([]);
   const workspaceId = shallowRef("common");
+  /** 真实工作区（不含公共区）：工作区 Tab 的选择器与新建会话都只能用这里的条目。 */
+  const workspaceOptions = computed(() =>
+    workspaces.value.filter((workspace) => workspace.kind !== "common" && workspace.id !== "common"),
+  );
   const selectedId = shallowRef<string | null>(null);
   const selectedSession = shallowRef<Session | null>(null);
   const messages = shallowRef<Message[]>([]);
@@ -420,16 +510,31 @@ export function useRemote(store: PairingStore) {
    * 飞书收集：只读视图，字段与分页都以中继（最终来自桌面）为准。
    * 手机端没有任何写动作，也不需要「操作」档位——只读设备同样可看。
    */
-  const workItems = shallowRef<RemoteWorkItemSummary[]>([]);
+  const workItems = shallowRef<RemoteWorkItem[]>([]);
   const workItemsLoading = shallowRef(false);
   const workMoreLoading = shallowRef(false);
   const workError = shallowRef("");
   /** 中继错误码：界面据此区分「桌面飞书未登录」和普通读取失败。 */
   const workErrorCode = shallowRef("");
+  /** 当前列表 Tab：切换即带 status 参数重拉，服务端筛选。 */
+  const workFilter = shallowRef<RemoteWorkFilter>("all");
+  /** 操作后的普通提示（已完成 / 分类已更新 / 已删除），刷新列表时清除。 */
+  const workNotice = shallowRef("");
+  /** 完成 / 分类 / 删除共用一个在途标记，避免连点重复提交。 */
+  const workBusy = shallowRef(false);
   const workNextCursor = shallowRef<string | null>(null);
   const workAuto = shallowRef<RemoteWorkAutoAdvance | null>(null);
-  const workDetail = shallowRef<RemoteWorkItemDetail | null>(null);
+  const workDetail = shallowRef<RemoteWorkItemDetailView | null>(null);
   const workSelectedId = shallowRef<string | null>(null);
+  /** 飞书集成记忆：名称/别名/版本/目录 token，全部由桌面投影，手机不持有绝对路径。 */
+  const workMemory = shallowRef<RemoteWorkMemoryList | null>(null);
+  const workMemoryLoading = shallowRef(false);
+  const workMemoryBusy = shallowRef(false);
+  /** 保存/删除失败的就地原因（dir_not_allowed / invalid_input / limit …）。 */
+  const workMemoryError = shallowRef("");
+  const workMemoryErrorCode = shallowRef("");
+  /** 保存成功计数：表单据此收起并清空。 */
+  const workMemorySaved = shallowRef(0);
   /** 桌面当前飞书账号的隔离键：换号时列表与详情都不再属于该账号，必须清空回读。 */
   const accountScope = shallowRef<string | null>(null);
   /** 用户看过飞书收集后为 true：重连/状态刷新时据此回读，没打开过就不后台空转请求。 */
@@ -445,11 +550,15 @@ export function useRemote(store: PairingStore) {
   let syncAgain: WebSocket | null = null;
   let olderLoading = false;
   // 归档会话中继仍会下发（桌面列表不过滤），手机侧必须先剔除，否则归档后刷新/重连会重现
-  const visibleSessions = computed(() =>
-    sessions.value.filter(
-      (session) => (session.workspaceId ?? "common") === workspaceId.value && session.state !== "archived",
-    ),
-  );
+  const visibleSessions = computed(() => {
+    const id = workspaceId.value;
+    // 工作区从桌面消失后不能退回公共区：未知目标一律当空列表，等用户重新选。
+    const known = id === "common" || workspaceOptions.value.some((workspace) => workspace.id === id);
+    if (!known) return [];
+    return sessions.value.filter(
+      (session) => (session.workspaceId ?? "common") === id && session.state !== "archived",
+    );
+  });
 
   function request<T = void>(path: string, body?: object): Promise<T> {
     const current = pairing.value;
@@ -577,7 +686,10 @@ export function useRemote(store: PairingStore) {
       if (disposed || current !== pairing.value) return;
       if (Array.isArray(result.sessions)) all.push(...result.sessions);
       if (Array.isArray(result.workspaces)) for (const workspace of result.workspaces) {
-        if (typeof workspace.id === "string" && typeof workspace.name === "string") names.set(workspace.id, workspace);
+        if (typeof workspace.id !== "string" || typeof workspace.name !== "string") continue;
+        // kind 只有桌面真实下发时才保留，缺失不去猜（id 判断公共区在 workspaceOptions 里兜底）。
+        const kind = workspace.kind === "common" || workspace.kind === "workspace" ? workspace.kind : undefined;
+        names.set(workspace.id, { id: workspace.id, name: workspace.name, ...(kind ? { kind } : {}) });
       }
       const next = result.nextCursor;
       if (!next) {
@@ -914,18 +1026,31 @@ export function useRemote(store: PairingStore) {
     }
   }
 
-  async function createSession() {
-    if (!paired.value || !online.value || busy.value || readOnly.value) return;
+  /**
+   * 新建会话必须带一个桌面已登记的真实工作区：
+   * 公共区与刷新后失效的工作区都不静默回落，直接报错让用户重选。
+   */
+  async function createSession(targetWorkspaceId: string): Promise<boolean> {
+    if (!paired.value || !online.value || busy.value || readOnly.value) return false;
+    const known = workspaceOptions.value.some((workspace) => workspace.id === targetWorkspaceId);
+    if (!known) {
+      error.value = remoteCopy.sessions.workspaceUnavailable;
+      return false;
+    }
     busy.value = true;
     error.value = "";
     try {
-      const result = await request<{ session: Session }>("/api/sessions", { workspaceId: workspaceId.value });
+      const result = await request<{ session: Session }>("/api/sessions", { workspaceId: targetWorkspaceId });
       if (!result.session?.id) throw new Error("创建会话失败，请重试。");
       sessions.value = [result.session, ...sessions.value.filter((item) => item.id !== result.session.id)];
+      // 新建后切到目标工作区，否则会话在当前筛选下不可见。
+      workspaceId.value = targetWorkspaceId;
       await selectSession(result.session.id);
       await refreshSessions();
+      return true;
     } catch (cause) {
       fail(cause);
+      return false;
     } finally {
       busy.value = false;
     }
@@ -1100,11 +1225,19 @@ export function useRemote(store: PairingStore) {
     workMoreLoading.value = false;
     workError.value = "";
     workErrorCode.value = "";
+    workFilter.value = "all";
+    workNotice.value = "";
+    workBusy.value = false;
     workNextCursor.value = null;
     workAuto.value = null;
     workDetail.value = null;
     workSelectedId.value = null;
     accountScope.value = null;
+    workMemory.value = null;
+    workMemoryLoading.value = false;
+    workMemoryBusy.value = false;
+    workMemoryError.value = "";
+    workMemoryErrorCode.value = "";
     workTracking = false;
   }
 
@@ -1139,6 +1272,25 @@ export function useRemote(store: PairingStore) {
     return true;
   }
 
+  /** 列表请求条件：status 只在非「全部」时下发，cursor 用于续页；筛选与分页始终同一条件。 */
+  function workQuery(cursor?: string | null) {
+    const params = new URLSearchParams();
+    if (workFilter.value !== "all") params.set("status", workFilter.value);
+    if (cursor) params.set("cursor", cursor);
+    const query = params.toString();
+    return query ? `?${query}` : "";
+  }
+
+  /** 切 Tab：清掉旧页与游标后按新 status 重拉（服务端筛选，不做本地假过滤）。 */
+  async function setWorkFilter(filter: RemoteWorkFilter) {
+    if (workFilter.value === filter) return;
+    workFilter.value = filter;
+    workNotice.value = "";
+    workItems.value = [];
+    workNextCursor.value = null;
+    await refreshWorkItems();
+  }
+
   async function refreshWorkItems() {
     if (!pairing.value) return;
     workTracking = true;
@@ -1146,7 +1298,7 @@ export function useRemote(store: PairingStore) {
     workError.value = "";
     workErrorCode.value = "";
     try {
-      const data = await request<unknown>("/api/work-items");
+      const data = await request<unknown>(`/api/work-items${workQuery()}`);
       if (disposed) return;
       const feed = readWorkFeed(data);
       if (!feed) throw new Error(remoteCopy.tasks.feishu.readFailed);
@@ -1173,7 +1325,7 @@ export function useRemote(store: PairingStore) {
     workError.value = "";
     workErrorCode.value = "";
     try {
-      const data = await request<unknown>(`/api/work-items?cursor=${encodeURIComponent(cursor)}`);
+      const data = await request<unknown>(`/api/work-items${workQuery(cursor)}`);
       if (disposed) return;
       const feed = readWorkFeed(data);
       if (!feed) throw new Error(remoteCopy.tasks.feishu.readFailed);
@@ -1191,6 +1343,51 @@ export function useRemote(store: PairingStore) {
     } finally {
       workMoreLoading.value = false;
     }
+  }
+
+  /** 完成 / 分类 / 删除共用：档位与在线状态先在本机挡一层，真正的门禁仍由桌面判定。 */
+  async function runWorkWrite(id: string, action: string, body: object): Promise<boolean> {
+    if (workBusy.value || readOnly.value || !online.value) return false;
+    workBusy.value = true;
+    workError.value = "";
+    workErrorCode.value = "";
+    workNotice.value = "";
+    try {
+      await request(`/api/work-items/${encodeURIComponent(id)}/${action}`, body);
+      return true;
+    } catch (cause) {
+      workFail(cause);
+      return false;
+    } finally {
+      workBusy.value = false;
+    }
+  }
+
+  /** 标记完成：待确认任务也能完成；成功后回读详情与列表，状态一律以桌面为准。 */
+  async function completeWorkItem(id: string): Promise<boolean> {
+    if (!(await runWorkWrite(id, "complete", {}))) return false;
+    workNotice.value = remoteCopy.tasks.feishu.actions.completed;
+    await refreshWorkDetail(id);
+    await refreshWorkItems();
+    return true;
+  }
+
+  /** 纠正分类：代码 / 日常二选一，成功后回读。 */
+  async function setWorkItemKind(id: string, kind: WorkItemKind): Promise<boolean> {
+    if (!(await runWorkWrite(id, "kind", { kind }))) return false;
+    workNotice.value = remoteCopy.tasks.feishu.actions.kindUpdated;
+    await refreshWorkDetail(id);
+    await refreshWorkItems();
+    return true;
+  }
+
+  /** 删除：成功后本地移除并收起详情；关联会话与删除墓碑都由桌面保留。 */
+  async function deleteWorkItem(id: string): Promise<boolean> {
+    if (!(await runWorkWrite(id, "delete", {}))) return false;
+    workItems.value = workItems.value.filter((item) => item.id !== id);
+    if (workSelectedId.value === id) leaveWorkItem();
+    workNotice.value = remoteCopy.tasks.feishu.actions.deleted;
+    return true;
   }
 
   async function refreshWorkDetail(id = workSelectedId.value) {
@@ -1226,13 +1423,100 @@ export function useRemote(store: PairingStore) {
     workErrorCode.value = "";
   }
 
+  /** 记忆失败原因码 → 文案；未知码回退成服务端/通用说明，不吞错误。 */
+  function memoryErrorText(code: string) {
+    if (!code) return "";
+    return (remoteCopy.tasks.feishu.memory.errors as Record<string, string>)[code] ?? "";
+  }
+
+  function workMemoryFail(cause: unknown) {
+    if (isAbort(cause)) return;
+    const code = cause instanceof RequestError ? cause.code ?? "" : "";
+    workMemoryErrorCode.value = code;
+    workMemoryError.value = memoryErrorText(code)
+      || (cause instanceof Error ? cause.message : remoteCopy.tasks.feishu.memory.saveFailed);
+    downgrade(cause);
+  }
+
+  async function refreshWorkMemory() {
+    if (!pairing.value) return;
+    workMemoryLoading.value = true;
+    workMemoryError.value = "";
+    workMemoryErrorCode.value = "";
+    try {
+      const data = await request<unknown>("/api/work-memory");
+      if (disposed) return;
+      const list = readWorkMemory(data);
+      if (!list) throw new Error(remoteCopy.tasks.feishu.memory.readFailed);
+      workMemory.value = list;
+    } catch (cause) {
+      if (isAbort(cause)) return;
+      const code = cause instanceof RequestError ? cause.code ?? "" : "";
+      workMemoryErrorCode.value = code;
+      workMemoryError.value = code === "lark_not_logged_in"
+        ? remoteCopy.tasks.feishu.notLoggedIn
+        : memoryErrorText(code) || (cause instanceof Error ? cause.message : remoteCopy.tasks.feishu.memory.readFailed);
+      downgrade(cause);
+    } finally {
+      workMemoryLoading.value = false;
+    }
+  }
+
+  /** 保存记忆：目录只能是桌面下发过的 token，手机既不能填也不能猜路径。 */
+  async function saveWorkMemory(input: RemoteWorkMemoryInput): Promise<boolean> {
+    if (readOnly.value || workMemoryBusy.value || !online.value) return false;
+    if (!WORK_DIR_TOKEN.test(input.dirToken)) {
+      workMemoryErrorCode.value = "dir_not_allowed";
+      workMemoryError.value = memoryErrorText("dir_not_allowed");
+      return false;
+    }
+    workMemoryBusy.value = true;
+    workMemoryError.value = "";
+    workMemoryErrorCode.value = "";
+    try {
+      const data = await request<unknown>("/api/work-memory", input);
+      const result = readMemorySaveResult(data);
+      if (result !== true) {
+        workMemoryErrorCode.value = result;
+        workMemoryError.value = memoryErrorText(result) || remoteCopy.tasks.feishu.memory.saveFailed;
+        return false;
+      }
+      // 以桌面回读结果为准：别名归一、目录标签都以服务端为准。
+      await refreshWorkMemory();
+      workMemorySaved.value += 1;
+      return true;
+    } catch (cause) {
+      workMemoryFail(cause);
+      return false;
+    } finally {
+      workMemoryBusy.value = false;
+    }
+  }
+
+  async function removeWorkMemory(id: string): Promise<boolean> {
+    if (readOnly.value || workMemoryBusy.value || !online.value) return false;
+    workMemoryBusy.value = true;
+    workMemoryError.value = "";
+    workMemoryErrorCode.value = "";
+    try {
+      await request(`/api/work-memory/${encodeURIComponent(id)}/remove`, {});
+      await refreshWorkMemory();
+      return true;
+    } catch (cause) {
+      workMemoryFail(cause);
+      return false;
+    } finally {
+      workMemoryBusy.value = false;
+    }
+  }
+
   onMounted(start);
   onUnmounted(() => {
     disposed = true;
     clearSession();
   });
 
-  return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, sessions, visibleSessions, workspaces, workspaceId, selected, selectedId,
+  return { deviceName, pairingOrigin: computed(() => pairing.value?.origin ?? null), paired, online, loading, busy, error, sessions, visibleSessions, workspaces, workspaceOptions, workspaceId, selected, selectedId,
     messages, olderCursor, usage, contextPercent, loadingOlder, generating, generationStatus, connected, start, pair, disconnect,
     access, accessKnown, readOnly, accessNotice, accessSyncState, retryAccess,
     drafts, setDraft, clearDraft,
@@ -1241,8 +1525,11 @@ export function useRemote(store: PairingStore) {
     tasks, tasksLoading, taskSelectedId, taskDetail, taskBusy, taskError,
     refreshTasks, openTask, leaveTask, refreshTaskDetail,
     workItems, workItemsLoading, workMoreLoading, workError, workErrorCode, workNextCursor, workAuto,
-    workDetail, workSelectedId, accountScope,
-    refreshWorkItems, loadMoreWorkItems, openWorkItem, leaveWorkItem, refreshWorkDetail,
+    workFilter, workNotice, workBusy, workDetail, workSelectedId, accountScope,
+    workMemory, workMemoryLoading, workMemoryBusy, workMemoryError, workMemoryErrorCode, workMemorySaved,
+    refreshWorkItems, loadMoreWorkItems, setWorkFilter, openWorkItem, leaveWorkItem, refreshWorkDetail,
+    completeWorkItem, setWorkItemKind, deleteWorkItem,
+    refreshWorkMemory, saveWorkMemory, removeWorkMemory,
     startTask: (id: string) => runTaskAction(id, "start"),
     acceptTask: (id: string) => runTaskAction(id, "accept") };
 }

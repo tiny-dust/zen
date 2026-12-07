@@ -197,8 +197,48 @@ const tabs = computed(() => [
 /** 归档入口走会话详情的确认条：选中会话后才出现，只读设备不显示。 */
 const archiveConfirm = shallowRef(false);
 
+/** 真实工作区（桌面已登记，不含公共区）：下拉筛选与新建会话共用同一份数据。 */
+const workspaceOptions = computed(() => remote.workspaceOptions.value);
+
+/** 工作区 Tab 只能筛真实工作区；目标失效时切到仍存在的第一个，没有就置空，绝不回落公共区。 */
+function ensureWorkspace() {
+  if (workspaceOptions.value.some((workspace) => workspace.id === remote.workspaceId.value)) return;
+  remote.workspaceId.value = workspaceOptions.value[0]?.id ?? "";
+}
+
+/**
+ * 新建会话：先选目录（当前只支持桌面已登记的工作区），确认后才发创建请求。
+ * 取消不发请求；选中的工作区在刷新后消失时提示并禁用确认，不静默换成公共区。
+ */
+const newSessionOpen = shallowRef(false);
+const newSessionWorkspace = shallowRef("");
+const pickedWorkspaceMissing = computed(() =>
+  Boolean(newSessionWorkspace.value) &&
+  !workspaceOptions.value.some((workspace) => workspace.id === newSessionWorkspace.value),
+);
+const canCreateSession = computed(() =>
+  remote.online.value && !remote.busy.value &&
+  Boolean(newSessionWorkspace.value) && !pickedWorkspaceMissing.value,
+);
+
+function openNewSession() {
+  newSessionWorkspace.value = "";
+  newSessionOpen.value = true;
+}
+
+function cancelNewSession() {
+  newSessionOpen.value = false;
+  newSessionWorkspace.value = "";
+}
+
+async function confirmNewSession() {
+  if (!canCreateSession.value) return;
+  if (await remote.createSession(newSessionWorkspace.value)) cancelNewSession();
+}
+
 watch(tab, (next) => {
   if (next === "common") remote.workspaceId.value = "common";
+  if (next === "workspace") ensureWorkspace();
   // 进入任务页才拉任务列表；离开时收起详情，避免下次进来看见上次的任务（两个分类都收起）。
   if (next === "tasks") void remote.refreshTasks();
   else {
@@ -206,6 +246,16 @@ watch(tab, (next) => {
     remote.leaveWorkItem();
   }
   archiveConfirm.value = false;
+  cancelNewSession();
+});
+
+/** 离开会话列表（进入某个会话 / 配对页）时收起新建弹层，避免选择残留到下次。 */
+watch(view, (next) => {
+  if (next !== "sessions") cancelNewSession();
+});
+
+watch(workspaceOptions, () => {
+  if (tab.value === "workspace") ensureWorkspace();
 });
 
 /** 任务详情借用会话页的返回按钮与标题，不新增一层导航。 */
@@ -243,6 +293,11 @@ async function openWorkSession(sessionId: string) {
   if (!remote.visibleSessions.value.some((item) => item.id === sessionId)) remote.workspaceId.value = "common";
   remote.leaveWorkItem();
   await remote.selectSession(sessionId);
+}
+
+/** 记忆表单保存：结果回传给子组件决定是否收起，失败原因就地显示。 */
+async function saveWorkMemory(input: Parameters<typeof remote.saveWorkMemory>[0], done: (ok: boolean) => void) {
+  done(await remote.saveWorkMemory(input));
 }
 
 async function archiveCurrent() {
@@ -432,6 +487,38 @@ const contextTitle = computed(() => {
       </div>
     </div>
 
+    <div
+      v-if="newSessionOpen"
+      class="remote-new-session-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="remote-new-session-title"
+    >
+      <p id="remote-new-session-title" class="remote-new-session-title">{{ remoteCopy.sessions.title }}</p>
+      <p class="remote-new-session-hint">{{ remoteCopy.sessions.hint }}</p>
+      <p class="remote-new-session-note">{{ remoteCopy.sessions.hintDetail }}</p>
+      <ul v-if="workspaceOptions.length" class="remote-new-session-list">
+        <li v-for="workspace in workspaceOptions" :key="workspace.id">
+          <Button
+            variant="outline"
+            class="remote-new-session-option"
+            :aria-pressed="newSessionWorkspace === workspace.id"
+            :class="{ 'is-picked': newSessionWorkspace === workspace.id }"
+            :disabled="remote.busy.value"
+            @click="newSessionWorkspace = workspace.id"
+          >{{ workspace.name }}</Button>
+        </li>
+      </ul>
+      <p v-else class="remote-new-session-note">{{ remoteCopy.sessions.noWorkspace }}</p>
+      <p v-if="pickedWorkspaceMissing" class="remote-new-session-warn" role="alert">{{ remoteCopy.sessions.workspaceGone }}</p>
+      <div class="remote-new-session-actions">
+        <Button size="sm" :disabled="!canCreateSession" @click="confirmNewSession">
+          {{ remote.busy.value ? remoteCopy.sessions.creating : remoteCopy.sessions.create }}
+        </Button>
+        <Button variant="ghost" size="sm" :disabled="remote.busy.value" @click="cancelNewSession">{{ remoteCopy.sessions.cancel }}</Button>
+      </div>
+    </div>
+
     <div v-if="appUpdate.next.value" class="remote-update" role="alert">
       <div class="remote-update-text">
         <strong>有新版本 {{ appUpdate.next.value.versionName }}</strong>
@@ -539,6 +626,14 @@ const contextTitle = computed(() => {
             :work-error-code="remote.workErrorCode.value"
             :work-next-cursor="remote.workNextCursor.value"
             :work-auto="remote.workAuto.value"
+            :work-filter="remote.workFilter.value"
+            :work-notice="remote.workNotice.value"
+            :work-busy="remote.workBusy.value"
+            :work-memory="remote.workMemory.value"
+            :work-memory-loading="remote.workMemoryLoading.value"
+            :work-memory-busy="remote.workMemoryBusy.value"
+            :work-memory-error="remote.workMemoryError.value"
+            :work-memory-saved="remote.workMemorySaved.value"
             :work-session-available="workSessionAvailable"
             @refresh="remote.refreshTasks"
             @open="remote.openTask"
@@ -547,9 +642,16 @@ const contextTitle = computed(() => {
             @accept="remote.acceptTask"
             @refresh-work="remote.refreshWorkItems"
             @load-more-work="remote.loadMoreWorkItems"
+            @filter-work="remote.setWorkFilter"
             @open-work="remote.openWorkItem"
             @back-work="remote.leaveWorkItem"
             @open-session="openWorkSession"
+            @complete-work="remote.completeWorkItem"
+            @set-work-kind="remote.setWorkItemKind"
+            @delete-work="remote.deleteWorkItem"
+            @refresh-memory="remote.refreshWorkMemory"
+            @save-memory="saveWorkMemory"
+            @remove-memory="remote.removeWorkMemory"
           />
         </section>
 
@@ -560,7 +662,7 @@ const contextTitle = computed(() => {
               <h2 class="remote-context-title">{{ workspaceName }}</h2>
               <p class="remote-context-meta">{{ remote.visibleSessions.value.length }} 个会话 · {{ statusLabel }}</p>
             </div>
-            <Button v-if="!remote.readOnly.value" class="remote-new-session" size="lg" :disabled="!remote.online.value || remote.busy.value" @click="remote.createSession">
+            <Button v-if="!remote.readOnly.value" class="remote-new-session" size="lg" :disabled="!remote.online.value || remote.busy.value" @click="openNewSession">
               <Plus aria-hidden="true" />
               <span>新建会话</span>
             </Button>
@@ -568,16 +670,19 @@ const contextTitle = computed(() => {
 
           <div v-if="tab === 'workspace'" class="remote-workspace-filter">
             <Select v-model="remote.workspaceId.value">
-              <SelectTrigger aria-label="选择工作区"><SelectValue placeholder="公共区" /></SelectTrigger>
+              <SelectTrigger :aria-label="remoteCopy.sessions.selectWorkspace"><SelectValue :placeholder="remoteCopy.sessions.selectWorkspace" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="common">公共区</SelectItem>
-                <SelectItem v-for="workspace in remote.workspaces.value.filter((item) => item.id !== 'common')" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</SelectItem>
+                <SelectItem v-for="workspace in workspaceOptions" :key="workspace.id" :value="workspace.id">{{ workspace.name }}</SelectItem>
               </SelectContent>
             </Select>
           </div>
 
           <p v-if="!remote.visibleSessions.value.length" class="remote-empty">
-            {{ remote.online.value ? (tab === 'common' ? '公共区还没有会话，点右上角新建一个开始。' : '这个工作区还没有会话。') : '设备离线，恢复连接后会自动加载会话。' }}
+            {{ !remote.online.value
+              ? '设备离线，恢复连接后会自动加载会话。'
+              : tab === 'common'
+                ? '公共区还没有会话，点右上角新建一个开始。'
+                : workspaceOptions.length ? remoteCopy.sessions.workspaceEmpty : remoteCopy.sessions.noWorkspace }}
           </p>
           <ul v-else class="remote-session-list">
             <li v-for="session in remote.visibleSessions.value" :key="session.id" class="remote-session-item">
@@ -780,6 +885,17 @@ const contextTitle = computed(() => {
 .remote-archive-body { margin: 0; color: var(--color-mut); font-size: 12px; }
 .remote-archive-actions { display: flex; flex: none; gap: 8px; }
 .remote-archive-actions :deep([data-slot="button"]) { min-height: 40px; }
+/* 新建会话：先选工作区再确认，取消不发请求 */
+.remote-new-session-dialog { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); }
+.remote-new-session-title { margin: 0; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
+.remote-new-session-hint { margin: 0; color: var(--color-txt-strong); font-size: 13px; }
+.remote-new-session-note { margin: 0; color: var(--color-mut); font-size: 12px; }
+.remote-new-session-warn { margin: 0; color: var(--color-danger-fg); font-size: 12px; }
+.remote-new-session-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.remote-new-session-option { min-height: 40px; }
+.remote-new-session-option.is-picked { border-color: var(--color-accent); color: var(--color-accent); }
+.remote-new-session-actions { display: flex; gap: 8px; }
+.remote-new-session-actions :deep([data-slot="button"]) { min-height: 40px; }
 
 /* 对话：单层滚动 + 底部统一操作坞 */
 .remote-conversation { display: flex; flex: 1; flex-direction: column; min-height: 0; }

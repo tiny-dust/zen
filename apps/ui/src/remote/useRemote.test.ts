@@ -53,6 +53,17 @@ let releaseStatus: (() => void) | null = null;
 let workFeed: object;
 let workDetails: Record<string, object>;
 let workFailure: { status: number; error: string } | null = null;
+/** 飞书列表请求过的完整 URL（用来断言 status 筛选与回读次数） */
+let workRequests: string[] = [];
+/** 写操作（完成/分类/删除）实际发出的请求体 */
+let workWrites: { id: string; action: string; body: Record<string, unknown> }[] = [];
+let workWriteFailure: { status: number; error: string } | null = null;
+/** 记忆接口：列表、保存结果与失败码 */
+let memoryList: { entries: object[]; roots: object[] };
+let memoryReadFailure: { status: number; error: string } | null = null;
+let memoryWrite: { status: number; error: string; ok: boolean } = { status: 0, error: "", ok: true };
+const dirToken = "0123456789abcdef";
+const rootToken = "fedcba9876543210";
 const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
   const path = new URL(url).pathname;
   if (path === "/api/pair") {
@@ -70,10 +81,36 @@ const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
   }
   if (path === "/api/sessions") return response(200, { sessions: [session], workspaces: [{ id: "common", name: "公共区" }] });
   if (path === "/api/sessions/s1") return response(200, sessionDetail);
+  // 记忆：列表与写操作共用 /api/work-memory，删除走 /:id/remove。
+  if (path === "/api/work-memory") {
+    if (options?.method === "POST") {
+      if (memoryWrite.status) return response(memoryWrite.status, { error: memoryWrite.error });
+      return response(200, memoryWrite.ok ? { ok: true, entry: memoryList.entries[0] } : { ok: false, error: memoryWrite.error });
+    }
+    return memoryReadFailure
+      ? response(memoryReadFailure.status, { error: memoryReadFailure.error })
+      : response(200, memoryList);
+  }
+  if (/^\/api\/work-memory\/[^/]+\/remove$/.test(path) && options?.method === "POST") {
+    return memoryWrite.status ? response(memoryWrite.status, { error: memoryWrite.error }) : response(200, { ok: true });
+  }
   if (path === "/api/work-items") {
+    workRequests.push(url);
     return workFailure ? response(workFailure.status, { error: workFailure.error }) : response(200, workFeed);
   }
   if (path.startsWith("/api/work-items/")) {
+    // 写操作：完成 / 分类 / 删除（中继要求带 JSON 头 + 空对象占位）
+    const action = /^\/api\/work-items\/([^/]+)\/(complete|kind|delete)$/.exec(path);
+    if (action && options?.method === "POST") {
+      workWrites.push({
+        id: decodeURIComponent(action[1]!),
+        action: action[2]!,
+        body: JSON.parse(String(options.body ?? "{}")) as Record<string, unknown>,
+      });
+      return workWriteFailure
+        ? response(workWriteFailure.status, { error: workWriteFailure.error })
+        : response(200, { ok: true, status: "done" });
+    }
     const detail = workDetails[decodeURIComponent(path.slice("/api/work-items/".length))];
     return detail ? response(200, detail) : response(404, { error: "work_item_unavailable" });
   }
@@ -116,6 +153,20 @@ beforeEach(() => {
   statusHold = null;
   releaseStatus = null;
   workFailure = null;
+  workRequests = [];
+  workWrites = [];
+  workWriteFailure = null;
+  memoryReadFailure = null;
+  memoryWrite = { status: 0, error: "", ok: true };
+  memoryList = {
+    entries: [
+      { id: "m1", projectName: "zen", aliases: ["Vela"], currentVersion: "v1", enabled: true,
+        dirToken, dirLabel: "zen" },
+      { id: "m2", projectName: "旧项目", aliases: [], currentVersion: null, enabled: false,
+        dirToken: null, dirLabel: null },
+    ],
+    roots: [{ token: rootToken, label: "", children: [{ token: dirToken, label: "zen" }] }],
+  };
   workFeed = {
     accountScope: "lark-account-a",
     items: [workItem, { ...workItem, id: "w2", title: "补齐周报", hasSession: false }],
@@ -389,5 +440,196 @@ describe("useRemote 飞书收集（只读）", () => {
     expect(app.api.workError.value).toContain("不可见");
     expect(app.api.workDetail.value).toBeNull();
     expect(app.api.workSelectedId.value).toBe("missing");
+  });
+});
+
+describe("useRemote 飞书收集（筛选与写操作）", () => {
+  it("切换 Tab 带 status 重拉，回到全部时不带 status", async () => {
+    const app = await ready();
+    await app.api.setWorkFilter("advancing");
+    await flushPromises();
+
+    expect(app.api.workFilter.value).toBe("advancing");
+    expect(workRequests.at(-1)).toBe(`${origin}/api/work-items?status=advancing`);
+
+    await app.api.setWorkFilter("all");
+    await flushPromises();
+    expect(workRequests.at(-1)).toBe(`${origin}/api/work-items`);
+    // 同一 Tab 重复点击不重复请求
+    const calls = workRequests.length;
+    await app.api.setWorkFilter("all");
+    await flushPromises();
+    expect(workRequests.length).toBe(calls);
+  });
+
+  it("分页沿用当前状态筛选", async () => {
+    const app = await ready();
+    await app.api.setWorkFilter("pending_confirm");
+    await flushPromises();
+    workRequests = [];
+    workFeed = { ...workFeed as object, nextCursor: "cursor-2" };
+    await app.api.loadMoreWorkItems();
+    await flushPromises();
+
+    expect(workRequests.at(-1)).toBe(`${origin}/api/work-items?status=pending_confirm&cursor=cursor-1`);
+  });
+
+  it("标记完成发出 POST 并回读列表与详情", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+    const listCalls = workRequests.length;
+
+    expect(await app.api.completeWorkItem("w1")).toBe(true);
+    await flushPromises();
+
+    expect(workWrites).toEqual([{ id: "w1", action: "complete", body: {} }]);
+    expect(app.api.workNotice.value).toContain("已标记完成");
+    // 回读：详情与列表都重新请求（列表按当前筛选条件）
+    expect(fetchMock.mock.calls.some(([url, options]) =>
+      String(url) === `${origin}/api/work-items/w1` && (options as RequestInit | undefined)?.method === "GET")).toBe(true);
+    expect(workRequests.length).toBeGreaterThan(listCalls);
+  });
+
+  it("纠正分类把 kind 原样发给中继", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+
+    expect(await app.api.setWorkItemKind("w1", "daily")).toBe(true);
+    expect(workWrites.at(-1)).toEqual({ id: "w1", action: "kind", body: { kind: "daily" } });
+    expect(app.api.workNotice.value).toContain("分类已更新");
+  });
+
+  it("删除后从列表移除并收起详情，提示保留关联会话", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+
+    expect(await app.api.deleteWorkItem("w1")).toBe(true);
+    await flushPromises();
+
+    expect(workWrites.at(-1)).toEqual({ id: "w1", action: "delete", body: {} });
+    expect(app.api.workItems.value.map((item) => item.id)).toEqual(["w2"]);
+    expect(app.api.workSelectedId.value).toBeNull();
+    expect(app.api.workNotice.value).toContain("关联会话");
+  });
+
+  it("只读档位不发写请求", async () => {
+    statusAccess = "view";
+    const app = await ready();
+    expect(app.api.readOnly.value).toBe(true);
+    expect(await app.api.completeWorkItem("w1")).toBe(false);
+    expect(await app.api.deleteWorkItem("w1")).toBe(false);
+    expect(workWrites).toHaveLength(0);
+  });
+
+  it("服务端回 read-only 时降级本机并透出原因", async () => {
+    // 档位声明与实际不一致：桌面拒绝后本机降级为只读，不清配对
+    workWriteFailure = { status: 403, error: "read-only" };
+    const app = await ready();
+    expect(await app.api.completeWorkItem("w1")).toBe(false);
+    expect(app.api.workErrorCode.value).toBe("read-only");
+    expect(app.api.readOnly.value).toBe(true);
+    expect(pairingStore.remove).not.toHaveBeenCalled();
+  });
+
+  it("任务已不可用时透传 work_item_unavailable", async () => {
+    workWriteFailure = { status: 404, error: "work_item_unavailable" };
+    const app = await ready();
+    expect(await app.api.setWorkItemKind("w1", "code")).toBe(false);
+    expect(app.api.workErrorCode.value).toBe("work_item_unavailable");
+    expect(app.api.workError.value).toContain("不可见");
+  });
+});
+
+describe("useRemote 飞书集成记忆", () => {
+  it("读取记忆：条目只带 token 与相对标签，目录树保留 label", async () => {
+    const app = await ready();
+    await app.api.refreshWorkMemory();
+    await flushPromises();
+
+    expect(app.api.workMemory.value?.entries.map((entry) => entry.id)).toEqual(["m1", "m2"]);
+    expect(app.api.workMemory.value?.entries[0]).toEqual(expect.objectContaining({
+      projectName: "zen", dirToken, dirLabel: "zen", enabled: true,
+    }));
+    // 目录不在授权范围内的条目没有 token，界面只能让用户重选
+    expect(app.api.workMemory.value?.entries[1]).toEqual(expect.objectContaining({ dirToken: null, dirLabel: null }));
+    expect(app.api.workMemory.value?.roots[0]).toEqual(expect.objectContaining({ token: rootToken, label: "" }));
+    expect(app.api.workMemory.value?.roots[0]?.children?.[0]).toEqual({ token: dirToken, label: "zen" });
+    expect(app.api.workMemoryError.value).toBe("");
+  });
+
+  it("保存记忆发出 token 并回读列表", async () => {
+    const app = await ready();
+    await app.api.refreshWorkMemory();
+    const reads = fetchMock.mock.calls.filter(([url, options]) =>
+      String(url) === `${origin}/api/work-memory` && (options as RequestInit | undefined)?.method !== "POST").length;
+
+    expect(await app.api.saveWorkMemory({
+      projectName: "zen", aliases: ["Vela"], currentVersion: "v1.4", enabled: true, dirToken,
+    })).toBe(true);
+    await flushPromises();
+
+    const save = fetchMock.mock.calls.find(([url, options]) =>
+      String(url) === `${origin}/api/work-memory` && (options as RequestInit | undefined)?.method === "POST");
+    expect(JSON.parse(String((save?.[1] as RequestInit).body))).toEqual({
+      projectName: "zen", aliases: ["Vela"], currentVersion: "v1.4", enabled: true, dirToken,
+    });
+    const readsAfter = fetchMock.mock.calls.filter(([url, options]) =>
+      String(url) === `${origin}/api/work-memory` && (options as RequestInit | undefined)?.method !== "POST").length;
+    expect(readsAfter).toBe(reads + 1);
+    expect(app.api.workMemorySaved.value).toBe(1);
+  });
+
+  it("本地拒绝非法目录 token，不发请求", async () => {
+    const app = await ready();
+    const before = fetchMock.mock.calls.length;
+    expect(await app.api.saveWorkMemory({ projectName: "zen", dirToken: "/Users/me/zen" })).toBe(false);
+    expect(fetchMock.mock.calls.length).toBe(before);
+    expect(app.api.workMemoryErrorCode.value).toBe("dir_not_allowed");
+    expect(app.api.workMemoryError.value).toContain("授权");
+  });
+
+  it("保存失败透传 dir_not_allowed / limit 并就地给出原因", async () => {
+    const app = await ready();
+    memoryWrite = { status: 403, error: "dir_not_allowed", ok: true };
+    expect(await app.api.saveWorkMemory({ projectName: "zen", dirToken })).toBe(false);
+    expect(app.api.workMemoryErrorCode.value).toBe("dir_not_allowed");
+    expect(app.api.workMemoryError.value).toContain("授权");
+
+    memoryWrite = { status: 200, error: "limit", ok: false };
+    expect(await app.api.saveWorkMemory({ projectName: "zen", dirToken })).toBe(false);
+    expect(app.api.workMemoryErrorCode.value).toBe("limit");
+    expect(app.api.workMemoryError.value).toContain("上限");
+  });
+
+  it("只读设备不能保存或删除记忆", async () => {
+    statusAccess = "view";
+    const app = await ready();
+    const before = fetchMock.mock.calls.length;
+    expect(await app.api.saveWorkMemory({ projectName: "zen", dirToken })).toBe(false);
+    expect(await app.api.removeWorkMemory("m1")).toBe(false);
+    expect(fetchMock.mock.calls.length).toBe(before);
+  });
+
+  it("删除记忆成功后回读列表", async () => {
+    const app = await ready();
+    await app.api.refreshWorkMemory();
+    expect(await app.api.removeWorkMemory("m1")).toBe(true);
+    await flushPromises();
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === `${origin}/api/work-memory/m1/remove`)).toBe(true);
+  });
+
+  it("飞书未登录时记忆读取给出未登录文案", async () => {
+    memoryReadFailure = { status: 409, error: "lark_not_logged_in" };
+    const app = await ready();
+    await app.api.refreshWorkMemory();
+    expect(app.api.workMemoryError.value).toContain("飞书未登录");
+    expect(app.api.workMemory.value).toBeNull();
+    expect(pairingStore.remove).not.toHaveBeenCalled();
   });
 });

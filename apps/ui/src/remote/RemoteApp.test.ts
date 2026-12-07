@@ -17,7 +17,8 @@ const device = { deviceId: "d1", deviceName: "Laptop", token };
 const pairing = { origin, ...device };
 const bearer = { Authorization: `Bearer ${token}` };
 const session = { id: "s1", title: "项目讨论", state: "idle" };
-const common = { id: "common", name: "公共区" };
+const common = { id: "common", name: "公共区", kind: "common" };
+const project = { id: "project", name: "工程", kind: "workspace" };
 
 class MockSocket {
   static instances: MockSocket[] = [];
@@ -42,6 +43,8 @@ class MockSocket {
 let storedPairing: typeof pairing | null;
 let statusDeviceId: string | undefined;
 let pages: Map<string, object>;
+/** POST /api/sessions 返回的会话：新建流程用例按需换成新 id */
+let createdSession: typeof session & { workspaceId?: string };
 
 function response(status: number, data?: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
@@ -59,7 +62,7 @@ async function fetchResponse(url: string, options?: RequestInit) {
   // 手机档位由桌面声明：这组用例覆盖可写设备，档位随状态帧下发。
   if (path === "/api/status") return response(200, { paired: true, online: true, deviceId: statusDeviceId, access: "operate" });
   if (path === "/api/logout" && options?.method === "POST") return response(204);
-  if (path === "/api/sessions" && options?.method === "POST") return response(200, { session });
+  if (path === "/api/sessions" && options?.method === "POST") return response(200, { session: createdSession });
   if (pages.has(path)) return response(200, pages.get(path));
   throw new Error(`Unexpected request: ${url}`);
 }
@@ -72,8 +75,9 @@ beforeEach(() => {
   MockSocket.instances = [];
   storedPairing = null;
   statusDeviceId = device.deviceId;
+  createdSession = session;
   pages = new Map([
-    ["/api/sessions", { sessions: [session], workspaces: [common] }],
+    ["/api/sessions", { sessions: [session], workspaces: [common, project] }],
     ["/api/sessions/s1", { session, messages: [{ id: "m1", role: "assistant", content: "旧消息" }] }],
   ]);
   vi.mocked(pairingStore.load).mockReset().mockImplementation(async () => storedPairing);
@@ -86,6 +90,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+/** 新建会话请求：只统计 POST /api/sessions，避免把列表 GET 也算进去。 */
+function createPosts() {
+  return fetchMock.mock.calls.filter(([url, options]) =>
+    String(url) === `${origin}/api/sessions` && (options as RequestInit | undefined)?.method === "POST");
+}
+
+/** 工作区下拉用 select 桩：SelectItem 的 value 会落到 option 上。 */
+const selectStub = {
+  global: { stubs: {
+    Select: {
+      props: ["modelValue"],
+      emits: ["update:modelValue"],
+      template: `<select aria-label="选择工作区" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><slot /></select>`,
+    },
+    SelectTrigger: { render: () => null },
+    SelectContent: { template: "<slot />" },
+    SelectItem: { template: "<option><slot /></option>" },
+  } },
+};
 
 function socketAt(index = 0) {
   const socket = MockSocket.instances[index];
@@ -256,44 +280,103 @@ describe("remote app pairing and conversation", () => {
     expect(restored.sent).toContainEqual({ type: "subscribe", sessionId: null });
   });
 
-  it("filters the session list when switching to a populated or empty workspace", async () => {
+  it("工作区 Tab 只列真实工作区，且只渲染该工作区会话；公共区 Tab 行为不变", async () => {
     pages.set("/api/sessions", {
       sessions: [session, { id: "s2", title: "工程会话", state: "idle", workspaceId: "project" }],
-      workspaces: [common, { id: "project", name: "工程" }, { id: "empty", name: "空白" }],
+      workspaces: [common, project, { id: "empty", name: "空白", kind: "workspace" }],
     });
-    const wrapper = await mountPaired({ global: { stubs: {
-      Select: {
-        props: ["modelValue"],
-        emits: ["update:modelValue"],
-        template: `<select aria-label="选择工作区" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><slot /></select>`,
-      },
-      SelectTrigger: { render: () => null },
-      SelectContent: { template: "<slot />" },
-      SelectItem: { template: "<option><slot /></option>" },
-    } } });
-    // 公共区 Tab 不再显示工作区选择器，切到「工作区」Tab 后再筛选。
+    const wrapper = await mountPaired(selectStub);
+    const titles = () => wrapper.findAll(".remote-session-title").map((item) => item.text());
+
+    // 公共区 Tab：不显示工作区选择器，公共区会话照旧可见
+    expect(wrapper.find('select[aria-label="选择工作区"]').exists()).toBe(false);
+    expect(titles()).toEqual([session.title]);
+
     await wrapper.findAll("button").find((item) => item.text() === "工作区")!.trigger("click");
     const select = wrapper.get<HTMLSelectElement>('select[aria-label="选择工作区"]');
-    const titles = () => wrapper.findAll(".remote-session-title").map((item) => item.text());
-    expect(select.element.value).toBe("common");
-    expect(titles()).toEqual([session.title]);
-    await select.setValue("project");
+    // 下拉只列真实工作区，公共区不再是选项
+    expect(select.findAll("option").map((item) => item.text())).toEqual(["工程", "空白"]);
+    // 进入工作区 Tab 自动落到第一个真实工作区，不会显示公共区会话
+    expect(select.element.value).toBe("project");
     expect(titles()).toEqual(["工程会话"]);
+
     await select.setValue("empty");
     expect(titles()).toEqual([]);
     expect(wrapper.get(".remote-empty").text()).toBe("这个工作区还没有会话。");
-    await select.setValue("common");
+
+    // 回到公共区：选择器消失，公共区会话恢复
+    await wrapper.findAll("button").find((item) => item.text() === "公共区")!.trigger("click");
+    expect(wrapper.find('select[aria-label="选择工作区"]').exists()).toBe(false);
     expect(titles()).toEqual([session.title]);
-    expect(wrapper.find(".remote-empty").exists()).toBe(false);
+  });
+
+  it("新建会话先选工作区：未选不能确认、取消不发请求、选中后只创建一次", async () => {
+    pages.set("/api/sessions", {
+      sessions: [session],
+      workspaces: [common, project, { id: "design", name: "设计", kind: "workspace" }],
+    });
+    createdSession = { id: "s9", title: "新会话", state: "idle", workspaceId: "project" };
+    pages.set("/api/sessions/s9", { session: createdSession, messages: [] });
+    const wrapper = await mountPaired();
+    const option = (label: string) => wrapper.findAll("button").find((item) => item.text() === label)!;
+    const createButton = () => wrapper.findAll("button").find((item) => item.text() === "创建")!;
+
+    await clickButton(wrapper, "新建会话");
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    // 未选工作区时确认禁用，且没有任何创建请求
+    expect(createButton().attributes("disabled")).toBeDefined();
+    expect(createPosts()).toHaveLength(0);
+
+    await option("工程").trigger("click");
+    await flushPromises();
+    expect(createButton().attributes("disabled")).toBeUndefined();
+
+    // 取消：不发请求，弹层收起
+    await clickButton(wrapper, "取消");
+    expect(createPosts()).toHaveLength(0);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+
+    // 重新打开不保留上次选择
+    await clickButton(wrapper, "新建会话");
+    expect(createButton().attributes("disabled")).toBeDefined();
+    await option("设计").trigger("click");
+    await flushPromises();
+    await clickButton(wrapper, "创建");
+
+    const posts = createPosts();
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String((posts[0]![1] as RequestInit).body))).toEqual({ workspaceId: "design" });
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    // 创建成功后直接进入新会话
+    expect(wrapper.find("textarea").exists()).toBe(true);
+  });
+
+  it("选中的工作区刷新后消失：提示并禁用确认，不静默回落公共区", async () => {
+    pages.set("/api/sessions", { sessions: [session], workspaces: [common, project] });
+    const wrapper = await mountPaired();
+    await clickButton(wrapper, "新建会话");
+    await wrapper.findAll("button").find((item) => item.text() === "工程")!.trigger("click");
+    await flushPromises();
+
+    // 桌面删掉该工作区后刷新连接
+    pages.set("/api/sessions", { sessions: [session], workspaces: [common] });
+    await wrapper.get('[aria-label="刷新连接"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get(".remote-new-session-warn").text()).toBe("该工作区已不在桌面列表里，请重新选择。");
+    expect(wrapper.findAll("button").find((item) => item.text() === "创建")!.attributes("disabled")).toBeDefined();
+    expect(createPosts()).toHaveLength(0);
   });
 
   it("creates and selects a session, then revokes the pairing and clears local data on disconnect", async () => {
     const wrapper = await mountPaired();
     await clickButton(wrapper, "新建会话");
+    await wrapper.findAll("button").find((item) => item.text() === "工程")!.trigger("click");
+    await flushPromises();
+    await clickButton(wrapper, "创建");
+    expect(createPosts()).toHaveLength(1);
+    expect(JSON.parse(String((createPosts()[0]![1] as RequestInit).body))).toEqual({ workspaceId: "project" });
     expect(wrapper.find("textarea").exists()).toBe(true);
-    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/sessions`, expect.objectContaining({
-      method: "POST", headers: expect.objectContaining(bearer), body: JSON.stringify({ workspaceId: "common" }),
-    }));
     await wrapper.get('[aria-label="返回会话列表"]').trigger("click");
     // 解除配对只保留在设置里，列表页不再放这个破坏性入口。
     await wrapper.findAll("button").find((item) => item.text() === "设置")!.trigger("click");

@@ -49,9 +49,14 @@ let taskPage: object;
 let workItemsPage: object;
 let workItemPage: { item: object; session: object | null };
 let workFailure: { status: number; error: string } | null;
+/** 记忆页：条目 + 授权根目录（label 为空串表示根目录本身） */
+let memoryPage: object;
+let memorySaveResult: { status: number; body: object };
 let startResult: { status: number; error?: string };
 let archiveResult: { status: number; error?: string };
 let startGate: Promise<void> | null;
+const dirToken = "0123456789abcdef";
+const rootToken = "fedcba9876543210";
 
 async function fetchResponse(url: string, options?: RequestInit) {
   const target = new URL(url);
@@ -62,8 +67,19 @@ async function fetchResponse(url: string, options?: RequestInit) {
   if (path === "/api/status") return response(200, { paired: true, online: true, deviceId: pairing.deviceId, access });
   if (path === "/api/tasks" && options?.method === "GET") return response(200, { tasks: tasksPage });
   if (path === "/api/tasks/t1" && options?.method === "GET") return response(200, taskPage);
-  if (path === "/api/work-items" && options?.method === "GET") {
+  // 飞书列表带 status 筛选（服务端筛选）与分页 cursor
+  if (target.pathname === "/api/work-items" && options?.method === "GET") {
     return workFailure ? response(workFailure.status, { error: workFailure.error }) : response(200, workItemsPage);
+  }
+  if (/^\/api\/work-items\/w1\/(complete|kind|delete)$/.test(target.pathname) && options?.method === "POST") {
+    return response(200, { ok: true, status: "done" });
+  }
+  if (target.pathname === "/api/work-memory" && options?.method === "GET") return response(200, memoryPage);
+  if (target.pathname === "/api/work-memory" && options?.method === "POST") {
+    return response(memorySaveResult.status, memorySaveResult.body);
+  }
+  if (/^\/api\/work-memory\/[^/]+\/remove$/.test(target.pathname) && options?.method === "POST") {
+    return response(200, { ok: true });
   }
   if (path === "/api/work-items/w1" && options?.method === "GET") return response(200, workItemPage);
   if (path === "/api/tasks/t1/start" && options?.method === "POST") {
@@ -124,6 +140,16 @@ beforeEach(() => {
     },
     session: { sessionId: "s1", state: "unknown", title: "推进：整理飞书任务", lastActivityAt: updatedAt, note: null },
   };
+  memoryPage = {
+    entries: [
+      { id: "m1", projectName: "zen", aliases: ["Vela"], currentVersion: "v1", enabled: true,
+        dirToken, dirLabel: "zen" },
+      { id: "m2", projectName: "旧项目", aliases: [], currentVersion: null, enabled: false,
+        dirToken: null, dirLabel: null },
+    ],
+    roots: [{ token: rootToken, label: "", children: [{ token: dirToken, label: "zen" }] }],
+  };
+  memorySaveResult = { status: 200, body: { ok: true } };
   vi.mocked(pairingStore.load).mockReset().mockImplementation(async () => storedPairing);
   vi.mocked(pairingStore.save).mockReset().mockImplementation(async (value) => { storedPairing = value; });
   vi.mocked(pairingStore.remove).mockReset().mockImplementation(async () => { storedPairing = null; });
@@ -321,6 +347,7 @@ describe("remote Lark inbox", () => {
   });
 
   it("renders the Lark detail read-only, with sources and an unsynced session state", async () => {
+    access = "view";
     const wrapper = await mountPaired();
     await openLark(wrapper);
     await wrapper.get(".remote-work-item").trigger("click");
@@ -343,7 +370,7 @@ describe("remote Lark inbox", () => {
     const labels = wrapper.findAll("button").map((item) => item.text());
     expect(labels).not.toContain("启动");
     expect(labels).not.toContain("接受");
-    expect(wrapper.text()).toContain("飞书任务与推进情况仅供查看");
+    expect(wrapper.text()).toContain("只读，需在桌面授予操作权限");
   });
 
   it("opens the linked advance session from the Lark detail", async () => {
@@ -384,5 +411,128 @@ describe("remote Lark inbox", () => {
     const labels = wrapper.findAll("button").map((item) => item.text());
     expect(labels).not.toContain("启动");
     expect(labels).not.toContain("接受");
+  });
+});
+
+describe("remote Lark inbox actions and memory", () => {
+  async function openLark(wrapper: ReturnType<typeof mount>) {
+    await openTasks(wrapper);
+    await buttonByText(wrapper, "飞书收集").trigger("click");
+    await flushPromises();
+  }
+
+  function posts() {
+    return fetchMock.mock.calls
+      .filter(([, options]) => (options as RequestInit | undefined)?.method === "POST")
+      .map(([url]) => String(url));
+  }
+
+  it("renders status tabs and refetches with the server-side status", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+
+    expect(wrapper.findAll(".remote-work-tabs button").map((item) => item.text()))
+      .toEqual(["全部", "推进中", "待确认", "已完成"]);
+
+    await buttonByText(wrapper, "推进中").trigger("click");
+    await flushPromises();
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === `${origin}/api/work-items?status=advancing`)).toBe(true);
+
+    await buttonByText(wrapper, "全部").trigger("click");
+    await flushPromises();
+    // 回到全部仍不带 status，且确实重新拉了一次
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === `${origin}/api/work-items`).length).toBeGreaterThan(1);
+  });
+
+  it("sends complete / kind / delete from the writable detail, delete only after confirming", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+
+    await buttonByText(wrapper, "标记完成").trigger("click");
+    await flushPromises();
+    expect(posts()).toContain(`${origin}/api/work-items/w1/complete`);
+
+    await buttonByText(wrapper, "日常").trigger("click");
+    await flushPromises();
+    const kindCall = fetchMock.mock.calls.find(([url]) => String(url) === `${origin}/api/work-items/w1/kind`);
+    expect(kindCall).toBeTruthy();
+    expect(JSON.parse(String((kindCall![1] as RequestInit).body))).toEqual({ kind: "daily" });
+
+    // 删除必须二次确认：第一下只出确认层，不发请求
+    const before = posts().length;
+    await buttonByText(wrapper, "删除").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".remote-work-confirm").text()).toContain("关联会话");
+    expect(posts().length).toBe(before);
+
+    await buttonByText(wrapper, "确认删除").trigger("click");
+    await flushPromises();
+    expect(posts()).toContain(`${origin}/api/work-items/w1/delete`);
+  });
+
+  it("hides every write action for a view-only device", async () => {
+    access = "view";
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+
+    const labels = wrapper.findAll("button").map((item) => item.text());
+    expect(labels).not.toContain("标记完成");
+    expect(labels).not.toContain("日常");
+    expect(labels).not.toContain("删除");
+    expect(wrapper.text()).toContain("只读，需在桌面授予操作权限");
+  });
+
+  it("lists memory entries with relative directory labels only", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await buttonByText(wrapper, "记忆").trigger("click");
+    await flushPromises();
+
+    expect(fetchMock.mock.calls.some(([url, options]) =>
+      String(url) === `${origin}/api/work-memory` && (options as RequestInit | undefined)?.method === "GET")).toBe(true);
+    expect(wrapper.findAll(".remote-memory-name").map((item) => item.text())).toEqual(["zen", "旧项目"]);
+    expect(wrapper.text()).toContain("Vela");
+    // 目录不可用的条目只给说明，不显示路径/token
+    expect(wrapper.text()).toContain("目录不在桌面授权范围内");
+    expect(wrapper.text()).not.toContain(dirToken);
+    expect(wrapper.text()).not.toContain(rootToken);
+    expect(wrapper.text()).not.toContain("/Users");
+  });
+
+  it("refuses to save without a directory, and reuses the entry token when editing", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await buttonByText(wrapper, "记忆").trigger("click");
+    await flushPromises();
+
+    // 新增：没选目录不能保存（不发请求，就地提示）
+    await buttonByText(wrapper, "新增记忆").trigger("click");
+    await flushPromises();
+    // 只填项目名、不选目录：仍不允许保存
+    await wrapper.get(".remote-memory-form input").setValue("zen");
+    const before = posts().length;
+    await wrapper.get(".remote-memory-form").trigger("submit");
+    await flushPromises();
+    expect(wrapper.get(".remote-memory-form").text()).toContain("先选择目录才能保存");
+    expect(posts().length).toBe(before);
+
+    // 编辑已有条目：目录 token 用桌面下发的，保存只回传 token
+    await buttonByText(wrapper, "取消").trigger("click");
+    await flushPromises();
+    await wrapper.findAll(".remote-memory-actions button")[0]!.trigger("click");
+    await flushPromises();
+    await wrapper.get(".remote-memory-form").trigger("submit");
+    await flushPromises();
+
+    const save = fetchMock.mock.calls.find(([url, options]) =>
+      String(url) === `${origin}/api/work-memory` && (options as RequestInit | undefined)?.method === "POST");
+    expect(save).toBeTruthy();
+    const body = JSON.parse(String((save![1] as RequestInit).body)) as Record<string, unknown>;
+    expect(body).toEqual(expect.objectContaining({ id: "m1", projectName: "zen", dirToken }));
+    expect(body).not.toHaveProperty("workspacePath");
   });
 });
