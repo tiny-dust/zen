@@ -83,6 +83,7 @@ import {
   sanitizeOutbound,
 } from "./extract";
 import type { RawMessage, WorkItemDraft } from "./extract";
+import type { ProjectWorkItem } from "./project";
 import {
   countItems,
   ensureWorkIntegrationTables,
@@ -2025,5 +2026,131 @@ describe("extract：分类字段的枚举校验", () => {
       const [draft] = parseExtractResult(JSON.stringify({ items: [item] }), 5);
       expect(draft).toMatchObject({ kind: "code", intentClear: false });
     }
+  });
+});
+
+describe("collector：飞书项目（负责+参与、未关闭/未完成）", () => {
+  const projectItem = (patch: Partial<ProjectWorkItem> = {}): ProjectWorkItem => ({
+    projectKey: "proj_a",
+    typeKey: "issue",
+    id: "1",
+    title: "登录页偶发白屏",
+    kind: "defect",
+    status: "进行中",
+    relations: ["owner", "participant"],
+    ownerSummary: "张三",
+    updatedAt: Date.parse("2026-12-01T00:00:00"),
+    url: "https://project.feishu.cn/proj_a/issue/detail/1",
+    ...patch,
+  });
+
+  it("项目工单作为一条材料进入整理，并落成带出处的任务来源", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a", projectName: "A 空间" });
+    const prompts: string[] = [];
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: async (projectKey) => {
+          expect(projectKey).toBe("proj_a");
+          return [projectItem()];
+        },
+        extract: async (prompt) => {
+          prompts.push(prompt);
+          return JSON.stringify({
+            items: [
+              {
+                title: "登录页偶发白屏",
+                ownerSelf: true,
+                ownerName: null,
+                dueAt: null,
+                projectHint: "A 空间",
+                goal: "定位并修复登录页白屏",
+                kind: "code",
+                intentClear: true,
+                // 本轮只有项目材料：下标 0 就是这张工单
+                sourceIndexes: [0],
+              },
+            ],
+          });
+        },
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    // 提示词里带出处、状态与关联关系
+    expect(prompts[0]).toContain("飞书项目·缺陷「登录页偶发白屏」");
+    expect(prompts[0]).toContain("状态：进行中");
+    expect(prompts[0]).toContain("关联：负责+参与");
+    expect(result.sources.find((source) => source.id === "feishu_project")).toMatchObject({
+      status: "ok",
+      count: 1,
+    });
+
+    const [item] = listItems({ ownerOpenId: "ou_self" });
+    const source = item?.sources.find((entry) => entry.kind === "project");
+    expect(source?.sourceName).toContain("飞书项目·缺陷·登录页偶发白屏");
+    expect(source?.excerpt).toContain("状态：进行中");
+    expect(source?.excerpt).toContain("https://project.feishu.cn");
+    expect(source?.url).toBe("https://project.feishu.cn/proj_a/issue/detail/1");
+  });
+
+  it("只有项目来源且读取失败：整批判失败并写原因，不记「成功 0 条」", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: async () => {
+          throw new Error("meegle_cli_missing");
+        },
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("meegle_cli_missing");
+    expect(result.itemsNew).toBe(0);
+    const run = listRuns("ou_self")[0];
+    expect(run?.ok).toBe(false);
+    expect(run?.error).toBe("meegle_cli_missing");
+    const project = run?.sources.find((source) => source.id === "feishu_project");
+    expect(project?.status).toBe("failed");
+    // 提示必须可执行（装 CLI），且不含凭据
+    expect(project?.hint).toContain("meegle");
+  });
+
+  it("状态口径未验证：报 state_filter_unverified，不落任何项目任务", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: async () => {
+          throw new Error("state_filter_unverified");
+        },
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("state_filter_unverified");
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    const project = result.sources.find((source) => source.id === "feishu_project");
+    expect(project?.status).toBe("failed");
+    expect(project?.hint).toBeTruthy();
+  });
+
+  it("只配了旧链接（没迁移成空间）：记 failed 并给出提示，不猜空间、也不报「成功 0 条」", async () => {
+    state.settings = baseSettings({ projectUrl: "https://project.feishu.cn/x/y" });
+    const readProject = vi.fn(async () => [projectItem()]);
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { readProjectWorkItems: readProject },
+    });
+
+    expect(readProject).not.toHaveBeenCalled();
+    const project = result.sources.find((source) => source.id === "feishu_project");
+    expect(project?.status).toBe("failed");
+    expect(project?.reason).toBe("project_unsupported");
+    expect(project?.hint).toBeTruthy();
+    // 本批没有其它材料：整批失败（不能看起来像「项目里确实没有待办」）
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("project_unsupported");
   });
 });

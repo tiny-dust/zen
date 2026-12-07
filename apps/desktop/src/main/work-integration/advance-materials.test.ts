@@ -388,8 +388,9 @@ describe("飞书项目：未接通时如实记录，不假装成功 0 条", () =
       count: 0,
       reason: "project_unsupported",
     });
-    // 可执行提示随记录一起落库，界面不用自己维护原因码到文案的映射
-    expect(project?.hint).toContain("meegle-cli");
+    // 可执行提示随记录一起落库，界面不用自己维护原因码到文案的映射。
+    // 只配了旧链接时，下一步是「重新选择项目空间」（选完才会走到装 CLI / 登录那几步）
+    expect(project?.hint).toContain("项目空间");
     // 没有任何材料时不能记「成功 0 条」
     expect(result.ok).toBe(false);
     expect(result.error).toBe("project_unsupported");

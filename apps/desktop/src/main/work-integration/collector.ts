@@ -24,12 +24,12 @@ import {
   sanitizeOutbound,
   sourceRefsOf,
 } from "./extract";
-import type { ExtractInput, RawLink, RawMessage, RawMinutes } from "./extract";
+import type { ExtractInput, RawLink, RawMessage, RawMinutes, RawProjectItem } from "./extract";
 import {
-  PROJECT_NOT_AUTHORIZED,
-  PROJECT_UNSUPPORTED,
-  PROJECT_UNSUPPORTED_HINT,
+  projectFailureHint,
+  projectWorkItemKey,
   readProjectWorkItems,
+  relationLabel,
 } from "./project";
 import type { ProjectWorkItem } from "./project";
 import { markDocSourceScanned, readWorkIntegrationSettings } from "./settings";
@@ -42,7 +42,7 @@ import {
 import type { LinkOutcome } from "./sources";
 import { finishRun, startRun, upsertItem } from "./store";
 
-/** 供测试替换的读取与整理实现；生产默认走 lark-cli 与当前模型 */
+/** 供测试替换的读取与整理实现；生产默认走 lark-cli / meegle 与当前模型 */
 export interface CollectorDeps {
   readAuth: typeof readLarkAuthSnapshot;
   /** 群里明确 @ 我的消息 */
@@ -57,10 +57,10 @@ export interface CollectorDeps {
   /** 读文档来源里的飞书文档 / 知识库正文 */
   readFeishuDoc: (url: string) => Promise<FeishuDoc>;
   /**
-   * 读飞书项目里与本人相关的需求/缺陷。
-   * 默认实现只抛 project_unsupported（本机没有 meegle-cli），接通后替换这里即可。
+   * 读飞书项目里与本人相关（负责 + 参与）、未关闭/未完成的需求与缺陷。
+   * 入参是空间标识（simple_name / project_key），不是链接。
    */
-  readProjectWorkItems: (url: string) => Promise<ProjectWorkItem[]>;
+  readProjectWorkItems: (projectKey: string) => Promise<ProjectWorkItem[]>;
   extract: (prompt: string) => Promise<string>;
 }
 
@@ -71,15 +71,16 @@ const defaultDeps: CollectorDeps = {
   searchMinutes: searchMinutesViaCli,
   fetchMinuteArtifacts,
   readFeishuDoc,
-  readProjectWorkItems,
+  readProjectWorkItems: (projectKey) => readProjectWorkItems({ projectKey }),
   extract: (prompt) => completeOnce(prompt, { maxTokens: 2000, timeoutMs: 120_000 }),
 };
 
-/** 一次收集的原始材料：消息、纪要、文档正文 */
+/** 一次收集的原始材料：消息、纪要、文档正文、项目工单 */
 interface Materials {
   messages: RawMessage[];
   minutes: RawMinutes[];
   links: RawLink[];
+  projectItems: RawProjectItem[];
 }
 
 let collecting = false;
@@ -100,15 +101,51 @@ export interface CollectResult {
 /** 一个来源都没查成：不调模型，批记录里说明原因 */
 const NO_SOURCE_ERROR = "no_granted_source";
 
-/** 只认「项目读取未接通/无权限」这类原因码，用于整批判定，不吞其它错误 */
+/**
+ * 项目来源的失败码（含旧的 project_unsupported）：本批只有项目来源且失败时，
+ * 整批要按失败记，不能写成「成功 0 条」。
+ */
+const PROJECT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "project_unsupported",
+  "meegle_cli_missing",
+  "meegle_not_logged_in",
+  "meegle_no_access",
+  "meegle_cli_failed",
+  "meegle_query_incomplete",
+  "meegle_type_unresolved",
+  "state_filter_unverified",
+]);
+
+/** 原因码可能是「码: 细节」（CLI 失败会带上简短细节），判定与提示只认冒号前的码 */
+function reasonCodeOf(reason: string | null): string {
+  return (reason ?? "").split(":")[0]?.trim() ?? "";
+}
+
 function isProjectFailure(status: WorkSourceStatus): boolean {
   return (
     status.id === "feishu_project" &&
     status.status !== "ok" &&
     status.status !== "skipped" &&
-    typeof status.reason === "string" &&
-    status.reason.startsWith("project_")
+    PROJECT_FAILURE_CODES.has(reasonCodeOf(status.reason))
   );
+}
+
+/** 项目工单 → 提示词材料：只带结构化摘要，不回读正文 */
+function toRawProjectItem(item: ProjectWorkItem, projectName: string | null): RawProjectItem {
+  return {
+    key: projectWorkItemKey(item),
+    projectKey: item.projectKey,
+    projectName,
+    typeKey: item.typeKey,
+    id: item.id,
+    kind: item.kind,
+    title: item.title,
+    status: item.status,
+    relation: relationLabel(item.relations),
+    ownerSummary: item.ownerSummary,
+    updatedAt: item.updatedAt,
+    url: item.url,
+  };
 }
 
 /**
@@ -130,6 +167,7 @@ export async function collectNow(options: {
   collecting = true;
   const deps: CollectorDeps = { ...defaultDeps, ...options.deps };
   const settings = readWorkIntegrationSettings();
+  const projectKey = settings.projectKey ?? null;
   const now = Date.now();
   const windowStart = now - settings.lookbackMinutes * 60_000;
   const emit = (event: Omit<WorkCollectEvent, "runId">) => options.onEvent?.({ runId: "", ...event });
@@ -157,7 +195,7 @@ export async function collectNow(options: {
     emitRun({ phase: "started" });
 
     const granted = new Set(auth.userScopes);
-    const materials: Materials = { messages: [], minutes: [], links: [] };
+    const materials: Materials = { messages: [], minutes: [], links: [], projectItems: [] };
     const messages = materials.messages;
     const minutes = materials.minutes;
     const sources: WorkSourceStatus[] = [];
@@ -168,13 +206,22 @@ export async function collectNow(options: {
       id: WorkSourceId,
       fetch: () => Promise<number>,
     ): Promise<void> => {
-      const gate = gateForSource(id, granted, { projectUrl: settings.projectUrl });
+      const gate = gateForSource(id, granted, {
+        projectKey,
+        projectUrl: settings.projectUrl,
+      });
       if (!gate.ok) {
         // 缺哪些 scope 一并带上，界面才说得清「缺 search:message」而不是只写「已跳过」
         const reason = gate.missing.length
           ? `${gate.reason}:${gate.missing.join(",")}`
           : gate.reason;
-        sources.push({ id, status: "skipped", count: 0, reason });
+        // 项目来源被挡下时同样给可执行提示（旧链接没迁移成空间等情况）
+        const hint = id === "feishu_project" ? projectFailureHint(reason) : null;
+        // 只配了旧链接（还没解析成空间）属于「配置了但读不了」：记 failed 而不是 skipped，
+        // 否则本批看起来像「成功 0 条」，用户会以为项目里真的没有待办。
+        const status: WorkSourceStatus["status"] =
+          id === "feishu_project" && reason === "project_unsupported" ? "failed" : "skipped";
+        sources.push({ id, status, count: 0, reason, ...(hint ? { hint } : {}) });
         return;
       }
       emitRun({ phase: "fetching", detail: id });
@@ -184,8 +231,16 @@ export async function collectNow(options: {
       } catch (error) {
         const code = errorCodeOf(error);
         failureCodes.push(code);
+        // 项目来源失败带上可执行提示（装 CLI / 登录 / 状态口径），界面不用自己维护映射
+        const hint = id === "feishu_project" ? projectFailureHint(reasonCodeOf(code)) : null;
         // 权限/登录类才算 denied；超时、CLI 失败等只是「读取失败」，不能引导用户去查权限
-        sources.push({ id, status: statusOfError(code), count: 0, reason: code });
+        sources.push({
+          id,
+          status: statusOfError(code),
+          count: 0,
+          reason: code,
+          ...(hint ? { hint } : {}),
+        });
       }
     };
 
@@ -208,35 +263,17 @@ export async function collectNow(options: {
       return artifacts.length;
     });
 
-    // 飞书项目：已配置项目地址时走注入的读取实现。
-    // 本机默认实现直接抛 project_unsupported —— 如实记「未接通」，不伪造需求/缺陷，
-    // 也不记成「成功 0 条」。没配地址时保持原有门禁（能力未验证 → 跳过）。
-    if (settings.projectUrl) {
-      emitRun({ phase: "fetching", detail: "feishu_project" });
-      try {
-        const items = await deps.readProjectWorkItems(settings.projectUrl);
-        sources.push({ id: "feishu_project", status: "ok", count: items.length, reason: null });
-      } catch (error) {
-        const code = errorCodeOf(error);
-        failureCodes.push(code);
-        // 未接通/未授权都给可执行提示；其它错误（超时/未知）不猜原因
-        const hint =
-          code === PROJECT_UNSUPPORTED
-            ? PROJECT_UNSUPPORTED_HINT
-            : code === PROJECT_NOT_AUTHORIZED
-              ? "已检测到项目读取能力，但当前账号没有该项目的访问权限：请在桌面完成项目授权或确认项目地址。"
-              : null;
-        sources.push({
-          id: "feishu_project",
-          status: statusOfError(code),
-          count: 0,
-          reason: code,
-          ...(hint ? { hint } : {}),
-        });
+    // 飞书项目：只配了旧链接（还没迁移成 projectKey）时 gate 会跳过并说明原因；
+    // 配了 projectKey 才真的读，读到的每条工单作为一条材料进入整理。
+    await runSource("feishu_project", async () => {
+      if (!projectKey) {
+        return 0;
       }
-    } else {
-      await runSource("feishu_project", async () => 0);
-    }
+      const items = await deps.readProjectWorkItems(projectKey);
+      const projectName = settings.projectName ?? null;
+      materials.projectItems.push(...items.map((item) => toRawProjectItem(item, projectName)));
+      return items.length;
+    });
 
     // 内置来源的结局先定格：文档来源的失败只体现在各自那一行，
     // 不能把整批改判成失败（否则每次定时收集都会多一条红色错误）。
@@ -264,7 +301,7 @@ export async function collectNow(options: {
     const succeeded = allStatuses.filter((source) => source.status === "ok");
     // 本批实际覆盖的会话数（群聊/私聊按 chat_id 去重）；消息为空时就是 0
     const chatCount = new Set(messages.map((message) => message.chatId)).size;
-    // 项目读取未接通时的原因码：本批若没有其它可用材料，不能记成「成功 0 条」
+    // 项目读取未接通/口径未验证时的原因码：本批若没有其它可用材料，不能记成「成功 0 条」
     const projectError = sources.find(isProjectFailure)?.reason ?? null;
 
     // 所有来源都被挡下：明确说明，绝不调模型，也不假装「成功 0 条」
@@ -352,13 +389,13 @@ async function persistMaterials(args: {
   settings: WorkIntegrationSettings;
   materials: Materials;
   sources: WorkSourceStatus[];
-  /** 项目读取失败的原因码（project_unsupported 等）；null 表示项目来源正常或未配置 */
+  /** 项目读取失败的原因码（meegle_* / state_filter_unverified）；null 表示项目来源正常或未配置 */
   projectError: string | null;
   deps: CollectorDeps;
   emitRun: (event: Omit<WorkCollectEvent, "runId">) => void;
 }): Promise<{ ok: boolean; error?: string; itemsNew: number; itemsMerged: number }> {
   const { runId, settings, materials, sources, projectError, deps, emitRun } = args;
-  const { messages, minutes, links } = materials;
+  const { messages, minutes, links, projectItems } = materials;
   const chatCount = new Set(messages.map((message) => message.chatId)).size;
 
   emitRun({
@@ -369,7 +406,7 @@ async function persistMaterials(args: {
   // 查了但什么也没拿到：成功 0 条（不是失败），也不调模型；
   // 部分来源的失败只体现在 sources，不能写成批级 error。
   // 例外：项目来源没接通且本批没有任何材料 —— 不能报「成功 0 条」。
-  if (!messages.length && !minutes.length && !links.length) {
+  if (!messages.length && !minutes.length && !links.length && !projectItems.length) {
     if (projectError) {
       finishRun(runId, {
         ok: false,
@@ -396,6 +433,7 @@ async function persistMaterials(args: {
     messages,
     minutes,
     links,
+    projectItems,
     maxItems: settings.maxItemsPerRun,
   };
   let raw = "";
@@ -433,6 +471,8 @@ async function persistMaterials(args: {
   // 文档来源的 count 记「本条文档贡献了几条任务」：读到内容但没提取出任务 → 0，不是失败
   const linkCounts = new Map<string, number>();
   const linkOffset = messages.length + minutes.length;
+  // 项目材料排在链接之后，下标与 buildExtractPrompt 的编号顺序一致
+  const projectOffset = linkOffset + links.length;
   for (const draft of drafts) {
     for (const index of draft.sourceIndexes) {
       const ref = refs[index];
@@ -489,6 +529,26 @@ async function persistMaterials(args: {
             sentAt: null,
             excerpt: sanitizeOutbound(link.content, 200),
             url: link.url,
+          };
+        }
+        // 项目工单：只留标题/状态/类型/关联/链接，推进时带的就是这些（不回读正文）
+        if (ref.kind === "project") {
+          const entry = projectItems[ref.index - projectOffset];
+          if (!entry) {
+            return null;
+          }
+          const kindLabel = entry.kind === "defect" ? "缺陷" : "需求";
+          return {
+            kind: "project" as const,
+            sourceId: entry.key,
+            sourceName: `飞书项目·${kindLabel}·${entry.title}`,
+            authorName: entry.ownerSummary,
+            sentAt: entry.updatedAt,
+            excerpt: sanitizeOutbound(
+              `状态：${entry.status ?? "未知"}；类型：${kindLabel}；关联：${entry.relation}；链接：${entry.url}`,
+              200,
+            ),
+            url: entry.url,
           };
         }
         const entry = minutes[ref.index - messages.length];
@@ -611,6 +671,7 @@ export async function scanDocSources(options: {
         messages: [],
         minutes: [],
         links: outcomes.flatMap((outcome) => (outcome.material ? [outcome.material] : [])),
+        projectItems: [],
       },
       sources,
       projectError: null,

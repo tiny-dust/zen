@@ -42,8 +42,16 @@ export function linkStatusId(sourceId: string): `link:${string}` {
   return `link:${sourceId}`;
 }
 
-/** 查了但被拒的错误码：权限不够或登录态失效；其余（超时 / CLI 失败 / 类型不支持）只是读取失败 */
-const DENIED_CODES = ["lark_permission_denied", "lark_not_logged_in"];
+/**
+ * 查了但被拒的错误码：权限不够或登录态失效；其余（超时 / CLI 失败 / 类型不支持）只是读取失败。
+ * 飞书项目走 meegle CLI，未登录 / 无空间权限同样是「被拒」，界面应引导去登录或要权限。
+ */
+const DENIED_CODES = [
+  "lark_permission_denied",
+  "lark_not_logged_in",
+  "meegle_not_logged_in",
+  "meegle_no_access",
+];
 
 export function errorCodeOf(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);

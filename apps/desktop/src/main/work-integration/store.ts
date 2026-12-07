@@ -390,8 +390,15 @@ function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
     const list = map.get(row.item_id) ?? [];
     list.push({
       id: row.id,
-      // 只有 link 沿用「文档来源」语义；其余历史数据一律按对话摘录读
-      kind: row.kind === "minutes" ? "minutes" : row.kind === "link" ? "link" : "chat",
+      // minutes / link / project 各自保留语义；其余历史数据一律按对话摘录读
+      kind:
+        row.kind === "minutes"
+          ? "minutes"
+          : row.kind === "link"
+            ? "link"
+            : row.kind === "project"
+              ? "project"
+              : "chat",
       sourceId: row.source_id,
       sourceName: row.source_name,
       authorName: row.author_name,
