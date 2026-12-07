@@ -7,11 +7,13 @@ import {
   isWorkAccessDayPolicy,
   MAX_WORK_DOC_SOURCES,
   normalizeWorkLinkUrl,
+  normalizeWorkProjectKey,
   normalizeWorkProjectUrl,
   WORK_DOC_SOURCE_MIN_INTERVAL_MINUTES,
 } from "@zen/shared";
 
 import { zenRoot } from "../zen-dir";
+import { decodeProjectKeyFromUrl } from "./meegle";
 
 /**
  * 设置单独落 ~/.zen/work-integration.json，不进 AgentSettings：
@@ -118,6 +120,19 @@ function pickKnownFields(raw: unknown): Partial<WorkIntegrationSettings> {
   } else if (record["projectUrl"] === null) {
     picked.projectUrl = null;
   }
+  // 项目空间：新字段（simple_name / project_key），非法值一律当「没配」
+  const projectKey = normalizeWorkProjectKey(record["projectKey"]);
+  if (projectKey) {
+    picked.projectKey = projectKey;
+  } else if (record["projectKey"] === null) {
+    picked.projectKey = null;
+  }
+  if (typeof record["projectName"] === "string") {
+    const name = record["projectName"].trim();
+    picked.projectName = name ? name.slice(0, MAX_LABEL) : null;
+  } else if (record["projectName"] === null) {
+    picked.projectName = null;
+  }
   // 文档来源：新字段优先，旧字段 `sources` 只作为迁移来源读取一次
   if (Array.isArray(record["docSources"])) {
     picked.docSources = sanitizeDocSources(record["docSources"]);
@@ -125,6 +140,37 @@ function pickKnownFields(raw: unknown): Partial<WorkIntegrationSettings> {
     picked.docSources = sanitizeDocSources(record["sources"]);
   }
   return picked;
+}
+
+/**
+ * 旧链接 → 空间标识的解析器（`meegle url decode`，离线）。
+ * 只读路径是同步的，所以这里同步调用；解析结果按 URL 记忆，避免每次读设置都起子进程。
+ */
+let projectKeyResolver: (url: string) => string | null = decodeProjectKeyFromUrl;
+const migratedKeys = new Map<string, string | null>();
+
+/**
+ * 注入点（测试用）：传 null 恢复默认真实实现。
+ * 同时清空迁移缓存，避免上一组用例的结果污染下一组。
+ */
+export function setProjectKeyResolver(resolver: ((url: string) => string | null) | null): void {
+  projectKeyResolver = resolver ?? decodeProjectKeyFromUrl;
+  migratedKeys.clear();
+}
+
+function resolveProjectKeyFromUrl(url: string): string | null {
+  if (migratedKeys.has(url)) {
+    return migratedKeys.get(url) ?? null;
+  }
+  let key: string | null = null;
+  try {
+    key = normalizeWorkProjectKey(projectKeyResolver(url));
+  } catch {
+    // 解析失败（没装 CLI、输出格式变了）→ 落 null，保留旧链接继续显示「未接通」
+    key = null;
+  }
+  migratedKeys.set(url, key);
+  return key;
 }
 
 export function readWorkIntegrationSettings(): WorkIntegrationSettings {
@@ -138,7 +184,19 @@ export function readWorkIntegrationSettings(): WorkIntegrationSettings {
         known.docSources = [];
       }
     }
-    return { ...DEFAULT_WORK_INTEGRATION_SETTINGS, ...known };
+    const settings: WorkIntegrationSettings = {
+      ...DEFAULT_WORK_INTEGRATION_SETTINGS,
+      ...known,
+    };
+    // 旧配置只有链接：读时尝试迁移成 projectKey（不写盘，等下次保存；
+    // 迁移失败保持 null，界面继续按「未接通」提示，不猜空间）
+    if (!settings.projectKey && settings.projectUrl) {
+      const migrated = resolveProjectKeyFromUrl(settings.projectUrl);
+      if (migrated) {
+        settings.projectKey = migrated;
+      }
+    }
+    return settings;
   } catch {
     return { ...DEFAULT_WORK_INTEGRATION_SETTINGS };
   }
@@ -149,13 +207,24 @@ export function writeWorkIntegrationSettings(
 ): WorkIntegrationSettings {
   // patch 也可能来自旧渲染层，落盘前同样只留白名单字段；
   // 旧字段 sources 若被旧界面传来，按文档来源接收，写回时只写 docSources。
+  const known = pickKnownFields(patch);
   const next: WorkIntegrationSettings = {
     ...readWorkIntegrationSettings(),
-    ...pickKnownFields(patch),
+    ...known,
   };
   // 间隔下限 15 分钟，避免把 lark-cli 打满
   next.intervalMinutes = Math.max(15, Math.round(next.intervalMinutes || 60));
   next.maxItemsPerRun = Math.min(60, Math.max(1, Math.round(next.maxItemsPerRun || 30)));
+  // 新字段是唯一真相：一旦有了 projectKey（或本次显式清空），旧链接不再保留。
+  // 否则先清空项目、之后又从旧链接自动迁回来，用户会看到「删了又回来了」。
+  const patchTouchedProjectKey = "projectKey" in known;
+  if (next.projectKey || patchTouchedProjectKey) {
+    next.projectUrl = null;
+  }
+  // 显式清空空间时，展示名一起清掉（否则界面上会留着旧空间名）
+  if (patchTouchedProjectKey && !next.projectKey) {
+    next.projectName = null;
+  }
   const file = settingsFile();
   mkdirSync(dirname(file), { recursive: true });
   // 只写当前结构：读过的旧 sources 会以 docSources 落盘，旧字段不再回写

@@ -14,6 +14,7 @@ import {
   markDocSourceScanned,
   readWorkIntegrationSettings,
   sanitizeDocSources,
+  setProjectKeyResolver,
   writeWorkIntegrationSettings,
 } from "./settings";
 
@@ -21,9 +22,12 @@ const settingsFile = () => join(state.root, "work-integration.json");
 
 beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), "zen-wi-settings-"));
+  // 默认不跑真实 meegle：迁移解析器换成「解析不出来」，需要的用例自己覆盖
+  setProjectKeyResolver(() => null);
 });
 
 afterEach(() => {
+  setProjectKeyResolver(null);
   rmSync(state.root, { recursive: true, force: true });
 });
 
@@ -39,11 +43,15 @@ describe("work-integration 设置读写", () => {
       "intervalMinutes",
       "lookbackMinutes",
       "maxItemsPerRun",
+      "projectKey",
+      "projectName",
       "projectUrl",
       "workspacePath",
     ]);
-    // 旧配置没有文档来源与项目地址
+    // 旧配置没有文档来源与项目空间
     expect(settings.docSources).toEqual([]);
+    expect(settings.projectKey).toBeNull();
+    expect(settings.projectName).toBeNull();
     expect(settings.projectUrl).toBeNull();
     // 旧配置没有该字段：默认「每天」，不改变原有收集节奏
     expect(settings.accessDayPolicy).toBe("all");
@@ -76,6 +84,8 @@ describe("work-integration 设置读写", () => {
       maxItemsPerRun: 10,
       lookbackMinutes: 120,
       accessDayPolicy: "all",
+      projectKey: null,
+      projectName: null,
       projectUrl: null,
       docSources: [],
     });
@@ -361,5 +371,79 @@ describe("飞书项目地址：单条、与文档地址同规则、不校验域�
     const settings = readWorkIntegrationSettings();
     expect(settings.projectUrl).toBeNull();
     expect(settings.enabled).toBe(true);
+  });
+});
+
+describe("飞书项目空间 projectKey：主字段 + 旧链接迁移", () => {
+  it("旧配置只有 projectUrl：读时用 url decode 迁移成 projectKey，且不落盘", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ projectUrl: "https://project.feishu.cn/ips_project/issue/detail/1" }),
+      "utf8",
+    );
+    setProjectKeyResolver((url) => (url.includes("ips_project") ? "ips_project" : null));
+
+    const settings = readWorkIntegrationSettings();
+    expect(settings.projectKey).toBe("ips_project");
+    expect(settings.projectName).toBeNull();
+    // 迁移只发生在读取路径：文件里仍然是旧字段，等用户下次保存才落新字段
+    const onDisk = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>;
+    expect(onDisk["projectUrl"]).toBe("https://project.feishu.cn/ips_project/issue/detail/1");
+    expect(onDisk).not.toHaveProperty("projectKey");
+  });
+
+  it("迁移失败：projectKey 落 null，旧链接保留（界面继续按「未接通」提示）", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ projectUrl: "https://meegle.example.com/p/1" }),
+      "utf8",
+    );
+    setProjectKeyResolver(() => null);
+
+    const settings = readWorkIntegrationSettings();
+    expect(settings.projectKey).toBeNull();
+    expect(settings.projectUrl).toBe("https://meegle.example.com/p/1");
+  });
+
+  it("保存 projectKey：清掉旧链接，只写新字段", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ projectUrl: "https://project.feishu.cn/ips_project/x" }),
+      "utf8",
+    );
+    writeWorkIntegrationSettings({ projectKey: "ips_project", projectName: "IPS 项目" });
+
+    const onDisk = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>;
+    expect(onDisk["projectKey"]).toBe("ips_project");
+    expect(onDisk["projectName"]).toBe("IPS 项目");
+    // 旧字段不再保留，避免「清空后又被旧链接迁回」
+    expect(onDisk["projectUrl"]).toBeNull();
+    expect(readWorkIntegrationSettings().projectKey).toBe("ips_project");
+  });
+
+  it("清空 projectKey：projectName 与旧链接一起清掉", () => {
+    writeWorkIntegrationSettings({ projectKey: "ips_project", projectName: "IPS" });
+    writeWorkIntegrationSettings({ projectKey: null });
+
+    const settings = readWorkIntegrationSettings();
+    expect(settings.projectKey).toBeNull();
+    expect(settings.projectName).toBeNull();
+    expect(settings.projectUrl).toBeNull();
+  });
+
+  it("非法 projectKey / projectName 落回 null（脏值不参与读取）", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ projectKey: "has space", projectName: 5 }),
+      "utf8",
+    );
+    const settings = readWorkIntegrationSettings();
+    expect(settings.projectKey).toBeNull();
+    expect(settings.projectName).toBeNull();
+  });
+
+  it("project_key（24 位十六进制）也能存：两种标识都合法", () => {
+    writeWorkIntegrationSettings({ projectKey: "6a7324814b79b6249de89f09" });
+    expect(readWorkIntegrationSettings().projectKey).toBe("6a7324814b79b6249de89f09");
   });
 });

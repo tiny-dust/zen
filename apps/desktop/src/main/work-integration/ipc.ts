@@ -14,10 +14,12 @@ import type {
   WorkItemKind,
   WorkItemStatus,
   WorkMemorySaveResult,
+  WorkProjectListResult,
 } from "@zen/shared";
 import {
   MAX_WORK_DOC_SOURCES,
   normalizeWorkLinkUrl,
+  normalizeWorkProjectKey,
   normalizeWorkProjectUrl,
   WORK_DOC_SOURCE_MIN_INTERVAL_MINUTES,
 } from "@zen/shared";
@@ -27,6 +29,7 @@ import { advanceItem } from "./advance";
 import { collectNow, isCollecting, scanDocSources } from "./collector";
 import { dayPolicyNoteOf, isLegalDay } from "./legal-days";
 import { listMemory, removeMemory, saveMemory } from "./memory";
+import { listProjects } from "./project";
 import { readWorkIntegrationSettings, writeWorkIntegrationSettings } from "./settings";
 import { isDocSourceDue } from "./sources";
 import { countItems, deleteItem, listItems, listRuns, setItemKind, updateItem } from "./store";
@@ -136,10 +139,10 @@ type DocSourcesSaveResult = {
   settings: WorkIntegrationSettings;
 };
 
-/** 项目地址保存结果：单条，同样严格校验 */
+/** 项目设置保存结果：单条，同样严格校验 */
 type ProjectUrlSaveResult = {
   ok: boolean;
-  error?: "invalid_input" | "invalid_url";
+  error?: "invalid_input" | "invalid_url" | "invalid_project_key";
   settings: WorkIntegrationSettings;
 };
 
@@ -202,23 +205,68 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
   handleWithAliases("wi:doc-sources:set", saveDocSources as never, ["wi:sources:set"]);
 
   /**
-   * 飞书项目地址（唯一）：空串 / null 表示清除。
-   * 不校验域名（私有化部署也要能填），读取能力在收集时按实际接口判定。
+   * 可读取的飞书项目空间列表（只读）。
+   * CLI 只在主进程执行，渲染层拿到的只是空间摘要；失败回可识别原因码 + 提示，
+   * 绝不返回空列表冒充「没有空间」。
+   */
+  ipcMain.handle("wi:projects:list", async (): Promise<WorkProjectListResult> => listProjects());
+
+  /**
+   * 飞书项目设置（单条）：
+   * - 主字段是 projectKey（simple_name / project_key）+ projectName（展示名）；
+   * - 空串 / null 表示清除；
+   * - `projectUrl` 保留兼容：旧界面只传链接时，落盘前尽力用 `meegle url decode` 迁移成 projectKey，
+   *   链接本身也保存下来（迁移失败的旧配置继续按「未接通」提示，不猜空间）。
    */
   ipcMain.handle(
     "wi:project-url:set",
-    async (_event, input: { projectUrl?: unknown }): Promise<ProjectUrlSaveResult> => {
+    async (
+      _event,
+      input: { projectKey?: unknown; projectName?: unknown; projectUrl?: unknown },
+    ): Promise<ProjectUrlSaveResult> => {
       const settings = readWorkIntegrationSettings();
-      const raw = input?.projectUrl ?? null;
-      if (raw !== null && typeof raw !== "string") {
+      const hasProjectKey = input?.projectKey !== undefined;
+      const hasProjectUrl = input?.projectUrl !== undefined;
+      if (!hasProjectKey && !hasProjectUrl) {
         return { ok: false, error: "invalid_input", settings };
       }
-      if (raw === null || raw.trim() === "") {
-        const next = writeWorkIntegrationSettings({ projectUrl: null });
+
+      if (hasProjectKey) {
+        const rawKey = input.projectKey;
+        if (rawKey !== null && typeof rawKey !== "string") {
+          return { ok: false, error: "invalid_input", settings };
+        }
+        if (rawKey === null || rawKey.trim() === "") {
+          const next = writeWorkIntegrationSettings({ projectKey: null, projectName: null });
+          emitChanged();
+          return { ok: true, settings: next };
+        }
+        const projectKey = normalizeWorkProjectKey(rawKey);
+        if (!projectKey) {
+          return { ok: false, error: "invalid_project_key", settings };
+        }
+        const rawName = input.projectName;
+        if (rawName !== undefined && rawName !== null && typeof rawName !== "string") {
+          return { ok: false, error: "invalid_input", settings };
+        }
+        const projectName =
+          typeof rawName === "string" && rawName.trim() ? rawName.trim() : null;
+        const next = writeWorkIntegrationSettings({ projectKey, projectName });
         emitChanged();
         return { ok: true, settings: next };
       }
-      const url = normalizeWorkProjectUrl(raw);
+
+      // 兼容旧语义：只给链接
+      const rawUrl = input.projectUrl ?? null;
+      if (rawUrl !== null && typeof rawUrl !== "string") {
+        return { ok: false, error: "invalid_input", settings };
+      }
+      if (rawUrl === null || rawUrl.trim() === "") {
+        const next = writeWorkIntegrationSettings({ projectKey: null, projectName: null });
+        emitChanged();
+        return { ok: true, settings: next };
+      }
+      const url = normalizeWorkProjectUrl(rawUrl);
       if (!url) {
         return { ok: false, error: "invalid_url", settings };
       }
