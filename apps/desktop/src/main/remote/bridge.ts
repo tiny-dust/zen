@@ -2,7 +2,12 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import { restoreRunSummaryFromMessages } from "@zen/shared";
+import {
+  isWorkItemKind,
+  isWorkItemStatusGroup,
+  restoreRunSummaryFromMessages,
+  WORK_DIR_TOKEN_PATTERN,
+} from "@zen/shared";
 import type {
   AgentStreamEvent,
   AskUserQuestionEvent,
@@ -12,13 +17,18 @@ import type {
   RemoteWorkItemSession,
   RemoteWorkItemSource,
   RemoteWorkItemSummary,
+  RemoteWorkMemoryList,
+  RemoteWorkMemorySaveInput,
+  RemoteWorkMemorySaveResult,
   RemoteWorkSessionState,
   SessionRecord,
   Task,
   TaskListResult,
   TaskPlanState,
   WorkItem,
+  WorkItemKind,
   WorkItemStatus,
+  WorkItemStatusGroup,
   WorkspaceGroup,
 } from "@zen/shared";
 import type { LarkChatStartResult } from "../agent-runner";
@@ -50,9 +60,16 @@ export const REMOTE_ACTION_TIERS: Record<string, DeviceAccess> = {
   "sessions.archive": "operate",
   "tasks.start": "operate",
   "tasks.accept": "operate",
-  // 飞书收集任务：只读查看（含关联推进会话），不登记任何写动作
   "work.items.list": "view",
   "work.items.get": "view",
+  // 飞书收集任务的写操作：只改桌面本地收集项（完成 / 分类 / 软删除），不触达飞书原数据
+  "work.items.complete": "operate",
+  "work.items.set-kind": "operate",
+  "work.items.delete": "operate",
+  // 飞书集成记忆：查看任意档位可读；增删改需要 operate
+  "work.memory.list": "view",
+  "work.memory.save": "operate",
+  "work.memory.remove": "operate",
 };
 /** 旧配对记录没有档位字段：一律按只读处理，不得静默提权 */
 function readAccess(value: unknown): DeviceAccess {
@@ -138,10 +155,10 @@ export interface RemoteDeps {
   contextWindowTokens: (session: SessionRecord) => Promise<number | null>;
   /** 当前飞书身份 open_id；未登录返回 null（手机端传参一律忽略，不伪造空数据） */
   readWorkOwner: () => Promise<string | null>;
-  /** 按 owner 键集分页读飞书任务；非法游标返回 ok:false */
+  /** 按 owner 键集分页读飞书任务；status 为界面分组筛选；非法游标返回 ok:false */
   listWorkItemPage: (
     ownerOpenId: string,
-    input: { cursor?: string; limit?: number },
+    input: { cursor?: string; limit?: number; status?: WorkItemStatusGroup },
   ) =>
     | { ok: true; items: WorkItem[]; nextCursor: string | null }
     | { ok: false; reason: "invalid_cursor" };
@@ -151,8 +168,25 @@ export interface RemoteDeps {
   workAutoAdvance: (ownerOpenId: string) => RemoteWorkAutoAdvance;
   /** 会话运行态快照；桌面没有该会话对象时返回 null（不据此推断完成/失败） */
   workSessionRunState: (sessionId: string) => WorkSessionRunState | null;
+  /** 人工确认完成：走 updateItem 状态机（pending_confirm → done 允许），负责人字段不变 */
+  completeWorkItem: (ownerOpenId: string, id: string) => boolean;
+  /** 人工纠正分类：kind 只接受 code/daily，桌面侧再校验一次 */
+  setWorkItemKind: (ownerOpenId: string, id: string, kind: WorkItemKind) => boolean;
+  /** 软删除：留去重墓碑，幂等；他人任务与不存在的 id 返回 false */
+  deleteWorkItem: (ownerOpenId: string, id: string) => boolean;
+  /** 记忆 + 可选目录（只有 token 与相对标签，绝不含绝对路径） */
+  listWorkMemory: (ownerOpenId: string) => RemoteWorkMemoryList;
+  /** 保存记忆：dirToken 由桌面解析成目录，token 失效/越界回 dir_not_allowed */
+  saveWorkMemory: (ownerOpenId: string, input: RemoteWorkMemorySaveInput) => RemoteWorkMemorySaveResult;
+  removeWorkMemory: (ownerOpenId: string, id: string) => boolean;
   connect?: (url: string) => WebSocket;
 }
+
+/** 手机端记忆入参上限：与 memory.ts 的清洗规则一致，超限一律按非法请求拒绝 */
+const MEMORY_NAME_MAX = 80;
+const MEMORY_ALIAS_MAX = 80;
+const MEMORY_ALIASES_MAX = 20;
+const MEMORY_VERSION_MAX = 80;
 
 /** 会话运行态快照（结构同 AgentSession.getRunState()）；只读，不改变运行行为 */
 export interface WorkSessionRunState {
@@ -193,7 +227,11 @@ function safeWorkExcerpt(value: unknown): string {
 
 function safeWorkSources(sources: WorkItem["sources"]): RemoteWorkItemSource[] {
   if (!Array.isArray(sources)) return [];
-  return sources.slice(0, 20).map((source) => ({
+  // 文档来源（kind=link）不下发到手机：它的正文可能在桌面端，手机上只保留对话/纪要摘录
+  return sources
+    .filter((source) => source.kind !== "link")
+    .slice(0, 20)
+    .map((source) => ({
     kind: source.kind === "minutes" ? "minutes" : "chat",
     name: remoteText(source.sourceName, 100),
     authorName: source.authorName ? remoteText(source.authorName, 100) : null,
@@ -804,6 +842,15 @@ export class RemoteBridge {
     return data;
   }
 
+  /** owner 只取桌面当前飞书身份：手机传来的任何身份字段都不读，读失败按未登录处理 */
+  private async workOwner(): Promise<string | null> {
+    try {
+      return await this.deps.readWorkOwner();
+    } catch {
+      return null;
+    }
+  }
+
   private async handleRequest(socket: WebSocket, data: Record<string, unknown>): Promise<void> {
     const { id, action, sessionId, text, workspaceId, cursor, askId, answer } = data;
     // 游标形态按动作各自约定：飞书任务用 base64url 键集游标，其余仍是数字偏移
@@ -961,12 +1008,7 @@ export class RemoteBridge {
       // owner 只由桌面登录态决定：手机传来的任何身份字段都不读，未登录就明确报错而不是给空列表。
       if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
           askId !== undefined || answer !== undefined) return respond(false, undefined, "invalid request");
-      let owner: string | null = null;
-      try {
-        owner = await this.deps.readWorkOwner();
-      } catch {
-        owner = null;
-      }
+      const owner = await this.workOwner();
       if (!owner) return respond(false, undefined, "lark_not_logged_in");
       if (action === "work.items.list") {
         if (data.itemId !== undefined) return respond(false, undefined, "invalid request");
@@ -974,10 +1016,16 @@ export class RemoteBridge {
         if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)) {
           return respond(false, undefined, "invalid request");
         }
+        // 状态分组只认 shared 枚举（含新增的 todo），未知值按非法请求拒绝，不静默当「全部」。
+        const status = data.status;
+        if (status !== undefined && !isWorkItemStatusGroup(status)) {
+          return respond(false, undefined, "invalid request");
+        }
         try {
           const page = this.deps.listWorkItemPage(owner, {
             ...(cursor !== undefined ? { cursor: cursor as string } : {}),
             ...(limit !== undefined ? { limit } : {}),
+            ...(status !== undefined ? { status: status as WorkItemStatusGroup } : {}),
           });
           if (!page.ok) return respond(false, undefined, "invalid cursor");
           return respond(true, {
@@ -994,7 +1042,9 @@ export class RemoteBridge {
       if (typeof itemId !== "string" || !itemId || itemId.length > 128) {
         return respond(false, undefined, "invalid request");
       }
-      if (data.limit !== undefined) return respond(false, undefined, "invalid request");
+      if (data.limit !== undefined || data.status !== undefined) {
+        return respond(false, undefined, "invalid request");
+      }
       try {
         const item = this.deps.getWorkItem(owner, itemId);
         // 他人任务与不存在任务同一回执，不泄露存在性。
@@ -1003,6 +1053,103 @@ export class RemoteBridge {
       } catch {
         return respond(false, undefined, "work_item_unavailable");
       }
+    }
+    if (action === "work.items.complete" || action === "work.items.set-kind" || action === "work.items.delete") {
+      // 写动作只改桌面本地收集项与状态机，不触达飞书原消息；owner 仍只取桌面登录身份。
+      if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
+          askId !== undefined || answer !== undefined || cursor !== undefined ||
+          data.limit !== undefined) return respond(false, undefined, "invalid request");
+      const itemId = data.itemId;
+      if (typeof itemId !== "string" || !itemId || itemId.length > 128) {
+        return respond(false, undefined, "invalid request");
+      }
+      const owner = await this.workOwner();
+      if (!owner) return respond(false, undefined, "lark_not_logged_in");
+      if (action === "work.items.set-kind") {
+        const kind: unknown = data.kind;
+        // 只认枚举：历史数据是 null，纠正时必须显式给 code/daily，不接受「清空分类」。
+        if (!isWorkItemKind(kind)) return respond(false, undefined, "invalid request");
+        try {
+          return this.deps.setWorkItemKind(owner, itemId, kind)
+            ? respond(true, { ok: true })
+            : respond(false, undefined, "work_item_unavailable");
+        } catch { return respond(false, undefined, "work_item_unavailable"); }
+      }
+      if (data.kind !== undefined) return respond(false, undefined, "invalid request");
+      if (action === "work.items.delete") {
+        // 幂等：重复删除仍回 ok；他人任务与不存在的 id 同一回执，不泄露存在性。
+        try {
+          return this.deps.deleteWorkItem(owner, itemId)
+            ? respond(true, { ok: true })
+            : respond(false, undefined, "work_item_unavailable");
+        } catch { return respond(false, undefined, "work_item_unavailable"); }
+      }
+      // 完成只走白名单状态机（pending_confirm → done 允许），不改负责人字段。
+      try {
+        return this.deps.completeWorkItem(owner, itemId)
+          ? respond(true, { ok: true, status: "done" })
+          : respond(false, undefined, "work_item_unavailable");
+      } catch { return respond(false, undefined, "work_item_unavailable"); }
+    }
+    if (action === "work.memory.list" || action === "work.memory.save" || action === "work.memory.remove") {
+      // 记忆只在本机、按当前飞书身份隔离；目录只能回传 token，绝对路径在这里就被拒绝。
+      if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
+          askId !== undefined || answer !== undefined || cursor !== undefined ||
+          data.itemId !== undefined || data.limit !== undefined || data.kind !== undefined) {
+        return respond(false, undefined, "invalid request");
+      }
+      const owner = await this.workOwner();
+      if (!owner) return respond(false, undefined, "lark_not_logged_in");
+      // 记忆 id 用 memoryId：帧的 id 是请求 id，不能兼作业务 id
+      const memoryId = data.memoryId;
+      if (memoryId !== undefined && (typeof memoryId !== "string" || !memoryId || memoryId.length > 128)) {
+        return respond(false, undefined, "invalid request");
+      }
+      if (action === "work.memory.list") {
+        if (memoryId !== undefined || data.projectName !== undefined || data.aliases !== undefined ||
+            data.currentVersion !== undefined || data.enabled !== undefined || data.dirToken !== undefined) {
+          return respond(false, undefined, "invalid request");
+        }
+        try {
+          return respond(true, this.deps.listWorkMemory(owner));
+        } catch { return respond(false, undefined, "work memory unavailable"); }
+      }
+      if (action === "work.memory.remove") {
+        // remove 只认 memoryId：顺带带上保存字段一律按非法请求拒绝
+        if (typeof memoryId !== "string" || data.projectName !== undefined || data.aliases !== undefined ||
+            data.currentVersion !== undefined || data.enabled !== undefined || data.dirToken !== undefined) {
+          return respond(false, undefined, "invalid request");
+        }
+        try {
+          return respond(true, { ok: this.deps.removeWorkMemory(owner, memoryId) });
+        } catch { return respond(false, undefined, "work memory unavailable"); }
+      }
+      // save：目录只收 16 位十六进制 token；绝对路径 / 盘符 / `~` 都在这里按非法请求拒绝。
+      const projectName = typeof data.projectName === "string" ? data.projectName.trim() : "";
+      const dirToken = data.dirToken;
+      const enabled = data.enabled;
+      const version = data.currentVersion;
+      const aliases = data.aliases;
+      if (!projectName || projectName.length > MEMORY_NAME_MAX ||
+          typeof dirToken !== "string" || !WORK_DIR_TOKEN_PATTERN.test(dirToken) ||
+          (enabled !== undefined && typeof enabled !== "boolean") ||
+          (version !== undefined && version !== null &&
+            (typeof version !== "string" || version.length > MEMORY_VERSION_MAX)) ||
+          (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > MEMORY_ALIASES_MAX ||
+            !aliases.every((alias) => typeof alias === "string" && alias.length <= MEMORY_ALIAS_MAX)))) {
+        return respond(false, undefined, "invalid request");
+      }
+      try {
+        // 业务结果看 data.ok（token 失效/越界 → dir_not_allowed），帧本身仍是成功回执。
+        return respond(true, this.deps.saveWorkMemory(owner, {
+          ...(typeof memoryId === "string" ? { id: memoryId } : {}),
+          projectName,
+          ...(Array.isArray(aliases) ? { aliases: aliases as string[] } : {}),
+          currentVersion: typeof version === "string" ? version.trim() || null : null,
+          ...(typeof enabled === "boolean" ? { enabled } : {}),
+          dirToken,
+        }));
+      } catch { return respond(false, undefined, "work memory unavailable"); }
     }
     if (action === "ask.answer") {
       // 只接受已下发的待答问询，且答案与桌面待答集合一一对应；重复提交会落到「已过期」分支。

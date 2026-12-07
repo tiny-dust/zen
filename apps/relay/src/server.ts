@@ -166,6 +166,8 @@ function sessionUsage(value: unknown): object | null {
   return { inputTokens, contextWindow };
 }
 const WORK_ITEM_STATUSES = new Set(["pending_confirm", "todo", "advancing", "waiting_user", "done", "failed"]);
+// 与 shared 的 WorkItemStatusGroup 保持一致；中继不依赖 shared，这里显式列出以便转发前先校验。
+const WORK_ITEM_STATUS_GROUPS = new Set(["all", "todo", "advancing", "pending_confirm", "done"]);
 const WORK_SESSION_STATES = new Set(["created", "running", "waiting_approval", "waiting_user", "ended", "failed", "unknown"]);
 const WORK_SOURCE_KINDS = new Set(["chat", "minutes"]);
 function safeNumber(value: unknown): number | null {
@@ -236,9 +238,58 @@ function workFailure(error: unknown): { status: number; error: string } {
   if (message === "read-only") return { status: 502, error: "request unavailable" };
   return rpcFailure(error);
 }
+/**
+ * 飞书写动作（完成/分类/删除/记忆）的拒绝原因：只读 403（手机据此显示档位不足）、
+ * 不存在 404、未登录飞书 409；其余沿用 workFailure，未知失败一律 502。
+ */
+function workWriteFailure(error: unknown): { status: number; error: string } {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "read-only") return { status: 403, error: "read-only" };
+  if (message === "work_item_unavailable") return { status: 404, error: "work_item_unavailable" };
+  if (message === "lark_not_logged_in") return { status: 409, error: "lark_not_logged_in" };
+  return workFailure(error);
+}
+const WORK_ITEM_KINDS = new Set(["code", "daily"]);
+const DIR_TOKEN = /^[0-9a-f]{16}$/;
+/** 目录标签只保留相对片段：绝对路径前缀与 `..` 一律剔除，不把授权根以外的痕迹带给手机 */
+function memoryLabel(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.split(/[\\/]+/).filter((part) => part && part !== "..").join("/").slice(0, 80);
+}
+/** 目录节点：token 必须是桌面下发的 16 位前缀，子节点按深/按量收敛 */
+function memoryDir(value: unknown, depth: number): Record<string, unknown> | null {
+  if (!object(value) || typeof value.token !== "string" || !DIR_TOKEN.test(value.token)) return null;
+  const children = depth > 0 && Array.isArray(value.children)
+    ? value.children.slice(0, 40).map((child) => memoryDir(child, depth - 1)).filter(object) : [];
+  return { token: value.token, label: memoryLabel(value.label), ...(children.length ? { children } : {}) };
+}
+/** 记忆条目：不含 workspacePath；目录不在授权范围时 token 与 label 一起为 null */
+function memoryEntry(value: unknown): Record<string, unknown> | null {
+  if (!object(value) || !validId(value.id) || typeof value.projectName !== "string") return null;
+  const projectName = value.projectName.trim().slice(0, 80);
+  if (!projectName) return null;
+  const token = typeof value.dirToken === "string" && DIR_TOKEN.test(value.dirToken) ? value.dirToken : null;
+  return {
+    id: value.id,
+    projectName,
+    aliases: Array.isArray(value.aliases)
+      ? value.aliases.filter((alias): alias is string => typeof alias === "string" && !!alias.trim()).slice(0, 20)
+        .map((alias) => alias.slice(0, 80)) : [],
+    currentVersion: typeof value.currentVersion === "string" ? value.currentVersion.slice(0, 80) : null,
+    enabled: value.enabled !== false,
+    dirToken: token,
+    dirLabel: token ? memoryLabel(value.dirLabel) : null,
+  };
+}
 function cursor(url: URL): string | null | undefined {
   const value = url.searchParams.get("cursor");
   return value === null ? undefined : value.length > 0 && value.length <= 512 ? value : null;
+}
+/** 状态分组筛选：不传就不下发该字段；传了必须是桌面认可的枚举，非法值在中继侧先拦下 */
+function statusGroup(url: URL): string | null | undefined {
+  const value = url.searchParams.get("status");
+  if (value === null) return undefined;
+  return value.length > 0 && value.length <= 32 && WORK_ITEM_STATUS_GROUPS.has(value) ? value : null;
 }
 function parseState(value: unknown): SavedState {
   if (!object(value)) throw new Error("Invalid relay state file");
@@ -567,9 +618,12 @@ export async function createRelay(options: RelayOptions = {}) {
     const match = /^\/api\/sessions\/([^/]+)(\/messages|\/ask|\/model|\/archive)?$/.exec(pathname);
     const taskMatch = /^\/api\/tasks\/([^/]+)(\/start|\/accept)?$/.exec(pathname);
     const workMatch = /^\/api\/work-items\/([^/]+)$/.exec(pathname);
-    // 归档与任务动作没有请求体，不需要 JSON 头；只有带 body 的写路径强制校验。
+    const workActionMatch = /^\/api\/work-items\/([^/]+)\/(complete|kind|delete)$/.exec(pathname);
+    const memoryMatch = /^\/api\/work-memory\/([^/]+)\/remove$/.exec(pathname);
+    // 归档、任务动作、完成/删除都没有请求体，不需要 JSON 头；只有带 body 的写路径强制校验。
     if (method === "POST" && (pathname === "/api/pair" || pathname === "/api/sessions" ||
-      match?.[2] === "/messages" || match?.[2] === "/ask" || match?.[2] === "/model") &&
+      match?.[2] === "/messages" || match?.[2] === "/ask" || match?.[2] === "/model" ||
+      workActionMatch?.[2] === "kind" || pathname === "/api/work-memory") &&
       !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
       json(res, 415, { error: "unsupported content type" }); return;
     }
@@ -660,12 +714,44 @@ export async function createRelay(options: RelayOptions = {}) {
         json(res, failure.status, { error: failure.error }); return;
       }
     }
-    // 飞书收集（只读）：桌面负责账号隔离与推进状态判定，中继只转发并按白名单重建，不缓存任务数据、不调飞书。
-    if (pathname === "/api/work-items" || workMatch) {
+    // 飞书收集：list/get 只读；complete/set-kind/delete 与记忆读写的授权、门禁、目录校验都在桌面判定，
+    // 中继只按白名单转发与重建回执，不缓存任务数据、不调飞书、不自行判定档位。
+    if (pathname === "/api/work-items" || workMatch || workActionMatch) {
       if (!device) { json(res, 401, { error: "unauthorized" }); return; }
       if (!online(device.deviceId)) { json(res, 503, { error: "device offline" }); return; }
-      if (method !== "GET") { json(res, 404, { error: "not found" }); return; }
+      const workAction = workActionMatch?.[2];
+      if (workAction ? method !== "POST" : method !== "GET") { json(res, 404, { error: "not found" }); return; }
+      let itemId = "";
+      if (workMatch || workActionMatch) {
+        try { itemId = decodeURIComponent((workActionMatch ?? workMatch)![1] ?? ""); }
+        catch { json(res, 400, { error: "invalid request" }); return; }
+        if (!validId(itemId) || itemId.includes("/")) { json(res, 400, { error: "invalid request" }); return; }
+      }
       try {
+        // 完成与删除没有请求体：不读 body，也就不要求 JSON 头。
+        if (workAction === "complete" || workAction === "delete") {
+          const action = workAction === "complete" ? "work.items.complete" : "work.items.delete";
+          const data = await rpc(device.deviceId, action, { itemId });
+          if (!checkAuth()) return;
+          if (workAction === "delete") { json(res, 200, { ok: true }); return; }
+          // 状态只认枚举，桌面回执异常时按预期终态 done 展示，不把未知值带给手机。
+          const status = object(data) && typeof data.status === "string" && WORK_ITEM_STATUSES.has(data.status) ? data.status : "done";
+          json(res, 200, { ok: true, status }); return;
+        }
+        if (workAction === "kind") {
+          let input: unknown;
+          try { input = await body(req); }
+          catch (error) {
+            json(res, error instanceof Error && error.message === "body too large" ? 413 : 400, { error: "invalid request" }); return;
+          }
+          if (!object(input) || typeof input.kind !== "string" || !WORK_ITEM_KINDS.has(input.kind) ||
+            Object.keys(input).some((key) => key !== "kind")) {
+            json(res, 400, { error: "invalid request" }); return;
+          }
+          await rpc(device.deviceId, "work.items.set-kind", { itemId, kind: input.kind });
+          if (!checkAuth()) return;
+          json(res, 200, { ok: true }); return;
+        }
         if (!workMatch) {
           const pageCursor = cursor(url);
           if (pageCursor === null) { json(res, 400, { error: "invalid cursor" }); return; }
@@ -675,8 +761,12 @@ export async function createRelay(options: RelayOptions = {}) {
           if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) {
             json(res, 400, { error: "invalid request" }); return;
           }
+          // 状态分组同样可选：不传就不下发该字段；非法值在此拦下，不依赖桌面报错。
+          const status = statusGroup(url);
+          if (status === null) { json(res, 400, { error: "invalid request" }); return; }
           const data = await rpc(device.deviceId, "work.items.list",
-            { ...(pageCursor ? { cursor: pageCursor } : {}), ...(limit !== undefined ? { limit } : {}) });
+            { ...(pageCursor ? { cursor: pageCursor } : {}), ...(limit !== undefined ? { limit } : {}),
+              ...(status !== undefined ? { status } : {}) });
           if (!checkAuth()) return;
           const feed = object(data) ? data : {};
           const accountScope = shortText(feed.accountScope, 32);
@@ -686,9 +776,6 @@ export async function createRelay(options: RelayOptions = {}) {
           const items = Array.isArray(feed.items) ? feed.items.map(workItemSummary).filter(object) : [];
           json(res, 200, { accountScope, items, nextCursor: shortText(feed.nextCursor, 512) ?? null, auto }); return;
         }
-        let itemId: string;
-        try { itemId = decodeURIComponent(workMatch[1] ?? ""); } catch { json(res, 400, { error: "invalid request" }); return; }
-        if (!validId(itemId) || itemId.includes("/")) { json(res, 400, { error: "invalid request" }); return; }
         const data = await rpc(device.deviceId, "work.items.get", { itemId });
         if (!checkAuth()) return;
         const detail = object(data) ? data : {};
@@ -707,7 +794,81 @@ export async function createRelay(options: RelayOptions = {}) {
         }); return;
       } catch (error) {
         if (!checkAuth()) return;
-        const failure = workFailure(error);
+        // 只读查询不该出现档位拒绝：真出现按 502，避免手机误判权限；写动作才映射 403。
+        const failure = workAction ? workWriteFailure(error) : workFailure(error);
+        json(res, failure.status, { error: failure.error }); return;
+      }
+    }
+    // 手机端记忆：条目与目录只回 token 与相对标签，绝对路径不出中继；保存结果的业务失败看 data.ok。
+    if (pathname === "/api/work-memory" || memoryMatch) {
+      if (!device) { json(res, 401, { error: "unauthorized" }); return; }
+      if (!online(device.deviceId)) { json(res, 503, { error: "device offline" }); return; }
+      if (memoryMatch ? method !== "POST" : method !== "GET" && method !== "POST") {
+        json(res, 404, { error: "not found" }); return;
+      }
+      let memoryId = "";
+      if (memoryMatch) {
+        try { memoryId = decodeURIComponent(memoryMatch[1] ?? ""); }
+        catch { json(res, 400, { error: "invalid request" }); return; }
+        if (!validId(memoryId) || memoryId.includes("/")) { json(res, 400, { error: "invalid request" }); return; }
+      }
+      try {
+        if (memoryMatch) {
+          const data = await rpc(device.deviceId, "work.memory.remove", { memoryId });
+          if (!checkAuth()) return;
+          json(res, 200, { ok: object(data) && data.ok === true }); return;
+        }
+        if (method === "GET") {
+          const data = await rpc(device.deviceId, "work.memory.list");
+          if (!checkAuth()) return;
+          // 回执不是对象说明桌面响应不完整：不伪造空列表，按 502 交给手机重试。
+          if (!object(data)) { json(res, 502, { error: "request unavailable" }); return; }
+          const list = data;
+          json(res, 200, {
+            entries: Array.isArray(list.entries) ? list.entries.map(memoryEntry).filter(object).slice(0, 100) : [],
+            roots: Array.isArray(list.roots) ? list.roots.map((root) => memoryDir(root, 2)).filter(object).slice(0, 4) : [],
+          }); return;
+        }
+        let input: unknown;
+        try { input = await body(req); }
+        catch (error) {
+          json(res, error instanceof Error && error.message === "body too large" ? 413 : 400, { error: "invalid request" }); return;
+        }
+        const keys = ["memoryId", "projectName", "aliases", "currentVersion", "enabled", "dirToken"];
+        if (!object(input) || Object.keys(input).some((key) => !keys.includes(key))) {
+          json(res, 400, { error: "invalid request" }); return;
+        }
+        const projectName = typeof input.projectName === "string" ? input.projectName : "";
+        const dirToken = input.dirToken;
+        const aliases = input.aliases;
+        const version = input.currentVersion;
+        if (!projectName.trim() || projectName.length > 80 || typeof dirToken !== "string" || !DIR_TOKEN.test(dirToken) ||
+          (input.memoryId !== undefined && !validId(input.memoryId)) ||
+          (input.enabled !== undefined && typeof input.enabled !== "boolean") ||
+          (version !== undefined && version !== null && (typeof version !== "string" || version.length > 80)) ||
+          (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > 20 ||
+            !aliases.every((alias) => typeof alias === "string" && alias.length <= 80)))) {
+          json(res, 400, { error: "invalid request" }); return;
+        }
+        const data = await rpc(device.deviceId, "work.memory.save", {
+          ...(typeof input.memoryId === "string" ? { memoryId: input.memoryId } : {}),
+          projectName,
+          ...(Array.isArray(aliases) ? { aliases } : {}),
+          ...(typeof version === "string" || version === null ? { currentVersion: version } : {}),
+          ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
+          dirToken,
+        });
+        if (!checkAuth()) return;
+        // 目录 token 失效/越界是业务结果（帧仍成功）：原样回 ok:false，由手机提示重选目录。
+        if (object(data) && data.ok === false) {
+          json(res, 200, { ok: false, error: shortText(data.error, 64) ?? "save_failed" }); return;
+        }
+        if (!object(data) || data.ok !== true) { json(res, 502, { error: "request unavailable" }); return; }
+        json(res, 200, { ok: true }); return;
+      } catch (error) {
+        if (!checkAuth()) return;
+        // 列表是只读档位：read-only 真出现按 502；保存/删除才映射 403。
+        const failure = memoryMatch || method === "POST" ? workWriteFailure(error) : workFailure(error);
         json(res, failure.status, { error: failure.error }); return;
       }
     }

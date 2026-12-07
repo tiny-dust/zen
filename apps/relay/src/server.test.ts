@@ -767,6 +767,21 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
   assert.deepEqual(await (await plain).json(), { accountScope: "0a1b2c3d", items: [], nextCursor: null,
     auto: { autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null } });
 
+  // 状态筛选：合法值透传到 work.items.list，与 cursor 同传互不影响。
+  const emptyFeed = { accountScope: "0a1b2c3d", items: [], nextCursor: null,
+    auto: { autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null } };
+  const filtered = fetch(f.url + "/api/work-items?status=todo&cursor=page9", { headers });
+  const filteredFrame = await next(a);
+  assert.deepEqual(filteredFrame, { type: "request", id: filteredFrame.id, action: "work.items.list",
+    cursor: "page9", status: "todo" });
+  send(a, { type: "response", id: filteredFrame.id, ok: true, data: emptyFeed });
+  assert.equal((await filtered).status, 200);
+  const allOnly = fetch(f.url + "/api/work-items?status=all", { headers });
+  const allFrame = await next(a);
+  assert.deepEqual(allFrame, { type: "request", id: allFrame.id, action: "work.items.list", status: "all" });
+  send(a, { type: "response", id: allFrame.id, ok: true, data: emptyFeed });
+  assert.equal((await allOnly).status, 200);
+
   // 详情：摘要 + 目标 + 原因码 + 来源摘要，来源里的 id/url/sourceId 不外泄。
   const detail = fetch(f.url + "/api/work-items/w1", { headers });
   const detailFrame = await next(a);
@@ -841,6 +856,14 @@ test("work item endpoints need pairing, validate paging, and map desktop rejecti
     assert.equal(response.status, 400, `limit=${limit}`);
     assert.deepEqual(await response.json(), { error: "invalid request" });
   }
+  // status 只接受 WorkItemStatusGroup 五值；非法值由中继先拦下，不依赖桌面报错。
+  for (const status of ["bogus", "", "x".repeat(33), "TODO", "advancing,todo"]) {
+    const response = await fetch(f.url + `/api/work-items?status=${status}`, { headers });
+    assert.equal(response.status, 400, `status=${status}`);
+    assert.deepEqual(await response.json(), { error: "invalid request" });
+  }
+  // 非法 status 与合法分页组合同样整条拒绝，不转发。
+  assert.equal((await fetch(f.url + "/api/work-items?cursor=page2&status=bogus", { headers })).status, 400);
   for (const path of ["a%2Fb", "x".repeat(129), "%E0%A4%A"]) {
     const response = await fetch(f.url + "/api/work-items/" + path, { headers });
     assert.equal(response.status, 400, path);
@@ -893,4 +916,216 @@ test("work item endpoints need pairing, validate paging, and map desktop rejecti
   await closed;
   assert.equal((await fetch(f.url + "/api/work-items", { headers: headersB })).status, 503);
   assert.equal((await fetch(f.url + "/api/work-items/w1", { headers: headersB })).status, 503);
+});
+
+test("work item write actions forward whitelisted fields, skip JSON headers, and map desktop rejections", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const b = await device(f.url, "b");
+  const headers = auth(await pair(f.url, a, "a"));
+
+  // 未配对：三个写动作与记忆接口都是 401，且不会向桌面发任何请求。
+  for (const [path, method] of [["/api/work-items/w1/complete", "POST"], ["/api/work-items/w1/kind", "POST"],
+    ["/api/work-items/w1/delete", "POST"], ["/api/work-memory", "GET"], ["/api/work-memory", "POST"],
+    ["/api/work-memory/m1/remove", "POST"]] as Array<[string, string]>) {
+    assert.equal((await fetch(f.url + path, { method, headers: { "content-type": "application/json" } })).status, 401, `${method} ${path}`);
+  }
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 方法不允许：只读接口不接受 POST，写动作不接受 GET，多段路径与未知动作都是 404。
+  for (const [path, method] of [["/api/work-items/w1/complete", "GET"], ["/api/work-items/w1/kind", "GET"],
+    ["/api/work-items/w1/delete", "GET"], ["/api/work-items", "POST"], ["/api/work-items/w1/start", "POST"],
+    ["/api/work-memory/m1/remove", "GET"], ["/api/work-memory", "PUT"], ["/api/work-memory/m1", "POST"],
+    ["/api/work-memory/m1/remove/extra", "POST"]] as Array<[string, string]>) {
+    assert.equal((await fetch(f.url + path, { method, headers })).status, 404, `${method} ${path}`);
+  }
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 非法 id 与非法 kind 在转发前拦下。
+  for (const path of ["a%2Fb", "x".repeat(129), "%E0%A4%A"]) {
+    const response = await fetch(f.url + `/api/work-items/${path}/complete`, { method: "POST", headers });
+    assert.equal(response.status, 400, path);
+    assert.deepEqual(await response.json(), { error: "invalid request" });
+  }
+  for (const body of [{}, { kind: "other" }, { kind: 1 }, { kind: "code", extra: 1 }, { kind: ["code"] }]) {
+    assert.equal((await post(f.url + "/api/work-items/w1/kind", body, headers)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await post(f.url + "/api/work-items/w1/kind", { kind: "code" },
+    { ...headers, "content-type": "text/plain" })).status, 415);
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 完成：没有请求体也不要求 JSON 头，只回 ok + 白名单状态。
+  const completing = fetch(f.url + "/api/work-items/w1/complete", { method: "POST", headers });
+  const completeFrame = await next(a);
+  assert.deepEqual(completeFrame, { type: "request", id: completeFrame.id, action: "work.items.complete", itemId: "w1" });
+  send(a, { type: "response", id: completeFrame.id, ok: true, data: { ok: true, status: "done", workspacePath: "/Users/secret" } });
+  const completed = await completing;
+  assert.equal(completed.status, 200);
+  assert.deepEqual(await completed.json(), { ok: true, status: "done" });
+
+  // 分类：只转发枚举值，回执固定 ok。
+  const reclassifying = post(f.url + "/api/work-items/w1/kind", { kind: "daily" }, headers);
+  const kindFrame = await next(a);
+  assert.deepEqual(kindFrame, { type: "request", id: kindFrame.id, action: "work.items.set-kind", itemId: "w1", kind: "daily" });
+  send(a, { type: "response", id: kindFrame.id, ok: true, data: { ok: true, item: { workspacePath: "/Users/secret" } } });
+  assert.deepEqual(await (await reclassifying).json(), { ok: true });
+
+  // 删除：无请求体，回执只回 ok。
+  const deleting = fetch(f.url + "/api/work-items/w1/delete", { method: "POST", headers });
+  const deleteFrame = await next(a);
+  assert.deepEqual(deleteFrame, { type: "request", id: deleteFrame.id, action: "work.items.delete", itemId: "w1" });
+  send(a, { type: "response", id: deleteFrame.id, ok: true, data: { ok: true, tombstone: "SECRET" } });
+  assert.deepEqual(await (await deleting).json(), { ok: true });
+
+  const rejected = async (response: Promise<Response>, request: Promise<Record<string, unknown>>, error: string) => {
+    const frame = await request;
+    send(a, { type: "response", id: frame.id, ok: false, error });
+    return response;
+  };
+  // 只读档位：403（手机据此显示「档位不足」），与配对失效（401）区分。
+  const readonly = await rejected(fetch(f.url + "/api/work-items/w1/complete", { method: "POST", headers }), next(a), "read-only");
+  assert.equal(readonly.status, 403);
+  assert.deepEqual(await readonly.json(), { error: "read-only" });
+  // 他人/不存在任务同一回执：404。
+  const ghost = await rejected(fetch(f.url + "/api/work-items/ghost/delete", { method: "POST", headers }), next(a), "work_item_unavailable");
+  assert.equal(ghost.status, 404);
+  assert.deepEqual(await ghost.json(), { error: "work_item_unavailable" });
+  // 未登录飞书沿用 /api/work-items 的 409 口径。
+  const loggedOut = await rejected(post(f.url + "/api/work-items/w1/kind", { kind: "code" }, headers), next(a), "lark_not_logged_in");
+  assert.equal(loggedOut.status, 409);
+  assert.deepEqual(await loggedOut.json(), { error: "lark_not_logged_in" });
+  // 其它失败不把桌面内部文案带给手机。
+  const failed = await rejected(fetch(f.url + "/api/work-items/w1/complete", { method: "POST", headers }), next(a), "boom");
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { error: "request unavailable" });
+
+  // 桌面离线：写动作和记忆接口都是 503，不排队等待。
+  const headersB = auth(await pair(f.url, b, "b"));
+  const closed = once(b, "close");
+  b.close();
+  await closed;
+  for (const [path, method] of [["/api/work-items/w1/complete", "POST"], ["/api/work-items/w1/kind", "POST"],
+    ["/api/work-items/w1/delete", "POST"], ["/api/work-memory", "GET"], ["/api/work-memory/m1/remove", "POST"]] as Array<[string, string]>) {
+    assert.equal((await fetch(f.url + path, { method, headers: { ...headersB, "content-type": "application/json" } })).status, 503,
+      `${method} ${path}`);
+  }
+});
+
+test("work memory endpoints rebuild whitelisted payloads and pass business failures through", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+
+  // 列表：条目与目录只回 token/相对标签，绝对路径与额外字段不出中继。
+  const listing = fetch(f.url + "/api/work-memory", { headers });
+  const listFrame = await next(a);
+  assert.deepEqual(listFrame, { type: "request", id: listFrame.id, action: "work.memory.list" });
+  send(a, { type: "response", id: listFrame.id, ok: true, data: {
+    entries: [
+      { id: "m1", projectName: " zen ", aliases: ["zn", "", 7], currentVersion: "1.0.0", enabled: true,
+        dirToken: "0123456789abcdef", dirLabel: "zen-web", workspacePath: "/Users/secret", note: "SECRET" },
+      { id: "m2", projectName: "other", aliases: "SECRET", dirToken: "not-a-token", dirLabel: "/Users/secret" },
+      { id: "", projectName: "缺 id", dirToken: "0123456789abcdef" },
+      { id: "m3", projectName: "   ", dirToken: "0123456789abcdef" },
+      null,
+    ],
+    roots: [
+      { token: "fedcba9876543210", label: "", root: "/Users/secret", children: [
+        { token: "0123456789abcdef", label: "zen-web", children: [{ token: "bad", label: "忽略" }] },
+        { token: "bad", label: "忽略" },
+      ] },
+      { token: "bad", label: "忽略" },
+    ],
+    workspacePath: "/Users/secret",
+  } });
+  const listed = await listing;
+  assert.equal(listed.status, 200);
+  const body = await listed.json();
+  assert.deepEqual(body, {
+    entries: [
+      { id: "m1", projectName: "zen", aliases: ["zn"], currentVersion: "1.0.0", enabled: true,
+        dirToken: "0123456789abcdef", dirLabel: "zen-web" },
+      { id: "m2", projectName: "other", aliases: [], currentVersion: null, enabled: true, dirToken: null, dirLabel: null },
+    ],
+    roots: [{ token: "fedcba9876543210", label: "", children: [{ token: "0123456789abcdef", label: "zen-web" }] }],
+  });
+  assert.equal(JSON.stringify(body).includes("SECRET"), false);
+  assert.equal(JSON.stringify(body).includes("/Users/"), false);
+
+  // 保存：白名单字段透传，回执只回 ok，不把条目里的路径带回去。
+  const saving = post(f.url + "/api/work-memory", { memoryId: "m1", projectName: "zen",
+    aliases: ["zn"], currentVersion: "1.0.1", enabled: false, dirToken: "0123456789abcdef" }, headers);
+  const saveFrame = await next(a);
+  assert.deepEqual(saveFrame, { type: "request", id: saveFrame.id, action: "work.memory.save", memoryId: "m1",
+    projectName: "zen", aliases: ["zn"], currentVersion: "1.0.1", enabled: false, dirToken: "0123456789abcdef" });
+  send(a, { type: "response", id: saveFrame.id, ok: true, data: { ok: true,
+    entry: { id: "m1", projectName: "zen", workspacePath: "/Users/secret" } } });
+  assert.deepEqual(await (await saving).json(), { ok: true });
+
+  // 目录 token 失效/越界是业务结果：帧成功、HTTP 200、ok:false 原样透传。
+  const deniedSave = post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" }, headers);
+  const deniedFrame = await next(a);
+  assert.deepEqual(deniedFrame, { type: "request", id: deniedFrame.id, action: "work.memory.save",
+    projectName: "zen", dirToken: "0123456789abcdef" });
+  send(a, { type: "response", id: deniedFrame.id, ok: true, data: { ok: false, error: "dir_not_allowed" } });
+  const denied = await deniedSave;
+  assert.equal(denied.status, 200);
+  assert.deepEqual(await denied.json(), { ok: false, error: "dir_not_allowed" });
+
+  // 非法入参与额外字段在转发前拦下。
+  for (const body of [{}, { projectName: "zen" }, { projectName: "  ", dirToken: "0123456789abcdef" },
+    { projectName: "x".repeat(81), dirToken: "0123456789abcdef" },
+    { projectName: "zen", dirToken: "/Users/secret" }, { projectName: "zen", dirToken: "0123456789ABCDEF" },
+    { projectName: "zen", dirToken: "0123456789abcdef", workspacePath: "/Users/secret" },
+    { projectName: "zen", dirToken: "0123456789abcdef", aliases: "SECRET" },
+    { projectName: "zen", dirToken: "0123456789abcdef", aliases: Array.from({ length: 21 }, () => "a") },
+    { projectName: "zen", dirToken: "0123456789abcdef", enabled: "yes" },
+    { projectName: "zen", dirToken: "0123456789abcdef", currentVersion: 3 },
+    { projectName: "zen", dirToken: "0123456789abcdef", memoryId: "" }]) {
+    assert.equal((await post(f.url + "/api/work-memory", body, headers)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" },
+    { ...headers, "content-type": "text/plain" })).status, 415);
+  for (const path of ["a%2Fb", "x".repeat(129), "%E0%A4%A"]) {
+    assert.equal((await fetch(f.url + `/api/work-memory/${path}/remove`, { method: "POST", headers })).status, 400, path);
+  }
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 删除：无请求体；桌面回 ok:false 也按 200 回，手机据此提示「记忆已不存在」。
+  const removing = fetch(f.url + "/api/work-memory/m1/remove", { method: "POST", headers });
+  const removeFrame = await next(a);
+  assert.deepEqual(removeFrame, { type: "request", id: removeFrame.id, action: "work.memory.remove", memoryId: "m1" });
+  send(a, { type: "response", id: removeFrame.id, ok: true, data: { ok: true, entries: [{ workspacePath: "/Users/secret" }] } });
+  assert.deepEqual(await (await removing).json(), { ok: true });
+  const missingRemove = fetch(f.url + "/api/work-memory/ghost/remove", { method: "POST", headers });
+  const missingFrame = await next(a);
+  send(a, { type: "response", id: missingFrame.id, ok: true, data: { ok: false } });
+  assert.deepEqual(await (await missingRemove).json(), { ok: false });
+
+  // 桌面拒绝：只读 403、未登录飞书 409、其它 502。
+  const rejected = async (response: Promise<Response>, request: Promise<Record<string, unknown>>, error: string) => {
+    const frame = await request;
+    send(a, { type: "response", id: frame.id, ok: false, error });
+    return response;
+  };
+  const readonly = await rejected(post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" }, headers),
+    next(a), "read-only");
+  assert.equal(readonly.status, 403);
+  assert.deepEqual(await readonly.json(), { error: "read-only" });
+  const loggedOut = await rejected(fetch(f.url + "/api/work-memory", { headers }), next(a), "lark_not_logged_in");
+  assert.equal(loggedOut.status, 409);
+  assert.deepEqual(await loggedOut.json(), { error: "lark_not_logged_in" });
+  const failed = await rejected(fetch(f.url + "/api/work-memory", { headers }), next(a), "work memory unavailable");
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { error: "request unavailable" });
+
+  // 桌面回执不是合法对象/ok 不为 true：502，不伪造空列表。
+  const broken = fetch(f.url + "/api/work-memory", { headers });
+  send(a, { type: "response", id: (await next(a)).id, ok: true, data: null });
+  const brokenList = await broken;
+  assert.equal(brokenList.status, 502);
+  assert.deepEqual(await brokenList.json(), { error: "request unavailable" });
+  const brokenSave = post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" }, headers);
+  send(a, { type: "response", id: (await next(a)).id, ok: true, data: {} });
+  assert.equal((await brokenSave).status, 502);
 });

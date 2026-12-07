@@ -87,6 +87,13 @@ describe("移动设备两档权限独立验收（后端）", () => {
       getWorkItem: () => null,
       workAutoAdvance: () => ({ autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null }),
       workSessionRunState: () => null,
+      // 飞书写操作：本文件只验证档位判定，桩返回最简结果（view 档位应在调用前就拒绝）
+      completeWorkItem: () => false,
+      setWorkItemKind: () => false,
+      deleteWorkItem: () => false,
+      listWorkMemory: () => ({ entries: [], roots: [] }),
+      saveWorkMemory: () => ({ ok: false, error: "dir_not_allowed" }),
+      removeWorkMemory: () => false,
       connect: () => {
         const peer = new Peer();
         sink.push(peer);
@@ -147,6 +154,12 @@ describe("移动设备两档权限独立验收（后端）", () => {
       { id: "w6", action: "sessions.archive", sessionId: "s1" },
       { id: "w7", action: "tasks.start", taskId: "t1" },
       { id: "w8", action: "tasks.accept", taskId: "t1" },
+      // 飞书任务的完成 / 分类 / 删除与记忆写入同样先被档位拦下
+      { id: "w9", action: "work.items.complete", itemId: "w1" },
+      { id: "w10", action: "work.items.set-kind", itemId: "w1", kind: "daily" },
+      { id: "w11", action: "work.items.delete", itemId: "w1" },
+      { id: "w12", action: "work.memory.save", projectName: "zen", dirToken: "0123456789abcdef" },
+      { id: "w13", action: "work.memory.remove", memoryId: "m1" },
     ];
     for (const frame of writes) {
       peer.receive({ type: "request", ...frame });

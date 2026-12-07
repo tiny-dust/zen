@@ -6,13 +6,23 @@ import { join } from "node:path";
 import type {
   AgentStreamEvent,
   RemoteWorkAutoAdvance,
+  RemoteWorkMemoryList,
+  RemoteWorkMemorySaveInput,
+  RemoteWorkMemorySaveResult,
   Task,
   TaskListResult,
   TaskPlanState,
   WorkItem,
+  WorkItemKind,
   WorkspaceGroup,
 } from "@zen/shared";
-import { RemoteBridge, type RemoteCatalog, type RemoteDeps, type WorkSessionRunState } from "./bridge";
+import {
+  REMOTE_ACTION_TIERS,
+  RemoteBridge,
+  type RemoteCatalog,
+  type RemoteDeps,
+  type WorkSessionRunState,
+} from "./bridge";
 
 const task: Task = {
   id: "t1", title: "整理日志", goal: "把日志按天切片",
@@ -40,7 +50,8 @@ function workItem(patch: Partial<WorkItem> = {}): WorkItem {
   return {
     id: "w1", title: "补齐登录单测", goal: "为登录模块补单测", status: "todo",
     ownerName: "张三", dueAt: 100, projectHint: "zen", workspacePath: "/Users/reynold/secret-dir",
-    sessionId: null, blockedReason: null, firstSeenAt: 1, lastSeenAt: 2,
+    sessionId: null, blockedReason: null, kind: "code", confirmReason: null,
+    firstSeenAt: 1, lastSeenAt: 2,
     sources: [{ id: "src1", kind: "chat", sourceId: "om_1", sourceName: "项目群", authorName: "李四",
       sentAt: 3, excerpt: "看 /Users/reynold/secret-dir/a.ts 补一下", url: "https://example.test/x?token=t" }],
     ...patch,
@@ -88,6 +99,14 @@ describe("RemoteBridge", () => {
   let workRuns: Record<string, WorkSessionRunState | null>;
   let workAuto: RemoteWorkAutoAdvance;
   let listWorkItemPage: Mock<RemoteDeps["listWorkItemPage"]>;
+  let completeWorkItem: Mock<RemoteDeps["completeWorkItem"]>;
+  let setWorkItemKind: Mock<RemoteDeps["setWorkItemKind"]>;
+  let deleteWorkItem: Mock<RemoteDeps["deleteWorkItem"]>;
+  let listWorkMemory: Mock<RemoteDeps["listWorkMemory"]>;
+  let saveWorkMemory: Mock<RemoteDeps["saveWorkMemory"]>;
+  let removeWorkMemory: Mock<RemoteDeps["removeWorkMemory"]>;
+  let workMemory: RemoteWorkMemoryList;
+  let workMemorySaveResult: RemoteWorkMemorySaveResult;
   const continueChat = vi.fn((_id: string, _text: string, send: (event: AgentStreamEvent) => void, onFinished: () => void) => {
     sendEvent = send;
     finish = onFinished;
@@ -136,6 +155,20 @@ describe("RemoteBridge", () => {
         ? { ok: false as const, reason: "invalid_cursor" as const }
         : { ok: true as const, items: workItems, nextCursor: null },
     ) as Mock<RemoteDeps["listWorkItemPage"]>;
+    // 写操作桩：只认 w1 / m1，其余按「他人或不存在的 id」处理
+    workMemory = {
+      entries: [{ id: "m1", projectName: "zen", aliases: ["Vela"], currentVersion: "dev/0.6.2",
+        enabled: true, dirToken: "0123456789abcdef", dirLabel: "zen" }],
+      roots: [{ token: "fedcba9876543210", label: "",
+        children: [{ token: "0123456789abcdef", label: "zen" }] }],
+    };
+    workMemorySaveResult = { ok: true, entry: workMemory.entries[0]! };
+    completeWorkItem = vi.fn((_owner: string, id: string) => id === "w1");
+    setWorkItemKind = vi.fn((_owner: string, id: string, _kind: WorkItemKind) => id === "w1");
+    deleteWorkItem = vi.fn((_owner: string, id: string) => id === "w1");
+    listWorkMemory = vi.fn((_owner: string) => workMemory);
+    saveWorkMemory = vi.fn((_owner: string, _input: RemoteWorkMemorySaveInput) => workMemorySaveResult);
+    removeWorkMemory = vi.fn((_owner: string, id: string) => id === "m1");
     connect = vi.fn((_url: string): WebSocket => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -158,6 +191,12 @@ describe("RemoteBridge", () => {
         owner === workOwner ? (workItems.find((item) => item.id === id) ?? null) : null,
       workAutoAdvance: () => workAuto,
       workSessionRunState: (id) => workRuns[id] ?? null,
+      completeWorkItem,
+      setWorkItemKind,
+      deleteWorkItem,
+      listWorkMemory,
+      saveWorkMemory,
+      removeWorkMemory,
     });
   });
   afterEach(async () => {
@@ -894,6 +933,22 @@ describe("RemoteBridge", () => {
     }
   });
 
+  it("work.items.list：分组筛选只认 shared 枚举，todo 原样下传", async () => {
+    const socket = await ready();
+    await workRequest(socket, { type: "request", id: "f1", action: "work.items.list", status: "todo" });
+    expect(listWorkItemPage).toHaveBeenLastCalledWith("ou_self", { status: "todo" });
+
+    // 未知分组 / 具体状态冒充分组 / 非字符串 → 一律非法请求，不静默当「全部」
+    for (const frame of [
+      { type: "request", id: "f2", action: "work.items.list", status: "pending" },
+      { type: "request", id: "f3", action: "work.items.list", status: 1 },
+      { type: "request", id: "f4", action: "work.items.get", itemId: "w1", status: "todo" },
+    ]) {
+      expect(await workRequest(socket, frame))
+        .toEqual({ type: "response", id: frame.id, ok: false, error: "invalid request" });
+    }
+  });
+
   it("关联会话状态只用可核验证据：无证据 unknown，会话结束不等于完成", async () => {
     const socket = await ready();
     const idle: WorkSessionRunState = { runActive: false, paused: false, waitingApproval: false, waitingAskCount: 0, inserting: false };
@@ -941,5 +996,174 @@ describe("RemoteBridge", () => {
     const known = await workRequest(socket, { type: "request", id: "b2", action: "work.items.get", itemId: "w1" });
     expect(known).toMatchObject({ ok: true, data: { item: { blockedReason: "dir_missing" } } });
   });
+  it("work 写动作：view 档位一律 read-only 且无副作用，记忆列表仍可读", async () => {
+    const socket = await ready();
+    const writes = [
+      { id: "wc1", action: "work.items.complete", itemId: "w1" },
+      { id: "wc2", action: "work.items.set-kind", itemId: "w1", kind: "daily" },
+      { id: "wc3", action: "work.items.delete", itemId: "w1" },
+      { id: "wc4", action: "work.memory.save", projectName: "zen", dirToken: "0123456789abcdef" },
+      { id: "wc5", action: "work.memory.remove", memoryId: "m1" },
+    ];
+    for (const frame of writes) {
+      expect(await workRequest(socket, { type: "request", ...frame }))
+        .toEqual({ type: "response", id: frame.id, ok: false, error: "read-only" });
+    }
+    expect(completeWorkItem).not.toHaveBeenCalled();
+    expect(setWorkItemKind).not.toHaveBeenCalled();
+    expect(deleteWorkItem).not.toHaveBeenCalled();
+    expect(saveWorkMemory).not.toHaveBeenCalled();
+    expect(removeWorkMemory).not.toHaveBeenCalled();
+
+    const list = await workRequest(socket, { type: "request", id: "mc", action: "work.memory.list" });
+    expect(list).toEqual({ type: "response", id: "mc", ok: true, data: workMemory });
+    expect(JSON.stringify(list)).not.toContain("/Users/");
+  });
+
+  it("work 写动作：operate 放行，owner 只取桌面身份，越权与非法参数码稳定", async () => {
+    const socket = await ready("operate");
+
+    // owner 只来自桌面登录态：手机传 ownerOpenId 一律忽略。
+    const done = await workRequest(socket, { type: "request", id: "d1", action: "work.items.complete",
+      itemId: "w1", ownerOpenId: "ou_evil" });
+    expect(done).toEqual({ type: "response", id: "d1", ok: true, data: { ok: true, status: "done" } });
+    expect(completeWorkItem).toHaveBeenCalledWith("ou_self", "w1");
+
+    const kind = await workRequest(socket, { type: "request", id: "k1", action: "work.items.set-kind",
+      itemId: "w1", kind: "daily" });
+    expect(kind).toEqual({ type: "response", id: "k1", ok: true, data: { ok: true } });
+    expect(setWorkItemKind).toHaveBeenCalledWith("ou_self", "w1", "daily");
+
+    const removed = await workRequest(socket, { type: "request", id: "x1", action: "work.items.delete",
+      itemId: "w1" });
+    expect(removed).toEqual({ type: "response", id: "x1", ok: true, data: { ok: true } });
+    expect(deleteWorkItem).toHaveBeenCalledWith("ou_self", "w1");
+
+    // 越权任务与不存在同码；非法分类在进入依赖之前就被拒绝。
+    for (const frame of [
+      { id: "d2", action: "work.items.complete", itemId: "w-other" },
+      { id: "x2", action: "work.items.delete", itemId: "w-ghost" },
+      { id: "k2", action: "work.items.set-kind", itemId: "w-other", kind: "code" },
+    ]) {
+      expect(await workRequest(socket, { type: "request", ...frame }))
+        .toEqual({ type: "response", id: frame.id, ok: false, error: "work_item_unavailable" });
+    }
+    for (const bad of ["other", "", null, 1, ["code"]]) {
+      expect(await workRequest(socket, { type: "request", id: "k3", action: "work.items.set-kind",
+        itemId: "w1", kind: bad }))
+        .toEqual({ type: "response", id: "k3", ok: false, error: "invalid request" });
+    }
+    // 只有上面两次「合法 kind」进入依赖；5 次非法枚举都没有落到应用层
+    expect(setWorkItemKind).toHaveBeenCalledTimes(2);
+    // 参数白名单：会话类字段混入一律按非法请求拒绝
+    expect(await workRequest(socket, { type: "request", id: "d3", action: "work.items.complete",
+      itemId: "w1", sessionId: "s1" }))
+      .toEqual({ type: "response", id: "d3", ok: false, error: "invalid request" });
+    expect(await workRequest(socket, { type: "request", id: "d4", action: "work.items.complete",
+      itemId: "w1", limit: 5 }))
+      .toEqual({ type: "response", id: "d4", ok: false, error: "invalid request" });
+  });
+
+  it("work 写动作：未登录一律 lark_not_logged_in，不触达依赖", async () => {
+    const socket = await ready("operate");
+    workOwner = null;
+    for (const frame of [
+      { id: "n1", action: "work.items.complete", itemId: "w1" },
+      { id: "n2", action: "work.items.set-kind", itemId: "w1", kind: "code" },
+      { id: "n3", action: "work.items.delete", itemId: "w1" },
+      { id: "n4", action: "work.memory.list" },
+      { id: "n5", action: "work.memory.save", projectName: "zen", dirToken: "0123456789abcdef" },
+      { id: "n6", action: "work.memory.remove", memoryId: "m1" },
+    ]) {
+      expect(await workRequest(socket, { type: "request", ...frame }))
+        .toEqual({ type: "response", id: frame.id, ok: false, error: "lark_not_logged_in" });
+    }
+    expect(completeWorkItem).not.toHaveBeenCalled();
+    expect(setWorkItemKind).not.toHaveBeenCalled();
+    expect(deleteWorkItem).not.toHaveBeenCalled();
+    expect(listWorkMemory).not.toHaveBeenCalled();
+    expect(saveWorkMemory).not.toHaveBeenCalled();
+    expect(removeWorkMemory).not.toHaveBeenCalled();
+  });
+
+  it("work.memory.save：目录只收 token，绝对路径按非法请求拒绝，token 失效回 dir_not_allowed", async () => {
+    const socket = await ready("operate");
+    // 绝对路径 / 盘符 / 非法形态：在进入应用层之前就被拒，不写库
+    for (const dirToken of ["/Users/reynold/secret-dir", "C:\\Users\\reynold\\proj", "~/proj", "", "0123", "0123456789ABCDEF"]) {
+      expect(await workRequest(socket, { type: "request", id: "bad", action: "work.memory.save",
+        projectName: "zen", dirToken }))
+        .toEqual({ type: "response", id: "bad", ok: false, error: "invalid request" });
+    }
+    expect(saveWorkMemory).not.toHaveBeenCalled();
+
+    // 形态合法但未登记 / 越界的 token：由桌面解析后回 dir_not_allowed（业务结果在 data 里）
+    workMemorySaveResult = { ok: false, error: "dir_not_allowed" };
+    const denied = await workRequest(socket, { type: "request", id: "tok", action: "work.memory.save",
+      projectName: "zen", dirToken: "ffffffffffffffff" });
+    expect(denied).toEqual({ type: "response", id: "tok", ok: true, data: { ok: false, error: "dir_not_allowed" } });
+    expect(saveWorkMemory).toHaveBeenCalledWith("ou_self", { projectName: "zen", currentVersion: null, dirToken: "ffffffffffffffff" });
+
+    // 成功：别名 / 版本 / 启用状态原样下传
+    workMemorySaveResult = { ok: true, entry: workMemory.entries[0]! };
+    const saved = await workRequest(socket, { type: "request", id: "ok", action: "work.memory.save",
+      memoryId: "m1", projectName: " zen ", aliases: ["Vela"], currentVersion: "dev/0.6.2", enabled: false,
+      dirToken: "0123456789abcdef" });
+    expect(saved).toEqual({ type: "response", id: "ok", ok: true, data: workMemorySaveResult });
+    expect(saveWorkMemory).toHaveBeenLastCalledWith("ou_self", {
+      id: "m1", projectName: "zen", aliases: ["Vela"], currentVersion: "dev/0.6.2", enabled: false,
+      dirToken: "0123456789abcdef",
+    });
+    expect(JSON.stringify(socket.sent)).not.toContain("/Users/");
+
+    // 参数白名单：项目名缺失/超长、别名非法都拒绝
+    for (const frame of [
+      { projectName: "", dirToken: "0123456789abcdef" },
+      { projectName: "x".repeat(81), dirToken: "0123456789abcdef" },
+      { projectName: "zen", dirToken: "0123456789abcdef", aliases: "Vela" },
+      { projectName: "zen", dirToken: "0123456789abcdef", aliases: Array.from({ length: 21 }, (_, i) => `a${i}`) },
+      { projectName: "zen", dirToken: "0123456789abcdef", currentVersion: "v".repeat(81) },
+      { projectName: "zen", dirToken: "0123456789abcdef", enabled: "yes" },
+    ]) {
+      expect(await workRequest(socket, { type: "request", id: "bad2", action: "work.memory.save", ...frame }))
+        .toEqual({ type: "response", id: "bad2", ok: false, error: "invalid request" });
+    }
+    expect(saveWorkMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it("work.memory.remove：幂等语义由桌面侧决定，未知 id 回 ok:false", async () => {
+    const socket = await ready("operate");
+    expect(await workRequest(socket, { type: "request", id: "r1", action: "work.memory.remove", memoryId: "m1" }))
+      .toEqual({ type: "response", id: "r1", ok: true, data: { ok: true } });
+    expect(removeWorkMemory).toHaveBeenCalledWith("ou_self", "m1");
+    expect(await workRequest(socket, { type: "request", id: "r2", action: "work.memory.remove", memoryId: "ghost" }))
+      .toEqual({ type: "response", id: "r2", ok: true, data: { ok: false } });
+    // id 缺失或混入目录字段一律非法
+    for (const frame of [
+      {},
+      { memoryId: "m1", dirToken: "0123456789abcdef" },
+      { memoryId: "m1", projectName: "zen" },
+    ]) {
+      expect(await workRequest(socket, { type: "request", id: "r3", action: "work.memory.remove", ...frame }))
+        .toEqual({ type: "response", id: "r3", ok: false, error: "invalid request" });
+    }
+    expect(await workRequest(socket, { type: "request", id: "r4", action: "work.memory.list", memoryId: "m1" }))
+      .toEqual({ type: "response", id: "r4", ok: false, error: "invalid request" });
+  });
 });
 
+describe("手机档位表：飞书收集任务不提供推进动作", () => {
+  it("work.items.* 只有只读 + 完成 / 分类 / 删除，没有 advance", () => {
+    const workActions = Object.keys(REMOTE_ACTION_TIERS)
+      .filter((action) => action.startsWith("work.items."))
+      .sort();
+    expect(workActions).toEqual([
+      "work.items.complete",
+      "work.items.delete",
+      "work.items.get",
+      "work.items.list",
+      "work.items.set-kind",
+    ]);
+    // 本机手动推进放宽了「负责人不明」门禁，但这个能力不能顺着手机端跑出去
+    expect(REMOTE_ACTION_TIERS["work.items.advance"]).toBeUndefined();
+  });
+});
