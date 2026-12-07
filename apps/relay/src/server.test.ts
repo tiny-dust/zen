@@ -720,3 +720,177 @@ test("task endpoints need pairing, reject unknown paths, and never gate on the c
   assert.equal(denied.status, 403);
   assert.deepEqual(await denied.json(), { error: "read-only" });
 });
+
+test("work item endpoints forward read-only queries and rebuild whitelisted payloads", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+
+  // 列表：分页参数原样转发（limit 保持 number），桌面多发的目录、链接与密钥一律不出中继。
+  const listing = fetch(f.url + "/api/work-items?cursor=page2&limit=5", { headers });
+  const listFrame = await next(a);
+  assert.deepEqual(listFrame, { type: "request", id: listFrame.id, action: "work.items.list", cursor: "page2", limit: 5 });
+  send(a, { type: "response", id: listFrame.id, ok: true, data: {
+    accountScope: "0a1b2c3d",
+    items: [
+      { id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "zen",
+        updatedAt: 20, hasSession: true, workspacePath: "/Users/secret", url: "https://lark/secret", apiKey: "SECRET", goal: "SECRET" },
+      { id: "", title: "缺 id" },
+      { id: "w2", title: 7 },
+      null,
+    ],
+    nextCursor: "page3",
+    auto: { autoAdvance: true, hasWorkspace: true, collecting: false,
+      lastRun: { at: 30, ok: true, itemsNew: 2, error: null, chatCount: 99, workspacePath: "/Users/secret" },
+      dayPolicyNote: "今天不是工作日", ownerOpenId: "ou_SECRET" },
+  } });
+  const listed = await listing;
+  assert.equal(listed.status, 200);
+  const feed = await listed.json();
+  assert.deepEqual(feed, {
+    accountScope: "0a1b2c3d",
+    items: [{ id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "zen",
+      updatedAt: 20, hasSession: true }],
+    nextCursor: "page3",
+    auto: { autoAdvance: true, hasWorkspace: true, collecting: false,
+      lastRun: { at: 30, ok: true, itemsNew: 2, error: null }, dayPolicyNote: "今天不是工作日" },
+  });
+  assert.equal(JSON.stringify(feed).includes("SECRET"), false);
+  assert.equal(JSON.stringify(feed).includes("/Users/"), false);
+
+  // 不传分页参数时不下发任何分页字段。
+  const plain = fetch(f.url + "/api/work-items", { headers });
+  const plainFrame = await next(a);
+  assert.deepEqual(plainFrame, { type: "request", id: plainFrame.id, action: "work.items.list" });
+  send(a, { type: "response", id: plainFrame.id, ok: true, data: { accountScope: "0a1b2c3d", items: [], nextCursor: null,
+    auto: { autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null } } });
+  assert.deepEqual(await (await plain).json(), { accountScope: "0a1b2c3d", items: [], nextCursor: null,
+    auto: { autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null } });
+
+  // 详情：摘要 + 目标 + 原因码 + 来源摘要，来源里的 id/url/sourceId 不外泄。
+  const detail = fetch(f.url + "/api/work-items/w1", { headers });
+  const detailFrame = await next(a);
+  assert.deepEqual(detailFrame, { type: "request", id: detailFrame.id, action: "work.items.get", itemId: "w1" });
+  send(a, { type: "response", id: detailFrame.id, ok: true, data: {
+    item: { id: "w1", title: "上线汇报", status: "waiting_user", ownerName: null, dueAt: null, projectHint: null,
+      updatedAt: 20, hasSession: true, goal: "整理上线", blockedReason: "dir_missing",
+      workspacePath: "/Users/secret", sessionId: "s1", firstSeenAt: 1,
+      sources: [
+        { kind: "chat", name: "项目群", authorName: "Ann", sentAt: 10, excerpt: "麻烦跟进", id: "src1",
+          url: "https://lark/secret", sourceId: "oc_SECRET", extra: "SECRET" },
+        { kind: "unknown", name: "无来源" },
+        null,
+      ] },
+    session: { sessionId: "s1", state: "waiting_approval", title: "推进上线", lastActivityAt: 40, note: null,
+      runActive: true, workspacePath: "/Users/secret", apiKey: "SECRET" },
+    workspacePath: "/Users/secret", apiKey: "SECRET" } });
+  const detailed = await detail;
+  assert.equal(detailed.status, 200);
+  const detailBody = await detailed.json();
+  assert.deepEqual(detailBody, {
+    item: { id: "w1", title: "上线汇报", status: "waiting_user", ownerName: null, dueAt: null, projectHint: null,
+      updatedAt: 20, hasSession: true, goal: "整理上线", blockedReason: "dir_missing",
+      sources: [{ kind: "chat", name: "项目群", authorName: "Ann", sentAt: 10, excerpt: "麻烦跟进" }] },
+    session: { sessionId: "s1", state: "waiting_approval", title: "推进上线", lastActivityAt: 40, note: null },
+  });
+  assert.equal(JSON.stringify(detailBody).includes("SECRET"), false);
+  assert.equal(JSON.stringify(detailBody).includes("/Users/"), false);
+
+  // 字段缺失/枚举外的降级：状态退回 todo，会话状态标 unknown，不猜是否在跑。
+  const bare = fetch(f.url + "/api/work-items/w2", { headers });
+  const bareFrame = await next(a);
+  send(a, { type: "response", id: bareFrame.id, ok: true, data: { item: { id: "w2", title: "待推进", status: "weird" },
+    session: { sessionId: "gone", state: "?" } } });
+  assert.deepEqual(await (await bare).json(), {
+    item: { id: "w2", title: "待推进", status: "todo", ownerName: null, dueAt: null, projectHint: null, updatedAt: 0,
+      hasSession: false, goal: "", blockedReason: null, sources: [] },
+    session: { sessionId: "gone", state: "unknown", title: null, lastActivityAt: null, note: null },
+  });
+
+  // 桌面回执缺 auto / 缺 item：按 502 处理，不伪造空列表或空详情。
+  const brokenFeed = fetch(f.url + "/api/work-items", { headers });
+  const brokenFeedFrame = await next(a);
+  send(a, { type: "response", id: brokenFeedFrame.id, ok: true, data: { accountScope: "0a1b2c3d", items: [] } });
+  const badFeed = await brokenFeed;
+  assert.equal(badFeed.status, 502);
+  assert.deepEqual(await badFeed.json(), { error: "request unavailable" });
+  const brokenDetail = fetch(f.url + "/api/work-items/w1", { headers });
+  const brokenDetailFrame = await next(a);
+  send(a, { type: "response", id: brokenDetailFrame.id, ok: true, data: { session: null } });
+  assert.equal((await brokenDetail).status, 502);
+});
+
+test("work item endpoints need pairing, validate paging, and map desktop rejections", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const b = await device(f.url, "b");
+  const headers = auth(await pair(f.url, a, "a"));
+
+  // 未配对：401，且不会向桌面发任何请求。
+  assert.equal((await fetch(f.url + "/api/work-items")).status, 401);
+  assert.equal((await fetch(f.url + "/api/work-items/w1")).status, 401);
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 非法分页与非法 id 在转发前拦下。
+  const emptyCursor = await fetch(f.url + "/api/work-items?cursor=", { headers });
+  assert.equal(emptyCursor.status, 400);
+  assert.deepEqual(await emptyCursor.json(), { error: "invalid cursor" });
+  assert.equal((await fetch(f.url + "/api/work-items?cursor=" + "x".repeat(513), { headers })).status, 400);
+  for (const limit of ["0", "51", "abc", "", "5.5"]) {
+    const response = await fetch(f.url + `/api/work-items?limit=${limit}`, { headers });
+    assert.equal(response.status, 400, `limit=${limit}`);
+    assert.deepEqual(await response.json(), { error: "invalid request" });
+  }
+  for (const path of ["a%2Fb", "x".repeat(129), "%E0%A4%A"]) {
+    const response = await fetch(f.url + "/api/work-items/" + path, { headers });
+    assert.equal(response.status, 400, path);
+    assert.deepEqual(await response.json(), { error: "invalid request" });
+  }
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  // 只开放 GET；多段路径与写方法都是 404。
+  for (const [path, method] of [["/api/work-items", "POST"], ["/api/work-items/w1", "POST"],
+    ["/api/work-items/w1/start", "GET"]] as Array<[string, string]>) {
+    assert.equal((await fetch(f.url + path, { method, headers })).status, 404, `${method} ${path}`);
+  }
+  assert.deepEqual(inbox.get(a)?.frames, []);
+
+  const rejected = async (response: Promise<Response>, request: Promise<Record<string, unknown>>, error: string) => {
+    const frame = await request;
+    send(a, { type: "response", id: frame.id, ok: false, error });
+    return response;
+  };
+  const ghost = await rejected(fetch(f.url + "/api/work-items/ghost", { headers }), next(a), "work_item_unavailable");
+  assert.equal(ghost.status, 404);
+  assert.deepEqual(await ghost.json(), { error: "work_item_unavailable" });
+
+  const badCursor = await rejected(fetch(f.url + "/api/work-items?cursor=stale", { headers }), next(a), "invalid cursor");
+  assert.equal(badCursor.status, 400);
+  assert.deepEqual(await badCursor.json(), { error: "invalid cursor" });
+
+  // 未登录飞书是桌面登录态前置条件：沿用任务动作的「原文 + 409」口径。
+  const loggedOut = await rejected(fetch(f.url + "/api/work-items", { headers }), next(a), "lark_not_logged_in");
+  assert.equal(loggedOut.status, 409);
+  assert.deepEqual(await loggedOut.json(), { error: "lark_not_logged_in" });
+
+  const invalid = await rejected(fetch(f.url + "/api/work-items", { headers }), next(a), "invalid request");
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { error: "invalid request" });
+
+  const unavailable = await rejected(fetch(f.url + "/api/work-items", { headers }), next(a), "work items unavailable");
+  assert.equal(unavailable.status, 502);
+  assert.deepEqual(await unavailable.json(), { error: "request unavailable" });
+
+  // 只读动作不该出现档位拒绝：真出现按 502，不映射 403 让手机误判权限。
+  const readonly = await rejected(fetch(f.url + "/api/work-items/w1", { headers }), next(a), "read-only");
+  assert.equal(readonly.status, 502);
+  assert.deepEqual(await readonly.json(), { error: "request unavailable" });
+
+  // 桌面离线：与 tasks 一致 503，不排队等待。
+  const headersB = auth(await pair(f.url, b, "b"));
+  const closed = once(b, "close");
+  b.close();
+  await closed;
+  assert.equal((await fetch(f.url + "/api/work-items", { headers: headersB })).status, 503);
+  assert.equal((await fetch(f.url + "/api/work-items/w1", { headers: headersB })).status, 503);
+});

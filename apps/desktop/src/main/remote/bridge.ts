@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -7,10 +7,18 @@ import type {
   AgentStreamEvent,
   AskUserQuestionEvent,
   ChatMessagePart,
+  RemoteWorkAutoAdvance,
+  RemoteWorkItemDetail,
+  RemoteWorkItemSession,
+  RemoteWorkItemSource,
+  RemoteWorkItemSummary,
+  RemoteWorkSessionState,
   SessionRecord,
   Task,
   TaskListResult,
   TaskPlanState,
+  WorkItem,
+  WorkItemStatus,
   WorkspaceGroup,
 } from "@zen/shared";
 import type { LarkChatStartResult } from "../agent-runner";
@@ -42,6 +50,9 @@ export const REMOTE_ACTION_TIERS: Record<string, DeviceAccess> = {
   "sessions.archive": "operate",
   "tasks.start": "operate",
   "tasks.accept": "operate",
+  // 飞书收集任务：只读查看（含关联推进会话），不登记任何写动作
+  "work.items.list": "view",
+  "work.items.get": "view",
 };
 /** 旧配对记录没有档位字段：一律按只读处理，不得静默提权 */
 function readAccess(value: unknown): DeviceAccess {
@@ -125,7 +136,158 @@ export interface RemoteDeps {
   archiveSession: (id: string) => void;
   /** 会话生效模型的上下文窗口（真实能力值）；解析不出来返回 null，手机端据此整块不渲染 */
   contextWindowTokens: (session: SessionRecord) => Promise<number | null>;
+  /** 当前飞书身份 open_id；未登录返回 null（手机端传参一律忽略，不伪造空数据） */
+  readWorkOwner: () => Promise<string | null>;
+  /** 按 owner 键集分页读飞书任务；非法游标返回 ok:false */
+  listWorkItemPage: (
+    ownerOpenId: string,
+    input: { cursor?: string; limit?: number },
+  ) =>
+    | { ok: true; items: WorkItem[]; nextCursor: string | null }
+    | { ok: false; reason: "invalid_cursor" };
+  /** 按 owner + id 查详情；他人任务与不存在同样返回 null */
+  getWorkItem: (ownerOpenId: string, id: string) => WorkItem | null;
+  /** 自动化概况白名单投影（已归一原因码，不含目录与设置原体） */
+  workAutoAdvance: (ownerOpenId: string) => RemoteWorkAutoAdvance;
+  /** 会话运行态快照；桌面没有该会话对象时返回 null（不据此推断完成/失败） */
+  workSessionRunState: (sessionId: string) => WorkSessionRunState | null;
   connect?: (url: string) => WebSocket;
+}
+
+/** 会话运行态快照（结构同 AgentSession.getRunState()）；只读，不改变运行行为 */
+export interface WorkSessionRunState {
+  runActive: boolean;
+  paused: boolean;
+  waitingApproval: boolean;
+  waitingAskCount: number;
+  inserting: boolean;
+}
+
+/** 任务状态白名单：库里出现未知值时不透传给手机 */
+const WORK_ITEM_STATUS_SET: ReadonlySet<string> = new Set([
+  "pending_confirm",
+  "todo",
+  "advancing",
+  "waiting_user",
+  "done",
+  "failed",
+]);
+
+/** 允许下发的原因码；其余（可能含路径/命令）一律归一为 run_failed */
+const WORK_REASON_CODES: ReadonlySet<string> = new Set([
+  "ambiguous",
+  "dir_missing",
+  "not_authorized",
+  "owner_unknown",
+  "run_failed",
+]);
+
+/** 摘录脱敏：抹掉绝对/家目录路径，折叠换行，截断 200 */
+function safeWorkExcerpt(value: unknown): string {
+  const text = remoteText(value, 2_000)
+    .replace(/(?:^|\s)(?:~|[A-Za-z]:)?[\\/](?:[\w.@+~-]+[\\/])+[\w.@+~-]*/g, " [路径]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.slice(0, 200);
+}
+
+function safeWorkSources(sources: WorkItem["sources"]): RemoteWorkItemSource[] {
+  if (!Array.isArray(sources)) return [];
+  return sources.slice(0, 20).map((source) => ({
+    kind: source.kind === "minutes" ? "minutes" : "chat",
+    name: remoteText(source.sourceName, 100),
+    authorName: source.authorName ? remoteText(source.authorName, 100) : null,
+    sentAt: typeof source.sentAt === "number" ? source.sentAt : null,
+    excerpt: safeWorkExcerpt(source.excerpt),
+  }));
+}
+
+/** 列表项：不带 workspacePath、sessionId、goal 与来源正文 */
+function safeWorkSummary(item: WorkItem): RemoteWorkItemSummary {
+  const status: WorkItemStatus = WORK_ITEM_STATUS_SET.has(item.status) ? item.status : "todo";
+  return {
+    id: item.id,
+    title: remoteText(item.title, 200),
+    status,
+    ownerName: item.ownerName ? remoteText(item.ownerName, 100) : null,
+    dueAt: typeof item.dueAt === "number" ? item.dueAt : null,
+    projectHint: item.projectHint ? remoteText(item.projectHint, 100) : null,
+    updatedAt: typeof item.lastSeenAt === "number" ? item.lastSeenAt : 0,
+    hasSession: Boolean(item.sessionId),
+  };
+}
+
+/**
+ * 推进状态映射：只用可核验证据。
+ * - 会话在跑 / 等审批 / 等回答：以会话运行态为准
+ * - advancing 但桌面已没有该会话对象：unknown（「状态未同步」），不猜在跑
+ * - advancing 且会话对象存在但没在跑：ended（本轮结束；是否完成仍看 item.status）
+ * - done / failed 只来自 item.status
+ */
+function mapWorkSessionState(
+  status: WorkItemStatus,
+  run: WorkSessionRunState | null,
+): { state: RemoteWorkSessionState; note: string | null } {
+  if (status === "failed") return { state: "failed", note: null };
+  if (status === "done") return { state: "ended", note: "任务已确认完成" };
+  if (run) {
+    if (run.inserting || run.runActive || run.paused) return { state: "running", note: null };
+    if (run.waitingApproval) return { state: "waiting_approval", note: null };
+    if (run.waitingAskCount > 0) return { state: "waiting_user", note: null };
+  }
+  if (status === "advancing") {
+    return run
+      ? { state: "ended", note: "会话已结束，待确认完成" }
+      : { state: "unknown", note: "状态未同步" };
+  }
+  if (status === "waiting_user") return { state: "waiting_user", note: null };
+  return run ? { state: "created", note: null } : { state: "unknown", note: "状态未同步" };
+}
+
+/**
+ * 关联会话：sessionId 只来自已按 owner 校验过的任务；
+ * 会话记录读不到（不存在/不可见）时整体 null，不加旁路查询。
+ */
+function safeWorkSession(item: WorkItem, deps: RemoteDeps): RemoteWorkItemSession | null {
+  const sessionId = item.sessionId;
+  if (!sessionId) return null;
+  let title: string | null = null;
+  let lastActivityAt: number | null = null;
+  try {
+    const record = deps.getSession(sessionId);
+    if (!record) return null;
+    title = remoteText(record.session.title, 200) || null;
+    lastActivityAt = typeof record.session.updatedAt === "number" ? record.session.updatedAt : null;
+  } catch {
+    return null;
+  }
+  let run: WorkSessionRunState | null = null;
+  try {
+    run = deps.workSessionRunState(sessionId);
+  } catch {
+    run = null;
+  }
+  const mapped = mapWorkSessionState(item.status, run);
+  return { sessionId, state: mapped.state, title, lastActivityAt, note: mapped.note };
+}
+
+/** 详情：白名单字段 + 归一原因码；不含 workspacePath、认证快照与设置原体 */
+function safeWorkDetail(item: WorkItem, deps: RemoteDeps): RemoteWorkItemDetail {
+  return {
+    item: {
+      ...safeWorkSummary(item),
+      goal: remoteText(item.goal, 2_000),
+      blockedReason:
+        item.blockedReason && WORK_REASON_CODES.has(item.blockedReason) ? item.blockedReason : item.blockedReason ? "run_failed" : null,
+      sources: safeWorkSources(item.sources),
+    },
+    session: safeWorkSession(item, deps),
+  };
+}
+
+/** accountScope：只给 owner 的 sha256 前 8 位，供手机换号清空缓存，不含 open_id */
+function workAccountScope(ownerOpenId: string): string {
+  return createHash("sha256").update(ownerOpenId).digest("hex").slice(0, 8);
 }
 
 function catalogText(value: unknown, max: number): string | null {
@@ -644,8 +806,14 @@ export class RemoteBridge {
 
   private async handleRequest(socket: WebSocket, data: Record<string, unknown>): Promise<void> {
     const { id, action, sessionId, text, workspaceId, cursor, askId, answer } = data;
-    if (cursor !== undefined && (typeof cursor !== "string" ||
-        !(action === "sessions.get" ? /^(0|[1-9][0-9]{0,8})(?::(0|[1-9][0-9]{0,8}))?$/.test(cursor) : /^(0|[1-9][0-9]{0,8})$/.test(cursor)))) return;
+    // 游标形态按动作各自约定：飞书任务用 base64url 键集游标，其余仍是数字偏移
+    const cursorOk = typeof cursor === "string" && (
+      action === "sessions.get"
+        ? /^(0|[1-9][0-9]{0,8})(?::(0|[1-9][0-9]{0,8}))?$/.test(cursor)
+        : action === "work.items.list"
+          ? /^[A-Za-z0-9_-]{1,512}$/.test(cursor)
+          : /^(0|[1-9][0-9]{0,8})$/.test(cursor));
+    if (cursor !== undefined && !cursorOk) return;
     if (typeof id !== "string" || !id || id.length > 128) return;
     const response = (result: unknown) => ({ type: "response", id, ok: true, data: result });
     const fits = (result: unknown) => Buffer.byteLength(JSON.stringify(response(result))) <= RESPONSE_BUDGET;
@@ -788,6 +956,53 @@ export class RemoteBridge {
         const blocked = this.deps.getTaskPlanState(taskId)?.blockedReason;
         return respond(false, undefined, blocked ?? "task not awaiting accept");
       } catch { return respond(false, undefined, "task unavailable"); }
+    }
+    if (action === "work.items.list" || action === "work.items.get") {
+      // owner 只由桌面登录态决定：手机传来的任何身份字段都不读，未登录就明确报错而不是给空列表。
+      if (sessionId !== undefined || text !== undefined || workspaceId !== undefined ||
+          askId !== undefined || answer !== undefined) return respond(false, undefined, "invalid request");
+      let owner: string | null = null;
+      try {
+        owner = await this.deps.readWorkOwner();
+      } catch {
+        owner = null;
+      }
+      if (!owner) return respond(false, undefined, "lark_not_logged_in");
+      if (action === "work.items.list") {
+        if (data.itemId !== undefined) return respond(false, undefined, "invalid request");
+        const limit = data.limit;
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)) {
+          return respond(false, undefined, "invalid request");
+        }
+        try {
+          const page = this.deps.listWorkItemPage(owner, {
+            ...(cursor !== undefined ? { cursor: cursor as string } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          });
+          if (!page.ok) return respond(false, undefined, "invalid cursor");
+          return respond(true, {
+            accountScope: workAccountScope(owner),
+            items: page.items.map(safeWorkSummary),
+            nextCursor: page.nextCursor,
+            auto: this.deps.workAutoAdvance(owner),
+          });
+        } catch {
+          return respond(false, undefined, "work items unavailable");
+        }
+      }
+      const itemId = data.itemId;
+      if (typeof itemId !== "string" || !itemId || itemId.length > 128) {
+        return respond(false, undefined, "invalid request");
+      }
+      if (data.limit !== undefined) return respond(false, undefined, "invalid request");
+      try {
+        const item = this.deps.getWorkItem(owner, itemId);
+        // 他人任务与不存在任务同一回执，不泄露存在性。
+        if (!item) return respond(false, undefined, "work_item_unavailable");
+        return respond(true, safeWorkDetail(item, this.deps));
+      } catch {
+        return respond(false, undefined, "work_item_unavailable");
+      }
     }
     if (action === "ask.answer") {
       // 只接受已下发的待答问询，且答案与桌面待答集合一一对应；重复提交会落到「已过期」分支。

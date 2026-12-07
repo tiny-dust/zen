@@ -1,3 +1,14 @@
+import type {
+  RemoteWorkAutoAdvance,
+  RemoteWorkFeed,
+  RemoteWorkItemDetail,
+  RemoteWorkItemSession,
+  RemoteWorkItemSource,
+  RemoteWorkItemSummary,
+  RemoteWorkSessionState,
+  WorkItemStatus,
+} from "@zen/shared";
+import { WORK_ITEM_STATUSES } from "@zen/shared";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 
 import { remoteCopy } from "./copy";
@@ -137,6 +148,117 @@ function readTaskDetail(value: unknown): RemoteTaskDetail | null {
       ...(typeof task.lastError === "string" && task.lastError ? { lastError: task.lastError } : {}),
     },
     planState: readPlanState(raw.planState),
+  };
+}
+
+/* ---------------- 飞书收集（只读） ----------------
+ * 类型由 @zen/shared 定义，这里只做字段校验，避免中继/桌面版本不一致时把脏数据渲染出来。
+ */
+const WORK_SESSION_STATES: RemoteWorkSessionState[] = [
+  "created", "running", "waiting_approval", "waiting_user", "ended", "failed", "unknown",
+];
+
+function textOrNull(value: unknown) {
+  return typeof value === "string" && value ? value : null;
+}
+
+function numberOrNull(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function readWorkSummary(value: unknown): RemoteWorkItemSummary | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id) return null;
+  if (typeof raw.status !== "string" || !WORK_ITEM_STATUSES.includes(raw.status as WorkItemStatus)) return null;
+  const updatedAt = numberOrNull(raw.updatedAt);
+  if (updatedAt === null) return null;
+  return {
+    id: raw.id,
+    title: typeof raw.title === "string" ? raw.title : "",
+    status: raw.status as WorkItemStatus,
+    ownerName: textOrNull(raw.ownerName),
+    dueAt: numberOrNull(raw.dueAt),
+    projectHint: textOrNull(raw.projectHint),
+    updatedAt,
+    hasSession: raw.hasSession === true,
+  };
+}
+
+function readWorkAuto(value: unknown): RemoteWorkAutoAdvance | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.autoAdvance !== "boolean" || typeof raw.hasWorkspace !== "boolean" ||
+    typeof raw.collecting !== "boolean") return null;
+  const last = raw.lastRun && typeof raw.lastRun === "object" ? raw.lastRun as Record<string, unknown> : null;
+  const at = last ? numberOrNull(last.at) : null;
+  return {
+    autoAdvance: raw.autoAdvance,
+    hasWorkspace: raw.hasWorkspace,
+    collecting: raw.collecting,
+    lastRun: last && at !== null
+      ? { at, ok: last.ok === true, itemsNew: numberOrNull(last.itemsNew) ?? 0, error: textOrNull(last.error) }
+      : null,
+    dayPolicyNote: textOrNull(raw.dayPolicyNote),
+  };
+}
+
+function readWorkSource(value: unknown): RemoteWorkItemSource | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.kind !== "chat" && raw.kind !== "minutes") return null;
+  if (typeof raw.name !== "string" || !raw.name || typeof raw.excerpt !== "string") return null;
+  return {
+    kind: raw.kind,
+    name: raw.name,
+    authorName: textOrNull(raw.authorName),
+    sentAt: numberOrNull(raw.sentAt),
+    excerpt: raw.excerpt,
+  };
+}
+
+function readWorkSession(value: unknown): RemoteWorkItemSession | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.sessionId !== "string" || !raw.sessionId) return null;
+  if (typeof raw.state !== "string" || !WORK_SESSION_STATES.includes(raw.state as RemoteWorkSessionState)) return null;
+  return {
+    sessionId: raw.sessionId,
+    state: raw.state as RemoteWorkSessionState,
+    title: textOrNull(raw.title),
+    lastActivityAt: numberOrNull(raw.lastActivityAt),
+    note: textOrNull(raw.note),
+  };
+}
+
+function readWorkFeed(value: unknown): RemoteWorkFeed | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const auto = readWorkAuto(raw.auto);
+  if (typeof raw.accountScope !== "string" || !raw.accountScope || !auto) return null;
+  const items = Array.isArray(raw.items)
+    ? raw.items.map(readWorkSummary).filter((item): item is RemoteWorkItemSummary => item !== null)
+    : [];
+  return { accountScope: raw.accountScope, items, nextCursor: textOrNull(raw.nextCursor), auto };
+}
+
+function readWorkDetail(value: unknown): RemoteWorkItemDetail | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const summary = readWorkSummary(raw.item);
+  if (!summary) return null;
+  const item = raw.item as Record<string, unknown>;
+  const sources = Array.isArray(item.sources)
+    ? item.sources.map(readWorkSource).filter((source): source is RemoteWorkItemSource => source !== null)
+    : [];
+  return {
+    item: {
+      ...summary,
+      goal: typeof item.goal === "string" ? item.goal : "",
+      blockedReason: textOrNull(item.blockedReason),
+      sources,
+    },
+    session: readWorkSession(raw.session),
   };
 }
 
@@ -294,6 +416,24 @@ export function useRemote(store: PairingStore) {
   const taskDetail = shallowRef<RemoteTaskDetail | null>(null);
   const taskBusy = shallowRef(false);
   const taskError = shallowRef("");
+  /**
+   * 飞书收集：只读视图，字段与分页都以中继（最终来自桌面）为准。
+   * 手机端没有任何写动作，也不需要「操作」档位——只读设备同样可看。
+   */
+  const workItems = shallowRef<RemoteWorkItemSummary[]>([]);
+  const workItemsLoading = shallowRef(false);
+  const workMoreLoading = shallowRef(false);
+  const workError = shallowRef("");
+  /** 中继错误码：界面据此区分「桌面飞书未登录」和普通读取失败。 */
+  const workErrorCode = shallowRef("");
+  const workNextCursor = shallowRef<string | null>(null);
+  const workAuto = shallowRef<RemoteWorkAutoAdvance | null>(null);
+  const workDetail = shallowRef<RemoteWorkItemDetail | null>(null);
+  const workSelectedId = shallowRef<string | null>(null);
+  /** 桌面当前飞书账号的隔离键：换号时列表与详情都不再属于该账号，必须清空回读。 */
+  const accountScope = shallowRef<string | null>(null);
+  /** 用户看过飞书收集后为 true：重连/状态刷新时据此回读，没打开过就不后台空转请求。 */
+  let workTracking = false;
 
   let socket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -342,6 +482,7 @@ export function useRemote(store: PairingStore) {
     taskSelectedId.value = null;
     taskDetail.value = null;
     taskError.value = "";
+    resetWork();
     pendingEvents = null;
     clearTimeout(reconnectTimer);
     const previous = socket;
@@ -387,6 +528,11 @@ export function useRemote(store: PairingStore) {
     if (!status.paired || status.deviceId !== current.deviceId) throw new RequestError(401);
     online.value = status.online === true;
     if (status.access === "view" || status.access === "operate") access.value = status.access;
+    // 只看过飞书收集的话，桌面恢复在线后按当前账号回读一次，避免停留在旧的「离线/未登录」状态。
+    if (online.value && workTracking) {
+      void refreshWorkItems();
+      if (workSelectedId.value) void refreshWorkDetail(workSelectedId.value);
+    }
   }
 
   /**
@@ -948,6 +1094,138 @@ export function useRemote(store: PairingStore) {
     }
   }
 
+  function resetWork() {
+    workItems.value = [];
+    workItemsLoading.value = false;
+    workMoreLoading.value = false;
+    workError.value = "";
+    workErrorCode.value = "";
+    workNextCursor.value = null;
+    workAuto.value = null;
+    workDetail.value = null;
+    workSelectedId.value = null;
+    accountScope.value = null;
+    workTracking = false;
+  }
+
+  /** 飞书收集的失败分两类：未登录是可解释状态，其余按读取失败；401 仍交给 downgrade 清配对。 */
+  function workFail(cause: unknown) {
+    if (isAbort(cause)) return;
+    const code = cause instanceof RequestError ? cause.code ?? "" : "";
+    workErrorCode.value = code;
+    if (code === "lark_not_logged_in") {
+      workError.value = remoteCopy.tasks.feishu.notLoggedIn;
+      return;
+    }
+    if (code === "work_item_unavailable") {
+      workError.value = remoteCopy.tasks.feishu.unavailable;
+      return;
+    }
+    workError.value = failureText(cause);
+    downgrade(cause);
+  }
+
+  /** 换号（accountScope 变化）时旧列表与详情属于别的账号，先清掉再按新账号渲染。 */
+  function applyWorkAccount(nextScope: string) {
+    if (accountScope.value === null || accountScope.value === nextScope) {
+      accountScope.value = nextScope;
+      return false;
+    }
+    workItems.value = [];
+    workDetail.value = null;
+    workSelectedId.value = null;
+    workNextCursor.value = null;
+    accountScope.value = nextScope;
+    return true;
+  }
+
+  async function refreshWorkItems() {
+    if (!pairing.value) return;
+    workTracking = true;
+    workItemsLoading.value = true;
+    workError.value = "";
+    workErrorCode.value = "";
+    try {
+      const data = await request<unknown>("/api/work-items");
+      if (disposed) return;
+      const feed = readWorkFeed(data);
+      if (!feed) throw new Error(remoteCopy.tasks.feishu.readFailed);
+      applyWorkAccount(feed.accountScope);
+      workItems.value = feed.items;
+      workNextCursor.value = feed.nextCursor;
+      workAuto.value = feed.auto;
+      // 已打开的详情若在新列表里消失（换号/已完成清理），不能继续展示旧数据
+      if (workSelectedId.value && !feed.items.some((item) => item.id === workSelectedId.value)) {
+        workSelectedId.value = null;
+        workDetail.value = null;
+      }
+    } catch (cause) {
+      workFail(cause);
+    } finally {
+      workItemsLoading.value = false;
+    }
+  }
+
+  async function loadMoreWorkItems() {
+    const cursor = workNextCursor.value;
+    if (!cursor || workMoreLoading.value || workItemsLoading.value) return;
+    workMoreLoading.value = true;
+    workError.value = "";
+    workErrorCode.value = "";
+    try {
+      const data = await request<unknown>(`/api/work-items?cursor=${encodeURIComponent(cursor)}`);
+      if (disposed) return;
+      const feed = readWorkFeed(data);
+      if (!feed) throw new Error(remoteCopy.tasks.feishu.readFailed);
+      if (applyWorkAccount(feed.accountScope)) {
+        // 分页途中换了账号：这一页丢弃，按新账号回读第一页
+        void refreshWorkItems();
+        return;
+      }
+      const seen = new Set(workItems.value.map((item) => item.id));
+      workItems.value = [...workItems.value, ...feed.items.filter((item) => !seen.has(item.id))];
+      workNextCursor.value = feed.nextCursor;
+      workAuto.value = feed.auto;
+    } catch (cause) {
+      workFail(cause);
+    } finally {
+      workMoreLoading.value = false;
+    }
+  }
+
+  async function refreshWorkDetail(id = workSelectedId.value) {
+    if (!id) return;
+    try {
+      const data = await request<unknown>(`/api/work-items/${encodeURIComponent(id)}`);
+      if (workSelectedId.value !== id) return;
+      const detail = readWorkDetail(data);
+      if (!detail) throw new Error(remoteCopy.tasks.feishu.unavailable);
+      workDetail.value = detail;
+      workError.value = "";
+      workErrorCode.value = "";
+    } catch (cause) {
+      if (workSelectedId.value !== id) return;
+      workFail(cause);
+      if (workErrorCode.value === "work_item_unavailable") workDetail.value = null;
+    }
+  }
+
+  async function openWorkItem(id: string) {
+    workSelectedId.value = id;
+    workDetail.value = null;
+    workError.value = "";
+    workErrorCode.value = "";
+    await refreshWorkDetail(id);
+  }
+
+  /** 只收起详情，列表缓存保留；下次进来会按需回读。 */
+  function leaveWorkItem() {
+    workSelectedId.value = null;
+    workDetail.value = null;
+    workError.value = "";
+    workErrorCode.value = "";
+  }
+
   onMounted(start);
   onUnmounted(() => {
     disposed = true;
@@ -962,6 +1240,9 @@ export function useRemote(store: PairingStore) {
     leaveSession, selectSession, loadOlder, createSession, send, archiveSession,
     tasks, tasksLoading, taskSelectedId, taskDetail, taskBusy, taskError,
     refreshTasks, openTask, leaveTask, refreshTaskDetail,
+    workItems, workItemsLoading, workMoreLoading, workError, workErrorCode, workNextCursor, workAuto,
+    workDetail, workSelectedId, accountScope,
+    refreshWorkItems, loadMoreWorkItems, openWorkItem, leaveWorkItem, refreshWorkDetail,
     startTask: (id: string) => runTaskAction(id, "start"),
     acceptTask: (id: string) => runTaskAction(id, "accept") };
 }

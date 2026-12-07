@@ -3,8 +3,16 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentStreamEvent, Task, TaskListResult, TaskPlanState, WorkspaceGroup } from "@zen/shared";
-import { RemoteBridge, type RemoteCatalog, type RemoteDeps } from "./bridge";
+import type {
+  AgentStreamEvent,
+  RemoteWorkAutoAdvance,
+  Task,
+  TaskListResult,
+  TaskPlanState,
+  WorkItem,
+  WorkspaceGroup,
+} from "@zen/shared";
+import { RemoteBridge, type RemoteCatalog, type RemoteDeps, type WorkSessionRunState } from "./bridge";
 
 const task: Task = {
   id: "t1", title: "整理日志", goal: "把日志按天切片",
@@ -26,6 +34,18 @@ const group: WorkspaceGroup = {
   id: "common", name: "公共区", path: null, kind: "common",
   pinned: false, archived: false, createdAt: 1, sessions: [session],
 };
+
+/** 飞书收集任务：workspacePath 与来源 url 都在，用来验证投影确实被剔除 */
+function workItem(patch: Partial<WorkItem> = {}): WorkItem {
+  return {
+    id: "w1", title: "补齐登录单测", goal: "为登录模块补单测", status: "todo",
+    ownerName: "张三", dueAt: 100, projectHint: "zen", workspacePath: "/Users/reynold/secret-dir",
+    sessionId: null, blockedReason: null, firstSeenAt: 1, lastSeenAt: 2,
+    sources: [{ id: "src1", kind: "chat", sourceId: "om_1", sourceName: "项目群", authorName: "李四",
+      sentAt: 3, excerpt: "看 /Users/reynold/secret-dir/a.ts 补一下", url: "https://example.test/x?token=t" }],
+    ...patch,
+  };
+}
 
 class FakeSocket extends EventTarget {
   readyState = 0;
@@ -63,6 +83,11 @@ describe("RemoteBridge", () => {
   let acceptTask: Mock<(id: string) => Task | null>;
   let archiveSession: Mock<(id: string) => void>;
   let contextWindowTokens: Mock<() => Promise<number | null>>;
+  let workItems: WorkItem[];
+  let workOwner: string | null;
+  let workRuns: Record<string, WorkSessionRunState | null>;
+  let workAuto: RemoteWorkAutoAdvance;
+  let listWorkItemPage: Mock<RemoteDeps["listWorkItemPage"]>;
   const continueChat = vi.fn((_id: string, _text: string, send: (event: AgentStreamEvent) => void, onFinished: () => void) => {
     sendEvent = send;
     finish = onFinished;
@@ -100,6 +125,17 @@ describe("RemoteBridge", () => {
     acceptTask = vi.fn(() => acceptResult);
     archiveSession = vi.fn();
     contextWindowTokens = vi.fn(async () => null);
+    workItems = [workItem()];
+    workOwner = "ou_self";
+    workRuns = { s1: null };
+    workAuto = { autoAdvance: true, hasWorkspace: true, collecting: false,
+      lastRun: { at: 5, ok: true, itemsNew: 2, error: null }, dayPolicyNote: null };
+    // 游标透传：非法游标（"invalid"）由 deps 回 ok:false，其余按当前 data 返回一页
+    listWorkItemPage = vi.fn((_owner: string, input: { cursor?: string; limit?: number }) =>
+      input.cursor === "invalid"
+        ? { ok: false as const, reason: "invalid_cursor" as const }
+        : { ok: true as const, items: workItems, nextCursor: null },
+    ) as Mock<RemoteDeps["listWorkItemPage"]>;
     connect = vi.fn((_url: string): WebSocket => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -116,6 +152,12 @@ describe("RemoteBridge", () => {
       isBusy: () => busy, resolveAsk, continueChat, listCatalog, setSessionModel,
       listTasks, getTaskDetail, getTaskPlanState, runTaskNow, acceptTask, archiveSession,
       contextWindowTokens,
+      readWorkOwner: async () => workOwner,
+      listWorkItemPage,
+      getWorkItem: (owner, id) =>
+        owner === workOwner ? (workItems.find((item) => item.id === id) ?? null) : null,
+      workAutoAdvance: () => workAuto,
+      workSessionRunState: (id) => workRuns[id] ?? null,
     });
   });
   afterEach(async () => {
@@ -768,6 +810,136 @@ describe("RemoteBridge", () => {
     socket.message({ type: "request", id: "send", action: "message.send", sessionId: "s1", text: "hi" });
     expect(socket.sent.at(-1)).toMatchObject({ id: "send", ok: false, error: "read-only" });
     expect(continueChat).not.toHaveBeenCalled();
+  });
+
+  /** 飞书任务 RPC 是异步的（要先读登录身份），统一等回包 */
+  async function workRequest(socket: FakeSocket, frame: Record<string, unknown>) {
+    socket.message(frame);
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: frame.id }));
+    return socket.sent.at(-1)!;
+  }
+
+  it("work.items.list / get：两档都可读，投影不含目录、路径与认证信息", async () => {
+    const socket = await ready();
+    const list = await workRequest(socket, { type: "request", id: "wl", action: "work.items.list" });
+    expect(list).toMatchObject({ ok: true, data: {
+      items: [{ id: "w1", title: "补齐登录单测", status: "todo", ownerName: "张三", dueAt: 100,
+        projectHint: "zen", updatedAt: 2, hasSession: false }],
+      nextCursor: null,
+      auto: { autoAdvance: true, hasWorkspace: true, collecting: false,
+        lastRun: { at: 5, ok: true, itemsNew: 2, error: null } },
+    } });
+    const wire = JSON.stringify(list);
+    for (const leaked of ["ou_self", "/Users/reynold", "workspacePath", "secret-dir"]) {
+      expect(wire).not.toContain(leaked);
+    }
+    // accountScope 只用于换号清空缓存：稳定 8 位十六进制，不含 open_id
+    const scope = (list.data as { accountScope: string }).accountScope;
+    expect(scope).toMatch(/^[0-9a-f]{8}$/);
+
+    const detail = await workRequest(socket, { type: "request", id: "wg", action: "work.items.get", itemId: "w1" });
+    expect(detail).toMatchObject({ ok: true, data: {
+      item: { id: "w1", goal: "为登录模块补单测", blockedReason: null,
+        sources: [{ kind: "chat", name: "项目群", authorName: "李四", sentAt: 3 }] },
+      session: null,
+    } });
+    const detailWire = JSON.stringify(detail);
+    for (const leaked of ["/Users/reynold", "workspacePath", "secret-dir", "token=t", "\"url\""]) {
+      expect(detailWire).not.toContain(leaked);
+    }
+    // 摘录里的绝对路径被替换，正文仍保留
+    expect((detail.data as { item: { sources: Array<{ excerpt: string }> } }).item.sources[0]!.excerpt)
+      .toContain("[路径]");
+
+    // operate 档位读同一批动作仍可用
+    await bridge.setAccess("operate");
+    expect((await workRequest(socket, { type: "request", id: "wl2", action: "work.items.list" })).ok).toBe(true);
+  });
+
+  it("work.items：未登录明确报错，不伪造空列表；越权详情与不存在同码", async () => {
+    const socket = await ready();
+    workOwner = null;
+    for (const frame of [
+      { type: "request", id: "nl1", action: "work.items.list" },
+      { type: "request", id: "nl2", action: "work.items.get", itemId: "w1" },
+    ]) {
+      expect(await workRequest(socket, frame)).toEqual({ type: "response", id: frame.id, ok: false, error: "lark_not_logged_in" });
+    }
+    expect(listWorkItemPage).not.toHaveBeenCalled();
+
+    workOwner = "ou_self";
+    const others = await workRequest(socket, { type: "request", id: "other", action: "work.items.get", itemId: "w-other" });
+    const ghost = await workRequest(socket, { type: "request", id: "ghost", action: "work.items.get", itemId: "w-ghost" });
+    expect(others).toEqual({ type: "response", id: "other", ok: false, error: "work_item_unavailable" });
+    expect(ghost).toEqual({ type: "response", id: "ghost", ok: false, error: "work_item_unavailable" });
+  });
+
+  it("work.items.list：游标原样下传，非法游标与越界 limit 明确失败", async () => {
+    const socket = await ready();
+    await workRequest(socket, { type: "request", id: "c1", action: "work.items.list", cursor: "abcDEF_-123", limit: 5 });
+    expect(listWorkItemPage).toHaveBeenCalledWith("ou_self", { cursor: "abcDEF_-123", limit: 5 });
+
+    const invalid = await workRequest(socket, { type: "request", id: "c2", action: "work.items.list", cursor: "invalid" });
+    expect(invalid).toEqual({ type: "response", id: "c2", ok: false, error: "invalid cursor" });
+
+    for (const frame of [
+      { type: "request", id: "b1", action: "work.items.list", limit: 51 },
+      { type: "request", id: "b2", action: "work.items.list", limit: 0 },
+      { type: "request", id: "b3", action: "work.items.list", itemId: "w1" },
+      { type: "request", id: "b4", action: "work.items.get" },
+      { type: "request", id: "b5", action: "work.items.get", itemId: "w1", limit: 5 },
+    ]) {
+      expect(await workRequest(socket, frame))
+        .toEqual({ type: "response", id: frame.id, ok: false, error: "invalid request" });
+    }
+  });
+
+  it("关联会话状态只用可核验证据：无证据 unknown，会话结束不等于完成", async () => {
+    const socket = await ready();
+    const idle: WorkSessionRunState = { runActive: false, paused: false, waitingApproval: false, waitingAskCount: 0, inserting: false };
+    const working: WorkSessionRunState = { ...idle, runActive: true };
+    const approving: WorkSessionRunState = { ...idle, waitingApproval: true };
+    const asking: WorkSessionRunState = { ...idle, waitingAskCount: 2 };
+    const cases: Array<{ status: WorkItem["status"]; run: WorkSessionRunState | null; state: string; note?: string | null }> = [
+      { status: "advancing", run: null, state: "unknown" },
+      { status: "advancing", run: working, state: "running" },
+      { status: "advancing", run: approving, state: "waiting_approval" },
+      { status: "advancing", run: asking, state: "waiting_user" },
+      // 会话对象在但没在跑：本轮结束，任务仍未完成（done 只来自 item.status）
+      { status: "advancing", run: idle, state: "ended" },
+      { status: "waiting_user", run: null, state: "waiting_user" },
+      { status: "failed", run: working, state: "failed" },
+      { status: "done", run: idle, state: "ended" },
+    ];
+    for (const [index, entry] of cases.entries()) {
+      workItems = [workItem({ status: entry.status, sessionId: "s1" })];
+      workRuns = { s1: entry.run };
+      const frame = await workRequest(socket, { type: "request", id: `st${index}`, action: "work.items.get", itemId: "w1" });
+      expect(frame).toMatchObject({ ok: true, data: {
+        item: { status: entry.status },
+        session: { sessionId: "s1", state: entry.state, title: "聊天", lastActivityAt: 2 },
+      } });
+      const session = (frame.data as { session: { note: string | null } }).session;
+      if (entry.state === "unknown") expect(session.note).toBe("状态未同步");
+      if (entry.state === "ended" && entry.status === "advancing") expect(session.note).toBe("会话已结束，待确认完成");
+    }
+
+    // 会话记录不可见（桌面查不到）：整体 null，不猜状态
+    workItems = [workItem({ status: "advancing", sessionId: "s2" })];
+    const hidden = await workRequest(socket, { type: "request", id: "hidden", action: "work.items.get", itemId: "w1" });
+    expect(hidden).toMatchObject({ ok: true, data: { session: null } });
+  });
+
+  it("blockedReason 只下发原因码，自由文本（可能含路径）归一为 run_failed", async () => {
+    const socket = await ready();
+    workItems = [workItem({ blockedReason: "EACCES: /Users/reynold/secret-dir" })];
+    const detail = await workRequest(socket, { type: "request", id: "b1", action: "work.items.get", itemId: "w1" });
+    expect(detail).toMatchObject({ ok: true, data: { item: { blockedReason: "run_failed" } } });
+    expect(JSON.stringify(detail)).not.toContain("/Users/reynold");
+
+    workItems = [workItem({ blockedReason: "dir_missing" })];
+    const known = await workRequest(socket, { type: "request", id: "b2", action: "work.items.get", itemId: "w1" });
+    expect(known).toMatchObject({ ok: true, data: { item: { blockedReason: "dir_missing" } } });
   });
 });
 

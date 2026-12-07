@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { RemoteWorkAutoAdvance, RemoteWorkItemDetail, RemoteWorkItemSummary } from "@zen/shared";
 import { IconChevronRight as ChevronRight, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { computed, shallowRef, useTemplateRef } from "vue";
 
@@ -8,7 +9,8 @@ import type { RemotePlanState, RemoteTaskDetail, RemoteTaskSummary } from "./use
 
 /**
  * 任务页：列表与详情都只渲染中继（最终来自桌面）返回的结果。
- * 只读设备能看计划状态，但不出现启动/验收入口；操作门禁始终以服务端 409 原文为准。
+ * 普通任务：只读设备能看计划状态，但不出现启动/验收入口；操作门禁始终以服务端 409 原文为准。
+ * 飞书收集：纯只读视图，不提供任何启动/验收/批准入口。
  */
 const props = defineProps<{
   tasks: RemoteTaskSummary[];
@@ -21,6 +23,18 @@ const props = defineProps<{
   readOnly: boolean;
   /** 桌面档位还没同步到：只读提示要说「未同步完成」而不是「确实是只读」。 */
   accessUnknown?: boolean;
+  workItems: RemoteWorkItemSummary[];
+  workDetail: RemoteWorkItemDetail | null;
+  workSelectedId: string | null;
+  workLoading: boolean;
+  workMoreLoading: boolean;
+  workError: string;
+  /** 中继错误码：区分「桌面飞书未登录」和普通读取失败。 */
+  workErrorCode: string;
+  workNextCursor: string | null;
+  workAuto: RemoteWorkAutoAdvance | null;
+  /** 关联会话在本机列表里可见；不可见时不给跳转按钮，只给说明。 */
+  workSessionAvailable: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -29,9 +43,17 @@ const emit = defineEmits<{
   back: [];
   start: [id: string];
   accept: [id: string];
+  "refresh-work": [];
+  "load-more-work": [];
+  "open-work": [id: string];
+  "back-work": [];
+  "open-session": [id: string];
 }>();
 
 const copy = remoteCopy.tasks;
+const workCopy = copy.feishu;
+/** 页内两段：普通任务 / 飞书收集。切换分类只改本地视图，不新增导航层级。 */
+const mode = shallowRef<"tasks" | "feishu">("tasks");
 const detailTask = computed(() => props.detail?.task ?? null);
 const planState = computed<RemotePlanState | null>(() => props.detail?.planState ?? null);
 const awaitingAccept = computed(() => detailTask.value?.status === "awaiting_accept");
@@ -39,6 +61,35 @@ const actionLabel = computed(() => (awaitingAccept.value ? copy.accept : copy.st
 const actionBusyLabel = computed(() => (awaitingAccept.value ? copy.accepting : copy.starting));
 /** 进入规划阶段：计划还没批准，不能显示成「已开始执行」。 */
 const planning = computed(() => planState.value?.status === "pending" || planState.value?.status === "generating");
+
+const workItem = computed(() => props.workDetail?.item ?? null);
+const workSession = computed(() => props.workDetail?.session ?? null);
+
+/** 列表空态按原因分流：未登录 / 读取失败 / 离线 / 确实没有。 */
+const workEmptyTitle = computed(() => {
+  if (props.workErrorCode === "lark_not_logged_in") return workCopy.notLoggedIn;
+  if (props.workError) return workCopy.readFailed;
+  if (!props.online) return workCopy.offline;
+  return workCopy.empty;
+});
+const workEmptyHint = computed(() => {
+  if (props.workErrorCode === "lark_not_logged_in") return workCopy.notLoggedInHint;
+  // 读取失败的具体原因在上方提示条里，这里不重复
+  if (props.workError || !props.online) return "";
+  return workCopy.emptyHint;
+});
+/** 飞书未登录是可解释状态，不用红色错误条重复提示。 */
+const workAlert = computed(() => props.workError && props.workErrorCode !== "lark_not_logged_in" ? props.workError : "");
+const autoLastRun = computed(() => {
+  const auto = props.workAuto;
+  if (!auto) return "";
+  const run = auto.lastRun;
+  if (!run) return workCopy.auto.neverRun;
+  const time = timeText(run.at);
+  return run.ok
+    ? workCopy.auto.lastRun.replace("{time}", time).replace("{n}", String(run.itemsNew))
+    : workCopy.auto.lastRunFailed.replace("{time}", time).replace("{code}", run.error || workCopy.auto.failed);
+});
 
 function statusText(status: string) {
   return (copy.status as Record<string, string>)[status] ?? status;
@@ -53,7 +104,25 @@ function gateText(state: RemotePlanState | null) {
   return reason ? copy.gate[reason] : "";
 }
 
-function timeText(value?: number) {
+function workStatusText(status: string) {
+  return (workCopy.status as Record<string, string>)[status] ?? status;
+}
+
+/** 未知会话状态必须显示「状态未同步」，不能落到「进行中」之类的默认文案。 */
+function workSessionStateText(state: string | null | undefined) {
+  const states = workCopy.sessionState as Record<string, string>;
+  return (state ? states[state] : undefined) ?? workCopy.sessionState.unknown;
+}
+
+function workBlockedText(reason: string) {
+  return (workCopy.blocked as Record<string, string>)[reason] ?? reason;
+}
+
+function sourceKindText(kind: string) {
+  return kind === "minutes" ? workCopy.sourceMinutes : workCopy.sourceChat;
+}
+
+function timeText(value?: number | null) {
   if (typeof value !== "number") return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -67,14 +136,25 @@ function runAction() {
   else emit("start", task.id);
 }
 
+function switchMode(next: "tasks" | "feishu") {
+  if (mode.value === next) return;
+  mode.value = next;
+  // 进入飞书收集才拉数据：普通任务页不看就不发请求。
+  if (next === "feishu") emit("refresh-work");
+}
+
 // 下拉刷新：只在列表顶部起手，松手超过阈值才发请求，避免滚动时误触。
 const threshold = 56;
 const scroller = useTemplateRef<HTMLElement>("scroller");
 const pull = shallowRef(0);
 let startY: number | null = null;
 
+function atListTop() {
+  return (scroller.value?.scrollTop ?? 0) === 0;
+}
+
 function onTouchStart(event: TouchEvent) {
-  if (props.selectedId || (scroller.value?.scrollTop ?? 0) > 0) return;
+  if (props.selectedId || props.workSelectedId || !atListTop()) return;
   startY = event.touches[0]?.clientY ?? null;
 }
 
@@ -88,16 +168,20 @@ function onTouchEnd() {
   const triggered = pull.value >= threshold;
   startY = null;
   pull.value = 0;
-  if (triggered && !props.busy && !props.loading) emit("refresh");
+  if (!triggered || props.busy) return;
+  if (mode.value === "feishu") {
+    if (!props.workLoading) emit("refresh-work");
+  } else if (!props.loading) emit("refresh");
 }
 </script>
 
 <template>
+  <!-- 列表：普通任务与飞书收集共用滚动容器与下拉刷新 -->
   <div
-    v-if="!selectedId"
+    v-if="!selectedId && !workSelectedId"
     ref="scroller"
     class="remote-tasks"
-    aria-label="任务列表"
+    :aria-label="mode === 'feishu' ? '飞书任务列表' : '任务列表'"
     @touchstart.passive="onTouchStart"
     @touchmove.passive="onTouchMove"
     @touchend="onTouchEnd"
@@ -107,44 +191,133 @@ function onTouchEnd() {
       <span v-if="pull > 0">{{ pull >= threshold ? copy.release : copy.pull }}</span>
     </div>
 
-    <div class="remote-context">
-      <div class="remote-context-copy">
-        <p class="remote-context-eyebrow">{{ copy.eyebrow }}</p>
-        <h2 class="remote-context-title">{{ copy.listTitle }}</h2>
-        <p class="remote-context-meta">{{ copy.count.replace("{n}", String(tasks.length)) }}</p>
-      </div>
-      <Button variant="ghost" size="icon-lg" :aria-label="copy.refresh" :disabled="loading || busy" @click="emit('refresh')">
-        <RefreshCw aria-hidden="true" />
-      </Button>
+    <div class="remote-switch" role="group" aria-label="任务分类">
+      <Button
+        size="sm"
+        class="remote-switch-item"
+        :variant="mode === 'tasks' ? 'secondary' : 'ghost'"
+        :aria-pressed="mode === 'tasks'"
+        @click="switchMode('tasks')"
+      >{{ copy.plainTab }}</Button>
+      <Button
+        size="sm"
+        class="remote-switch-item"
+        :variant="mode === 'feishu' ? 'secondary' : 'ghost'"
+        :aria-pressed="mode === 'feishu'"
+        @click="switchMode('feishu')"
+      >{{ workCopy.tab }}</Button>
     </div>
 
-    <p v-if="error" class="remote-tasks-error" role="alert">{{ error }}</p>
-
-    <p v-if="loading && !tasks.length" class="remote-empty" role="status">{{ copy.loading }}</p>
-    <div v-else-if="!tasks.length" class="remote-empty">
-      <p class="remote-tasks-empty-title">{{ online ? copy.empty : copy.offline }}</p>
-      <p v-if="online" class="remote-tasks-empty-hint">{{ copy.emptyHint }}</p>
-    </div>
-    <ul v-else class="remote-task-list">
-      <li v-for="task in tasks" :key="task.id">
-        <Button variant="ghost" class="remote-task" @click="emit('open', task.id)">
-          <span class="remote-task-copy">
-            <span class="remote-task-title">{{ task.title || copy.untitled }}</span>
-            <span class="remote-task-meta">
-              <span class="remote-task-status">{{ statusText(task.status) }}</span>
-              <template v-if="timeText(task.updatedAt)">
-                <span aria-hidden="true">·</span>
-                <span class="remote-task-time">{{ timeText(task.updatedAt) }}</span>
-              </template>
-            </span>
-          </span>
-          <ChevronRight class="remote-task-chevron" aria-hidden="true" />
+    <template v-if="mode === 'tasks'">
+      <div class="remote-context">
+        <div class="remote-context-copy">
+          <p class="remote-context-eyebrow">{{ copy.eyebrow }}</p>
+          <h2 class="remote-context-title">{{ copy.listTitle }}</h2>
+          <p class="remote-context-meta">{{ copy.count.replace("{n}", String(tasks.length)) }}</p>
+        </div>
+        <Button variant="ghost" size="icon-lg" :aria-label="copy.refresh" :disabled="loading || busy" @click="emit('refresh')">
+          <RefreshCw aria-hidden="true" />
         </Button>
-      </li>
-    </ul>
+      </div>
+
+      <p v-if="error" class="remote-tasks-error" role="alert">{{ error }}</p>
+
+      <p v-if="loading && !tasks.length" class="remote-empty" role="status">{{ copy.loading }}</p>
+      <div v-else-if="!tasks.length" class="remote-empty">
+        <p class="remote-tasks-empty-title">{{ online ? copy.empty : copy.offline }}</p>
+        <p v-if="online" class="remote-tasks-empty-hint">{{ copy.emptyHint }}</p>
+      </div>
+      <ul v-else class="remote-task-list">
+        <li v-for="task in tasks" :key="task.id">
+          <Button variant="ghost" class="remote-task" @click="emit('open', task.id)">
+            <span class="remote-task-copy">
+              <span class="remote-task-title">{{ task.title || copy.untitled }}</span>
+              <span class="remote-task-meta">
+                <span class="remote-task-status">{{ statusText(task.status) }}</span>
+                <template v-if="timeText(task.updatedAt)">
+                  <span aria-hidden="true">·</span>
+                  <span class="remote-task-time">{{ timeText(task.updatedAt) }}</span>
+                </template>
+              </span>
+            </span>
+            <ChevronRight class="remote-task-chevron" aria-hidden="true" />
+          </Button>
+        </li>
+      </ul>
+    </template>
+
+    <template v-else>
+      <div class="remote-context">
+        <div class="remote-context-copy">
+          <p class="remote-context-eyebrow">{{ workCopy.eyebrow }}</p>
+          <h2 class="remote-context-title">{{ workCopy.listTitle }}</h2>
+          <p class="remote-context-meta">{{ workCopy.count.replace("{n}", String(workItems.length)) }}</p>
+        </div>
+        <Button variant="ghost" size="icon-lg" :aria-label="workCopy.refresh" :disabled="workLoading" @click="emit('refresh-work')">
+          <RefreshCw aria-hidden="true" />
+        </Button>
+      </div>
+
+      <section v-if="workAuto" class="remote-work-auto" aria-label="自动化概况">
+        <p class="remote-work-auto-title">{{ workCopy.auto.title }}</p>
+        <p class="remote-work-auto-line">
+          {{ workAuto.autoAdvance ? workCopy.auto.on : workCopy.auto.off }}
+          <span aria-hidden="true">·</span>
+          {{ workAuto.hasWorkspace ? workCopy.auto.workspaceReady : workCopy.auto.workspaceMissing }}
+          <span aria-hidden="true">·</span>
+          {{ workAuto.collecting ? workCopy.auto.collecting : workCopy.auto.idle }}
+        </p>
+        <p class="remote-work-auto-line">{{ autoLastRun }}</p>
+        <p v-if="workAuto.dayPolicyNote" class="remote-work-auto-note">{{ workAuto.dayPolicyNote }}</p>
+      </section>
+
+      <p v-if="workAlert" class="remote-tasks-error" role="alert">{{ workAlert }}</p>
+
+      <p v-if="workLoading && !workItems.length" class="remote-empty" role="status">{{ workCopy.loading }}</p>
+      <div v-else-if="!workItems.length" class="remote-empty">
+        <p class="remote-tasks-empty-title">{{ workEmptyTitle }}</p>
+        <p v-if="workEmptyHint" class="remote-tasks-empty-hint">{{ workEmptyHint }}</p>
+      </div>
+      <template v-else>
+        <ul class="remote-task-list">
+          <li v-for="item in workItems" :key="item.id">
+            <Button variant="ghost" class="remote-task remote-work-item" @click="emit('open-work', item.id)">
+              <span class="remote-task-copy">
+                <span class="remote-task-title">{{ item.title || workCopy.untitled }}</span>
+                <span class="remote-task-meta">
+                  <span class="remote-work-status">{{ workStatusText(item.status) }}</span>
+                  <template v-if="item.ownerName">
+                    <span aria-hidden="true">·</span>
+                    <span>{{ item.ownerName }}</span>
+                  </template>
+                  <template v-if="timeText(item.dueAt)">
+                    <span aria-hidden="true">·</span>
+                    <span>{{ workCopy.dueLabel }} {{ timeText(item.dueAt) }}</span>
+                  </template>
+                </span>
+                <span class="remote-task-meta">
+                  <span>{{ workCopy.collectedLabel }} {{ timeText(item.updatedAt) }}</span>
+                  <span aria-hidden="true">·</span>
+                  <span class="remote-work-session-flag">{{ item.hasSession ? workCopy.hasSession : workCopy.noSession }}</span>
+                </span>
+              </span>
+              <ChevronRight class="remote-task-chevron" aria-hidden="true" />
+            </Button>
+          </li>
+        </ul>
+        <Button
+          v-if="workNextCursor"
+          variant="ghost"
+          class="remote-work-more"
+          :disabled="workMoreLoading"
+          @click="emit('load-more-work')"
+        >{{ workMoreLoading ? workCopy.loadingMore : workCopy.loadMore }}</Button>
+      </template>
+    </template>
   </div>
 
-  <div v-else class="remote-tasks remote-task-detail" aria-label="任务详情">
+  <!-- 普通任务详情 -->
+  <div v-else-if="selectedId" class="remote-tasks remote-task-detail" aria-label="任务详情">
     <p v-if="error" class="remote-tasks-error" role="alert">{{ error }}</p>
 
     <p v-if="!detailTask" class="remote-empty" role="status">{{ loading ? copy.loading : copy.unavailable }}</p>
@@ -188,6 +361,88 @@ function onTouchEnd() {
 
     <Button variant="ghost" class="remote-task-back" @click="emit('back')">{{ copy.back }}</Button>
   </div>
+
+  <!-- 飞书任务详情：只读，不出现启动/验收按钮 -->
+  <div v-else class="remote-tasks remote-work-detail" aria-label="飞书任务详情">
+    <p v-if="workAlert" class="remote-tasks-error" role="alert">{{ workAlert }}</p>
+
+    <p v-if="!workItem" class="remote-empty" role="status">{{ workLoading ? workCopy.loading : workCopy.unavailable }}</p>
+
+    <template v-else>
+      <header class="remote-task-detail-head">
+        <p class="remote-context-eyebrow">{{ workCopy.detailTitle }}</p>
+        <h2 class="remote-task-detail-title">{{ workItem.title || workCopy.untitled }}</h2>
+        <div class="remote-task-badges">
+          <span class="remote-task-badge">{{ workStatusText(workItem.status) }}</span>
+          <span v-if="workSession" class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</span>
+        </div>
+      </header>
+
+      <p v-if="workItem.blockedReason" class="remote-task-gate" role="status">
+        {{ workCopy.blockedLabel }}：{{ workBlockedText(workItem.blockedReason) }}
+      </p>
+
+      <dl class="remote-task-facts">
+        <div>
+          <dt>{{ workCopy.goalLabel }}</dt>
+          <dd>{{ workItem.goal || workCopy.noGoal }}</dd>
+        </div>
+        <div>
+          <dt>{{ workCopy.ownerLabel }}</dt>
+          <dd>{{ workItem.ownerName || workCopy.noOwner }}</dd>
+        </div>
+        <div v-if="timeText(workItem.dueAt)">
+          <dt>{{ workCopy.dueLabel }}</dt>
+          <dd class="remote-task-time">{{ timeText(workItem.dueAt) }}</dd>
+        </div>
+        <div>
+          <dt>{{ workCopy.collectedLabel }}</dt>
+          <dd class="remote-task-time">{{ timeText(workItem.updatedAt) }}</dd>
+        </div>
+      </dl>
+
+      <section class="remote-work-sources" aria-label="来源摘要">
+        <p class="remote-context-eyebrow">{{ workCopy.sourcesLabel }}</p>
+        <p v-if="!workItem.sources.length" class="remote-task-note">{{ workCopy.noSources }}</p>
+        <ul v-else class="remote-work-source-list">
+          <li v-for="(source, index) in workItem.sources" :key="index" class="remote-work-source">
+            <p class="remote-work-source-head">
+              <span class="remote-task-badge remote-work-source-kind">{{ sourceKindText(source.kind) }}</span>
+              <span class="remote-work-source-name">{{ source.name }}</span>
+              <span v-if="timeText(source.sentAt)" class="remote-task-time">{{ timeText(source.sentAt) }}</span>
+            </p>
+            <p v-if="source.authorName" class="remote-work-source-author">{{ source.authorName }}</p>
+            <p class="remote-work-source-excerpt">{{ source.excerpt }}</p>
+          </li>
+        </ul>
+      </section>
+
+      <section class="remote-work-session" aria-label="关联会话">
+        <p class="remote-context-eyebrow">{{ workCopy.sessionLabel }}</p>
+        <p v-if="!workSession" class="remote-task-note">{{ workCopy.sessionNone }}</p>
+        <template v-else>
+          <p class="remote-work-session-line">
+            <span class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</span>
+            <span v-if="workSession.title" class="remote-work-session-title">{{ workSession.title }}</span>
+            <span v-if="timeText(workSession.lastActivityAt)" class="remote-task-time">{{ timeText(workSession.lastActivityAt) }}</span>
+          </p>
+          <p v-if="workSession.note" class="remote-task-note">{{ workCopy.sessionNoteLabel }}：{{ workSession.note }}</p>
+          <Button
+            v-if="workSessionAvailable"
+            variant="outline"
+            size="sm"
+            class="remote-work-session-open"
+            @click="emit('open-session', workSession.sessionId)"
+          >{{ workCopy.openSession }}</Button>
+          <p v-else class="remote-task-note">{{ workCopy.sessionUnavailable }}</p>
+        </template>
+      </section>
+
+      <p class="remote-task-readonly">{{ workCopy.readOnly }}</p>
+    </template>
+
+    <Button variant="ghost" class="remote-task-back" @click="emit('back-work')">{{ workCopy.back }}</Button>
+  </div>
 </template>
 
 <style scoped>
@@ -199,6 +454,8 @@ function onTouchEnd() {
 .remote-context-eyebrow { margin: 0 0 4px; color: var(--color-mut); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
 .remote-context-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 20px; font-weight: 650; letter-spacing: -.02em; }
 .remote-context-meta { margin: 6px 0 0; color: var(--color-mut); font-size: 12px; }
+.remote-switch { display: flex; flex: none; gap: 6px; }
+.remote-switch-item { flex: 1; }
 .remote-empty { margin: 16px 0; padding: 40px 18px; border: 1px dashed var(--color-line); border-radius: var(--radius-lg); color: var(--color-mut); text-align: center; font-size: 13px; }
 .remote-tasks-error { margin: 0; padding: 10px 14px; border: 1px solid var(--color-danger-fg); border-radius: var(--radius-lg); background: var(--color-danger-bg); color: var(--color-danger-fg); font-size: 13px; line-height: 1.6; }
 .remote-tasks-empty-title { margin: 0; color: var(--color-txt-strong); font-size: 14px; font-weight: 550; }
@@ -209,7 +466,7 @@ function onTouchEnd() {
 .remote-task:active { background: var(--color-menu-active); }
 .remote-task-copy { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .remote-task-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
-.remote-task-meta { display: flex; align-items: center; gap: 6px; color: var(--color-mut); font-size: 12px; font-weight: 400; }
+.remote-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--color-mut); font-size: 12px; font-weight: 400; }
 .remote-task-status { color: var(--color-mut); }
 .remote-task-time { font-family: var(--font-mono); }
 .remote-task-chevron { flex: none; width: 18px; height: 18px; color: var(--color-dim); }
@@ -226,4 +483,23 @@ function onTouchEnd() {
 .remote-task-actions { display: flex; gap: 8px; }
 .remote-task-action { min-height: 48px; }
 .remote-task-back { align-self: flex-start; color: var(--color-mut); font-size: 12px; }
+/* 飞书收集：自动化概况、来源与关联会话 */
+.remote-work-auto { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-work-auto-title { margin: 0; color: var(--color-txt-strong); font-size: 12px; font-weight: 600; letter-spacing: .04em; }
+.remote-work-auto-line { margin: 0; color: var(--color-mut); font-size: 12px; line-height: 1.6; }
+.remote-work-auto-note { margin: 2px 0 0; color: var(--color-warn-fg, var(--color-mut)); font-size: 12px; line-height: 1.6; }
+.remote-work-status { color: var(--color-mut); }
+.remote-work-session-flag { color: var(--color-mut); }
+.remote-work-more { align-self: center; color: var(--color-mut); font-size: 12px; }
+.remote-work-sources, .remote-work-session { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 14px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
+.remote-work-sources > .remote-context-eyebrow, .remote-work-session > .remote-context-eyebrow { margin: 0; }
+.remote-work-source-list { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.remote-work-source { display: flex; flex-direction: column; gap: 4px; }
+.remote-work-source-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+.remote-work-source-name { color: var(--color-txt-strong); font-size: 13px; font-weight: 550; }
+.remote-work-source-author { margin: 0; color: var(--color-mut); font-size: 11px; }
+.remote-work-source-excerpt { margin: 0; color: var(--color-txt); font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.remote-work-session-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+.remote-work-session-title { color: var(--color-txt-strong); font-size: 13px; font-weight: 550; }
+.remote-work-session-open { align-self: flex-start; }
 </style>

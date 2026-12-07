@@ -35,6 +35,11 @@ function response(status: number, data?: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
 
+const updatedAt = Date.UTC(2026, 4, 6, 3, 20);
+const workItem = {
+  id: "w1", title: "整理飞书任务", status: "todo", ownerName: "张三", dueAt: updatedAt,
+  projectHint: null, updatedAt, hasSession: true,
+};
 let sendFailure: { status: number; error: string } | null;
 /** 会话快照：默认只有会话信息，用例按需补 usage / parts */
 let sessionDetail: { session: typeof session; messages: unknown[]; usage?: unknown } = { session, messages: [] };
@@ -44,6 +49,10 @@ let statusFailure: number | null = null;
 /** 用例可挂起 /api/status 的响应，模拟「配对后马上销毁，响应迟到」 */
 let statusHold: Promise<void> | null = null;
 let releaseStatus: (() => void) | null = null;
+/** 飞书收集：默认一个任务 + 一条自动化概况，用例按需改 */
+let workFeed: object;
+let workDetails: Record<string, object>;
+let workFailure: { status: number; error: string } | null = null;
 const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
   const path = new URL(url).pathname;
   if (path === "/api/pair") {
@@ -61,6 +70,13 @@ const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
   }
   if (path === "/api/sessions") return response(200, { sessions: [session], workspaces: [{ id: "common", name: "公共区" }] });
   if (path === "/api/sessions/s1") return response(200, sessionDetail);
+  if (path === "/api/work-items") {
+    return workFailure ? response(workFailure.status, { error: workFailure.error }) : response(200, workFeed);
+  }
+  if (path.startsWith("/api/work-items/")) {
+    const detail = workDetails[decodeURIComponent(path.slice("/api/work-items/".length))];
+    return detail ? response(200, detail) : response(404, { error: "work_item_unavailable" });
+  }
   throw new Error(`Unexpected request: ${url}`);
 });
 
@@ -99,6 +115,34 @@ beforeEach(() => {
   statusFailure = null;
   statusHold = null;
   releaseStatus = null;
+  workFailure = null;
+  workFeed = {
+    accountScope: "lark-account-a",
+    items: [workItem, { ...workItem, id: "w2", title: "补齐周报", hasSession: false }],
+    nextCursor: "cursor-1",
+    auto: {
+      autoAdvance: true,
+      hasWorkspace: false,
+      collecting: false,
+      lastRun: { at: updatedAt, ok: true, itemsNew: 2, error: null },
+      dayPolicyNote: "年度法定日期未覆盖当前年份，自动收集已暂停",
+    },
+  };
+  workDetails = {
+    w1: {
+      item: {
+        ...workItem,
+        goal: "把飞书任务推进到完成",
+        blockedReason: "run_failed",
+        sources: [{ kind: "chat", name: "项目群", authorName: "张三", sentAt: updatedAt, excerpt: "请今天跟进一下" }],
+      },
+      session: { sessionId: "s1", state: "unknown", title: "推进：整理飞书任务", lastActivityAt: updatedAt, note: "状态未同步" },
+    },
+    w2: {
+      item: { ...workItem, id: "w2", title: "补齐周报", hasSession: false, goal: "", blockedReason: null, sources: [] },
+      session: null,
+    },
+  };
   vi.mocked(pairingStore.load).mockReset().mockImplementation(async () => storedPairing);
   vi.mocked(pairingStore.save).mockReset().mockImplementation(async (value) => { storedPairing = value; });
   vi.mocked(pairingStore.remove).mockReset().mockImplementation(async () => { storedPairing = null; });
@@ -247,5 +291,103 @@ describe("useRemote 新配对补拉桌面档位", () => {
     expect(app.api.paired.value).toBe(false);
     // 销毁后不再建连
     expect(MockSocket.instances.length).toBe(0);
+  });
+});
+
+describe("useRemote 飞书收集（只读）", () => {
+  it("解析列表、自动化概况与分页游标", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await flushPromises();
+
+    expect(app.api.workItems.value.map((item) => item.id)).toEqual(["w1", "w2"]);
+    expect(app.api.workItems.value[0]).toEqual(expect.objectContaining({
+      status: "todo", ownerName: "张三", hasSession: true, updatedAt,
+    }));
+    expect(app.api.workNextCursor.value).toBe("cursor-1");
+    expect(app.api.workAuto.value).toEqual({
+      autoAdvance: true,
+      hasWorkspace: false,
+      collecting: false,
+      lastRun: { at: updatedAt, ok: true, itemsNew: 2, error: null },
+      dayPolicyNote: "年度法定日期未覆盖当前年份，自动收集已暂停",
+    });
+    expect(app.api.accountScope.value).toBe("lark-account-a");
+    expect(app.api.workError.value).toBe("");
+  });
+
+  it("只读设备同样能读飞书任务", async () => {
+    statusAccess = "view";
+    const app = await ready();
+    expect(app.api.readOnly.value).toBe(true);
+    await app.api.refreshWorkItems();
+    await flushPromises();
+    expect(app.api.workItems.value).toHaveLength(2);
+  });
+
+  it("打开详情：保留来源摘要与未知会话状态，不推断完成", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+
+    expect(app.api.workSelectedId.value).toBe("w1");
+    expect(app.api.workDetail.value?.item.goal).toBe("把飞书任务推进到完成");
+    expect(app.api.workDetail.value?.item.sources[0]).toEqual(expect.objectContaining({ kind: "chat", name: "项目群" }));
+    expect(app.api.workDetail.value?.session?.state).toBe("unknown");
+    expect(app.api.workDetail.value?.session?.note).toBe("状态未同步");
+
+    app.api.leaveWorkItem();
+    expect(app.api.workSelectedId.value).toBeNull();
+    expect(app.api.workDetail.value).toBeNull();
+    // 收起详情不清列表，返回列表即可继续看
+    expect(app.api.workItems.value).toHaveLength(2);
+  });
+
+  it("换号后清空旧账号的列表与详情", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+    expect(app.api.workDetail.value?.item.id).toBe("w1");
+
+    workFeed = {
+      accountScope: "lark-account-b",
+      items: [{ ...workItem, id: "w9", title: "另一个账号的任务" }],
+      nextCursor: null,
+      auto: { autoAdvance: false, hasWorkspace: true, collecting: true, lastRun: null, dayPolicyNote: null },
+    };
+    await app.api.refreshWorkItems();
+    await flushPromises();
+
+    expect(app.api.accountScope.value).toBe("lark-account-b");
+    expect(app.api.workItems.value.map((item) => item.id)).toEqual(["w9"]);
+    expect(app.api.workSelectedId.value).toBeNull();
+    expect(app.api.workDetail.value).toBeNull();
+    expect(app.api.workAuto.value).toEqual(expect.objectContaining({ autoAdvance: false, collecting: true }));
+  });
+
+  it("飞书未登录给出明确错误码，不清配对", async () => {
+    workFailure = { status: 409, error: "lark_not_logged_in" };
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await flushPromises();
+
+    expect(app.api.workErrorCode.value).toBe("lark_not_logged_in");
+    expect(app.api.workError.value).toContain("飞书未登录");
+    expect(app.api.workItems.value).toHaveLength(0);
+    expect(app.api.paired.value).toBe(true);
+    expect(pairingStore.remove).not.toHaveBeenCalled();
+  });
+
+  it("任务不存在时按不可用提示，不渲染空详情", async () => {
+    const app = await ready();
+    await app.api.openWorkItem("missing");
+    await flushPromises();
+
+    expect(app.api.workErrorCode.value).toBe("work_item_unavailable");
+    expect(app.api.workError.value).toContain("不可见");
+    expect(app.api.workDetail.value).toBeNull();
+    expect(app.api.workSelectedId.value).toBe("missing");
   });
 });

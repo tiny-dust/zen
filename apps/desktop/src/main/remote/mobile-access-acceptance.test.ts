@@ -81,6 +81,12 @@ describe("移动设备两档权限独立验收（后端）", () => {
       acceptTask,
       archiveSession,
       contextWindowTokens: async () => null,
+      // 飞书任务只读视图：本文件只验证档位判定，桩返回「未登录」，写路径仍由 view 拒绝
+      readWorkOwner: async () => null,
+      listWorkItemPage: () => ({ ok: true, items: [], nextCursor: null }),
+      getWorkItem: () => null,
+      workAutoAdvance: () => ({ autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null }),
+      workSessionRunState: () => null,
       connect: () => {
         const peer = new Peer();
         sink.push(peer);

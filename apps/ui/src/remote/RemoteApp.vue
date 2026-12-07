@@ -199,25 +199,50 @@ const archiveConfirm = shallowRef(false);
 
 watch(tab, (next) => {
   if (next === "common") remote.workspaceId.value = "common";
-  // 进入任务页才拉任务列表；离开时收起详情，避免下次进来看见上次的任务。
+  // 进入任务页才拉任务列表；离开时收起详情，避免下次进来看见上次的任务（两个分类都收起）。
   if (next === "tasks") void remote.refreshTasks();
-  else remote.leaveTask();
+  else {
+    remote.leaveTask();
+    remote.leaveWorkItem();
+  }
   archiveConfirm.value = false;
 });
 
 /** 任务详情借用会话页的返回按钮与标题，不新增一层导航。 */
 const taskDetailOpen = computed(() => view.value === "sessions" && tab.value === "tasks" && Boolean(remote.taskSelectedId.value));
-const showBack = computed(() => view.value === "conversation" || taskDetailOpen.value);
+/** 飞书任务详情同样复用返回按钮与标题，保持任务页只有一层详情。 */
+const workDetailOpen = computed(() => view.value === "sessions" && tab.value === "tasks" && Boolean(remote.workSelectedId.value));
+/** 关联会话在本机会话列表里可见才给跳转；不可见时只显示说明，不提供死按钮。 */
+const workSessionAvailable = computed(() => {
+  const session = remote.workDetail.value?.session;
+  if (!session) return false;
+  return remote.sessions.value.some((item) => item.id === session.sessionId && item.state !== "archived");
+});
+const showBack = computed(() => view.value === "conversation" || taskDetailOpen.value || workDetailOpen.value);
+const backLabel = computed(() => {
+  if (workDetailOpen.value) return remoteCopy.tasks.feishu.back;
+  if (taskDetailOpen.value) return remoteCopy.tasks.back;
+  return "返回会话列表";
+});
 const headerTitle = computed(() => {
   if (view.value === "pair") return "连接设备";
+  if (workDetailOpen.value) return remote.workDetail.value?.item.title || remoteCopy.tasks.feishu.detailTitle;
   if (taskDetailOpen.value) return remote.taskDetail.value?.task.title || remoteCopy.tasks.detailTitle;
   if (view.value === "conversation") return remote.selected.value?.title || "会话";
   return remote.deviceName.value || "会话";
 });
 
 function goBack() {
-  if (taskDetailOpen.value) remote.leaveTask();
+  if (workDetailOpen.value) remote.leaveWorkItem();
+  else if (taskDetailOpen.value) remote.leaveTask();
   else remote.leaveSession();
+}
+
+/** 飞书详情里的「查看会话」：复用现有会话详情页；会话不在当前工作区时先切回公共区。 */
+async function openWorkSession(sessionId: string) {
+  if (!remote.visibleSessions.value.some((item) => item.id === sessionId)) remote.workspaceId.value = "common";
+  remote.leaveWorkItem();
+  await remote.selectSession(sessionId);
 }
 
 async function archiveCurrent() {
@@ -331,7 +356,7 @@ const contextTitle = computed(() => {
   <div class="remote-shell">
     <header class="remote-header remote-glass">
       <div class="remote-heading">
-        <Button v-if="showBack" variant="ghost" size="icon-lg" :aria-label="taskDetailOpen ? remoteCopy.tasks.back : '返回会话列表'" @click="goBack">
+        <Button v-if="showBack" variant="ghost" size="icon-lg" :aria-label="backLabel" @click="goBack">
           <ArrowLeft />
         </Button>
         <div class="remote-title-group">
@@ -505,11 +530,26 @@ const contextTitle = computed(() => {
             :online="remote.online.value"
             :read-only="remote.readOnly.value"
             :access-unknown="!remote.accessKnown.value"
+            :work-items="remote.workItems.value"
+            :work-detail="remote.workDetail.value"
+            :work-selected-id="remote.workSelectedId.value"
+            :work-loading="remote.workItemsLoading.value"
+            :work-more-loading="remote.workMoreLoading.value"
+            :work-error="remote.workError.value"
+            :work-error-code="remote.workErrorCode.value"
+            :work-next-cursor="remote.workNextCursor.value"
+            :work-auto="remote.workAuto.value"
+            :work-session-available="workSessionAvailable"
             @refresh="remote.refreshTasks"
             @open="remote.openTask"
             @back="remote.leaveTask"
             @start="remote.startTask"
             @accept="remote.acceptTask"
+            @refresh-work="remote.refreshWorkItems"
+            @load-more-work="remote.loadMoreWorkItems"
+            @open-work="remote.openWorkItem"
+            @back-work="remote.leaveWorkItem"
+            @open-session="openWorkSession"
           />
         </section>
 

@@ -46,6 +46,9 @@ let storedPairing: typeof pairing | null;
 let access: "view" | "operate";
 let tasksPage: object[];
 let taskPage: object;
+let workItemsPage: object;
+let workItemPage: { item: object; session: object | null };
+let workFailure: { status: number; error: string } | null;
 let startResult: { status: number; error?: string };
 let archiveResult: { status: number; error?: string };
 let startGate: Promise<void> | null;
@@ -59,6 +62,10 @@ async function fetchResponse(url: string, options?: RequestInit) {
   if (path === "/api/status") return response(200, { paired: true, online: true, deviceId: pairing.deviceId, access });
   if (path === "/api/tasks" && options?.method === "GET") return response(200, { tasks: tasksPage });
   if (path === "/api/tasks/t1" && options?.method === "GET") return response(200, taskPage);
+  if (path === "/api/work-items" && options?.method === "GET") {
+    return workFailure ? response(workFailure.status, { error: workFailure.error }) : response(200, workItemsPage);
+  }
+  if (path === "/api/work-items/w1" && options?.method === "GET") return response(200, workItemPage);
   if (path === "/api/tasks/t1/start" && options?.method === "POST") {
     if (startGate) await startGate;
     return response(startResult.status, startResult.error ? { error: startResult.error } : { ok: true, taskId: "t1" });
@@ -90,6 +97,33 @@ beforeEach(() => {
   startResult = { status: 200 };
   archiveResult = { status: 200 };
   startGate = null;
+  workFailure = null;
+  workItemsPage = {
+    accountScope: "lark-account-a",
+    items: [
+      { id: "w1", title: "整理飞书任务", status: "todo", ownerName: "张三", dueAt: updatedAt, projectHint: null, updatedAt, hasSession: true },
+      { id: "w2", title: "补齐周报", status: "advancing", ownerName: null, dueAt: null, projectHint: null, updatedAt, hasSession: false },
+    ],
+    nextCursor: null,
+    auto: {
+      autoAdvance: true,
+      hasWorkspace: false,
+      collecting: false,
+      lastRun: { at: updatedAt, ok: true, itemsNew: 3, error: null },
+      dayPolicyNote: "年度法定日期未覆盖当前年份，自动收集已暂停",
+    },
+  };
+  workItemPage = {
+    item: {
+      id: "w1", title: "整理飞书任务", status: "todo", ownerName: "张三", dueAt: updatedAt,
+      projectHint: null, updatedAt, hasSession: true, goal: "今天推进完", blockedReason: "run_failed",
+      sources: [
+        { kind: "chat", name: "项目群", authorName: "张三", sentAt: updatedAt, excerpt: "请今天跟进一下" },
+        { kind: "minutes", name: "周会纪要", authorName: null, sentAt: null, excerpt: "讨论分工" },
+      ],
+    },
+    session: { sessionId: "s1", state: "unknown", title: "推进：整理飞书任务", lastActivityAt: updatedAt, note: null },
+  };
   vi.mocked(pairingStore.load).mockReset().mockImplementation(async () => storedPairing);
   vi.mocked(pairingStore.save).mockReset().mockImplementation(async (value) => { storedPairing = value; });
   vi.mocked(pairingStore.remove).mockReset().mockImplementation(async () => { storedPairing = null; });
@@ -242,5 +276,113 @@ describe("remote tasks", () => {
     expect(wrapper.find(".remote-conversation").exists()).toBe(true);
     expect(wrapper.get(".remote-error").text()).toContain("无法归档这个会话");
     expect(wrapper.find(".remote-archive").exists()).toBe(true);
+  });
+});
+
+describe("remote Lark inbox", () => {
+  async function openLark(wrapper: ReturnType<typeof mount>) {
+    await openTasks(wrapper);
+    await buttonByText(wrapper, "飞书收集").trigger("click");
+    await flushPromises();
+  }
+
+  it("renders the read-only Lark list with the automation summary", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/work-items`, expect.objectContaining({ method: "GET" }));
+    expect(wrapper.findAll(".remote-work-item .remote-task-title").map((item) => item.text()))
+      .toEqual(["整理飞书任务", "补齐周报"]);
+    expect(wrapper.findAll(".remote-work-status").map((item) => item.text())).toEqual(["待推进", "推进中"]);
+    expect(wrapper.text()).toContain("张三");
+    expect(wrapper.text()).toContain("有关联会话");
+    expect(wrapper.text()).toContain("暂无关联会话");
+    expect(wrapper.text()).toContain("共 2 个飞书任务");
+    // 自动化概况：开关、目录、收集状态、最近一次结果与日期策略提示
+    expect(wrapper.text()).toContain("自动推进已开启");
+    expect(wrapper.text()).toContain("未配置目录");
+    expect(wrapper.text()).toContain("空闲");
+    expect(wrapper.text()).toContain("新增 3 条");
+    expect(wrapper.text()).toContain("年度法定日期未覆盖当前年份");
+    // 切到飞书收集后不再显示普通任务
+    expect(wrapper.text()).not.toContain("整理接口文档");
+  });
+
+  it("shows the not-signed-in empty state when the desktop Lark is logged out", async () => {
+    workFailure = { status: 409, error: "lark_not_logged_in" };
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+
+    expect(wrapper.text()).toContain("桌面飞书未登录");
+    expect(wrapper.text()).toContain("先在桌面完成飞书登录");
+    expect(wrapper.find(".remote-work-item").exists()).toBe(false);
+    // 未登录是可解释状态，不该用红色错误条重复提示
+    expect(wrapper.find(".remote-tasks-error").exists()).toBe(false);
+  });
+
+  it("renders the Lark detail read-only, with sources and an unsynced session state", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+
+    expect(fetchMock).toHaveBeenCalledWith(`${origin}/api/work-items/w1`, expect.objectContaining({ method: "GET" }));
+    expect(wrapper.get(".remote-task-detail-title").text()).toBe("整理飞书任务");
+    expect(wrapper.text()).toContain("今天推进完");
+    expect(wrapper.text()).toContain("推进执行失败");
+    // 来源摘要带 chat / minutes 标签
+    expect(wrapper.findAll(".remote-work-source-kind").map((item) => item.text())).toEqual(["会话", "会议纪要"]);
+    expect(wrapper.text()).toContain("项目群");
+    expect(wrapper.text()).toContain("请今天跟进一下");
+    // 会话状态 unknown 必须说「状态未同步」，不能显示成「进行中」
+    const sessionStates = wrapper.findAll(".remote-work-session-state").map((item) => item.text());
+    expect(sessionStates.length).toBeGreaterThan(0);
+    expect(new Set(sessionStates)).toEqual(new Set(["状态未同步"]));
+    expect(wrapper.text()).not.toContain("进行中");
+    // 只读：详情没有启动/验收按钮
+    const labels = wrapper.findAll("button").map((item) => item.text());
+    expect(labels).not.toContain("启动");
+    expect(labels).not.toContain("接受");
+    expect(wrapper.text()).toContain("飞书任务与推进情况仅供查看");
+  });
+
+  it("opens the linked advance session from the Lark detail", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+
+    await buttonByText(wrapper, "查看会话").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".remote-conversation").exists()).toBe(true);
+    expect(wrapper.text()).toContain("旧消息");
+    expect(wrapper.find(".remote-work-detail").exists()).toBe(false);
+  });
+
+  it("explains when the linked session is not visible instead of offering a dead button", async () => {
+    workItemPage = {
+      item: { ...workItemPage.item, id: "w1" },
+      session: { sessionId: "s9", state: "running", title: "别的会话", lastActivityAt: updatedAt, note: "状态未同步" },
+    };
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("关联会话不在此设备可见范围内");
+    const labels = wrapper.findAll("button").map((item) => item.text());
+    expect(labels).not.toContain("查看会话");
+  });
+
+  it("renders the Lark list for a view-only device", async () => {
+    access = "view";
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+
+    expect(wrapper.findAll(".remote-work-item")).toHaveLength(2);
+    const labels = wrapper.findAll("button").map((item) => item.text());
+    expect(labels).not.toContain("启动");
+    expect(labels).not.toContain("接受");
   });
 });

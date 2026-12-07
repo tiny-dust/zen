@@ -165,6 +165,77 @@ function sessionUsage(value: unknown): object | null {
   if (!Number.isSafeInteger(contextWindow) || (contextWindow as number) <= 0) return null;
   return { inputTokens, contextWindow };
 }
+const WORK_ITEM_STATUSES = new Set(["pending_confirm", "todo", "advancing", "waiting_user", "done", "failed"]);
+const WORK_SESSION_STATES = new Set(["created", "running", "waiting_approval", "waiting_user", "ended", "failed", "unknown"]);
+const WORK_SOURCE_KINDS = new Set(["chat", "minutes"]);
+function safeNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+/** 飞书收集列表项：id/title 不合法整条丢弃，其余字段不合法逐项降级为 null，不把桌面字段整包透传 */
+function workItemSummary(value: unknown): Record<string, unknown> | null {
+  if (!object(value) || !validId(value.id) || typeof value.title !== "string") return null;
+  const title = value.title.slice(0, 200);
+  if (!title.trim()) return null;
+  return {
+    id: value.id,
+    title,
+    // 枚举外状态退回 todo：只做展示归类，不据此放行任何动作
+    status: typeof value.status === "string" && WORK_ITEM_STATUSES.has(value.status) ? value.status : "todo",
+    ownerName: shortText(value.ownerName, 100) ?? null,
+    dueAt: safeNumber(value.dueAt),
+    projectHint: shortText(value.projectHint, 100) ?? null,
+    updatedAt: safeNumber(value.updatedAt) ?? 0,
+    hasSession: value.hasSession === true,
+  };
+}
+/** 来源摘要：kind 与 name 必须合法，其余字段截断或置 null（原文与链接不出设备） */
+function workSource(value: unknown): Record<string, unknown> | null {
+  if (!object(value) || typeof value.kind !== "string" || !WORK_SOURCE_KINDS.has(value.kind)) return null;
+  const name = shortText(value.name, 100);
+  if (!name) return null;
+  return { kind: value.kind, name, authorName: shortText(value.authorName, 100) ?? null,
+    sentAt: safeNumber(value.sentAt), excerpt: shortText(value.excerpt, 200) ?? "" };
+}
+/** 关联推进会话：sessionId 不合法整块视为「读不到」，状态未知标 unknown，不猜是否在跑 */
+function workSession(value: unknown): Record<string, unknown> | null {
+  if (!object(value) || !validId(value.sessionId)) return null;
+  return {
+    sessionId: value.sessionId,
+    state: typeof value.state === "string" && WORK_SESSION_STATES.has(value.state) ? value.state : "unknown",
+    title: shortText(value.title, 200) ?? null,
+    lastActivityAt: safeNumber(value.lastActivityAt),
+    note: shortText(value.note, 200) ?? null,
+  };
+}
+function workLastRun(value: unknown): Record<string, unknown> | null {
+  if (!object(value)) return null;
+  const at = safeNumber(value.at);
+  if (at === null || typeof value.ok !== "boolean") return null;
+  return { at, ok: value.ok, itemsNew: safeNumber(value.itemsNew) ?? 0, error: shortText(value.error, 120) ?? null };
+}
+/** 自动化概况：没有合法对象就返回 null（由调用方按 502 处理，不伪造默认值） */
+function workAuto(value: unknown): Record<string, unknown> | null {
+  if (!object(value)) return null;
+  return {
+    autoAdvance: value.autoAdvance === true,
+    hasWorkspace: value.hasWorkspace === true,
+    collecting: value.collecting === true,
+    lastRun: workLastRun(value.lastRun),
+    dayPolicyNote: shortText(value.dayPolicyNote, 200) ?? null,
+  };
+}
+/**
+ * 飞书收集的桌面拒绝原因：未登录飞书是桌面登录态前置条件，沿用 taskFailure 的「原文 + 409」口径；
+ * 只读动作不该出现写权限拒绝，真出现即视为桌面异常映射 502，避免手机误判档位不足。
+ */
+function workFailure(error: unknown): { status: number; error: string } {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "work_item_unavailable") return { status: 404, error: "work_item_unavailable" };
+  if (message === "invalid cursor") return { status: 400, error: "invalid cursor" };
+  if (message === "lark_not_logged_in") return { status: 409, error: "lark_not_logged_in" };
+  if (message === "read-only") return { status: 502, error: "request unavailable" };
+  return rpcFailure(error);
+}
 function cursor(url: URL): string | null | undefined {
   const value = url.searchParams.get("cursor");
   return value === null ? undefined : value.length > 0 && value.length <= 512 ? value : null;
@@ -299,7 +370,8 @@ export async function createRelay(options: RelayOptions = {}) {
     }
     broadcast(deviceId, { type: "status", online: false });
   }
-  function rpc(deviceId: string, action: string, fields: Record<string, string> = {}): Promise<unknown> {
+  // 字段值保持原始 JSON 类型：work.items.list 的 limit 在桌面按 number 校验。
+  function rpc(deviceId: string, action: string, fields: Record<string, unknown> = {}): Promise<unknown> {
     const ws = devices.get(deviceId);
     if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("device offline"));
     const id = randomBytes(16).toString("hex");
@@ -494,6 +566,7 @@ export async function createRelay(options: RelayOptions = {}) {
     }
     const match = /^\/api\/sessions\/([^/]+)(\/messages|\/ask|\/model|\/archive)?$/.exec(pathname);
     const taskMatch = /^\/api\/tasks\/([^/]+)(\/start|\/accept)?$/.exec(pathname);
+    const workMatch = /^\/api\/work-items\/([^/]+)$/.exec(pathname);
     // 归档与任务动作没有请求体，不需要 JSON 头；只有带 body 的写路径强制校验。
     if (method === "POST" && (pathname === "/api/pair" || pathname === "/api/sessions" ||
       match?.[2] === "/messages" || match?.[2] === "/ask" || match?.[2] === "/model") &&
@@ -584,6 +657,57 @@ export async function createRelay(options: RelayOptions = {}) {
       } catch (error) {
         if (!checkAuth()) return;
         const failure = taskFailure(error);
+        json(res, failure.status, { error: failure.error }); return;
+      }
+    }
+    // 飞书收集（只读）：桌面负责账号隔离与推进状态判定，中继只转发并按白名单重建，不缓存任务数据、不调飞书。
+    if (pathname === "/api/work-items" || workMatch) {
+      if (!device) { json(res, 401, { error: "unauthorized" }); return; }
+      if (!online(device.deviceId)) { json(res, 503, { error: "device offline" }); return; }
+      if (method !== "GET") { json(res, 404, { error: "not found" }); return; }
+      try {
+        if (!workMatch) {
+          const pageCursor = cursor(url);
+          if (pageCursor === null) { json(res, 400, { error: "invalid cursor" }); return; }
+          // limit 只接受 1–50 的整数；不传就不下发该字段，让桌面用自己的默认页大小。
+          const rawLimit = url.searchParams.get("limit");
+          const limit = rawLimit === null ? undefined : /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : NaN;
+          if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) {
+            json(res, 400, { error: "invalid request" }); return;
+          }
+          const data = await rpc(device.deviceId, "work.items.list",
+            { ...(pageCursor ? { cursor: pageCursor } : {}), ...(limit !== undefined ? { limit } : {}) });
+          if (!checkAuth()) return;
+          const feed = object(data) ? data : {};
+          const accountScope = shortText(feed.accountScope, 32);
+          const auto = workAuto(feed.auto);
+          // 缺 accountScope / auto 说明桌面回执不完整：不伪造空列表，按 502 交给手机重试。
+          if (!accountScope || !auto) { json(res, 502, { error: "request unavailable" }); return; }
+          const items = Array.isArray(feed.items) ? feed.items.map(workItemSummary).filter(object) : [];
+          json(res, 200, { accountScope, items, nextCursor: shortText(feed.nextCursor, 512) ?? null, auto }); return;
+        }
+        let itemId: string;
+        try { itemId = decodeURIComponent(workMatch[1] ?? ""); } catch { json(res, 400, { error: "invalid request" }); return; }
+        if (!validId(itemId) || itemId.includes("/")) { json(res, 400, { error: "invalid request" }); return; }
+        const data = await rpc(device.deviceId, "work.items.get", { itemId });
+        if (!checkAuth()) return;
+        const detail = object(data) ? data : {};
+        const summary = workItemSummary(detail.item);
+        if (!object(detail.item) || !summary) { json(res, 502, { error: "request unavailable" }); return; }
+        const item = detail.item;
+        json(res, 200, {
+          item: {
+            ...summary,
+            goal: shortText(item.goal, 2_000) ?? "",
+            blockedReason: shortText(item.blockedReason, 64) ?? null,
+            sources: Array.isArray(item.sources) ? item.sources.map(workSource).filter(object).slice(0, 20) : [],
+          },
+          // 读不到会话就整体 null：手机显示「未关联/状态未同步」，不旁路新查询。
+          session: workSession(detail.session),
+        }); return;
+      } catch (error) {
+        if (!checkAuth()) return;
+        const failure = workFailure(error);
         json(res, failure.status, { error: failure.error }); return;
       }
     }
