@@ -75,3 +75,80 @@ describe("AgentsPanel 专家标签", () => {
     expect(text).not.toContain("专家：");
   });
 });
+
+describe("AgentsPanel 子任务取消入口", () => {
+  const cancelButton = (panel: VueWrapper) => panel.find('button[aria-label="取消子任务"]');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("运行中的子 Agent 显示取消入口，取消在途时禁用并切换文案", async () => {
+    const panel = await mountPanel([node({ status: "running" })]);
+    const store = useAgentsStore();
+    expect(cancelButton(panel).exists()).toBe(true);
+    expect(cancelButton(panel).attributes("disabled")).toBeUndefined();
+    expect(cancelButton(panel).text()).toContain("取消");
+
+    let finishCancel: ((value: { ok: boolean }) => void) | undefined;
+    vi.stubGlobal("zen", {
+      agent: {
+        cancelSubAgent: () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            finishCancel = resolve;
+          }),
+      },
+    });
+    void store.cancel(store.nodes[0]!);
+    await flushPromises();
+
+    const pending = cancelButton(panel);
+    expect(pending.exists()).toBe(true);
+    expect(pending.attributes("disabled")).toBeDefined();
+    expect(pending.text()).toContain("取消中");
+
+    finishCancel?.({ ok: true });
+    await flushPromises();
+  });
+
+  it("清理失败展示真实原因，不用成功样式", async () => {
+    const panel = await mountPanel([node({ status: "running" })]);
+    const store = useAgentsStore();
+    vi.stubGlobal("zen", {
+      agent: {
+        cancelSubAgent: async () => ({
+          ok: false,
+          code: "cleanup_failed",
+          error: "执行未确认停止",
+        }),
+      },
+    });
+
+    await store.cancel(store.nodes[0]!);
+    await flushPromises();
+
+    const alert = panel.find('[role="alert"]');
+    expect(alert.exists()).toBe(true);
+    expect(alert.text()).toContain("执行未确认停止");
+  });
+
+  it("重试被拒时展示原因，不静默", async () => {
+    const panel = await mountPanel([node({ status: "cancelled" })]);
+    vi.stubGlobal("zen", {
+      agent: {
+        retrySubAgent: async () => ({
+          ok: false,
+          code: "cancel_in_progress",
+          error: "上一次执行仍在清理中，请等取消完成后再重试",
+        }),
+      },
+    });
+
+    await panel.find('button[aria-label="重试子 Agent"]').trigger("click");
+    await flushPromises();
+
+    const alert = panel.find('[role="alert"]');
+    expect(alert.exists()).toBe(true);
+    expect(alert.text()).toContain("清理中");
+  });
+});

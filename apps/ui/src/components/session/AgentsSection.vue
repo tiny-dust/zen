@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   IconPencil as Pencil,
+  IconPlayerStop as Stop,
   IconPlus as Plus,
   IconRobot as Bot,
   IconRotate as RotateCcw,
@@ -17,7 +18,7 @@ import DiscussionSection from "@/components/session/DiscussionSection.vue";
 import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
 import TeamEditorDialog from "@/components/session/TeamEditorDialog.vue";
 import { Button } from "@/components/ui/button";
-import { SUB_AGENT_STATUS_META, useAgentsStore } from "@/stores/agents";
+import { SUB_AGENT_STATUS_META, subAgentControlMessage, useAgentsStore } from "@/stores/agents";
 import { useExpertsStore } from "@/stores/experts";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useTeamsStore } from "@/stores/teams";
@@ -63,13 +64,36 @@ function openMessages(node: AgentNode) {
   rightPanel.ensureTab("agents");
 }
 
-/** 失败/取消的子 Agent 可手动重试；结果经状态流转反馈（失败原因见右栏消息面板） */
-function canRetry(node: AgentNode) {
-  return node.status === "error" || node.status === "cancelled";
+/** 运行中可取消、失败/取消可重试：判定与互斥都放在 store，两个面板共用 */
+const { canCancel, canRetry } = agentsStore;
+/** 取消 / 重试被拒的可见原因（不静默）：显示在子 Agent 节顶部 */
+const controlError = ref("");
+
+/** 取消中：入口禁用，不重复下发 */
+function isCancelling(node: AgentNode): boolean {
+  return agentsStore.cancelStateOf(node)?.phase === "cancelling";
+}
+
+/** 清理失败：显示真实原因而不是成功样式 */
+function cancelFailed(node: AgentNode): string {
+  const state = agentsStore.cancelStateOf(node);
+  return state?.phase === "cleanup_failed" ? subAgentControlMessage(state) : "";
+}
+
+async function onCancel(node: AgentNode) {
+  controlError.value = "";
+  const result = await agentsStore.cancel(node);
+  if (!result.ok) {
+    controlError.value = subAgentControlMessage(result);
+  }
 }
 
 async function onRetry(node: AgentNode) {
-  await agentsStore.retry(node);
+  controlError.value = "";
+  const result = await agentsStore.retry(node);
+  if (!result.ok) {
+    controlError.value = subAgentControlMessage(result);
+  }
 }
 
 /** 独占资源 → 中文标签（busyResource 展示用） */
@@ -150,6 +174,13 @@ async function confirmDelete() {
     />
 
     <div v-if="open" class="mt-1 flex flex-col gap-1">
+      <p
+        v-if="controlError"
+        class="m-0 break-words px-1 text-[11px] text-[var(--color-err)]"
+        role="alert"
+      >
+        {{ controlError }}
+      </p>
       <Button
         v-for="node in nodes"
         :key="node.id"
@@ -189,6 +220,32 @@ async function confirmDelete() {
           class="size-3 flex-none text-[var(--color-dim)]"
           aria-hidden="true"
         />
+        <span
+          v-if="cancelFailed(node)"
+          class="max-w-[140px] flex-none truncate text-[10px] text-[var(--color-err)]"
+          :title="cancelFailed(node)"
+          role="alert"
+        >
+          {{ cancelFailed(node) }}
+        </span>
+        <span
+          v-if="canCancel(node)"
+          role="button"
+          :tabindex="isCancelling(node) ? -1 : 0"
+          :aria-disabled="isCancelling(node)"
+          class="flex-none rounded-[var(--radius-sm)] p-0.5"
+          :class="
+            isCancelling(node)
+              ? 'cursor-not-allowed text-[var(--color-dim)] opacity-50'
+              : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]'
+          "
+          :title="isCancelling(node) ? t('app.agents.cancelling') : t('app.agents.cancelAgent')"
+          :aria-label="t('app.agents.cancelAgent')"
+          @click.stop="!isCancelling(node) && onCancel(node)"
+          @keydown.enter.stop="!isCancelling(node) && onCancel(node)"
+        >
+          <Stop class="size-3" aria-hidden="true" />
+        </span>
         <span
           v-if="canRetry(node)"
           role="button"

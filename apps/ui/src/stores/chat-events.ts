@@ -38,6 +38,8 @@ export interface ChatEventContext {
   statusText: Ref<string>;
   lastError: Ref<string>;
   isRunning: ComputedRef<boolean>;
+  /** 本轮运行起点（消息流展示已运行时长）：收到终态必须清空，时长不能继续增长 */
+  runStartedAt: Ref<number | null>;
   isPaused: Ref<boolean>;
   /** 暂停请求在途（点一次就有反馈，paused 到达后解除） */
   pausePending?: Ref<boolean>;
@@ -395,6 +397,12 @@ export function createChatEventGateway(ctx: ChatEventContext) {
           notifiedBackgroundActions.delete(id);
         }
         break;
+      case "error":
+        // 插入段报错后主 run 还会恢复（original_resumed 沿用同一 runId），不算会话终态
+        if (!backgroundInserts.has(id)) {
+          closeRun(event.runId);
+        }
+        break;
       case "done": {
         // 插入 run 的终态不是会话结束：保持 running，等 original_resumed
         if (backgroundInserts.has(id) && event.phase === "insert") {
@@ -402,6 +410,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         }
         backgroundInserts.delete(id);
         notifiedBackgroundActions.delete(id);
+        closeRun(event.runId);
         // 会话已结束：挂起问询不再有效（主进程侧已随 run 终止）
         ctx.stashedAsks.delete(id);
         // run 终态内容在 done 广播前已落库（main 侧先 persist 再 send）：
@@ -471,6 +480,36 @@ export function createChatEventGateway(ctx: ChatEventContext) {
    * 用户以为还能回答，实际上主进程早已不再等待。
    */
   let runClosed = false;
+  /**
+   * 已收尾的 runId：终态之后同一 run 的迟到证据（agent_status / tool_end / status /
+   * insert_ended …）不再消费，避免把已结束的会话重新点亮、时长继续增长。
+   * 只保留最近几个，长时间使用不会无限增长。
+   */
+  const closedRunIds = new Set<string>();
+  const CLOSED_RUN_LIMIT = 8;
+  /**
+   * 重新开始一段工作的边界事件：同一个 runId 进入插入段 / 原 run 恢复 /
+   * 子 Agent 手动重试——这些流程必须照常，先把关闭标记解除。
+   */
+  const REOPEN_RUN_EVENTS: ReadonlySet<AgentStreamEvent["type"]> = new Set([
+    "insert_started",
+    "original_resumed",
+    "sub_agent_retry_started",
+  ]);
+
+  function closeRun(runId: string | undefined): void {
+    if (!runId) {
+      return;
+    }
+    closedRunIds.add(runId);
+    while (closedRunIds.size > CLOSED_RUN_LIMIT) {
+      const oldest = closedRunIds.values().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      closedRunIds.delete(oldest);
+    }
+  }
 
   function belongsToActiveRun(event: AgentStreamEvent): boolean {
     const runId = event.runId;
@@ -501,6 +540,20 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     }
     if (event.type === "usage" && !event.sessionId.includes("::")) {
       ctx.onUsage?.(event.sessionId, event.inputTokens, event.outputTokens);
+    }
+    // 已收尾 run 的迟到事件：直接丢弃，避免把会话重新点亮、回复内容被继续追加。
+    // 终态事件本身放行（error 之后紧跟的 done 必须照常收尾），
+    // 「重新开始一段工作」的事件先解除关闭标记（插入段 / 原 run 恢复 / 子 Agent 重试）。
+    if (event.runId) {
+      if (REOPEN_RUN_EVENTS.has(event.type)) {
+        closedRunIds.delete(event.runId);
+      } else if (
+        closedRunIds.has(event.runId) &&
+        event.type !== "done" &&
+        event.type !== "error"
+      ) {
+        return;
+      }
     }
     if (event.sessionId !== ctx.sessionId.value) {
       handleBackgroundEvent(event);
@@ -681,6 +734,11 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       case "error":
         ctx.lastError.value = event.message;
         ctx.statusText.value = event.message;
+        // 插入段里报错后主 run 还会恢复（original_resumed 沿用同一 runId），
+        // 这时不算会话终态，不能标记关闭，否则恢复流程的事件会被当成迟到事件丢掉
+        if (!ctx.insertActive.value) {
+          closeRun(event.runId);
+        }
         syncRunRefsFromMessage(ensureAssistantMessage());
         break;
       case "context_overflow":
@@ -804,6 +862,13 @@ export function createChatEventGateway(ctx: ChatEventContext) {
           ctx.statusText.value = i18n.global.t("app.chat.insertDone");
           break;
         }
+        // 到这里是整个 run 的终态：插入段不可能还在跑（插入 run 自己的 done 带
+        // phase=insert，在上面已单独处理，不会走到这里）。兜底解除插入锁定并停表——
+        // 否则 insertQueued 乐观置位的 insertActive、或取消插入时没有 insert_ended 的
+        // 情况会让 isRunning 永久为 true：回复已完成却一直显示运行中、时长一直涨
+        ctx.insertActive.value = false;
+        ctx.runStartedAt.value = null;
+        closeRun(event.runId);
         const message = ensureAssistantMessage();
         syncRunRefsFromMessage(message);
         const reason = ctx.runSummary.value?.reason ?? event.reason;

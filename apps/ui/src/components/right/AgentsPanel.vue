@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconCheck as Check, IconAlertCircle as CircleAlert, IconMessageCircleQuestion as MessageCircleQuestion, IconRotate as RotateCcw, IconTarget as Target } from "@tabler/icons-vue";
+import { IconCheck as Check, IconAlertCircle as CircleAlert, IconMessageCircleQuestion as MessageCircleQuestion, IconPlayerStop as Stop, IconRotate as RotateCcw, IconTarget as Target } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -9,7 +9,7 @@ import { Response } from "@/components/ai-elements/response";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Badge } from "@/components/ui/badge";
-import { SUB_AGENT_STATUS_META, useAgentsStore } from "@/stores/agents";
+import { SUB_AGENT_STATUS_META, subAgentControlMessage, useAgentsStore } from "@/stores/agents";
 
 import type { AgentNode } from "@/stores/agents";
 import type { AgentTranscriptEntry, ChatMessagePart, ToolCallState } from "@zen/shared";
@@ -218,21 +218,48 @@ function kindLabel(row: Row): string {
 const segmentKindLabel = (kind: "result" | "error") =>
   kindLabel({ key: "", kind, text: "" } as Row);
 
-/** 手动重试：失败/取消的子 Agent 重新排队执行 */
-const retryError = ref("");
-const canRetry = computed(
-  () => selected.value?.status === "error" || selected.value?.status === "cancelled",
+/** 取消 / 重试的失败原因：统一走 store 的文案映射，不静默吞掉原因码 */
+const controlError = ref("");
+const canCancel = computed(() => {
+  const node = selected.value;
+  return node ? agentsStore.canCancel(node) : false;
+});
+const canRetry = computed(() => {
+  const node = selected.value;
+  return node ? agentsStore.canRetry(node) : false;
+});
+/** 取消请求在途：按钮禁用，不重复下发 */
+const cancelling = computed(() =>
+  selected.value ? agentsStore.cancelStateOf(selected.value)?.phase === "cancelling" : false,
 );
+/** 清理失败：显示真实原因，不用成功样式 */
+const cancelFailed = computed(() => {
+  const state = selected.value ? agentsStore.cancelStateOf(selected.value) : null;
+  return state?.phase === "cleanup_failed" ? subAgentControlMessage(state) : "";
+});
+
+/** 取消单个子任务：只停它，不动主会话与其他子任务 */
+async function onCancel() {
+  const node = selected.value;
+  if (!node) {
+    return;
+  }
+  controlError.value = "";
+  const result = await agentsStore.cancel(node);
+  if (!result.ok) {
+    controlError.value = subAgentControlMessage(result);
+  }
+}
 
 async function onRetry() {
   const node = selected.value;
   if (!node) {
     return;
   }
-  retryError.value = "";
+  controlError.value = "";
   const result = await agentsStore.retry(node);
   if (!result.ok) {
-    retryError.value = result.error || t("panels.retryFailed");
+    controlError.value = subAgentControlMessage(result);
   }
 }
 </script>
@@ -265,6 +292,17 @@ async function onRetry() {
         >
           {{ elapsedLabel(selected) }}
         </span>
+        <button
+          v-if="selected && canCancel"
+          type="button"
+          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          :disabled="cancelling"
+          :aria-label="t('app.agents.cancelAgent')"
+          @click="onCancel"
+        >
+          <Stop class="size-3" aria-hidden="true" />
+          {{ cancelling ? t("app.agents.cancelling") : t("app.agents.cancel") }}
+        </button>
         <button
           v-if="selected && canRetry"
           type="button"
@@ -318,8 +356,12 @@ async function onRetry() {
       </div>
     </header>
 
-    <p v-if="retryError" class="m-0 px-1 pt-1.5 text-[11px] text-[var(--color-danger-fg)]" role="alert">
-      {{ t("panels.retryFailedWith", { message: retryError }) }}
+    <p
+      v-if="cancelFailed || controlError"
+      class="m-0 px-1 pt-1.5 text-[11px] text-[var(--color-danger-fg)]"
+      role="alert"
+    >
+      {{ cancelFailed || controlError }}
     </p>
 
     <!-- 消息流：任务卡 → 过程（正文 / 思考 / 工具）→ 结果，与主信息流同一套组件 -->

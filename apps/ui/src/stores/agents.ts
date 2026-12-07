@@ -11,6 +11,62 @@ import { i18n } from "@/locales";
 /** UI 侧 Agent 节点（与 shared AgentNodeState 对齐） */
 export type AgentNode = AgentNodeState;
 
+/** 子任务取消的 UI 侧状态：取消中 / 已取消 / 清理失败（附桌面侧原因码） */
+export type SubAgentCancelPhase = "cancelling" | "cancelled" | "cleanup_failed";
+
+export interface SubAgentCancelState {
+  phase: SubAgentCancelPhase;
+  /** 桌面侧结构化原因码：cleanup_failed / 重试被拒时用于判断与展示，不做文案匹配 */
+  code?: string;
+  error?: string;
+}
+
+/** 子 Agent 手动控制结果（取消 / 重试共用）：code 为桌面侧结构化原因码 */
+export interface SubAgentControlResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+}
+
+/** 仍在推进、可被取消的状态（与桌面 cancelSubAgent 的可取消集合一致） */
+const CANCELLABLE_STATUS: ReadonlySet<SubAgentStatus> = new Set<SubAgentStatus>([
+  "queued",
+  "waiting_deps",
+  "waiting_user",
+  "running",
+]);
+
+/**
+ * 取消 / 重试失败的用户可见文案：优先桌面侧真实错误，缺省按原因码本地化，
+ * 未知码回落到通用失败文案——不静默、不假报成功。
+ */
+export function subAgentControlMessage(result: { code?: string; error?: string }): string {
+  const { t } = i18n.global;
+  if (result.code === "cleanup_failed") {
+    return result.error
+      ? t("app.agents.cleanupFailedWith", { message: result.error })
+      : t("app.agents.cleanupFailed");
+  }
+  if (result.error) {
+    return result.error;
+  }
+  switch (result.code) {
+    case "cancel_in_progress":
+      return t("app.agents.cancelPending");
+    case "unsupported":
+      return t("app.agents.cancelUnsupported");
+    case "session_not_running":
+      return t("app.agents.sessionGone");
+    case "agent_not_found":
+    case "invalid_agent_id":
+      return t("app.agents.agentGone");
+    case "not_retryable":
+      return t("app.agents.notRetryable");
+    default:
+      return t("app.agents.controlFailed");
+  }
+}
+
 /** 子 Agent 状态展示元信息：图标、文案、颜色（AgentsPanel / AgentsSection 共用） */
 export const SUB_AGENT_STATUS_META: Record<
   SubAgentStatus,
@@ -129,6 +185,105 @@ export const useAgentsStore = defineStore("agents", () => {
     };
   });
 
+  /**
+   * 手动取消的即时状态（key = sessionId::agentId）：取消中 / 已取消 / 清理失败。
+   * 与节点快照分开存，状态事件刷新树时不会被覆盖。
+   */
+  const cancelStates = ref<Record<string, SubAgentCancelState>>({});
+
+  const controlKey = (forSessionId: string, agentId: string) => `${forSessionId}::${agentId}`;
+
+  function cancelStateOf(node: AgentNode): SubAgentCancelState | null {
+    return cancelStates.value[controlKey(node.sessionId, node.id)] ?? null;
+  }
+
+  function setCancelState(key: string, state: SubAgentCancelState | null) {
+    const next = { ...cancelStates.value };
+    if (state) {
+      next[key] = state;
+    } else {
+      delete next[key];
+    }
+    cancelStates.value = next;
+  }
+
+  /** 节点离开可取消状态：本地取消态收尾（取消完成），不再拦住后续重试 */
+  function pruneCancelState(agent: AgentNode) {
+    if (CANCELLABLE_STATUS.has(agent.status)) {
+      return;
+    }
+    const key = controlKey(agent.sessionId, agent.id);
+    if (key in cancelStates.value) {
+      setCancelState(key, null);
+    }
+  }
+
+  /**
+   * 运行中的子任务可取消：取消中仍渲染入口（按钮禁用态），已取消后不再显示。
+   */
+  function canCancel(node: AgentNode): boolean {
+    return CANCELLABLE_STATUS.has(node.status) && cancelStateOf(node)?.phase !== "cancelled";
+  }
+
+  /** 失败/取消的子任务可重试；取消在途时禁用（旧 attempt 未停，主进程会拒绝） */
+  function canRetry(node: AgentNode): boolean {
+    return (
+      (node.status === "error" || node.status === "cancelled") &&
+      cancelStateOf(node)?.phase !== "cancelling"
+    );
+  }
+
+  /**
+   * 取消单个子 Agent：只停该子任务，不动主会话与其他子任务。
+   * 清理失败如实回传原因码（不假报「已停止」）；取消中同一节点禁止重试。
+   */
+  async function cancel(node: AgentNode): Promise<SubAgentControlResult> {
+    const key = controlKey(node.sessionId, node.id);
+    if (cancelStates.value[key]?.phase === "cancelling") {
+      return { ok: true };
+    }
+    const zen = window.zen;
+    if (!zen) {
+      return {
+        ok: false,
+        error: i18n.global.t("app.agents.desktopBridgeUnavailable"),
+      };
+    }
+    setCancelState(key, { phase: "cancelling" });
+    // 桌面 preload 尚未暴露取消通道时如实报失败：不假装已停止
+    const cancelSubAgent = zen.agent.cancelSubAgent;
+    if (typeof cancelSubAgent !== "function") {
+      const state: SubAgentCancelState = {
+        phase: "cleanup_failed",
+        code: "unsupported",
+        error: i18n.global.t("app.agents.cancelUnsupported"),
+      };
+      setCancelState(key, state);
+      return { ok: false, code: state.code, error: state.error };
+    }
+    let result: SubAgentControlResult;
+    try {
+      result = await cancelSubAgent(node.sessionId, node.id);
+    } catch (error) {
+      result = {
+        ok: false,
+        code: "cleanup_failed",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (result.ok) {
+      setCancelState(key, { phase: "cancelled" });
+      return { ok: true };
+    }
+    const state: SubAgentCancelState = {
+      phase: "cleanup_failed",
+      code: result.code ?? "cleanup_failed",
+      error: result.error,
+    };
+    setCancelState(key, state);
+    return { ok: false, code: state.code, error: state.error };
+  }
+
   /** 切换会话：旧会话 Agent 树入桶，目标会话恢复自己的树 */
   function ensureSession(id: string) {
     buckets.switchTo(id);
@@ -187,6 +342,9 @@ export const useAgentsStore = defineStore("agents", () => {
       if (state.selectedId && !state.nodes.some((item) => item.id === state.selectedId)) {
         state.selectedId = state.nodes[0]?.id ?? "";
       }
+      for (const item of state.nodes) {
+        pruneCancelState(item);
+      }
     });
   }
 
@@ -212,6 +370,7 @@ export const useAgentsStore = defineStore("agents", () => {
       }
       state.limit = payload.concurrency.limit;
       state.running = payload.concurrency.running;
+      pruneCancelState(next);
     });
   }
 
@@ -219,13 +378,29 @@ export const useAgentsStore = defineStore("agents", () => {
     selectedId.value = id;
   }
 
-  /** 手动重试失败/取消的子 Agent；结果由调用方展示 */
-  async function retry(node: AgentNode): Promise<{ ok: boolean; error?: string }> {
+  /**
+   * 手动重试失败/取消的子 Agent。取消请求在途时本地直接拒绝（主进程同样会拒），
+   * 被拒原因原样返回，由调用方展示；受理后清掉旧取消态。
+   */
+  async function retry(node: AgentNode): Promise<SubAgentControlResult> {
+    const key = controlKey(node.sessionId, node.id);
+    if (cancelStates.value[key]?.phase === "cancelling") {
+      return {
+        ok: false,
+        code: "cancel_in_progress",
+        error: i18n.global.t("app.agents.cancelPending"),
+      };
+    }
     const zen = window.zen;
     if (!zen) {
       return { ok: false, error: i18n.global.t("app.agents.desktopBridgeUnavailable") };
     }
-    return zen.agent.retrySubAgent(node.sessionId, node.id);
+    const result = await zen.agent.retrySubAgent(node.sessionId, node.id);
+    if (result.ok && key in cancelStates.value) {
+      // 新 attempt 已受理：旧的取消态（已取消/清理失败）作废
+      setCancelState(key, null);
+    }
+    return result;
   }
 
   function clear() {
@@ -260,6 +435,10 @@ export const useAgentsStore = defineStore("agents", () => {
     handleStreamEvent,
     select,
     retry,
+    cancel,
+    canCancel,
+    canRetry,
+    cancelStateOf,
     clear,
   };
 });

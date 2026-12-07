@@ -27,6 +27,7 @@ function contextOf(): ChatEventContext {
     statusText: ref(""),
     lastError: ref(""),
     isRunning: computed(() => false),
+    runStartedAt: ref<number | null>(null),
     isPaused: ref(false),
     insertActive: ref(false),
     runSummary: ref<ChatRunSummary | null>(null),
@@ -844,5 +845,179 @@ describe("createChatEventGateway 后台问询状态", () => {
 
     handleStreamEvent({ type: "ask_resolved", sessionId: "s2", askId: "a2", toolCallId: "tc-a2", answer: "B" });
     expect(status.get("s2")).toBe("running");
+  });
+});
+
+describe("createChatEventGateway 终态收尾与迟到证据", () => {
+  /** 与 chat store 一致的运行态推导：insertActive 参与 isRunning */
+  function liveContextOf(): ChatEventContext {
+    const ctx = contextOf();
+    ctx.isRunning = computed(
+      () =>
+        ctx.insertActive.value ||
+        ["thinking", "answering", "tool-running", "awaiting-approval"].includes(ctx.status.value),
+    );
+    return ctx;
+  }
+
+  const agentNode = {
+    id: "agent-1",
+    sessionId: "s1",
+    parentId: null,
+    name: "helper",
+    task: "改样式",
+    status: "running" as const,
+    dependsOn: [],
+    attempts: 1,
+    maxAttempts: 1,
+    log: [],
+  };
+
+  it("普通 done 兜底解除插入锁定并停表：isRunning=false、insertActive=false、时长清空", () => {
+    const ctx = liveContextOf();
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    // 插入入口先乐观置位 insertActive，主进程随后整轮结束（没有 insert_ended）
+    ctx.insertActive.value = true;
+    ctx.status.value = "thinking";
+    ctx.runStartedAt.value = 1_000;
+
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" });
+
+    expect(ctx.insertActive.value).toBe(false);
+    expect(ctx.status.value).toBe("idle");
+    expect(ctx.isRunning.value).toBe(false);
+    expect(ctx.runStartedAt.value).toBeNull();
+  });
+
+  it("done 之后同一 run 的迟到 agent_status / tool_end / status 不会把会话重新点亮", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const sessionStatus = useSessionStatusStore();
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    ctx.status.value = "answering";
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" });
+    const statusText = ctx.statusText.value;
+
+    handleStreamEvent({
+      type: "agent_status",
+      sessionId: "s1",
+      agent: agentNode,
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+    handleStreamEvent({
+      type: "tool_end",
+      sessionId: "s1",
+      toolCallId: "t1",
+      toolName: "readFile",
+      ok: true,
+      summary: "迟到结果",
+      runId: "run-1",
+    } as never);
+    handleStreamEvent({ type: "status", sessionId: "s1", status: "thinking", runId: "run-1" } as never);
+    handleStreamEvent({ type: "insert_ended", sessionId: "s1", resumed: false, runId: "run-1" } as never);
+
+    expect(ctx.status.value).toBe("idle");
+    expect(ctx.isRunning.value).toBe(false);
+    expect(ctx.insertActive.value).toBe(false);
+    expect(ctx.statusText.value).toBe(statusText);
+    expect(ctx.runStartedAt.value).toBeNull();
+    expect(sessionStatus.get("s1")).toBe("done");
+    expect(agents.nodes).toHaveLength(0);
+  });
+
+  it("插入段的 done 不影响父 run：不清锁定、不停表、后续输出照常", async () => {
+    vi.useFakeTimers();
+    const ctx = liveContextOf();
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({
+      type: "insert_started",
+      sessionId: "s1",
+      text: "先插一句",
+    } as never);
+    ctx.runStartedAt.value = 2_000;
+    expect(ctx.insertActive.value).toBe(true);
+
+    handleStreamEvent({
+      type: "done",
+      sessionId: "s1",
+      reason: "stop",
+      phase: "insert",
+      runId: "run-1",
+    } as never);
+
+    expect(ctx.insertActive.value).toBe(true);
+    expect(ctx.isRunning.value).toBe(true);
+    expect(ctx.runStartedAt.value).toBe(2_000);
+    expect(ctx.status.value).toBe("thinking");
+
+    // 原 run 继续产出：插入段的 done 不能把父 run 关掉
+    handleStreamEvent({ type: "delta", sessionId: "s1", text: "父任务继续", runId: "run-1" } as never);
+    await vi.advanceTimersByTimeAsync(130);
+    expect(ctx.messages.value.at(-1)?.content).toBe("父任务继续");
+    vi.useRealTimers();
+  });
+
+  it("下一轮 run_start 之后照常运行（关闭标记只针对已收尾的旧 run）", async () => {
+    vi.useFakeTimers();
+    const ctx = liveContextOf();
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    ctx.status.value = "thinking";
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" });
+
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-2" });
+    ctx.status.value = "thinking";
+    handleStreamEvent({ type: "delta", sessionId: "s1", text: "新回答", runId: "run-2" } as never);
+    await vi.advanceTimersByTimeAsync(130);
+
+    expect(ctx.status.value).toBe("thinking");
+    expect(ctx.isRunning.value).toBe(true);
+    expect(ctx.messages.value.at(-1)?.content).toBe("新回答");
+    vi.useRealTimers();
+  });
+
+  it("子 Agent 手动重试复用同一 runId：解除关闭标记，重试输出照常", async () => {
+    const ctx = liveContextOf();
+    const sessionStatus = useSessionStatusStore();
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" });
+
+    handleStreamEvent({ type: "sub_agent_retry_started", sessionId: "s1", runId: "run-1" } as never);
+    expect(ctx.status.value).toBe("thinking");
+    expect(sessionStatus.get("s1")).toBe("running");
+
+    handleStreamEvent({ type: "status", sessionId: "s1", status: "tool-running", runId: "run-1" } as never);
+    expect(ctx.status.value).toBe("tool-running");
+  });
+
+  it("error 后迟到的证据事件被丢弃，紧随的 done(error) 仍按终态收尾", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    ctx.status.value = "thinking";
+
+    handleStreamEvent({ type: "error", sessionId: "s1", message: "模型超时", runId: "run-1" } as never);
+    handleStreamEvent({
+      type: "agent_status",
+      sessionId: "s1",
+      agent: agentNode,
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+    expect(agents.nodes).toHaveLength(0);
+
+    // done 放行：即使 runId 已标记关闭，终态收尾必须照常完成
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "error", runId: "run-1" } as never);
+    expect(ctx.status.value).toBe("error");
+    expect(ctx.isRunning.value).toBe(false);
+    expect(ctx.runStartedAt.value).toBeNull();
   });
 });

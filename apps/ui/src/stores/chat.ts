@@ -778,6 +778,7 @@ export const useChatStore = defineStore("chat", () => {
     statusText,
     lastError,
     isRunning,
+    runStartedAt,
     isPaused,
     pausePending,
     insertActive,
