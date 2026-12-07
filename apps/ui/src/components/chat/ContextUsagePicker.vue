@@ -154,7 +154,7 @@ defineExpose({
       :aria-expanded="open"
       @click="toggle"
     >
-      <Gauge class="size-3.5" aria-hidden="true" />
+      <Gauge class="size-[18px]" aria-hidden="true" />
       <span v-if="!compact" class="font-sans font-normal">{{ t("chat.context.label") }}</span>
       <span v-if="chatStore.contextUsage != null">{{ usage }}%</span>
     </Button>

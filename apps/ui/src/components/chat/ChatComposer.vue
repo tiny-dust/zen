@@ -117,12 +117,19 @@ onBeforeUnmount(() => {
   barResizeObserver = null;
 });
 
-/** 小屏/窄底栏：权限、模型、提示词只显示 icon */
+/**
+ * 完整文字形态（底座 + 权限 + 更多选项 + 双模型名 + 专家模式）放得下所需的最小底栏宽度。
+ * 内容最大宽度是 --chat-content-w（960px），文字形态实测约 860px，留余量取 900：
+ * 保证先收成 icon 而不是先换行。底栏本身不允许换行（见模板 flex-nowrap）。
+ */
+const FULL_BAR_MIN_WIDTH = 900;
+
+/** 小屏/窄底栏：带文字的控件一律只显示 icon */
 const isCompactBar = computed(() => {
   if (viewportCompact.value) {
     return true;
   }
-  return bottomBarWidth.value > 0 && bottomBarWidth.value < 720;
+  return bottomBarWidth.value > 0 && bottomBarWidth.value < FULL_BAR_MIN_WIDTH;
 });
 
 /** 计划模式批准按钮：计划产出后（最后一条是 assistant）且空闲时显示 */
@@ -728,8 +735,8 @@ function removeAttachment(id: string) {
         <!-- 核心发送操作常驻；模式、权限等会话设置按需展开。 -->
         <div ref="bottomBarEl" class="mt-2 flex flex-col gap-1.5">
           <!-- 一行工具栏：左侧是「谁来执行」（底座 / 权限 / 账号）+ 附件入口，右侧是模型、辅助开关与发送 -->
-          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-            <div class="flex min-w-0 flex-wrap items-center gap-1">
+          <div data-composer-bar="" class="flex min-w-0 flex-nowrap items-center justify-between gap-x-2 overflow-hidden">
+            <div class="flex min-w-0 flex-nowrap items-center gap-1">
               <!-- 会话底座：Zen 内置（API 模型）或本机已安装的 CLI；只列真实探测到的 CLI -->
               <DropdownMenu>
                 <DropdownMenuTrigger as-child>
@@ -740,7 +747,7 @@ function removeAttachment(id: string) {
                     :aria-label="t('chat.composer.base.label', { name: baseName })"
                     :title="t('chat.composer.base.hint', { name: baseName })"
                   >
-                    <Bot class="size-4 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+                    <Bot class="size-[18px] flex-none text-[var(--color-mut)]" aria-hidden="true" />
                     <span v-if="!isCompactBar" class="max-w-[120px] truncate font-medium">{{ baseName }}</span>
                     <ChevronDown v-if="!isCompactBar" class="size-3 flex-none text-[var(--color-mut)]" aria-hidden="true" />
                   </Button>
@@ -782,7 +789,7 @@ function removeAttachment(id: string) {
                 :title="t('chat.addFileTitle')"
                 @click="openFilePicker"
               >
-                <Plus class="size-4" />
+                <Plus class="size-[18px]" />
               </Button>
               <Button
                 variant="ghost"
@@ -792,7 +799,7 @@ function removeAttachment(id: string) {
                 :title="t('chat.imageStudio.open')"
                 @click="imageStudioOpen = true"
               >
-                <ImagePlus class="size-4" />
+                <ImagePlus class="size-[18px]" />
               </Button>
               <Button
                 variant="ghost"
@@ -804,8 +811,8 @@ function removeAttachment(id: string) {
                 aria-controls="composer-advanced-options"
                 @click="advancedOpen = !advancedOpen"
               >
-                <span v-if="!isCompactBar">{{ t("chat.moreOptions") }}</span>
-                <ChevronDown class="size-3.5 transition-transform" :class="advancedOpen ? 'rotate-180' : ''" />
+                <span v-if="!isCompactBar" class="whitespace-nowrap">{{ t("chat.moreOptions") }}</span>
+                <ChevronDown :class="advancedOpen ? 'rotate-180' : ''" class="size-3.5 shrink-0 transition-transform" />
               </Button>
             </div>
 
@@ -832,12 +839,13 @@ function removeAttachment(id: string) {
               <Button
                 variant="ghost"
                 size="sm"
-                class="h-7 gap-1 rounded-full border px-2 text-[12px]"
-                :class="
+                class="gap-1 rounded-full border text-[12px]"
+                :class="[
+                  isCompactBar ? 'size-7 justify-center px-0' : 'h-7 px-2',
                   chatStore.expertMode
                     ? 'border-[var(--color-accent)] bg-[var(--color-menu-active)] font-semibold text-[var(--color-accent)] shadow-[inset_0_0_0_1px_var(--color-accent)]'
-                    : 'border-transparent text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]'
-                "
+                    : 'border-transparent text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]',
+                ]"
                 :aria-pressed="chatStore.expertMode"
                 :aria-label="chatStore.expertMode ? t('chat.expertModeOn') : t('chat.expertMode')"
                 :title="
@@ -847,8 +855,8 @@ function removeAttachment(id: string) {
                 "
                 @click="chatStore.setExpertMode(!chatStore.expertMode)"
               >
-                <UsersGroup class="size-3.5" aria-hidden="true" />
-                {{ t("chat.expertMode") }}
+                <UsersGroup class="size-[18px]" aria-hidden="true" />
+                <span v-if="!isCompactBar" class="whitespace-nowrap">{{ t("chat.expertMode") }}</span>
               </Button>
               <!-- 语音输入：平台不支持时隐藏；录音中变停止（点击结束并转写） -->
               <Button
@@ -866,20 +874,21 @@ function removeAttachment(id: string) {
                 :title="voiceRecording ? t('system-abilities.voice.stopTitle') : t('system-abilities.voice.startTitle')"
                 @click="onMicClick"
               >
-                <Square v-if="voiceRecording" class="size-3.5" />
-                <Mic v-else class="size-4" />
+                <Square v-if="voiceRecording" class="size-[18px]" />
+                <Mic v-else class="size-[18px]" />
               </Button>
               <!-- 计划模式批准：以「批准执行」消息继续，main 侧切回互动模式 -->
               <Button
                 v-if="showPlanApproval"
                 variant="ghost"
-                class="h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-[var(--color-accent)] transition-colors hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)]"
+                class="items-center gap-1 rounded-lg text-[11px] text-[var(--color-accent)] transition-colors hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)]"
+                :class="isCompactBar ? 'size-7 justify-center' : 'h-7 px-2'"
                 :aria-label="t('session-mode.sessionMode.plan.approve')"
                 :title="t('session-mode.sessionMode.plan.approveTitle')"
                 @click="chatStore.approvePlan()"
               >
-                <Check class="size-3.5" aria-hidden="true" />
-                {{ t("session-mode.sessionMode.plan.approve") }}
+                <Check class="size-[18px]" aria-hidden="true" />
+                <span v-if="!isCompactBar" class="whitespace-nowrap">{{ t("session-mode.sessionMode.plan.approve") }}</span>
               </Button>
               <!-- 发送按钮位即运行状态位：运行中变停止，暂停时变继续 -->
               <Button
@@ -890,8 +899,8 @@ function removeAttachment(id: string) {
                 :title="isPaused ? t('chat.resume') : t('chat.stop')"
                 @click="isPaused ? chatStore.resume() : chatStore.cancel()"
               >
-                <Play v-if="isPaused" class="size-4" />
-                <Square v-else class="size-3.5" />
+                <Play v-if="isPaused" class="size-[18px]" />
+                <Square v-else class="size-[18px]" />
               </Button>
               <Button
                 v-else
@@ -906,8 +915,8 @@ function removeAttachment(id: string) {
                 :aria-label="isPreparing ? t('chat.bubble.thinking') : t('chat.send')"
                 @click="sendMessage()"
               >
-                <LoaderCircle v-if="isPreparing" class="size-4 animate-spin" />
-                <ArrowUp v-else class="size-4" />
+                <LoaderCircle v-if="isPreparing" class="size-[18px] animate-spin" />
+                <ArrowUp v-else class="size-[18px]" />
               </Button>
             </div>
           </div>
@@ -935,7 +944,7 @@ function removeAttachment(id: string) {
                 :title="t('chat.workflows')"
                 @click="emit('openWorkflow')"
               >
-                <Workflow class="size-4" aria-hidden="true" />
+                <Workflow class="size-[18px]" aria-hidden="true" />
                 <span v-if="!isCompactBar" class="text-[11px] font-normal">{{ t('chat.workflows') }}</span>
               </Button>
               <ContextUsagePicker ref="contextPickerRef" :compact="isCompactBar" />

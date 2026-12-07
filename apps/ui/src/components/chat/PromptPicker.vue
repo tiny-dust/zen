@@ -135,10 +135,10 @@ function openPromptSettings() {
         <PromptAgentIcon
           :preset-id="activePromptId"
           :name="activePromptName"
-          :size="16"
+          :size="18"
           class="flex-none"
         />
-        <span v-if="!compact" class="truncate text-[11px] font-normal">{{ activePromptName }}</span>
+        <span v-if="!compact" class="whitespace-nowrap truncate text-[11px] font-normal">{{ activePromptName }}</span>
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" class="w-72">

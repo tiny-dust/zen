@@ -61,7 +61,7 @@ const modeColor = (mode: SessionMode) => MODE_COLOR[mode];
       >
         <component
           :is="currentIcon"
-          :size="16"
+          :size="18"
           class="flex-none"
           :style="{ color: modeColor(sessionMode) }"
         />

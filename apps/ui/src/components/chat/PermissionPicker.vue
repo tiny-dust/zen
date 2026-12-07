@@ -52,8 +52,8 @@ defineExpose({
         :aria-label="t('chat.permission.select')"
         :title="t('chat.permission.label', { label: permissionLabel })"
       >
-        <PermissionIcon :mode="permissionMode" :size="16" class="flex-none" />
-        <span v-if="!compact" class="text-[11px] font-normal">{{ permissionLabel }}</span>
+        <PermissionIcon :mode="permissionMode" :size="18" class="flex-none" />
+        <span v-if="!compact" class="whitespace-nowrap text-[11px] font-normal">{{ permissionLabel }}</span>
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" class="w-72">

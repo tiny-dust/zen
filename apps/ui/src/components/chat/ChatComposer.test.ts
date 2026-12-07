@@ -271,6 +271,16 @@ describe("ChatComposer 发送交互", () => {
     expect(more.text()).toBe("");
     expect(more.attributes("aria-label")).toBe("更多选项");
     expect(wrapper.get("model-picker-stub").attributes("compact")).toBe("true");
+
+    // 工具栏永不换行：窄到文字放不下时收成 icon，而不是折成两行
+    const bar = wrapper.get("[data-composer-bar]");
+    expect(bar.classes()).toEqual(expect.arrayContaining(["flex", "flex-nowrap"]));
+    expect(bar.classes()).not.toContain("flex-wrap");
+
+    // 专家模式也收成 icon，图标统一 18px，可访问名称保留
+    const expert = wrapper.get('button[aria-label="专家模式"]');
+    expect(expert.text()).toBe("");
+    expect(expert.get("svg").classes()).toContain("size-[18px]");
   });
 
   it("输入后 Enter 发送：agent.run 被调起", async () => {
