@@ -91,9 +91,16 @@ function installApi(available: boolean, overrides: Partial<WorkApi> = {}) {
       ok: true,
       settings: { ...statusOf(available).settings, docSources },
     })),
-    setProjectUrl: vi.fn(async (projectUrl: string | null) => ({
+    listProjects: vi.fn(async () => ({
+      ok: true as const,
+      projects: [
+        { name: "安波福 BI", key: "hex0123456789abcdef01234", simpleName: "ips_project" },
+        { name: "TARS", key: "hex0123456789abcdef01235", simpleName: "tars_ai" },
+      ],
+    })),
+    setProject: vi.fn(async (projectKey: string | null, projectName?: string | null) => ({
       ok: true,
-      settings: { ...statusOf(available).settings, projectUrl },
+      settings: { ...statusOf(available).settings, projectKey, projectName: projectName ?? null },
     })),
     runNow: vi.fn(async () => ({ ok: true })),
     listRuns: vi.fn(async () => []),
@@ -825,33 +832,129 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
-  it("项目地址保存与清除都走 setProjectUrl", async () => {
+  it("打开项目区块会拉列表，选中后保存发出 setProject(key, name)", async () => {
+    const api = installApi(true);
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    // 只在打开设置页时拉，任务页不预先请求
+    expect(api.listProjects).not.toHaveBeenCalled();
+
+    await openTab(wrapper, "settings");
+
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
+    const options = wrapper.findAll("[data-project-select] option").map((entry) => entry.text());
+    expect(options).toEqual(["选择项目空间", "安波福 BI（ips_project）", "TARS（tars_ai）"]);
+
+    await wrapper.find("[data-project-select]").setValue("ips_project");
+    await flushPromises();
+    await wrapper.find('[data-action="save-project"]').trigger("click");
+    await flushPromises();
+
+    expect(api.setProject).toHaveBeenLastCalledWith("ips_project", "安波福 BI");
+    wrapper.unmount();
+  });
+
+  it("手填 simple_name：非法禁用保存并说明原因，合法可保存", async () => {
+    const api = installApi(true);
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openTab(wrapper, "settings");
+
+    await wrapper.find('[data-action="toggle-manual"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-project-select]").exists()).toBe(false);
+
+    await wrapper.find('[data-project-field="manual-key"]').setValue("bad key!");
+    await flushPromises();
+    expect(wrapper.find('[data-action="save-project"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find("[data-project-manual-error]").text()).toContain("只能包含字母、数字");
+
+    await wrapper.find('[data-project-field="manual-key"]').setValue("tars_ai");
+    await flushPromises();
+    expect(wrapper.find('[data-action="save-project"]').attributes("disabled")).toBeUndefined();
+    await wrapper.find('[data-action="save-project"]').trigger("click");
+    await flushPromises();
+
+    expect(api.setProject).toHaveBeenLastCalledWith("tars_ai", "TARS");
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["meegle_cli_missing", "没找到 meegle CLI", "npm i -g @lark-project/meegle"],
+    ["meegle_not_logged_in", "未登录或登录已过期", "meegle auth login"],
+    ["meegle_cli_failed", "调用 meegle 失败", "meegle project search 失败：exit 1"],
+  ])("项目列表失败 %s 时显示原因与提示，不显示成「没有项目」", async (error, expected, hint) => {
+    installApi(true, {
+      listProjects: vi.fn(async () => ({ ok: false as const, projects: [], error, hint })),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openTab(wrapper, "settings");
+
+    const block = wrapper.find("[data-project-list-error]");
+    expect(block.attributes("data-project-list-error")).toBe(error);
+    expect(block.text()).toContain(expected);
+    expect(wrapper.find("[data-project-list-hint]").text()).toContain(hint);
+    expect(wrapper.find("[data-project-list-empty]").exists()).toBe(false);
+    // 「没配项目」与「列表读取失败」是两件事，不能混为一谈
+    expect(wrapper.find("[data-project-status]").attributes("data-project-status")).toBe("unconfigured");
+
+    wrapper.unmount();
+  });
+
+  it("清除项目发出 setProject(null)", async () => {
     const api = installApi(true, {
       status: vi.fn(async () =>
-        statusOf(true, { settings: settingsOf({ projectUrl: "https://project.feishu.cn/old" }) }),
+        statusOf(true, { settings: settingsOf({ projectKey: "ips_project", projectName: "安波福 BI" }) }),
       ),
     });
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    await wrapper.find('[data-project-field="url"]').setValue("https://project.feishu.cn/team");
-    await wrapper.find('[data-action="save-project"]').trigger("click");
-    await flushPromises();
-    expect(api.setProjectUrl).toHaveBeenLastCalledWith("https://project.feishu.cn/team");
-
     await wrapper.find('[data-action="clear-project"]').trigger("click");
     await flushPromises();
-    expect(api.setProjectUrl).toHaveBeenLastCalledWith(null);
+
+    expect(api.setProject).toHaveBeenLastCalledWith(null, null);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["meegle_cli_missing", "cli_missing", "没找到 meegle CLI"],
+    ["meegle_not_logged_in", "not_logged_in", "未登录或登录已过期"],
+    ["meegle_no_access", "no_access", "读不到该项目"],
+    ["state_filter_unverified", "state_unverified", "无法确认「已关闭/已完成」"],
+    ["meegle_query_incomplete", "incomplete", "分页没有取全"],
+  ])("收集结局 %s 时按 %s 显示状态文案与 hint，不用「需安装 CLI」兜底", async (reason, state, expected) => {
+    installApi(true, {
+      status: vi.fn(async () => statusOf(true, { settings: settingsOf({ projectKey: "ips_project" }) })),
+      listRuns: vi.fn(async () => [
+        runOf([
+          {
+            id: "feishu_project" as const,
+            status: "failed" as const,
+            count: 0,
+            reason,
+            hint: "按提示处理后重试。",
+          },
+        ]),
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openTab(wrapper, "settings");
+
+    const status = wrapper.find("[data-project-status]");
+    expect(status.attributes("data-project-status")).toBe(state);
+    expect(status.text()).toContain(expected);
+    expect(wrapper.find("[data-project-hint]").text()).toContain("按提示处理后重试");
 
     wrapper.unmount();
   });
 
-  it("项目读取未接通时显示安装授权提示，而不是「未配置」", async () => {
+  it("旧链接没迁移成空间时提示重新选择，而不是「需安装 CLI」", async () => {
     installApi(true, {
-      status: vi.fn(async () =>
-        statusOf(true, { settings: settingsOf({ projectUrl: "https://project.feishu.cn/team" }) }),
-      ),
+      status: vi.fn(async () => statusOf(true, { settings: settingsOf({ projectKey: "ips_project" }) })),
       listRuns: vi.fn(async () => [
         runOf([
           {
@@ -870,8 +973,57 @@ describe("WorkIntegrationPage", () => {
 
     const state = wrapper.find("[data-project-status]");
     expect(state.attributes("data-project-status")).toBe("unsupported");
-    expect(state.text()).toContain("读取未接通");
+    expect(state.text()).toContain("重新选择项目");
     expect(wrapper.find("[data-project-hint]").text()).toContain("meegle-cli");
+
+    wrapper.unmount();
+  });
+
+  it("项目来源的任务卡片显示需求/缺陷标签与工单状态", async () => {
+    installApi(true, {
+      listItems: vi.fn(async () => [
+        itemOf({
+          id: "proj-1",
+          status: "todo",
+          kind: "code",
+          sources: [
+            {
+              id: "s1",
+              kind: "project",
+              sourceId: "ips_project|req|x1",
+              sourceName: "飞书项目·需求·登录页改造",
+              authorName: "张三",
+              sentAt: 1,
+              excerpt: "状态：进行中；类型：需求；关联：负责；链接：https://project.feishu.cn/x1",
+              url: "https://project.feishu.cn/x1",
+            },
+            {
+              id: "s2",
+              kind: "project",
+              sourceId: "ips_project|defect|x2",
+              sourceName: "飞书项目·缺陷·导出乱码",
+              authorName: "张三",
+              sentAt: 2,
+              excerpt: "状态：待修复；类型：缺陷；关联：参与；链接：https://project.feishu.cn/x2",
+              url: "https://project.feishu.cn/x2",
+            },
+          ],
+        }),
+      ]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    const card = wrapper.find('[data-item-id="proj-1"]');
+    const badges = card.findAll("[data-project-kind]");
+    expect(badges.map((entry) => entry.attributes("data-project-kind"))).toEqual(["requirement", "defect"]);
+    expect(badges[0]?.text()).toContain("需求");
+    expect(badges[0]?.find("[data-project-item-status]").text()).toContain("进行中");
+    expect(badges[1]?.text()).toContain("缺陷");
+    expect(badges[1]?.find("[data-project-item-status]").text()).toContain("待修复");
+    // 与分类徽标同一套视觉：圆角描边 + 现有颜色令牌
+    expect(badges[0]?.classes()).toContain("rounded-full");
+    expect(badges[0]?.classes().join(" ")).toContain("border-[var(--color-line)]");
 
     wrapper.unmount();
   });

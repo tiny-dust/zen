@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarClockIcon, CodeIcon, TagIcon } from "@lucide/vue";
+import { BugIcon, CalendarClockIcon, CodeIcon, FileTextIcon, TagIcon } from "@lucide/vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -46,6 +46,61 @@ function statusLabel(value: WorkItem["status"]): string {
   return t(`workIntegration.status.${value}`);
 }
 
+/** 项目工单徽标：类型（需求 / 缺陷）+ 工单状态 */
+interface ProjectBadge {
+  key: string;
+  kind: "requirement" | "defect" | "other";
+  label: string;
+  status: string | null;
+}
+
+/**
+ * 项目来源的结构化信息只有两处：sourceName（`飞书项目·需求·标题`）与
+ * excerpt（`状态：进行中；类型：需求；关联：负责；链接：…`），这里只解析、不新造字段。
+ */
+function projectBadgesOf(item: WorkItem): ProjectBadge[] {
+  const badges = new Map<string, ProjectBadge>();
+  for (const source of item.sources) {
+    if (source.kind !== "project") {
+      continue;
+    }
+    const segments = source.sourceName.split("·");
+    const rawKind = segments[0] === "飞书项目" ? (segments[1] ?? "").trim() : "";
+    const kind: ProjectBadge["kind"] =
+      rawKind === "需求" ? "requirement" : rawKind === "缺陷" ? "defect" : "other";
+    const status = /状态：([^；;]+)/.exec(source.excerpt)?.[1]?.trim() || null;
+    const key = `${kind}:${status ?? ""}`;
+    if (badges.has(key)) {
+      continue;
+    }
+    const label =
+      kind === "requirement"
+        ? t("workIntegration.projectKind.requirement")
+        : kind === "defect"
+          ? t("workIntegration.projectKind.defect")
+          : rawKind || t("workIntegration.projectKind.item");
+    badges.set(key, { key, kind, label, status });
+  }
+  return [...badges.values()];
+}
+
+const projectBadges = computed(() => projectBadgesOf(props.item));
+
+/** 与分类徽标同一套视觉：描边 + 图标 + 文字，颜色取现有令牌 */
+function projectIcon(badge: ProjectBadge) {
+  return badge.kind === "defect" ? BugIcon : badge.kind === "requirement" ? FileTextIcon : TagIcon;
+}
+
+function projectChipClass(badge: ProjectBadge): string {
+  if (badge.kind === "requirement") {
+    return "border-[var(--color-line)] text-[var(--color-accent)]";
+  }
+  if (badge.kind === "defect") {
+    return "border-[var(--color-line)] text-[var(--color-accent-2)]";
+  }
+  return "border-[var(--color-line)] text-[var(--color-mut)]";
+}
+
 /**
  * 能推进的分类：代码任务与未分类任务（本机手动推进不因「分类/负责人不明」被拦住，
  * 未分类条目只走计划模式，先出澄清计划）。日常任务只标记完成，不建会话。
@@ -77,6 +132,20 @@ function onKindChange(event: Event) {
           >
             <component :is="kindIcon(item)" class="size-3" />
             {{ kindLabel(item) }}
+          </span>
+          <!-- 项目工单：需求 / 缺陷 + 工单状态，样式与分类徽标同一套 -->
+          <span
+            v-for="badge in projectBadges"
+            :key="badge.key"
+            :data-project-kind="badge.kind"
+            class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]"
+            :class="projectChipClass(badge)"
+          >
+            <component :is="projectIcon(badge)" class="size-3" />
+            {{ badge.label }}
+            <span v-if="badge.status" :data-project-item-status="badge.status" class="text-[var(--color-mut)]">
+              · {{ badge.status }}
+            </span>
           </span>
           <p class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
             {{ item.title }}

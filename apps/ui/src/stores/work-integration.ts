@@ -14,6 +14,7 @@ import type {
   WorkItemStatusGroup,
   WorkLinkSource,
   WorkMemorySaveResult,
+  WorkProjectSummary,
 } from "@zen/shared";
 
 export type WorkRange = "today" | "week" | "all";
@@ -79,8 +80,22 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   const expandedSections = ref<ExpandedSections>(readExpandedSections());
 
   const settings = computed<WorkIntegrationSettings | null>(() => status.value?.settings ?? null);
-  /** 唯一项目地址；null = 未配置 */
-  const projectUrl = computed<string | null>(() => settings.value?.projectUrl ?? null);
+  /**
+   * 唯一项目空间（simple_name / project_key）；null = 未配置。
+   * 旧配置只留了链接时后端读取设置会尽力迁移成 projectKey，界面不再写 projectUrl。
+   */
+  const projectKey = computed<string | null>(() => settings.value?.projectKey ?? null);
+  /** 空间展示名；只用于界面显示，读取时按 projectKey */
+  const projectName = computed<string | null>(() => settings.value?.projectName ?? null);
+
+  /* ---------------- 可读取的项目空间列表 ----------------
+   * 列表是「最近访问」口径，可能缺项目，所以只作选择器数据源，不是唯一途径；
+   * 失败时保留原因码与后端提示，绝不把它显示成「0 个空间」。缓存只在本 store 生命周期内。
+   */
+  const projects = ref<WorkProjectSummary[]>([]);
+  const projectsLoaded = ref(false);
+  const projectsLoading = ref(false);
+  const projectsError = ref<{ error: string; hint: string | null } | null>(null);
   /**
    * 飞书文档地址（多条）。后端已把字段从 `sources` 改成 `docSources`；
    * 只回旧字段的后端也兼容读一次，写回一律走新通道。
@@ -201,15 +216,47 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   /** 旧名别名（文档来源曾被叫作「来源链接」） */
   const setSources = setDocSources;
 
-  /** 飞书项目地址（唯一）：null 表示清除；成功后才回写 settings */
-  async function setProjectUrl(
-    next: string | null,
-  ): Promise<{ ok: boolean; error?: "invalid_input" | "invalid_url" }> {
+  /**
+   * 读取可访问的项目空间列表（`meegle project search`，最近访问口径）。
+   * - 默认命中本 store 的缓存，`force` 强制重查（「刷新」按钮）；
+   * - 失败保留原因码与后端 hint，且不写 loaded，下次进入仍会重试。
+   */
+  async function loadProjects(force = false): Promise<void> {
+    const api = window.zen?.workIntegration;
+    if (!api || projectsLoading.value) {
+      return;
+    }
+    if (projectsLoaded.value && !force) {
+      return;
+    }
+    projectsLoading.value = true;
+    try {
+      const result = await api.listProjects();
+      if (result.ok) {
+        projects.value = result.projects;
+        projectsError.value = null;
+        projectsLoaded.value = true;
+      } else {
+        projectsError.value = { error: result.error ?? "meegle_cli_failed", hint: result.hint ?? null };
+      }
+    } catch (caught) {
+      // 通道异常（preload 未暴露等）同样按失败处理，不显示成「没有空间」
+      projectsError.value = { error: "meegle_cli_failed", hint: caught instanceof Error ? caught.message : null };
+    } finally {
+      projectsLoading.value = false;
+    }
+  }
+
+  /** 项目空间（唯一）：projectKey 传 null 表示清除；成功后才回写 settings */
+  async function setProject(
+    nextKey: string | null,
+    nextName: string | null = null,
+  ): Promise<{ ok: boolean; error?: "invalid_input" | "invalid_url" | "invalid_project_key" }> {
     const api = window.zen?.workIntegration;
     if (!api) {
       return { ok: false };
     }
-    const result = await api.setProjectUrl(next);
+    const result = await api.setProject(nextKey, nextName);
     if (result.ok && status.value) {
       status.value = { ...status.value, settings: result.settings };
     }
@@ -367,7 +414,12 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     settings,
     sources,
     docSources,
-    projectUrl,
+    projectKey,
+    projectName,
+    projects,
+    projectsLoaded,
+    projectsLoading,
+    projectsError,
     counts,
     items,
     runs,
@@ -390,7 +442,8 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     setSettings,
     setSources,
     setDocSources,
-    setProjectUrl,
+    loadProjects,
+    setProject,
     projectOutcome,
     runNow,
     setItemStatus,

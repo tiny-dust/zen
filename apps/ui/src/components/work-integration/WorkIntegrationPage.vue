@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import WorkItemCard from "@/components/work-integration/WorkItemCard.vue";
 import { openSessionById } from "@/lib/open-session";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
@@ -16,6 +17,7 @@ import { useWorkIntegrationStore } from "@/stores/work-integration";
 import {
   MAX_WORK_LINK_SOURCES,
   normalizeWorkLinkUrl,
+  normalizeWorkProjectKey,
   WORK_ACCESS_DAY_POLICIES,
   WORK_ITEM_STATUS_GROUPS,
   WORK_LINK_SOURCE_MIN_INTERVAL_MINUTES,
@@ -26,6 +28,7 @@ import type {
   WorkItem,
   WorkItemStatusGroup,
   WorkLinkSource,
+  WorkProjectSummary,
   WorkSourceStatus,
 } from "@zen/shared";
 import { WORK_ITEM_SECTION_ORDER } from "@/stores/work-integration";
@@ -39,9 +42,6 @@ const { status, settings, docSources, memory, items, runs, collecting, range, it
 const tab = ref<"items" | "memory" | "runs" | "settings">("items");
 const advanceError = ref("");
 const advanceNotice = ref("");
-const projectDraft = ref("");
-const projectError = ref("");
-const projectSaving = ref(false);
 const linkError = ref("");
 const linkSaving = ref(false);
 const memoryError = ref("");
@@ -220,26 +220,64 @@ async function onPickItemWorkspace(item: WorkItem) {
   }
 }
 
-/* ---------------- 飞书项目地址（唯一） ---------------- */
+/* ---------------- 飞书项目空间（唯一） ---------------- */
 
 /**
  * 项目来源的最近一次结局来自收集记录里的 `feishu_project`：
- * 未接通（没装 meegle-cli）/ 无权限 / 读取失败要分开显示，不能一律说「未配置」。
+ * 未登录 / 无权限 / CLI 缺失 / 分页不完整 / 状态口径未验证要分开显示，不能一律说「未配置」。
  */
 const projectOutcome = computed(() => store.projectOutcome());
 
-type ProjectState = "unconfigured" | "unchecked" | "unsupported" | "denied" | "failed" | "ok" | "empty";
+/**
+ * 状态口径：未配置 → 未扫描 → 后端真实失败码 → 可读/空。
+ * 失败码按「用户要做什么」分组（装 CLI / 登录 / 开权限 / 重试），
+ * 不再把「需安装 meegle-cli」当成所有失败的统一兜底。
+ */
+type ProjectState =
+  | "unconfigured"
+  | "unchecked"
+  | "unsupported"
+  | "cli_missing"
+  | "not_logged_in"
+  | "no_access"
+  | "cli_failed"
+  | "incomplete"
+  | "state_unverified"
+  | "type_unresolved"
+  | "denied"
+  | "failed"
+  | "ok"
+  | "empty";
+
+/** 后端原因码 → 状态（项目列表失败与收集结局共用一张表） */
+const REASON_STATES: Record<string, ProjectState> = {
+  meegle_cli_missing: "cli_missing",
+  meegle_not_logged_in: "not_logged_in",
+  meegle_no_access: "no_access",
+  meegle_cli_failed: "cli_failed",
+  meegle_query_incomplete: "incomplete",
+  state_filter_unverified: "state_unverified",
+  meegle_type_unresolved: "type_unresolved",
+  project_unsupported: "unsupported",
+};
+
+/** 原因可能带细节（`meegle_cli_failed:exit 1`），判定只认冒号前的码 */
+function reasonState(reason: string | null): ProjectState | null {
+  const code = (reason ?? "").split(":")[0]?.trim() ?? "";
+  return code ? (REASON_STATES[code] ?? null) : null;
+}
 
 const projectState = computed<ProjectState>(() => {
-  if (!settings.value?.projectUrl) {
+  if (!settings.value?.projectKey) {
     return "unconfigured";
   }
   const outcome = projectOutcome.value;
   if (!outcome) {
     return "unchecked";
   }
-  if (outcome.reason === "project_unsupported") {
-    return "unsupported";
+  const byReason = reasonState(outcome.reason);
+  if (byReason) {
+    return byReason;
   }
   if (outcome.status === "denied") {
     return "denied";
@@ -251,10 +289,7 @@ const projectState = computed<ProjectState>(() => {
 });
 
 const projectStatusText = computed(() =>
-  t(`workIntegration.project.status.${projectState.value}`, {
-    n: projectOutcome.value?.count ?? 0,
-    reason: projectOutcome.value?.reason ?? "",
-  }),
+  t(`workIntegration.project.status.${projectState.value}`, { n: projectOutcome.value?.count ?? 0 }),
 );
 
 const projectTone = computed(() => {
@@ -262,39 +297,106 @@ const projectTone = computed(() => {
     case "ok":
       return "text-[var(--color-ok)]";
     case "denied":
+    case "no_access":
     case "failed":
       return "text-[var(--color-del)]";
     case "unsupported":
+    case "cli_missing":
+    case "not_logged_in":
+    case "cli_failed":
+    case "incomplete":
+    case "state_unverified":
+    case "type_unresolved":
       return "text-[var(--color-accent-2)]";
     default:
       return "text-[var(--color-mut)]";
   }
 });
 
-/** 输入框跟随已保存的地址：换号 / 外部改动后不会被旧草稿覆盖 */
+/* ---------------- 项目选择器（列表 + 手填兜底） ---------------- */
+
+/**
+ * 列表是「最近访问」口径，可能缺项目，所以选择器之外保留手填 simple_name：
+ * 校验规则与主进程一致（`^[A-Za-z0-9_-]{1,64}$`）。打开设置页时拉一次列表（store 内缓存），
+ * 「刷新」强制重查；列表失败时说清原因与可执行提示，不显示成「没有项目」。
+ */
+const projectMode = ref<"select" | "manual">("select");
+const projectSelected = ref("");
+const projectManual = ref("");
+const projectError = ref("");
+const projectSaving = ref(false);
+
+const projects = computed(() => store.projects);
+const projectsLoading = computed(() => store.projectsLoading);
+const projectsError = computed(() => store.projectsError);
+
+/** 下拉取值：simple_name 优先（`--project-key` 最常用的取值），退回 project_key */
+function projectValueOf(project: WorkProjectSummary): string {
+  return normalizeWorkProjectKey(project.simpleName) ?? normalizeWorkProjectKey(project.key) ?? "";
+}
+
+/** 已配置但不在当前列表里（改名 / 最近访问未覆盖）：仍按原值显示，不静默丢配置 */
+const currentProjectInList = computed(() =>
+  projects.value.some((project) => projectValueOf(project) === settings.value?.projectKey),
+);
+
+function projectNameOf(key: string): string | null {
+  return projects.value.find((project) => projectValueOf(project) === key)?.name ?? null;
+}
+
+const projectListErrorText = computed(() => {
+  const failure = projectsError.value;
+  if (!failure) {
+    return "";
+  }
+  const state = reasonState(failure.error);
+  return state
+    ? t(`workIntegration.project.status.${state}`)
+    : t("workIntegration.project.listFailed", { reason: failure.error });
+});
+
+/** 手填 simple_name：非法时禁用保存并直接说明格式要求 */
+const manualProjectKey = computed(() => normalizeWorkProjectKey(projectManual.value));
+const manualError = computed(() =>
+  projectMode.value === "manual" && projectManual.value.trim() && !manualProjectKey.value
+    ? t("workIntegration.project.errors.invalid_project_key")
+    : "",
+);
+
+const canSaveProject = computed(() => {
+  if (projectSaving.value) {
+    return false;
+  }
+  const saved = settings.value?.projectKey ?? "";
+  if (projectMode.value === "manual") {
+    return !!manualProjectKey.value && manualProjectKey.value !== saved;
+  }
+  return !!projectSelected.value && projectSelected.value !== saved;
+});
+
+/** 输入框跟随已保存的空间：换号 / 外部改动后不会被旧草稿覆盖 */
 watch(
-  () => settings.value?.projectUrl,
+  () => settings.value?.projectKey,
   (next) => {
-    projectDraft.value = next ?? "";
+    projectSelected.value = next ?? "";
+    projectManual.value = next ?? "";
   },
   { immediate: true },
 );
 
-const projectDirty = computed(() => projectDraft.value.trim() !== (settings.value?.projectUrl ?? ""));
-
 async function onSaveProject() {
-  if (projectSaving.value || !projectDirty.value) {
+  if (!canSaveProject.value) {
     return;
   }
-  const raw = projectDraft.value.trim();
-  if (raw && !normalizeWorkLinkUrl(raw)) {
-    projectError.value = t("workIntegration.project.errors.invalid_url");
+  const key = projectMode.value === "manual" ? manualProjectKey.value : projectSelected.value;
+  if (!key) {
+    projectError.value = t("workIntegration.project.errors.invalid_project_key");
     return;
   }
   projectSaving.value = true;
   projectError.value = "";
   try {
-    const result = await store.setProjectUrl(raw || null);
+    const result = await store.setProject(key, projectNameOf(key));
     if (!result.ok) {
       projectError.value = t(
         `workIntegration.project.errors.${result.error ?? "invalid_input"}`,
@@ -302,7 +404,9 @@ async function onSaveProject() {
       );
       return;
     }
-    projectDraft.value = settings.value?.projectUrl ?? "";
+    projectSelected.value = settings.value?.projectKey ?? "";
+    projectManual.value = settings.value?.projectKey ?? "";
+    projectMode.value = "select";
   } finally {
     projectSaving.value = false;
   }
@@ -315,7 +419,7 @@ async function onClearProject() {
   projectSaving.value = true;
   projectError.value = "";
   try {
-    const result = await store.setProjectUrl(null);
+    const result = await store.setProject(null, null);
     if (!result.ok) {
       projectError.value = t(
         `workIntegration.project.errors.${result.error ?? "invalid_input"}`,
@@ -323,11 +427,32 @@ async function onClearProject() {
       );
       return;
     }
-    projectDraft.value = "";
+    projectSelected.value = "";
+    projectManual.value = "";
   } finally {
     projectSaving.value = false;
   }
 }
+
+function onRefreshProjects() {
+  void store.loadProjects(true);
+}
+
+function onToggleProjectMode() {
+  projectError.value = "";
+  projectMode.value = projectMode.value === "manual" ? "select" : "manual";
+}
+
+// 打开设置页就拉一次列表（store 内缓存，本次会话复用；「刷新」强制重查）
+watch(
+  tab,
+  (next) => {
+    if (next === "settings") {
+      void store.loadProjects();
+    }
+  },
+  { immediate: true },
+);
 
 /* ---------------- 项目记忆 ---------------- */
 
@@ -982,24 +1107,42 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 飞书项目地址：只能一条，状态如实反映「未接通 / 无权限 / 读取失败」 -->
+        <!-- 飞书项目空间：从列表里选项目；列表是「最近访问」口径，缺项时手填 simple_name 兜底 -->
         <section data-settings="project" class="flex flex-col gap-2">
           <p class="text-[13px] text-[var(--color-txt)]">{{ t("workIntegration.project.title") }}</p>
           <p class="text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.project.hint") }}</p>
           <div class="flex flex-wrap items-center gap-2">
-            <Input
-              :model-value="projectDraft"
-              data-project-field="url"
-              class="h-8 min-w-[240px] flex-1 font-[family-name:var(--font-mono)] text-[12px]"
+            <NativeSelect
+              v-if="projectMode === 'select'"
+              v-model="projectSelected"
+              data-project-select
+              size="sm"
+              class="min-w-[240px] flex-1"
               :aria-label="t('workIntegration.project.title')"
-              :placeholder="t('workIntegration.project.urlPlaceholder')"
-              @update:model-value="(value) => (projectDraft = String(value))"
+            >
+              <NativeSelectOption value="">{{ t("workIntegration.project.selectPlaceholder") }}</NativeSelectOption>
+              <NativeSelectOption v-for="project in projects" :key="project.key" :value="projectValueOf(project)">
+                {{ project.name }}（{{ projectValueOf(project) }}）
+              </NativeSelectOption>
+              <!-- 已配置但不在列表里（改名 / 最近访问未覆盖）：保留原值，不静默丢配置 -->
+              <NativeSelectOption v-if="settings?.projectKey && !currentProjectInList" :value="settings.projectKey">
+                {{ settings.projectName || settings.projectKey }}（{{ settings.projectKey }}）
+              </NativeSelectOption>
+            </NativeSelect>
+            <Input
+              v-else
+              :model-value="projectManual"
+              data-project-field="manual-key"
+              class="h-8 min-w-[240px] flex-1 font-[family-name:var(--font-mono)] text-[12px]"
+              :aria-label="t('workIntegration.project.manualLabel')"
+              :placeholder="t('workIntegration.project.manualPlaceholder')"
+              @update:model-value="(value) => (projectManual = String(value))"
             />
             <Button
               size="sm"
               variant="outline"
               data-action="save-project"
-              :disabled="projectSaving || !projectDirty"
+              :disabled="!canSaveProject"
               @click="onSaveProject"
             >
               {{ t("workIntegration.actions.save") }}
@@ -1008,12 +1151,50 @@ onBeforeUnmount(() => {
               size="sm"
               variant="ghost"
               data-action="clear-project"
-              :disabled="projectSaving || !settings?.projectUrl"
+              :disabled="projectSaving || !settings?.projectKey"
               @click="onClearProject"
             >
               {{ t("workIntegration.actions.remove") }}
             </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              data-action="refresh-projects"
+              :disabled="projectsLoading"
+              @click="onRefreshProjects"
+            >
+              {{ t("workIntegration.project.refresh") }}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              data-action="toggle-manual"
+              :aria-pressed="projectMode === 'manual'"
+              @click="onToggleProjectMode"
+            >
+              {{ projectMode === "manual" ? t("workIntegration.project.useList") : t("workIntegration.project.manual") }}
+            </Button>
           </div>
+          <p v-if="manualError" data-project-manual-error class="text-[12px] text-[var(--color-del)]">
+            {{ manualError }}
+          </p>
+          <p v-if="projectsLoading" data-project-list-loading class="text-[12px] text-[var(--color-mut)]">
+            {{ t("workIntegration.project.loading") }}
+          </p>
+          <!-- 列表失败按真实原因码显示（CLI 缺失 / 未登录 / 查询失败）+ 后端 hint，绝不显示成「没有项目」 -->
+          <p
+            v-else-if="projectsError"
+            :data-project-list-error="projectsError.error"
+            class="text-[12px] text-[var(--color-del)]"
+          >
+            {{ projectListErrorText }}
+            <span v-if="projectsError.hint" data-project-list-hint class="text-[var(--color-mut)]">
+              {{ projectsError.hint }}
+            </span>
+          </p>
+          <p v-else-if="!projects.length" data-project-list-empty class="text-[12px] text-[var(--color-mut)]">
+            {{ t("workIntegration.project.empty") }}
+          </p>
           <p :data-project-status="projectState" class="text-[12px]" :class="projectTone">
             {{ projectStatusText }}
           </p>

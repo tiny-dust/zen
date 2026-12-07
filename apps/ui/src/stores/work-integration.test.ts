@@ -80,9 +80,16 @@ function installApi(overrides: Partial<WorkApi> = {}) {
       ok: true,
       settings: { ...statusOf().settings, docSources },
     })),
-    setProjectUrl: vi.fn(async (projectUrl: string | null) => ({
+    listProjects: vi.fn(async () => ({
+      ok: true as const,
+      projects: [
+        { name: "安波福 BI", key: "hex0123456789abcdef01234", simpleName: "ips_project" },
+        { name: "TARS", key: "hex0123456789abcdef01235", simpleName: "tars_ai" },
+      ],
+    })),
+    setProject: vi.fn(async (projectKey: string | null, projectName?: string | null) => ({
       ok: true,
-      settings: { ...statusOf().settings, projectUrl },
+      settings: { ...statusOf().settings, projectKey, projectName: projectName ?? null },
     })),
     runNow: vi.fn(async () => ({ ok: true })),
     listRuns: vi.fn(async () => []),
@@ -334,19 +341,61 @@ describe("useWorkIntegrationStore", () => {
     expect(store.docSources.map((entry) => entry.id)).toEqual(["old"]);
   });
 
-  it("项目地址只走 setProjectUrl：保存传地址、清除传 null，不动其它设置", async () => {
+  it("项目空间只走 setProject：保存传 simple_name + 展示名、清除传 null，不动其它设置", async () => {
     const api = installApi();
     const store = useWorkIntegrationStore();
     await store.refresh();
 
-    await store.setProjectUrl("https://project.feishu.cn/team");
-    expect(api.setProjectUrl).toHaveBeenLastCalledWith("https://project.feishu.cn/team");
-    expect(store.projectUrl).toBe("https://project.feishu.cn/team");
+    await store.setProject("ips_project", "安波福 BI");
+    expect(api.setProject).toHaveBeenLastCalledWith("ips_project", "安波福 BI");
+    expect(store.projectKey).toBe("ips_project");
+    expect(store.projectName).toBe("安波福 BI");
 
-    await store.setProjectUrl(null);
-    expect(api.setProjectUrl).toHaveBeenLastCalledWith(null);
-    expect(store.projectUrl).toBeNull();
+    await store.setProject(null, null);
+    expect(api.setProject).toHaveBeenLastCalledWith(null, null);
+    expect(store.projectKey).toBeNull();
     expect(api.setSettings).not.toHaveBeenCalled();
+  });
+
+  it("项目列表命中缓存，force 才重查；失败保留原因码与 hint，不冒充「0 个空间」", async () => {
+    const api = installApi();
+    const store = useWorkIntegrationStore();
+
+    await store.loadProjects();
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
+    expect(store.projects.map((project) => project.simpleName)).toEqual(["ips_project", "tars_ai"]);
+    expect(store.projectsError).toBeNull();
+
+    // 再次进入设置页：命中本会话缓存，不再打 IPC
+    await store.loadProjects();
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
+
+    await store.loadProjects(true);
+    expect(api.listProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it("项目列表失败时保留失败码与 hint，且下次仍会重试", async () => {
+    const api = installApi({
+      listProjects: vi.fn(async () => ({
+        ok: false as const,
+        projects: [],
+        error: "meegle_cli_missing",
+        hint: "在终端执行 `npm i -g @lark-project/meegle`",
+      })),
+    });
+    const store = useWorkIntegrationStore();
+
+    await store.loadProjects();
+
+    expect(store.projects).toEqual([]);
+    expect(store.projectsError).toEqual({
+      error: "meegle_cli_missing",
+      hint: "在终端执行 `npm i -g @lark-project/meegle`",
+    });
+    expect(store.projectsLoaded).toBe(false);
+
+    await store.loadProjects();
+    expect(api.listProjects).toHaveBeenCalledTimes(2);
   });
 
   it("项目读取未接通时给出 project_unsupported 与可执行提示", async () => {
