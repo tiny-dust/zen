@@ -1,8 +1,13 @@
 import { mount } from "@vue/test-utils";
 import { nextTick } from "vue";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ComposerEditor from "@/components/chat/ComposerEditor.vue";
+
+const { openAppLink } = vi.hoisted(() => ({
+  openAppLink: vi.fn<(url: string) => Promise<void>>(async () => undefined),
+}));
+vi.mock("@/lib/open-link", () => ({ openAppLink }));
 
 const wrappers: ReturnType<typeof mount<typeof ComposerEditor>>[] = [];
 
@@ -216,5 +221,52 @@ describe("ComposerEditor atomic tokens", () => {
     await nextTick();
     beforeInput(wrapper.get(".composer-editor").element, "deleteContentBackward");
     expect(wrapper.get(".composer-editor").element.textContent).toBe("");
+  });
+});
+
+describe("ComposerEditor bare URLs", () => {
+  it("renders a bare http(s) URL as a link without changing the source", () => {
+    const source = "看 https://example.com/a。";
+    const wrapper = editor(source);
+    const link = wrapper.get(".composer-link-url");
+    expect(link.text()).toBe("https://example.com/a");
+    expect(link.attributes("data-url")).toBe("https://example.com/a");
+    expect(link.attributes("title")).toBeTruthy();
+    // 结尾标点仍是纯文本：字符总数与源文本一致，光标偏移不受影响
+    expect(wrapper.get(".composer-editor").element.textContent).toBe(source);
+  });
+
+  it("does not open on a plain click", async () => {
+    openAppLink.mockClear();
+    const wrapper = editor("https://example.com/a");
+    await wrapper.get(".composer-link-url").trigger("click");
+    expect(openAppLink).not.toHaveBeenCalled();
+  });
+
+  it("opens through the shared open-link entry on Cmd/Ctrl+click", async () => {
+    openAppLink.mockClear();
+    const wrapper = editor("https://example.com/a");
+    const link = wrapper.get(".composer-link-url");
+    await link.trigger("mousedown", { metaKey: true });
+    await link.trigger("click", { metaKey: true });
+    await link.trigger("click", { ctrlKey: true });
+    expect(openAppLink).toHaveBeenCalledTimes(2);
+    expect(openAppLink.mock.calls.map((call) => call[0])).toEqual([
+      "https://example.com/a",
+      "https://example.com/a",
+    ]);
+  });
+
+  it("keeps illegal or incomplete addresses as plain text", () => {
+    const wrapper = editor("http:// 和 https:// 都不是链接");
+    expect(wrapper.find(".composer-link-url").exists()).toBe(false);
+  });
+
+  it("leaves skill and mcp tokens untouched next to a URL", () => {
+    const source = "/skill:coder #mcp:a.b https://example.com/x";
+    const wrapper = editor(source);
+    expect(wrapper.find(".composer-token-skill").exists()).toBe(true);
+    expect(wrapper.find(".composer-token-mcp").exists()).toBe(true);
+    expect(wrapper.get(".composer-editor").element.textContent).toBe(source);
   });
 });

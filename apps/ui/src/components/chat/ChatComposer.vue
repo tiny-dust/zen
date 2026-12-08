@@ -735,7 +735,7 @@ function removeAttachment(id: string) {
         <!-- 核心发送操作常驻；模式、权限等会话设置按需展开。 -->
         <div ref="bottomBarEl" class="mt-2 flex flex-col gap-1.5">
           <!-- 一行工具栏：左侧是「谁来执行」（底座 / 权限 / 账号）+ 附件入口，右侧是模型、辅助开关与发送 -->
-          <div data-composer-bar="" class="flex min-w-0 flex-nowrap items-center justify-between gap-x-2 overflow-hidden">
+          <div data-composer-bar="" class="flex min-w-0 flex-nowrap items-center justify-between gap-x-2">
             <div class="flex min-w-0 flex-nowrap items-center gap-1">
               <!-- 会话底座：Zen 内置（API 模型）或本机已安装的 CLI；只列真实探测到的 CLI -->
               <DropdownMenu>

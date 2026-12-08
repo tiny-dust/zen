@@ -3,7 +3,15 @@
 import type { ComposerAttachment } from "@/stores/chat-types";
 import type { ComposerElementMark } from "@/lib/browser-element";
 
-export type SegmentKind = "text" | "bold" | "link" | "marker" | "token" | "skill" | "mcp";
+export type SegmentKind =
+  | "text"
+  | "bold"
+  | "link"
+  | "marker"
+  | "token"
+  | "skill"
+  | "mcp"
+  | "url";
 
 export interface Segment {
   kind: SegmentKind;
@@ -139,6 +147,8 @@ export function parseSegments(
   }
 
   scanMarkdown(source, marked);
+  // 裸 URL 在 markdown 之后扫描：`[文字](url)` 里的地址已被整段占用，不再重复装饰
+  scanBareUrls(source, marked);
 
   marked.sort((a, b) => a.start - b.start);
   const segments: Segment[] = [];
@@ -195,6 +205,60 @@ function scanMarkdown(source: string, marked: MarkedRange[]): void {
       break;
     }
     mark(match.index, match.index + match[0].length, { kind: "link", text: match[0] });
+  }
+}
+
+/* ---------------- 裸 URL（http/https） ---------------- */
+
+/** 候选串：http(s) 后跟非空白、非引号、非全角标点；结尾标点由 trimUrlTail 再剥 */
+const BARE_URL_RE = /https?:\/\/[^\s<>"'`，。；：！？、（）【】「」『』《》]+/gi;
+
+/** 句子标点与被 URL 顺手吞进来的右括号：不成对时才从尾部剥掉 */
+const TRAILING_URL_PUNCT = /[.,;:!?'"”’》】」』]/;
+
+function countOf(value: string, char: string): number {
+  return value.split(char).length - 1;
+}
+
+/** 剥掉 URL 尾部的句子标点；`(bar)` 这类成对括号是地址的一部分，保留 */
+export function trimUrlTail(raw: string): string {
+  let url = raw;
+  for (;;) {
+    const last = url.at(-1);
+    if (!last) {
+      return url;
+    }
+    const unbalanced =
+      (last === ")" && countOf(url, ")") > countOf(url, "(")) ||
+      (last === "]" && countOf(url, "]") > countOf(url, "["));
+    if (!TRAILING_URL_PUNCT.test(last) && !unbalanced) {
+      return url;
+    }
+    url = url.slice(0, -1);
+  }
+}
+
+/** 合法 http(s) 地址：能被 URL 解析，且协议与主机名都在（`http://` 这类残缺串不算） */
+export function isWebUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** 扫描裸 URL：只为合法 http/https 建分段，尾部标点留作纯文本（字符不变，光标偏移不受影响） */
+function scanBareUrls(source: string, marked: MarkedRange[]): void {
+  for (const match of source.matchAll(BARE_URL_RE)) {
+    const text = trimUrlTail(match[0]);
+    if (!text || !isWebUrl(text)) {
+      continue;
+    }
+    const start = match.index ?? 0;
+    if (!overlaps(marked, start, start + text.length)) {
+      marked.push({ start, end: start + text.length, segment: { kind: "url", text } });
+    }
   }
 }
 

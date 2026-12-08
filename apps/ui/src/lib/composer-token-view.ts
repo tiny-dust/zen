@@ -7,6 +7,8 @@ import { IconWorld as Globe, IconSparkles as Sparkles, IconTool as Wrench } from
 
 import FileLabel from "@/components/files/FileLabel.vue";
 import { formatElementDetail } from "@/lib/browser-element";
+import { openAppLink } from "@/lib/open-link";
+import { shortcutKeyLabel } from "@/lib/shortcut-display";
 import { i18n } from "@/locales";
 
 import type { ComposerAttachment } from "@/stores/chat-types";
@@ -243,6 +245,31 @@ export function createTokenView(host: TokenViewHost): TokenView {
     return token;
   }
 
+  /**
+   * 裸 URL：链接样式但仍可编辑；普通点击落光标，Cmd(macOS)/Ctrl(其它)+点击才打开，
+   * 避免编辑正文时误跳。打开走应用统一入口（http/https → 右栏浏览器）。
+   */
+  function renderUrl(text: string): HTMLElement {
+    const node = el("span", "composer-link-url", text);
+    node.dataset.url = text;
+    node.title = i18n.global.t("app.composer.urlOpenHint", { modifier: shortcutKeyLabel("Cmd") });
+    node.addEventListener("mousedown", (event) => {
+      if (event.metaKey || event.ctrlKey) {
+        // 拦下默认动作：带修饰键点击不放光标，避免打开链接时顺带改动正文
+        event.preventDefault();
+      }
+    });
+    node.addEventListener("click", (event) => {
+      if (!event.metaKey && !event.ctrlKey) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      void openAppLink(text);
+    });
+    return node;
+  }
+
   function renderSegments(segments: Segment[]): Node[] {
     return segments.map((segment) => {
       switch (segment.kind) {
@@ -258,6 +285,8 @@ export function createTokenView(host: TokenViewHost): TokenView {
           return renderSkillToken(segment.text);
         case "mcp":
           return renderMcpToken(segment.text);
+        case "url":
+          return renderUrl(segment.text);
         default:
           return document.createTextNode(segment.text);
       }

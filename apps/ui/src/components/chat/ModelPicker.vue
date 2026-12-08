@@ -114,6 +114,7 @@ const rootEl = ref<HTMLElement | null>(null);
 const searchEl = ref<InstanceType<typeof Input> | null>(null);
 /** 弹层向上展开：按触发器到窗口顶部的距离限制高度，短窗口下也不溢出画面 */
 const maxHeight = ref(0);
+const panelLeft = ref(0);
 
 const tabs = computed(() => [
   { id: "model" as const, label: t("chat.model.tabModel") },
@@ -447,8 +448,13 @@ function pickTab(id: "model" | "phases" | "sub" | "external") {
 
 /** 可用高度 = 触发器顶边到窗口顶边的距离（弹层与其保留 8px 间距），上限 440px */
 function syncMaxHeight() {
-  const top = rootEl.value?.getBoundingClientRect().top ?? 0;
+  const rect = rootEl.value?.getBoundingClientRect();
+  const top = rect?.top ?? 0;
   maxHeight.value = Math.max(180, Math.min(440, Math.round(top - 16)));
+  // 底栏右侧触发器的菜单向左收回，保留窗口两侧 16px 的空间。
+  const width = Math.min(520, window.innerWidth - 32);
+  const left = rect?.left ?? 0;
+  panelLeft.value = Math.max(16 - left, Math.min(0, window.innerWidth - 16 - left - width));
 }
 
 function toggleOpen() {
@@ -578,7 +584,7 @@ defineExpose({
     <div
       v-if="open"
       class="absolute bottom-[calc(100%+8px)] left-0 z-[var(--z-popup)] flex w-[min(520px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
-      :style="maxHeight ? { maxHeight: `${maxHeight}px` } : undefined"
+      :style="{ maxHeight: `${maxHeight}px`, left: `${panelLeft}px` }"
       role="listbox"
       :aria-label="t('chat.model.select')"
     >

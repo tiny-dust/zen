@@ -1021,3 +1021,165 @@ describe("createChatEventGateway 终态收尾与迟到证据", () => {
     expect(ctx.runStartedAt.value).toBeNull();
   });
 });
+
+describe("createChatEventGateway 会话终态收口子 Agent 面板", () => {
+  function liveContextOf(): ChatEventContext {
+    const ctx = contextOf();
+    ctx.isRunning = computed(
+      () =>
+        ctx.insertActive.value ||
+        ["thinking", "answering", "tool-running", "awaiting-approval"].includes(ctx.status.value),
+    );
+    return ctx;
+  }
+
+  function runningAgent(id = "a1", sessionId = "s1") {
+    return {
+      id,
+      sessionId,
+      parentId: null,
+      name: id,
+      task: "干活",
+      status: "running" as const,
+      dependsOn: [],
+      attempts: 1,
+      maxAttempts: 1,
+      log: [],
+    };
+  }
+
+  it("done(stop)：仍在 running 的子任务收敛为 ended，面板不再显示运行中", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({
+      type: "agent_tree",
+      sessionId: "s1",
+      agents: [runningAgent()],
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+    expect(agents.nodes[0]?.status).toBe("running");
+
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" });
+
+    expect(agents.nodes[0]?.status).toBe("ended");
+    expect(agents.running).toBe(0);
+  });
+
+  it("done(reason: error) 同样收敛", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({
+      type: "agent_tree",
+      sessionId: "s1",
+      agents: [runningAgent()],
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "error", runId: "run-1" });
+
+    expect(ctx.status.value).toBe("error");
+    expect(agents.nodes[0]?.status).toBe("ended");
+  });
+
+  it("error 事件（非插入段）即收敛，随后 done(error) 幂等", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({
+      type: "agent_tree",
+      sessionId: "s1",
+      agents: [runningAgent()],
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+
+    handleStreamEvent({ type: "error", sessionId: "s1", message: "模型超时", runId: "run-1" } as never);
+    const logCount = agents.nodes[0]?.log.length ?? 0;
+    expect(agents.nodes[0]?.status).toBe("ended");
+
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "error", runId: "run-1" } as never);
+    expect(agents.nodes[0]?.status).toBe("ended");
+    expect(agents.nodes[0]?.log.length).toBe(logCount);
+  });
+
+  it("子任务真实终态不被收口覆盖", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({
+      type: "agent_tree",
+      sessionId: "s1",
+      agents: [runningAgent()],
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+    handleStreamEvent({
+      type: "agent_status",
+      sessionId: "s1",
+      agent: { ...runningAgent(), status: "done", result: "完成" },
+      concurrency: { limit: 2, running: 0 },
+      runId: "run-1",
+    } as never);
+
+    handleStreamEvent({ type: "done", sessionId: "s1", reason: "stop", runId: "run-1" });
+
+    expect(agents.nodes[0]?.status).toBe("done");
+    expect(agents.nodes[0]?.result).toBe("完成");
+  });
+
+  it("插入段的 done 只是阶段收尾：不收口子任务", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "run-1" });
+    handleStreamEvent({
+      type: "agent_tree",
+      sessionId: "s1",
+      agents: [runningAgent()],
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-1",
+    } as never);
+
+    handleStreamEvent({
+      type: "done",
+      sessionId: "s1",
+      reason: "stop",
+      phase: "insert",
+      runId: "run-1",
+    } as never);
+
+    expect(agents.nodes[0]?.status).toBe("running");
+  });
+
+  it("后台会话 done 收口落桶：切回不残留运行中", () => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({
+      type: "agent_tree",
+      sessionId: "s2",
+      agents: [runningAgent("a2", "s2")],
+      concurrency: { limit: 2, running: 1 },
+      runId: "run-2",
+    } as never);
+
+    handleStreamEvent({ type: "done", sessionId: "s2", reason: "stop", runId: "run-2" });
+
+    agents.ensureSession("s2");
+    expect(agents.nodes[0]?.status).toBe("ended");
+  });
+});

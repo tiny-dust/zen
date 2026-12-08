@@ -401,6 +401,8 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         // 插入段报错后主 run 还会恢复（original_resumed 沿用同一 runId），不算会话终态
         if (!backgroundInserts.has(id)) {
           closeRun(event.runId);
+          // 后台会话同样收口：切回时不残留「运行中」的子任务节点
+          useAgentsStore().settleRun(id);
         }
         break;
       case "done": {
@@ -425,6 +427,8 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         }
         const isError = event.reason === "error";
         sessionStatusStore.set(id, isError ? "error" : "done");
+        // 后台会话收口同样落桶：切回该会话时不会看到卡在「运行中」的子任务
+        useAgentsStore().settleRun(id);
         playNotifySound(isError ? "error" : "done");
         ctx.onBackgroundRunFinished?.(id, event.reason);
         break;
@@ -738,6 +742,8 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         // 这时不算会话终态，不能标记关闭，否则恢复流程的事件会被当成迟到事件丢掉
         if (!ctx.insertActive.value) {
           closeRun(event.runId);
+          // 会话级终态：收口仍挂在 running/queued 的子 Agent 节点，否则面板一直显示「运行中」
+          useAgentsStore().settleRun(ctx.sessionId.value);
         }
         syncRunRefsFromMessage(ensureAssistantMessage());
         break;
@@ -889,6 +895,9 @@ export function createChatEventGateway(ctx: ChatEventContext) {
                 ? (ctx.lastError.value || i18n.global.t("app.chat.runFailed"))
                 : i18n.global.t("app.chat.completed");
         sessionStatusStore.set(ctx.sessionId.value, reason === "error" ? "error" : "done");
+        // 会话级终态：run 已结束，仍挂在 running/queued 的子 Agent 节点收敛为「已结束·未收到终态」，
+        // 否则右侧面板会一直显示「运行中」（主进程不保证收尾时给每个子任务补发终态）
+        useAgentsStore().settleRun(ctx.sessionId.value);
         playNotifySound(reason === "error" ? "error" : "done");
         if (!ctx.usedUpdateTasks.value && reason === "stop") {
           applyChecklistFallback();

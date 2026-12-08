@@ -10,15 +10,11 @@
  * 没有 agent id 的派发（旧轨迹、派发失败、被拒绝）不建组——不认识是谁执行的就不猜，
  * 这些条目只留在「全部」里。
  */
-import type {
-  AgentNodeState,
-  AgentTranscriptEntry,
-  SubAgentStatus,
-  ToolCallState,
-} from "@zen/shared";
+import type { AgentTranscriptEntry, SubAgentStatus, ToolCallState } from "@zen/shared";
 
 import { toolDisplay } from "@/components/chat/tool-part";
 import { i18n } from "@/locales";
+import type { AgentNode, AgentUiStatus } from "@/stores/agents";
 
 import {
   SLOW_STEP_MS,
@@ -59,8 +55,8 @@ export interface TraceGroup {
   labelTotal?: number;
   task?: string;
   status: TraceNodeStatus;
-  /** 原始子 Agent 状态机取值，状态文案比 TraceNodeStatus 更细（排队 / 等依赖 / 等回答） */
-  agentStatus?: SubAgentStatus;
+  /** 原始子 Agent 状态机取值，状态文案比 TraceNodeStatus 更细（排队 / 等依赖 / 等回答 / 已结束未收到终态） */
+  agentStatus?: AgentUiStatus;
   start?: number;
   end?: number;
   durationMs?: number;
@@ -88,7 +84,7 @@ interface DelegateInstance {
   expertId?: string;
   expertName?: string;
   task: string;
-  agentStatus?: SubAgentStatus;
+  agentStatus?: AgentUiStatus;
   dispatchState?: ToolCallState;
   start?: number;
   end?: number;
@@ -159,11 +155,15 @@ function subStatusOf(value: unknown): SubAgentStatus | undefined {
 }
 
 /** 子 Agent 状态机 → 轨迹状态（排队/等回答仍算运行中，不假装完成） */
-export function traceStatusOfSubAgent(status: SubAgentStatus | undefined): TraceNodeStatus {
+export function traceStatusOfSubAgent(status: AgentUiStatus | undefined): TraceNodeStatus {
   if (status === "error") {
     return "error";
   }
   if (status === "cancelled") {
+    return "stopped";
+  }
+  // 会话已结束但没收到该子任务终态：算「已停止」而不是「运行中」，也不冒充完成
+  if (status === "ended") {
     return "stopped";
   }
   if (status === "done") {
@@ -454,7 +454,7 @@ function collectDispatches(doc: TraceDocument): Map<string, DispatchRef> {
  */
 function collectInstances(
   doc: TraceDocument,
-  agents: readonly AgentNodeState[],
+  agents: readonly AgentNode[],
 ): DelegateInstance[] {
   const dispatches = collectDispatches(doc);
   const liveById = new Map(agents.map((agent) => [agent.id, agent]));
@@ -555,7 +555,7 @@ function depthOf(instance: DelegateInstance, byId: Map<string, DelegateInstance>
 
 export function buildTraceGroups(input: {
   doc: TraceDocument;
-  agents?: readonly AgentNodeState[];
+  agents?: readonly AgentNode[];
 }): TraceGroupsResult {
   const { doc } = input;
   const { t } = i18n.global;

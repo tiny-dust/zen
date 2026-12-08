@@ -304,7 +304,9 @@ defineExpose({
   color: var(--color-txt-strong);
 }
 
-.composer-md-link-label {
+/* 正文里的链接地址：markdown 链接文字与裸 URL 同一套链接样式（颜色走主题 token） */
+.composer-md-link-label,
+.composer-link-url {
   color: var(--color-link);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--color-link) 45%, transparent);

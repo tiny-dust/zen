@@ -1695,6 +1695,8 @@ export const useChatStore = defineStore("chat", () => {
       retiredReplyRounds.delete(deletedId);
       backgroundTranscripts.drop(deletedId);
       sessionStatusStore.clear(deletedId);
+      // 已删除的会话不再有 run：丢弃它的 Agent 树，避免子任务节点残留在面板
+      useAgentsStore().dropSession(deletedId);
     }
 
     messages.value = [];

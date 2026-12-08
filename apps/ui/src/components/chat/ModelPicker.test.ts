@@ -90,6 +90,17 @@ describe("ModelPicker 自动选择文案", () => {
 });
 
 describe("ModelPicker 小屏头像组", () => {
+  it("触发器靠近右边缘时，菜单向左收回窗口内", async () => {
+    const wrapper = mount(ModelPicker);
+    vi.spyOn(wrapper.element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(window.innerWidth - 100, 500, 80, 28),
+    );
+    await wrapper.get("button").trigger("click");
+    const panel = wrapper.get('[role="listbox"]').element as HTMLElement;
+    expect(panel.style.left).toBe("-436px");
+    wrapper.unmount();
+  });
+
   it("P/A 双模型开启时叠放两个品牌图标，关闭时仍是一个", async () => {
     const chat = useChatStore();
     // 显式关闭 P/A：只有一个图标（新会话现在默认开启）

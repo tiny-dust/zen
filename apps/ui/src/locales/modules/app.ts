@@ -16,7 +16,9 @@ export default {
         done: "完成",
         error: "失败",
         cancelled: "已取消",
+        ended: "已结束 · 未收到终态",
       },
+      endedNoTerminal: "会话已结束，但没有收到这个子任务的终态；结果未确认，可能已被中断",
       mainAgent: "主 Agent",
       mainTask: "当前会话主任务",
       desktopBridgeUnavailable: "桌面桥接不可用",
@@ -224,6 +226,7 @@ export default {
       elementTokenAria: "页面元素 {label}",
       skillTokenTitle: "技能：{name}",
       mcpTokenTitle: "MCP 工具：{name}",
+      urlOpenHint: "按住 {modifier} 点击打开链接",
     },
     skillSource: {
       custom: "自定义",
@@ -243,7 +246,10 @@ export default {
         done: "Done",
         error: "Failed",
         cancelled: "Cancelled",
+        ended: "Ended · no final state",
       },
+      endedNoTerminal:
+        "The session ended without a final state from this sub-agent; the outcome is unconfirmed and it may have been interrupted",
       mainAgent: "Main agent",
       mainTask: "Main task for this session",
       desktopBridgeUnavailable: "Desktop bridge unavailable",
@@ -455,6 +461,7 @@ export default {
       elementTokenAria: "Page element {label}",
       skillTokenTitle: "Skill: {name}",
       mcpTokenTitle: "MCP tool: {name}",
+      urlOpenHint: "Hold {modifier} and click to open the link",
     },
     skillSource: {
       custom: "Custom",

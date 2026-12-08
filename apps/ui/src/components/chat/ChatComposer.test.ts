@@ -283,6 +283,28 @@ describe("ChatComposer 发送交互", () => {
     expect(expert.get("svg").classes()).toContain("size-[18px]");
   });
 
+  it("底栏中的模型菜单打开时不被工具栏裁剪", async () => {
+    const provider: ProviderSummary = {
+      id: "p1", name: "Test", protocol: "openai-chat", baseUrl: "", enabled: true,
+      hasApiKey: false, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+      models: [{ id: "m1", name: "Reasoner", enabled: true }],
+    };
+    useModelsStore().providers = [provider];
+    Object.assign(window.zen!.models, {
+      list: vi.fn().mockResolvedValue([provider]),
+      selection: vi.fn().mockResolvedValue({ providerId: "p1", modelId: "m1" }),
+    });
+    const wrapper = composer({ ModelPicker: false });
+    await wrapper.get('[data-composer-bar] button[aria-label^="计划 "]').trigger("click");
+    await flushPromises();
+
+    const menu = wrapper.get('[role="listbox"]');
+    expect(menu.text()).toContain("Reasoner");
+    const bar = wrapper.get("[data-composer-bar]");
+    expect(bar.classes()).not.toContain("overflow-hidden");
+    expect(bar.classes()).not.toContain("overflow-clip");
+  });
+
   it("输入后 Enter 发送：agent.run 被调起", async () => {
     const wrapper = composer();
     type(wrapper, "你好");
