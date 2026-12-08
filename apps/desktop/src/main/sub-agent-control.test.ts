@@ -110,6 +110,73 @@ describe("cancelSubAgent", () => {
   });
 });
 
+describe("真实 spawn() 产出的子节点（parentId 为 null）", () => {
+  // agent-core MultiAgentOrchestrator.spawn() 的形状：id="sub-<ts>-<rand>"，parentId=null
+  const spawned = (): { id: string; parentId: null; status: SubAgentStatus } => ({
+    id: "sub-m3k2-abc123",
+    parentId: null,
+    status: "running",
+  });
+
+  it("parentId=null 的子节点能取消，并调到 agent-core 的取消能力", async () => {
+    const cancel = vi.fn(async () => true);
+    const session = sessionOf([spawned()], cancel);
+    expect(await cancelSubAgent(session, "s-spawn-real", "sub-m3k2-abc123")).toEqual({ ok: true });
+    expect(cancel).toHaveBeenCalledWith("sub-m3k2-abc123");
+  });
+
+  it("parentId=null 的子节点重试前置放行（不再报 agent_not_found）", () => {
+    const session = sessionOf([spawned()]);
+    expect(assertRetryAllowed(session, "s-spawn-real-retry", "sub-m3k2-abc123")).toEqual({
+      ok: true,
+    });
+  });
+
+  it("排队中的子节点同样可取消", async () => {
+    const cancel = vi.fn(async () => true);
+    const session = sessionOf([{ id: "sub-q", parentId: null, status: "queued" }], cancel);
+    expect(await cancelSubAgent(session, "s-spawn-queued", "sub-q")).toEqual({ ok: true });
+    expect(cancel).toHaveBeenCalledWith("sub-q");
+  });
+
+  it("取消中的子节点仍拦住重试，停下来后放行", async () => {
+    const session = sessionOf(
+      [{ id: "sub-p", parentId: null, status: "running" }],
+      async () => ({ ok: false, error: "进程组未退出" }),
+    );
+    expect(await cancelSubAgent(session, "s-spawn-pending", "sub-p")).toMatchObject({
+      code: "cleanup_failed",
+    });
+    expect(assertRetryAllowed(session, "s-spawn-pending", "sub-p")).toMatchObject({
+      code: "cancel_in_progress",
+    });
+    session.setStatus("sub-p", "cancelled");
+    expect(assertRetryAllowed(session, "s-spawn-pending", "sub-p")).toEqual({ ok: true });
+  });
+});
+
+describe("主节点守护（按身份排除，不看 parentId）", () => {
+  it.each([
+    ["id 等于 sessionId", "s-guard", "s-guard"],
+    ["id = main", "s-guard", "main"],
+    ["id = main:<sessionId>（渲染层自造根节点）", "s-guard", "main:s-guard"],
+  ])("%s：取消与重试都按未找到拒绝", async (_label, sessionId, nodeId) => {
+    const cancel = vi.fn(async () => true);
+    const session = sessionOf([{ id: nodeId, parentId: null, status: "running" }], cancel);
+    expect(await cancelSubAgent(session, sessionId, nodeId)).toEqual({
+      ok: false,
+      code: "agent_not_found",
+      error: "子 Agent 不存在于该会话",
+    });
+    expect(assertRetryAllowed(session, sessionId, nodeId)).toMatchObject({
+      ok: false,
+      code: "agent_not_found",
+    });
+    expect(isCancelPending(session, sessionId, nodeId)).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+});
+
 describe("assertRetryAllowed", () => {
   it("未取消过的节点直接放行（可重试性仍由 agent-core 判定）", () => {
     const session = sessionOf([{ id: "sub-6", parentId: "main", status: "error" }]);

@@ -24,7 +24,7 @@ import { useRightPanelStore } from "@/stores/right-panel";
 import { useTeamsStore } from "@/stores/teams";
 
 import type { AgentNode } from "@/stores/agents";
-import type { ExpertTeam, SubAgentStatus } from "@zen/shared";
+import type { ExpertTeam } from "@zen/shared";
 
 /**
  * 会话信息悬浮窗「子 Agent」节：主 Agent 派发的子 Agent 全量罗列。
@@ -55,7 +55,7 @@ onMounted(() => {
   void expertsStore.load();
 });
 
-function meta(status: SubAgentStatus) {
+function meta(status: AgentNode["status"]) {
   return SUB_AGENT_STATUS_META[status] ?? SUB_AGENT_STATUS_META.queued;
 }
 

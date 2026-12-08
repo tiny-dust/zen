@@ -28,7 +28,7 @@ import type {
   TaskItem,
 } from "@zen/shared";
 import { isAskUserOptionPriority, MCP_TOOL_NAME_MAX, mcpToolWireName } from "@zen/shared";
-import type { ResourceLock } from "./resource-lock";
+import type { LockLabel, ResourceLock } from "./resource-lock";
 import type { AgentSessionConfig } from "./agent-config";
 import { uuidLike } from "./agent-parts";
 import { runWebFetch } from "./agent-webfetch";
@@ -61,21 +61,24 @@ export interface ToolSetRuntime {
   resourceLock?: ResourceLock;
   ownerLabel?: string;
   multiAgentTools?: ToolSet;
+  /** 测试注入：shell 环境快照（默认用进程内缓存的真实快照） */
+  shellEnv?: () => Promise<Record<string, string>>;
 }
 
 async function exclusive<T>(
   runtime: ToolSetRuntime | undefined,
-  kind: "write" | "terminal" | "browser",
+  kind: LockLabel,
   fn: (signal?: AbortSignal) => Promise<T>,
   signal?: AbortSignal,
+  onWait?: (waiting: boolean) => void,
 ): Promise<T> {
   const lock = runtime?.resourceLock;
   const owner = runtime?.ownerLabel ?? "agent";
   if (!lock) {
     return await fn(signal);
   }
-  // 等锁阶段可被 abort 中断：否则持锁任务卡死时，后续独占工具永久排队，会话假死
-  return lock.run(owner, kind, fn, signal);
+  // 等锁阶段可被 abort / 等锁上限中断：否则持锁任务卡死时，后续独占工具永久排队，会话假死
+  return lock.run(owner, kind, fn, signal, onWait ? { onWait } : undefined);
 }
 
 /**
@@ -95,6 +98,27 @@ export function buildToolSet(
   hooks: ToolHooks,
   runtime?: ToolSetRuntime,
 ): ToolSet {
+  /** shell 环境快照来源：默认进程内缓存的真实快照，测试可注入（模拟永不 resolve） */
+  const resolveShellEnv = runtime?.shellEnv ?? getShellEnvSnapshot;
+
+  /**
+   * 等锁可见性：排队时把工具进度写成 waiting-lock:<label>（带 waitingLock 字段），
+   * 拿到锁后补一条不带该字段的进度让标记消失。锁空闲时不发事件（零噪音）。
+   */
+  const reportLockWait =
+    (kind: LockLabel, toolCallId: string, toolName: string) => (waiting: boolean) => {
+      emit({
+        type: "tool_progress",
+        sessionId,
+        event: {
+          toolCallId,
+          toolName,
+          message: waiting ? `waiting-lock:${kind}` : "运行中",
+          ...(waiting ? { waitingLock: kind } : {}),
+        },
+      });
+    };
+
   const toolSet: ToolSet = {
     readFile: tool({
       description:
@@ -128,7 +152,7 @@ export function buildToolSet(
           .describe("Path relative to the workspace root, or an absolute path (~/... allowed)."),
         content: z.string().describe("Full file content to write."),
       }),
-      execute: async ({ path, content }, { abortSignal }) => {
+      execute: async ({ path, content }, { toolCallId, abortSignal }) => {
         return exclusive(
           runtime,
           "write",
@@ -150,6 +174,7 @@ export function buildToolSet(
             return result;
           },
           abortSignal,
+          reportLockWait("write", toolCallId, "writeFile"),
         );
       },
     }),
@@ -164,7 +189,7 @@ export function buildToolSet(
         newString: z.string().describe("Replacement text."),
         replaceAll: z.boolean().optional().describe("Replace every occurrence (default false)."),
       }),
-      execute: async ({ path, oldString, newString, replaceAll }, { abortSignal }) => {
+      execute: async ({ path, oldString, newString, replaceAll }, { toolCallId, abortSignal }) => {
         return exclusive(runtime, "write", async (signal) => {
           void signal;
           // 检查点只是回退保障，备份失败不应让写入本身中断
@@ -193,7 +218,7 @@ export function buildToolSet(
             // 忽略改后副本错误
           }
           return result;
-        }, abortSignal);
+        }, abortSignal, reportLockWait("write", toolCallId, "editFile"));
       },
     }),
     listDir: tool({
@@ -247,151 +272,200 @@ export function buildToolSet(
           .describe("Timeout in ms (default 120000, max 300000)."),
       }),
       execute: async ({ command, timeoutMs }, { toolCallId, abortSignal }) => {
-        return exclusive(runtime, "terminal", async () => {
-          // 用户 shell 环境快照（PATH 等）：GUI 启动的进程缺 ~/.zshrc 等交互配置，
-          // 直接继承 process.env 会高频 command not found；首调捕获一次，进程内缓存
-          const shellEnv = await getShellEnvSnapshot();
-          return await new Promise((resolve) => {
-            // 持续运行的命令（dev server / watch）：边跑边收输出尾部，
-            // 节流推送 tool_progress.outputTail 供「进程」节实时刷新；仅保留尾部限量
-            const TAIL_LIMIT = 8000;
-            const OUTPUT_LIMIT = 1024 * 1024;
-            let tail = "";
-            let stdoutText = "";
-            let stderrText = "";
-            let lastEmitAt = 0;
-            const appendChunk = (chunk: string, isStderr: boolean) => {
-              if (settled) {
-                return; // 已结算后不再刷进度：close 前的残留数据只入缓存，不发无效 tool_progress
-              }
-              tail = (tail + chunk).slice(-TAIL_LIMIT);
-              if (isStderr) {
-                stderrText = (stderrText + chunk).slice(-OUTPUT_LIMIT);
-              } else {
-                stdoutText = (stdoutText + chunk).slice(-OUTPUT_LIMIT);
-              }
-              const now = Date.now();
-              if (now - lastEmitAt < 500) {
-                return;
-              }
-              lastEmitAt = now;
-              emit({
-                type: "tool_progress",
-                sessionId,
-                event: {
-                  toolCallId,
-                  toolName: "runTerminal",
-                  message: "运行中",
-                  outputTail: tail,
-                },
-              });
-            };
-            // settle 兜底：close 回调与 abort 可能竞态，只取第一个结果；
-            // 暂停/取消必须立刻生效，否则 fullStream 等不到下一个 part，run 卡在工具里
-            let settled = false;
-            let childPid = 0;
-            let timedOut = false;
-            let exitCode: number | null = null;
-            let drainTimer: ReturnType<typeof setTimeout> | null = null;
-            const settle = (value: { ok: boolean; exitCode: number; output: string }) => {
-              if (settled) {
-                return;
-              }
-              settled = true;
-              abortSignal?.removeEventListener("abort", onAbort);
-              // 结束后检测进程组存活者：dev server 等孙进程在 shell 被 kill 后仍存活，
-              // 交给 main 侧收集为长驻服务（右栏「服务」可管理/关闭）
-              if (childPid > 0) {
-                config.servicesBridge?.settle(childPid);
-              }
-              resolve(value);
-            };
-            // 只杀 shell 本身、不杀进程组：孙进程（dev server）留在进程组里，
-            // 由 servicesBridge 收集为长驻服务（有意设计，勿改成整组 kill）。
-            // SIGTERM 被忽略的 shell 2s 后升级 SIGKILL；exitCode 非 null 表示已退出，
-            // 不会再误杀（避免 pid 复用风险）
-            const killShell = () => {
-              child.kill();
-              setTimeout(() => {
-                if (child.exitCode === null && child.signalCode === null) {
-                  child.kill("SIGKILL");
+        // 上限保持 120s / 300s：问题不在数值，而是计时器原先要等 spawn 之后才装
+        const limitMs = Math.min(Math.max(timeoutMs ?? 120_000, 1000), 300_000);
+        return exclusive(
+          runtime,
+          "terminal",
+          async (lockSignal) => {
+            // 锁转发的 signal 覆盖「等锁前就 abort」的情况；无锁时退回工具自带的
+            const signal = lockSignal ?? abortSignal;
+            return await new Promise<{ ok: boolean; exitCode: number; output: string }>(
+              (resolve) => {
+                // 持续运行的命令（dev server / watch）：边跑边收输出尾部，
+                // 节流推送 tool_progress.outputTail 供「进程」节实时刷新；仅保留尾部限量
+                const TAIL_LIMIT = 8000;
+                const OUTPUT_LIMIT = 1024 * 1024;
+                let tail = "";
+                let stdoutText = "";
+                let stderrText = "";
+                let lastEmitAt = 0;
+                // settle 兜底：close 回调 / 超时 / abort 可能竞态，只取第一个结果；
+                // 暂停/取消必须立刻生效，否则 fullStream 等不到下一个 part，run 卡在工具里
+                let settled = false;
+                let child: ReturnType<typeof spawn> | null = null;
+                let childPid = 0;
+                let timedOut = false;
+                let exitCode: number | null = null;
+                let drainTimer: ReturnType<typeof setTimeout> | null = null;
+                let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+                /** deadline 覆盖「环境准备 + 命令执行」：只有命令阶段才杀死进程 */
+                let phase: "env" | "command" = "env";
+                const appendChunk = (chunk: string, isStderr: boolean) => {
+                  if (settled) {
+                    return; // 已结算后不再刷进度：close 前的残留数据只入缓存，不发无效 tool_progress
+                  }
+                  tail = (tail + chunk).slice(-TAIL_LIMIT);
+                  if (isStderr) {
+                    stderrText = (stderrText + chunk).slice(-OUTPUT_LIMIT);
+                  } else {
+                    stdoutText = (stdoutText + chunk).slice(-OUTPUT_LIMIT);
+                  }
+                  const now = Date.now();
+                  if (now - lastEmitAt < 500) {
+                    return;
+                  }
+                  lastEmitAt = now;
+                  emit({
+                    type: "tool_progress",
+                    sessionId,
+                    event: {
+                      toolCallId,
+                      toolName: "runTerminal",
+                      message: "运行中",
+                      outputTail: tail,
+                    },
+                  });
+                };
+                const combinedSoFar = () =>
+                  `${stdoutText}${stderrText ? `\n[stderr]\n${stderrText}` : ""}`.trim();
+                const settle = (value: { ok: boolean; exitCode: number; output: string }) => {
+                  if (settled) {
+                    return;
+                  }
+                  settled = true;
+                  if (deadlineTimer) {
+                    clearTimeout(deadlineTimer);
+                    deadlineTimer = null;
+                  }
+                  if (drainTimer) {
+                    clearTimeout(drainTimer);
+                    drainTimer = null;
+                  }
+                  signal?.removeEventListener("abort", onAbort);
+                  // 结束后检测进程组存活者：dev server 等孙进程在 shell 被 kill 后仍存活，
+                  // 交给 main 侧收集为长驻服务（右栏「服务」可管理/关闭）
+                  if (childPid > 0) {
+                    config.servicesBridge?.settle(childPid);
+                  }
+                  resolve(value);
+                };
+                // 只杀 shell 本身、不杀进程组：孙进程（dev server）留在进程组里，
+                // 由 servicesBridge 收集为长驻服务（有意设计，勿改成整组 kill）。
+                // SIGTERM 被忽略的 shell 2s 后升级 SIGKILL；exitCode 非 null 表示已退出，
+                // 不会再误杀（避免 pid 复用风险）
+                const killShell = () => {
+                  const proc = child;
+                  if (!proc) {
+                    return;
+                  }
+                  proc.kill();
+                  setTimeout(() => {
+                    if (proc.exitCode === null && proc.signalCode === null) {
+                      proc.kill("SIGKILL");
+                    }
+                  }, 2000).unref?.();
+                };
+                const onAbort = () => {
+                  killShell();
+                  settle({ ok: false, exitCode: -1, output: "已中断（暂停或取消）" });
+                };
+                // 进入 execute 就装 deadline（含下面的 shell 环境快照）。
+                // env 准备挂住时也要结算：否则计时器永远等不到装的那一刻，工具永久「运行中」
+                deadlineTimer = setTimeout(() => {
+                  if (phase === "env") {
+                    settle({
+                      ok: false,
+                      exitCode: -1,
+                      output: `timeout:env_prepare：shell 环境准备超过 ${limitMs}ms 未完成，命令未执行`,
+                    });
+                    return;
+                  }
+                  timedOut = true;
+                  killShell();
+                  // 超时即结算：孙进程（dev server 等）会继续持有 stdio 管道令 close 永不
+                  // 触发，干等只会把 exclusive 锁一起挂死；存活进程组交给 settle 里的
+                  // servicesBridge 收集为长驻服务
+                  settle({
+                    ok: false,
+                    exitCode: exitCode ?? -1,
+                    output: truncateOutput(combinedSoFar() || "(no output)"),
+                  });
+                }, limitMs);
+                if (signal?.aborted) {
+                  onAbort();
+                  return;
                 }
-              }, 2000).unref?.();
-            };
-            // spawn（而非 exec）：detached 让 shell 真正成为进程组长（pgid = pid，
-            // exec 不转发 detached），超时/中断只杀 shell，存活的孙进程仍留在同一
-            // 进程组，settle 后可整组跟踪与关闭。
-            // stdin = ignore：等待输入的命令立刻 EOF 退出，而不是挂到超时
-            const child = spawnAgentCommand(workspaceRoot, command, shellEnv);
-            childPid = child.pid ?? 0;
-            if (childPid > 0) {
-              config.servicesBridge?.track({ sessionId, command, cwd: workspaceRoot, pid: childPid });
-            }
-            const combinedSoFar = () =>
-              `${stdoutText}${stderrText ? `\n[stderr]\n${stderrText}` : ""}`.trim();
-            const timer = setTimeout(() => {
-              timedOut = true;
-              killShell();
-              // 超时即结算：孙进程（dev server 等）会继续持有 stdio 管道令 close 永不
-              // 触发，干等只会把 exclusive 锁一起挂死；存活进程组交给 settle 里的
-              // servicesBridge 收集为长驻服务
-              settle({
-                ok: false,
-                exitCode: exitCode ?? -1,
-                output: truncateOutput(combinedSoFar() || "(no output)"),
-              });
-            }, Math.min(Math.max(timeoutMs ?? 120_000, 1000), 300_000));
-            // spawn 异步失败（shell 不存在/cwd 失效）必须兜底结算：
-            // 无 error 监听会变成 unhandled 'error' 事件直接崩进程
-            child.on("error", (error) => {
-              clearTimeout(timer);
-              settle({
-                ok: false,
-                exitCode: -1,
-                output: `failed to start command: ${error.message}`,
-              });
-            });
-            child.on("exit", (code) => {
-              exitCode = code;
-              // shell 退出 ≠ close：孙进程可能仍持有管道。给一个短暂收尾窗口把已产出
-              // 的输出收完，窗口过后仍未 close 则按已收输出结算——否则 close 永不触发，
-              // 工具与 exclusive 锁一起挂死（「运行中」无下文的根因）
-              drainTimer = setTimeout(() => {
-                settle({
-                  ok: !timedOut && code === 0,
-                  exitCode: code ?? 1,
-                  output: truncateOutput(combinedSoFar() || "(no output)"),
-                });
-              }, 1000);
-            });
-            child.on("close", (code) => {
-              clearTimeout(timer);
-              if (drainTimer) {
-                clearTimeout(drainTimer);
-                drainTimer = null;
-              }
-              // 与原 exec 契约一致：stdout 在前，stderr 以 [stderr] 标记拼接
-              const combined = `${stdoutText}${stderrText ? `\n[stderr]\n${stderrText}` : ""}`.trim();
-              settle({
-                ok: !timedOut && code === 0,
-                exitCode: code ?? 1,
-                output: truncateOutput(combined || "(no output)"),
-              });
-            });
-            const onAbort = () => {
-              clearTimeout(timer);
-              killShell();
-              settle({ ok: false, exitCode: -1, output: "已中断（暂停或取消）" });
-            };
-            if (abortSignal?.aborted) {
-              onAbort();
-            } else {
-              abortSignal?.addEventListener("abort", onAbort, { once: true });
-            }
-            child.stdout?.on("data", (chunk) => appendChunk(String(chunk), false));
-            child.stderr?.on("data", (chunk) => appendChunk(String(chunk), true));
-          });
-        }, abortSignal);
+                signal?.addEventListener("abort", onAbort, { once: true });
+                void (async () => {
+                  let shellEnv: Record<string, string> = {};
+                  try {
+                    // 用户 shell 环境快照（PATH 等）：GUI 启动的进程缺 ~/.zshrc 等交互配置，
+                    // 直接继承 process.env 会高频 command not found；首调捕获一次，进程内缓存
+                    shellEnv = await resolveShellEnv();
+                  } catch {
+                    // 快照失败回退 process.env（与旧行为一致）
+                  }
+                  if (settled) {
+                    return; // deadline / abort 已结算：不再 spawn
+                  }
+                  phase = "command";
+                  // spawn（而非 exec）：detached 让 shell 真正成为进程组长（pgid = pid，
+                  // exec 不转发 detached），超时/中断只杀 shell，存活的孙进程仍留在同一
+                  // 进程组，settle 后可整组跟踪与关闭。
+                  // stdin = ignore：等待输入的命令立刻 EOF 退出，而不是挂到超时
+                  const proc = spawnAgentCommand(workspaceRoot, command, shellEnv);
+                  child = proc;
+                  childPid = proc.pid ?? 0;
+                  if (childPid > 0) {
+                    config.servicesBridge?.track({
+                      sessionId,
+                      command,
+                      cwd: workspaceRoot,
+                      pid: childPid,
+                    });
+                  }
+                  // spawn 异步失败（shell 不存在/cwd 失效）必须兜底结算：
+                  // 无 error 监听会变成 unhandled 'error' 事件直接崩进程
+                  proc.on("error", (error) => {
+                    settle({
+                      ok: false,
+                      exitCode: -1,
+                      output: `failed to start command: ${error.message}`,
+                    });
+                  });
+                  proc.on("exit", (code) => {
+                    exitCode = code;
+                    // shell 退出 ≠ close：孙进程可能仍持有管道。给一个短暂收尾窗口把已产出
+                    // 的输出收完，窗口过后仍未 close 则按已收输出结算——否则 close 永不触发，
+                    // 工具与 exclusive 锁一起挂死（「运行中」无下文的根因）
+                    drainTimer = setTimeout(() => {
+                      settle({
+                        ok: !timedOut && code === 0,
+                        exitCode: code ?? 1,
+                        output: truncateOutput(combinedSoFar() || "(no output)"),
+                      });
+                    }, 1000);
+                  });
+                  proc.on("close", (code) => {
+                    // 与原 exec 契约一致：stdout 在前，stderr 以 [stderr] 标记拼接
+                    const combined =
+                      `${stdoutText}${stderrText ? `\n[stderr]\n${stderrText}` : ""}`.trim();
+                    settle({
+                      ok: !timedOut && code === 0,
+                      exitCode: code ?? 1,
+                      output: truncateOutput(combined || "(no output)"),
+                    });
+                  });
+                  proc.stdout?.on("data", (chunk) => appendChunk(String(chunk), false));
+                  proc.stderr?.on("data", (chunk) => appendChunk(String(chunk), true));
+                })();
+              },
+            );
+          },
+          abortSignal,
+          reportLockWait("terminal", toolCallId, "runTerminal"),
+        );
       },
     }),
     askUser: tool({

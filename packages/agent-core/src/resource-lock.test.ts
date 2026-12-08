@@ -1,8 +1,8 @@
 import { getEventListeners } from "node:events";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ResourceLock } from "./resource-lock";
+import { DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS, ResourceLock } from "./resource-lock";
 
 /**
  * 独占资源锁：
@@ -276,5 +276,124 @@ describe("ResourceLock", () => {
     finishA();
     await a;
     expect(getEventListeners(holdingSignal.signal, "abort")).toHaveLength(0);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("默认等锁上限是 5 分钟（可传 0 关闭）", () => {
+    expect(DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS).toBe(300_000);
+  });
+
+  it("持锁者永不 settle：等锁超上限 reject lock_timeout，后继仍不得越过持锁者", async () => {
+    const lock = new ResourceLock();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const events: string[] = [];
+    let finishA!: () => void;
+    let bStarted = false;
+
+    const a = lock.run("agent-a", "terminal", async () => {
+      await new Promise<void>((resolve) => {
+        finishA = resolve;
+      });
+      return "a";
+    });
+    await delay(0);
+    expect(lock.currentHolder).toBe("agent-a");
+
+    const b = lock.run(
+      "agent-b",
+      "write",
+      async () => {
+        bStarted = true;
+        return "b";
+      },
+      undefined,
+      { acquireTimeoutMs: 20 },
+    );
+    const c = lock.run("agent-c", "write", async () => {
+      events.push("c-start");
+      return "c";
+    });
+
+    await expect(b).rejects.toThrow("lock_timeout");
+    await expect(b).rejects.toMatchObject({ code: "lock_timeout", label: "write", holder: "agent-a" });
+    expect(bStarted).toBe(false);
+    // 超时同样保持队位：A 还占着锁，C 不得越过
+    expect(lock.currentHolder).toBe("agent-a");
+    await delay(30);
+    expect(events).toEqual([]);
+
+    // 日志只带 label / holder / 时长，不带命令或文件内容
+    const logged = warn.mock.calls.map((args) => String(args[0])).join("\n");
+    expect(logged).toContain("[resource-lock] 等锁超时");
+    expect(logged).toContain("label=write");
+    expect(logged).toContain("holder=agent-a");
+
+    finishA();
+    await expect(a).resolves.toBe("a");
+    await expect(c).resolves.toBe("c");
+    expect(events).toEqual(["c-start"]);
+    expect(lock.currentHolder).toBeNull();
+  });
+
+  it("等锁上限未到就被 abort：立即按中断收场，不报 lock_timeout", async () => {
+    const lock = new ResourceLock();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const controller = new AbortController();
+    let finishA!: () => void;
+
+    const a = lock.run("a", "terminal", async () => {
+      await new Promise<void>((resolve) => {
+        finishA = resolve;
+      });
+      return "a";
+    });
+    await delay(0);
+
+    const b = lock.run("b", "write", async () => "b", controller.signal, {
+      acquireTimeoutMs: 5_000,
+    });
+    await delay(5);
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(b).rejects.toThrow("已中断（暂停或取消）");
+    expect(Date.now() - abortedAt).toBeLessThan(1_000);
+    expect(warn).not.toHaveBeenCalled();
+
+    finishA();
+    await expect(a).resolves.toBe("a");
+  });
+
+  it("等锁状态回调：排队时 true→false 并带 holder，锁空闲时零回调", async () => {
+    const lock = new ResourceLock();
+    const idleCalls: boolean[] = [];
+    await lock.run("idle", "write", async () => "ok", undefined, {
+      onWait: (waiting) => idleCalls.push(waiting),
+    });
+    expect(idleCalls).toEqual([]);
+
+    const seen: Array<{ waiting: boolean; holder: string | null }> = [];
+    let finishA!: () => void;
+    const a = lock.run("a", "terminal", async () => {
+      await new Promise<void>((resolve) => {
+        finishA = resolve;
+      });
+      return "a";
+    });
+    await delay(0);
+    const b = lock.run("b", "terminal", async () => "b", undefined, {
+      onWait: (waiting, info) => seen.push({ waiting, holder: info.holder }),
+    });
+    expect(seen).toEqual([{ waiting: true, holder: "a" }]);
+
+    finishA();
+    await a;
+    await expect(b).resolves.toBe("b");
+    expect(seen).toEqual([
+      { waiting: true, holder: "a" },
+      { waiting: false, holder: null },
+    ]);
   });
 });

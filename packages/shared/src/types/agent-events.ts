@@ -9,6 +9,9 @@ export interface ToolDefinition {
   risk: ToolRisk;
 }
 
+/** 独占资源种类（写 / 终端 / 浏览器互斥），等锁状态透出用 */
+export type ExclusiveLockLabel = "write" | "terminal" | "browser";
+
 export interface ToolProgressEvent {
   toolCallId: string;
   toolName: string;
@@ -16,6 +19,11 @@ export interface ToolProgressEvent {
   percent?: number;
   /** 运行中输出尾部（发送侧限量保留），供「进程」节实时刷新 */
   outputTail?: string;
+  /**
+   * 正在等这类独占资源锁（「排队」而非「在跑」）；缺省表示已拿到锁或无需排队。
+   * 等待期间 message 形如 `waiting-lock:terminal`，拿到锁后该字段消失。
+   */
+  waitingLock?: ExclusiveLockLabel;
 }
 
 /** 运行级状态，事件流之外的粗粒度快照（UI 状态机与 main 侧一致）。 */

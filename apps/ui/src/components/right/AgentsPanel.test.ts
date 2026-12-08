@@ -152,3 +152,32 @@ describe("AgentsPanel 子任务取消入口", () => {
     expect(alert.text()).toContain("清理中");
   });
 });
+
+describe("AgentsPanel 会话结束后不残留运行中", () => {
+  it("running 节点随会话终态收口为 ended：不再显示运行中，改为「已结束 · 未收到终态」", async () => {
+    const panel = await mountPanel([node({ status: "running" })]);
+    expect(panel.text()).toContain("运行中");
+
+    useAgentsStore().settleRun("s1");
+    await flushPromises();
+
+    const text = panel.text();
+    expect(text).not.toContain("运行中");
+    expect(text).toContain("已结束");
+    // 说明同时进消息流，不只是改状态标签
+    expect(text).toContain("没有收到这个子任务的终态");
+    // 运行中的取消入口随终态消失
+    expect(panel.find('button[aria-label="取消子任务"]').exists()).toBe(false);
+  });
+
+  it("真实终态（done）的节点不受收口影响，仍显示完成", async () => {
+    const panel = await mountPanel([node({ status: "done", result: "做完了" })]);
+
+    useAgentsStore().settleRun("s1");
+    await flushPromises();
+
+    const text = panel.text();
+    expect(text).toContain("完成");
+    expect(text).not.toContain("已结束");
+  });
+});

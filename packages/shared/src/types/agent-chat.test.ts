@@ -99,6 +99,59 @@ describe("applyStreamToParts", () => {
     });
   });
 
+  it("等锁进度写入 waitingLock，拿到锁/结束时清除", () => {
+    const parts: ChatMessagePart[] = [];
+    applyStreamToParts(parts, {
+      type: "tool_start",
+      sessionId: "s",
+      toolCallId: "t1",
+      toolName: "runTerminal",
+      args: { command: "pnpm test" },
+    });
+    // 排队中：message 与字段同时透出，界面可区分「在跑」和「在排队」
+    applyStreamToParts(parts, {
+      type: "tool_progress",
+      sessionId: "s",
+      event: {
+        toolCallId: "t1",
+        toolName: "runTerminal",
+        message: "waiting-lock:terminal",
+        waitingLock: "terminal",
+      },
+    });
+    expect(parts[0]).toMatchObject({ message: "waiting-lock:terminal", waitingLock: "terminal" });
+
+    // 拿到锁：事件不带该字段，分段上的标记随之消失
+    applyStreamToParts(parts, {
+      type: "tool_progress",
+      sessionId: "s",
+      event: { toolCallId: "t1", toolName: "runTerminal", message: "运行中" },
+    });
+    expect(parts[0]).toMatchObject({ message: "运行中" });
+    expect((parts[0] as { waitingLock?: string }).waitingLock).toBeUndefined();
+
+    // 终态也不留标记
+    applyStreamToParts(parts, {
+      type: "tool_progress",
+      sessionId: "s",
+      event: {
+        toolCallId: "t1",
+        toolName: "runTerminal",
+        message: "waiting-lock:terminal",
+        waitingLock: "terminal",
+      },
+    });
+    applyStreamToParts(parts, {
+      type: "tool_end",
+      sessionId: "s",
+      toolCallId: "t1",
+      toolName: "runTerminal",
+      ok: true,
+      summary: "完成",
+    });
+    expect((parts[0] as { waitingLock?: string }).waitingLock).toBeUndefined();
+  });
+
   it("tool_progress 不改写终态分段；denied 分段不被后续 tool_end 覆盖", () => {
     const parts: ChatMessagePart[] = [];
     applyStreamToParts(parts, {

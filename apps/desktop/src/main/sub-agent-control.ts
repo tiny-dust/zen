@@ -34,6 +34,7 @@ const CANCELLABLE_STATUS: ReadonlySet<SubAgentStatus> = new Set<SubAgentStatus>(
 /** 只声明本模块用到的会话能力，便于单测与跨模块复用 */
 interface NodeLike {
   id: string;
+  /** 仅用于展示：agent-core 里子节点的 parentId 是 null，不能拿它判断是不是子任务 */
   parentId: string | null;
   status: SubAgentStatus;
 }
@@ -50,10 +51,23 @@ export interface SubAgentControlSession {
 
 const keyOf = (sessionId: string, agentId: string): string => `${sessionId}::${agentId}`;
 
-function findChild(session: SubAgentControlSession, agentId: string): NodeLike | null {
+/**
+ * 主节点身份：主节点随主会话启停，不参与单节点取消 / 重试。
+ * 树快照只含子节点（agent-core 的 snapshot 就是子节点集合），但渲染层会自造
+ * `main:<sessionId>` 根节点并可能把它的 id 回传，这里按身份排除而不是按 parentId
+ * （agent-core 给真实子节点的 parentId 就是 null，拿它当判据会把所有子任务误判成主节点）。
+ */
+function isMainNode(nodeId: string, sessionId: string): boolean {
+  return nodeId === sessionId || nodeId === "main" || nodeId === `main:${sessionId}`;
+}
+
+function findChild(
+  session: SubAgentControlSession,
+  sessionId: string,
+  agentId: string,
+): NodeLike | null {
   const node = session.agentTree?.agents.find((item) => item.id === agentId);
-  // 主节点（parentId=null）不属于「子任务」，按未找到处理
-  return node && node.parentId !== null ? node : null;
+  return node && !isMainNode(node.id, sessionId) ? node : null;
 }
 
 /**
@@ -69,7 +83,7 @@ export function isCancelPending(
   if (!pendingCancels.has(key)) {
     return false;
   }
-  const node = findChild(session, agentId);
+  const node = findChild(session, sessionId, agentId);
   if (!node || !CANCELLABLE_STATUS.has(node.status)) {
     pendingCancels.delete(key);
     return false;
@@ -86,7 +100,7 @@ export function assertRetryAllowed(
   if (!isValidAgentId(agentId)) {
     return { ok: false, code: "invalid_agent_id", error: "invalid agent id" };
   }
-  if (!findChild(session, agentId)) {
+  if (!findChild(session, sessionId, agentId)) {
     return { ok: false, code: "agent_not_found", error: "子 Agent 不存在于该会话" };
   }
   if (isCancelPending(session, sessionId, agentId)) {
@@ -116,7 +130,7 @@ export async function cancelSubAgent(
   if (typeof agentId !== "string" || !isValidAgentId(agentId)) {
     return { ok: false, code: "invalid_agent_id", error: "invalid agent id" };
   }
-  const node = findChild(session, agentId);
+  const node = findChild(session, sessionId, agentId);
   if (!node) {
     return { ok: false, code: "agent_not_found", error: "子 Agent 不存在于该会话" };
   }

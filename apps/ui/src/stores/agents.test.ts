@@ -195,3 +195,105 @@ describe("agents store 子任务取消与重试互斥", () => {
     expect(subAgentControlMessage(result)).toContain("清理中");
   });
 });
+
+describe("agents store 会话终态收口", () => {
+  function mount(nodes: AgentNodeState[]) {
+    const store = useAgentsStore();
+    store.ensureSession("s1");
+    store.applySnapshot({
+      sessionId: "s1",
+      agents: nodes,
+      concurrency: { limit: 3, running: 2 },
+    });
+    return store;
+  }
+
+  it("会话 done(stop) 收口：仍在推进的节点变 ended，不再显示运行中，也不谎报成功", () => {
+    const store = mount([
+      node({ id: "a1", status: "running" }),
+      node({ id: "a2", status: "queued" }),
+      node({ id: "a3", status: "waiting_deps" }),
+      node({ id: "a4", status: "waiting_user", waitingUser: true }),
+    ]);
+
+    store.settleRun("s1");
+
+    expect(store.nodes.map((item) => item.status)).toEqual([
+      "ended",
+      "ended",
+      "ended",
+      "ended",
+    ]);
+    // 不再占并发槽、不再等回答
+    expect(store.running).toBe(0);
+    expect(store.nodes.every((item) => item.waitingUser === false)).toBe(true);
+    // 终态时间与说明都能落到面板上
+    expect(store.nodes[0]?.endedAt).toBeTypeOf("number");
+    expect(store.nodes[0]?.log.at(-1)?.text).toContain("终态");
+    // 取消/重试入口按现有规则关闭：ended 既不能取消也不可重试
+    expect(store.canCancel(store.nodes[0]!)).toBe(false);
+    expect(store.canRetry(store.nodes[0]!)).toBe(false);
+  });
+
+  it("子任务真实终态不被收口覆盖", () => {
+    const store = mount([
+      node({ id: "a1", status: "done", result: "完成" }),
+      node({ id: "a2", status: "error", error: "失败" }),
+      node({ id: "a3", status: "cancelled" }),
+      node({ id: "a4", status: "running" }),
+    ]);
+    const logCounts = store.nodes.map((item) => item.log.length);
+
+    store.settleRun("s1");
+
+    expect(store.nodes.map((item) => item.status)).toEqual([
+      "done",
+      "error",
+      "cancelled",
+      "ended",
+    ]);
+    // 真实终态节点原样保留（连日志都不追加）
+    expect(store.nodes.slice(0, 3).map((item) => item.log.length)).toEqual(logCounts.slice(0, 3));
+  });
+
+  it("重复收口幂等：已 ended 的节点不再追加说明", () => {
+    const store = mount([node({ id: "a1", status: "running" })]);
+    store.settleRun("s1");
+    const after = store.nodes[0]?.log.length ?? 0;
+
+    store.settleRun("s1");
+
+    expect(store.nodes[0]?.status).toBe("ended");
+    expect(store.nodes[0]?.log.length).toBe(after);
+  });
+
+  it("后台会话收口落桶：切回该会话不残留运行中", () => {
+    const store = mount([node({ id: "a1", status: "running" })]);
+    store.ensureSession("s2");
+
+    store.settleRun("s1");
+    expect(store.nodes).toHaveLength(0);
+
+    store.ensureSession("s1");
+    expect(store.nodes[0]?.status).toBe("ended");
+  });
+
+  it("切会话后旧树不残留在当前视图", () => {
+    const store = mount([node({ id: "a1", status: "running" })]);
+
+    store.ensureSession("s2");
+
+    expect(store.nodes).toHaveLength(0);
+    expect(store.sessionId).toBe("s2");
+  });
+
+  it("会话被删除：dropSession 丢弃该会话的树", () => {
+    const store = mount([node({ id: "a1", status: "running" })]);
+    store.ensureSession("s2");
+    store.dropSession("s1");
+
+    store.ensureSession("s1");
+    expect(store.nodes).toHaveLength(0);
+    expect(store.running).toBe(0);
+  });
+});

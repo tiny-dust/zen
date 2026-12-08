@@ -332,6 +332,80 @@ describe("runTerminal 卡死回归（孙进程持有 stdio 管道）", () => {
   });
 });
 
+describe("runTerminal 环境准备超时 + 等锁可见性", () => {
+  type TerminalResult = { ok: boolean; exitCode: number; output: string };
+  const progressEvents = () =>
+    events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "tool_progress" }> =>
+        event.type === "tool_progress",
+    );
+
+  it("shell 环境快照永不 resolve：120s deadline 结算为 timeout:env_prepare，不挂死", async () => {
+    // 计时器只在 spawn 之后才装时，这里的快照挂住会让工具永久「运行中」
+    const tools = buildToolSet(workspaceRoot, emit, "sess-tools", config(), noopHooks, {
+      shellEnv: () => new Promise(() => {}),
+    });
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const pending = (
+        execTool(tools.runTerminal, { command: "echo hi" }) as Promise<TerminalResult>
+      ).then((result) => {
+        settled = true;
+        return result;
+      });
+
+      await vi.advanceTimersByTimeAsync(119_000);
+      // 默认上限仍是 120s，没有被缩短
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      expect(result.exitCode).toBe(-1);
+      expect(result.output).toContain("timeout:env_prepare");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("等终端锁时透出 waiting-lock:terminal，拿到锁后该字段消失", async () => {
+    const lock = new ResourceLock();
+    let releaseHolder!: () => void;
+    const holder = lock.run("other-agent", "terminal", async () => {
+      await new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      return "held";
+    });
+    // 让持锁任务真正拿到锁（run 的 holder 在第一个 microtask 后才落定）
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lock.currentHolder).toBe("other-agent");
+    const tools = buildToolSet(workspaceRoot, emit, "sess-tools", config(), noopHooks, {
+      resourceLock: lock,
+      ownerLabel: "agent",
+    });
+
+    const running = execTool(tools.runTerminal, { command: "echo locked" }) as Promise<TerminalResult>;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const waiting = progressEvents()[0];
+    expect(waiting?.event.message).toBe("waiting-lock:terminal");
+    expect(waiting?.event.waitingLock).toBe("terminal");
+    expect(waiting?.event.toolCallId).toBe("tc-1");
+
+    releaseHolder();
+    const result = await running;
+    await holder;
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("locked");
+
+    // 拿到锁后补一条不带 waitingLock 的进度：界面据此把「排队」改回「在跑」
+    const cleared = progressEvents().find((event) => !event.event.waitingLock);
+    expect(cleared?.event.message).toBe("运行中");
+  });
+});
+
 describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
   it("askUser 挂起等待并回发 ask_resolved", async () => {
     const asked: string[] = [];

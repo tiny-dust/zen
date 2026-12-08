@@ -1,4 +1,4 @@
-import { IconCircleCheck as CheckCircle2, IconCircleDashed as CircleDashed, IconClockHour3 as Clock3, IconLoader2 as Loader2, IconCircleX as XCircle } from "@tabler/icons-vue";
+import { IconCircleCheck as CheckCircle2, IconCircleDashed as CircleDashed, IconCircleMinus as CircleMinus, IconClockHour3 as Clock3, IconLoader2 as Loader2, IconCircleX as XCircle } from "@tabler/icons-vue";
 import { defineStore } from "pinia";
 import type { Component } from "vue";
 import { computed, ref } from "vue";
@@ -8,8 +8,14 @@ import type { AgentNodeState, AgentStreamEvent, SubAgentStatus } from "@zen/shar
 import { createSessionBuckets } from "@/stores/session-buckets";
 import { i18n } from "@/locales";
 
-/** UI 侧 Agent 节点（与 shared AgentNodeState 对齐） */
-export type AgentNode = AgentNodeState;
+/**
+ * UI 侧节点状态：shared 状态机 + 本地收敛值 `ended`。
+ * `ended` 只表示「会话已经结束，但这个子任务没等到自己的终态」——既不当成功，也不当运行中。
+ */
+export type AgentUiStatus = SubAgentStatus | "ended";
+
+/** UI 侧 Agent 节点（与 shared AgentNodeState 对齐，状态多一个本地收敛值） */
+export type AgentNode = Omit<AgentNodeState, "status"> & { status: AgentUiStatus };
 
 /** 子任务取消的 UI 侧状态：取消中 / 已取消 / 清理失败（附桌面侧原因码） */
 export type SubAgentCancelPhase = "cancelling" | "cancelled" | "cleanup_failed";
@@ -28,8 +34,8 @@ export interface SubAgentControlResult {
   error?: string;
 }
 
-/** 仍在推进、可被取消的状态（与桌面 cancelSubAgent 的可取消集合一致） */
-const CANCELLABLE_STATUS: ReadonlySet<SubAgentStatus> = new Set<SubAgentStatus>([
+/** 仍在推进 / 可被取消的状态（与桌面 cancelSubAgent 的可取消集合一致；ended 属终态不在其中） */
+const CANCELLABLE_STATUS: ReadonlySet<AgentUiStatus> = new Set<AgentUiStatus>([
   "queued",
   "waiting_deps",
   "waiting_user",
@@ -69,7 +75,7 @@ export function subAgentControlMessage(result: { code?: string; error?: string }
 
 /** 子 Agent 状态展示元信息：图标、文案、颜色（AgentsPanel / AgentsSection 共用） */
 export const SUB_AGENT_STATUS_META: Record<
-  SubAgentStatus,
+  AgentUiStatus,
   { label: string; icon: Component; cls: string }
 > = {
   queued: {
@@ -119,6 +125,14 @@ export const SUB_AGENT_STATUS_META: Record<
       return i18n.global.t("app.agents.status.cancelled");
     },
     icon: XCircle,
+    cls: "text-[var(--color-dim)]",
+  },
+  // 会话已结束、但这个子任务没等到自己的终态：显示「已结束·未收到终态」，不冒充完成/运行中
+  ended: {
+    get label() {
+      return i18n.global.t("app.agents.status.ended");
+    },
+    icon: CircleMinus,
     cls: "text-[var(--color-dim)]",
   },
 };
@@ -410,6 +424,47 @@ export const useAgentsStore = defineStore("agents", () => {
     running.value = 0;
   }
 
+  /**
+   * 会话级终态收口：run 已经结束（done / error），但有些子任务没等到自己的终态事件。
+   * 把这些仍在推进的节点收敛为 `ended`——面板因此不再显示「运行中」，也不谎报成功；
+   * 已有真实终态（done / error / cancelled）的节点原样保留，不被覆盖。
+   */
+  function settleRun(forSessionId: string) {
+    const at = Date.now();
+    applyToSession(forSessionId, (state) => {
+      let settled = 0;
+      state.nodes = state.nodes.map((node) => {
+        if (!CANCELLABLE_STATUS.has(node.status)) {
+          return node;
+        }
+        settled += 1;
+        return {
+          ...node,
+          status: "ended" as const,
+          endedAt: node.endedAt ?? at,
+          // 运行已结束：不再等回答、不再占并发槽
+          waitingUser: false,
+          busyResource: null,
+          log: [...node.log, { t: at, text: i18n.global.t("app.agents.endedNoTerminal") }],
+        };
+      });
+      if (settled > 0) {
+        state.running = 0;
+      }
+    });
+  }
+
+  /** 会话被删除 / 桥接失效：丢弃它的 Agent 树，避免旧节点残留在面板 */
+  function dropSession(forSessionId: string) {
+    if (forSessionId === buckets.activeKey) {
+      nodes.value = [];
+      selectedId.value = "";
+      running.value = 0;
+      return;
+    }
+    buckets.drop(forSessionId);
+  }
+
   function handleStreamEvent(event: AgentStreamEvent) {
     if (event.type === "agent_tree") {
       applySnapshot(event);
@@ -439,6 +494,8 @@ export const useAgentsStore = defineStore("agents", () => {
     canCancel,
     canRetry,
     cancelStateOf,
+    settleRun,
+    dropSession,
     clear,
   };
 });

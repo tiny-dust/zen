@@ -1,6 +1,12 @@
 import type { CliRuntimeId } from "./cli-runtime";
 import type { ReasoningEffort } from "./model";
-import type { AgentDoneReason, AgentRunStatus, AgentStreamEvent, ToolCallState } from "./agent-events";
+import type {
+  AgentDoneReason,
+  AgentRunStatus,
+  AgentStreamEvent,
+  ExclusiveLockLabel,
+  ToolCallState,
+} from "./agent-events";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
@@ -45,6 +51,8 @@ export type ChatMessagePart =
       message?: string;
       /** 进度事件提供的百分比（0–100） */
       percent?: number;
+      /** 正在等这类独占资源锁（排队中）；拿到锁或结束时清除 */
+      waitingLock?: ExclusiveLockLabel;
       /** 结束后的结果摘要 */
       summary?: string;
       /** 错误或拒绝原因 */
@@ -117,6 +125,8 @@ export function applyStreamToParts(
       part.state = "running";
       part.message = event.event.message;
       part.percent = Number.isFinite(event.event.percent) ? Math.max(0, Math.min(100, event.event.percent as number)) : undefined;
+      // 等锁标记随进度事件整体覆盖：拿到锁后事件不带该字段，标记随之消失
+      part.waitingLock = event.event.waitingLock;
     }
     return;
   }
@@ -127,6 +137,8 @@ export function applyStreamToParts(
     part.summary = event.summary;
     part.error = part.state === "denied" || !event.ok ? event.summary : undefined;
     part.output = event.output;
+    // 结束就是结束了：等锁标记不应留在终态上（超时/取消也会走到这里）
+    part.waitingLock = undefined;
   } else {
     parts.push({ type: "tool", toolCallId: event.toolCallId, toolName: event.toolName, state: event.state ?? (event.ok ? "ok" : "error"), summary: event.summary, output: event.output, error: !event.ok ? event.summary : undefined });
   }
