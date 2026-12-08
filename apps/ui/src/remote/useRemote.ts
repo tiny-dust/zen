@@ -204,6 +204,30 @@ function numberOrNull(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * 上游（飞书项目工单）状态名：只收字符串，去空白后截断 40 字符（与中继下发口径一致）。
+ * 非字符串、空串一律 null（= 未核对，不渲染徽标）。
+ */
+function upstreamStatusOrNull(value: unknown) {
+  if (typeof value !== "string") return null;
+  return value.trim().slice(0, 40) || null;
+}
+
+/** 上游活跃标记：只收布尔；字符串 "false"、0/1 一律 null（= 未核对，不算离开允许状态） */
+function upstreamActiveOrNull(value: unknown) {
+  return typeof value === "boolean" ? value : null;
+}
+
+/**
+ * 停推原因码：旧中继可能仍下发 `upstream_inactive:<状态名>`，状态名已单独在 upstreamStatus，
+ * 这里统一归一成 `upstream_inactive`，避免手机把机器码原文显示给用户。
+ */
+function workBlockedReasonOrNull(value: unknown) {
+  if (typeof value !== "string" || !value) return null;
+  if (value === "upstream_inactive" || value.startsWith("upstream_inactive:")) return "upstream_inactive";
+  return value;
+}
+
 function readWorkSummary(value: unknown): RemoteWorkItem | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -222,6 +246,8 @@ function readWorkSummary(value: unknown): RemoteWorkItem | null {
     hasSession: raw.hasSession === true,
     kind: isWorkItemKind(raw.kind) ? raw.kind : null,
     confirmReason: isWorkItemConfirmReason(raw.confirmReason) ? raw.confirmReason : null,
+    upstreamStatus: upstreamStatusOrNull(raw.upstreamStatus),
+    upstreamActive: upstreamActiveOrNull(raw.upstreamActive),
   };
 }
 
@@ -295,7 +321,7 @@ function readWorkDetail(value: unknown): RemoteWorkItemDetailView | null {
     item: {
       ...summary,
       goal: typeof item.goal === "string" ? item.goal : "",
-      blockedReason: textOrNull(item.blockedReason),
+      blockedReason: workBlockedReasonOrNull(item.blockedReason),
       sources,
     },
     session: readWorkSession(raw.session),

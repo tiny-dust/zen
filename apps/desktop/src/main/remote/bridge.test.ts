@@ -938,6 +938,15 @@ describe("RemoteBridge", () => {
     await workRequest(socket, { type: "request", id: "f1", action: "work.items.list", status: "todo" });
     expect(listWorkItemPage).toHaveBeenLastCalledWith("ou_self", { status: "todo" });
 
+    // 新增的 unhandled 分组同样原样下传（白名单 = shared 枚举）
+    await workRequest(socket, {
+      type: "request",
+      id: "f5",
+      action: "work.items.list",
+      status: "unhandled",
+    });
+    expect(listWorkItemPage).toHaveBeenLastCalledWith("ou_self", { status: "unhandled" });
+
     // 未知分组 / 具体状态冒充分组 / 非字符串 → 一律非法请求，不静默当「全部」
     for (const frame of [
       { type: "request", id: "f2", action: "work.items.list", status: "pending" },
@@ -995,6 +1004,51 @@ describe("RemoteBridge", () => {
     workItems = [workItem({ blockedReason: "dir_missing" })];
     const known = await workRequest(socket, { type: "request", id: "b2", action: "work.items.get", itemId: "w1" });
     expect(known).toMatchObject({ ok: true, data: { item: { blockedReason: "dir_missing" } } });
+  });
+
+  it("上游状态随摘要与详情下发：停推原因归一为 upstream_inactive，状态名单独带出", async () => {
+    const socket = await ready();
+    workItems = [workItem({ status: "advancing", upstreamStatus: "进行中", upstreamActive: true })];
+    const list = await workRequest(socket, { type: "request", id: "up1", action: "work.items.list" });
+    expect(list).toMatchObject({ ok: true, data: { items: [{ upstreamStatus: "进行中", upstreamActive: true }] } });
+    const detail = await workRequest(socket, { type: "request", id: "up2", action: "work.items.get", itemId: "w1" });
+    expect(detail).toMatchObject({ ok: true, data: {
+      item: { status: "advancing", upstreamStatus: "进行中", upstreamActive: true, blockedReason: null },
+    } });
+
+    // 上游已结束：原因码只到 upstream_inactive，状态名走 upstreamStatus；本地状态不变（结束 != 完成）
+    workItems = [workItem({ status: "advancing", blockedReason: "upstream_inactive:已结束",
+      upstreamStatus: "已结束", upstreamActive: false })];
+    const stopped = await workRequest(socket, { type: "request", id: "up3", action: "work.items.get", itemId: "w1" });
+    expect(stopped).toMatchObject({ ok: true, data: { item: {
+      blockedReason: "upstream_inactive", upstreamStatus: "已结束", upstreamActive: false, status: "advancing",
+    } } });
+    expect(JSON.stringify(stopped)).not.toContain("upstream_inactive:已结束");
+
+    // 未核对：两个字段都是明确 null，手机端据此不渲染上游徽标
+    workItems = [workItem()];
+    const unknown = await workRequest(socket, { type: "request", id: "up4", action: "work.items.get", itemId: "w1" });
+    expect(unknown).toMatchObject({ ok: true, data: { item: { upstreamStatus: null, upstreamActive: null } } });
+  });
+
+  it("上游字段白名单：ID 形态置 null、状态名截断 40、非布尔置 null，未知原因仍 run_failed", async () => {
+    const socket = await ready();
+    // open_id / chat_id 形态不是状态名：一律不下发
+    workItems = [workItem({ upstreamStatus: "ou_8f3d2a1c9b", upstreamActive: true })];
+    const leaked = await workRequest(socket, { type: "request", id: "uw1", action: "work.items.get", itemId: "w1" });
+    expect(leaked).toMatchObject({ ok: true, data: { item: { upstreamStatus: null, upstreamActive: true } } });
+    expect(JSON.stringify(leaked)).not.toContain("ou_8f3d2a1c9b");
+
+    // 超长状态名截断到 40；非布尔的 active 按未核对处理
+    workItems = [workItem({ upstreamStatus: "进".repeat(60), upstreamActive: "false" as unknown as boolean })];
+    const clipped = await workRequest(socket, { type: "request", id: "uw2", action: "work.items.get", itemId: "w1" });
+    expect(clipped).toMatchObject({ ok: true, data: { item: { upstreamStatus: "进".repeat(40), upstreamActive: null } } });
+
+    // 只有 upstream_inactive 前缀才归一；其它未知原因（可能含路径）仍是 run_failed
+    workItems = [workItem({ blockedReason: "upstream_paused:/Users/reynold/secret-dir" })];
+    const other = await workRequest(socket, { type: "request", id: "uw3", action: "work.items.get", itemId: "w1" });
+    expect(other).toMatchObject({ ok: true, data: { item: { blockedReason: "run_failed" } } });
+    expect(JSON.stringify(other)).not.toContain("/Users/reynold");
   });
   it("work 写动作：view 档位一律 read-only 且无副作用，记忆列表仍可读", async () => {
     const socket = await ready();

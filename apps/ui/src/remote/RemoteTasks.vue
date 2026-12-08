@@ -156,6 +156,14 @@ function workBlockedText(reason: string) {
   return (workCopy.blocked as Record<string, string>)[reason] ?? reason;
 }
 
+/**
+ * 上游（飞书项目工单）徽标：只有桌面读到工单状态才显示。
+ * 离开允许状态只换描边/文字色，不写成「完成」或「失败」；手机端没有推进动作。
+ */
+function upstreamBadgeText(status: string | null | undefined) {
+  return status ? workCopy.upstream.badge.replace("{status}", status) : "";
+}
+
 function sourceKindText(kind: string) {
   return kind === "minutes" ? workCopy.sourceMinutes : workCopy.sourceChat;
 }
@@ -411,6 +419,14 @@ function onTouchEnd() {
                   <span class="remote-task-meta">
                     <span class="remote-work-status">{{ workStatusText(item.status) }}</span>
                     <span class="remote-work-kind">{{ kindText(item.kind) }}</span>
+                    <!-- 上游状态：读到工单状态才显示；离开允许状态只换颜色，不写成完成/失败 -->
+                    <span
+                      v-if="upstreamBadgeText(item.upstreamStatus)"
+                      class="remote-work-upstream"
+                      :class="{ 'is-inactive': item.upstreamActive === false }"
+                      data-upstream-status
+                      :data-upstream-active="item.upstreamActive === false ? 'false' : item.upstreamActive === true ? 'true' : 'unknown'"
+                    >{{ upstreamBadgeText(item.upstreamStatus) }}</span>
                     <template v-if="item.ownerName">
                       <span aria-hidden="true">·</span>
                       <span>{{ item.ownerName }}</span>
@@ -505,6 +521,13 @@ function onTouchEnd() {
         <div class="remote-task-badges">
           <span class="remote-task-badge">{{ workStatusText(workItem.status) }}</span>
           <span class="remote-task-badge">{{ workCopy.kindLabel }}：{{ kindLabel }}</span>
+          <span
+            v-if="upstreamBadgeText(workItem.upstreamStatus)"
+            class="remote-task-badge remote-work-upstream"
+            :class="{ 'is-inactive': workItem.upstreamActive === false }"
+            data-upstream-status
+            :data-upstream-active="workItem.upstreamActive === false ? 'false' : workItem.upstreamActive === true ? 'true' : 'unknown'"
+          >{{ upstreamBadgeText(workItem.upstreamStatus) }}</span>
           <span v-if="workSession" class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</span>
         </div>
       </header>
@@ -672,10 +695,14 @@ function onTouchEnd() {
 .remote-work-auto { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
 .remote-work-auto-title { margin: 0; color: var(--color-txt-strong); font-size: 12px; font-weight: 600; letter-spacing: .04em; }
 .remote-work-auto-line { margin: 0; color: var(--color-mut); font-size: 12px; line-height: 1.6; }
-.remote-work-auto-note { margin: 2px 0 0; color: var(--color-warn-fg, var(--color-mut)); font-size: 12px; line-height: 1.6; }
+.remote-work-auto-note { margin: 2px 0 0; color: var(--color-accent-2); font-size: 12px; line-height: 1.6; }
 .remote-work-status { color: var(--color-mut); }
 .remote-work-kind { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-mut); font-size: 11px; }
-.remote-work-reason { color: var(--color-warn-fg, var(--color-mut)); font-size: 12px; }
+/* 上游状态徽标：默认沿用普通徽标色；离开允许状态只换描边与文字色，不说成完成/失败 */
+.remote-work-upstream { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-mut); font-size: 11px; }
+.remote-task-badge.remote-work-upstream { min-height: 24px; padding: 2px 10px; font-size: 12px; }
+.remote-work-upstream.is-inactive { border-color: var(--color-accent-2); color: var(--color-accent-2); }
+.remote-work-reason { color: var(--color-accent-2); font-size: 12px; }
 .remote-work-session-flag { color: var(--color-mut); }
 .remote-work-more { align-self: center; color: var(--color-mut); font-size: 12px; }
 .remote-work-notice { margin: 0; padding: 10px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side-sel); color: var(--color-txt-strong); font-size: 12px; line-height: 1.6; }

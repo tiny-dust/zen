@@ -750,7 +750,7 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
   assert.deepEqual(feed, {
     accountScope: "0a1b2c3d",
     items: [{ id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "zen",
-      updatedAt: 20, hasSession: true }],
+      updatedAt: 20, hasSession: true, upstreamStatus: null, upstreamActive: null }],
     nextCursor: "page3",
     auto: { autoAdvance: true, hasWorkspace: true, collecting: false,
       lastRun: { at: 30, ok: true, itemsNew: 2, error: null }, dayPolicyNote: "今天不是工作日" },
@@ -804,7 +804,8 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
   const detailBody = await detailed.json();
   assert.deepEqual(detailBody, {
     item: { id: "w1", title: "上线汇报", status: "waiting_user", ownerName: null, dueAt: null, projectHint: null,
-      updatedAt: 20, hasSession: true, goal: "整理上线", blockedReason: "dir_missing",
+      updatedAt: 20, hasSession: true, upstreamStatus: null, upstreamActive: null,
+      goal: "整理上线", blockedReason: "dir_missing",
       sources: [{ kind: "chat", name: "项目群", authorName: "Ann", sentAt: 10, excerpt: "麻烦跟进" }] },
     session: { sessionId: "s1", state: "waiting_approval", title: "推进上线", lastActivityAt: 40, note: null },
   });
@@ -818,7 +819,7 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
     session: { sessionId: "gone", state: "?" } } });
   assert.deepEqual(await (await bare).json(), {
     item: { id: "w2", title: "待推进", status: "todo", ownerName: null, dueAt: null, projectHint: null, updatedAt: 0,
-      hasSession: false, goal: "", blockedReason: null, sources: [] },
+      hasSession: false, upstreamStatus: null, upstreamActive: null, goal: "", blockedReason: null, sources: [] },
     session: { sessionId: "gone", state: "unknown", title: null, lastActivityAt: null, note: null },
   });
 
@@ -833,6 +834,56 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
   const brokenDetailFrame = await next(a);
   send(a, { type: "response", id: brokenDetailFrame.id, ok: true, data: { session: null } });
   assert.equal((await brokenDetail).status, 502);
+});
+
+test("work item upstream fields and reason codes pass the whitelist without business parsing", options, async (t) => {
+  const f = await fixture(t);
+  const a = await device(f.url, "a");
+  const headers = auth(await pair(f.url, a, "a"));
+  const emptyFeed = (items: unknown[]) => ({ accountScope: "0a1b2c3d", items, nextCursor: null,
+    auto: { autoAdvance: false, hasWorkspace: false, collecting: false, lastRun: null, dayPolicyNote: null } });
+
+  // 列表：合法值原样透出；超长/类型不对置 null；40 字符边界仍透出（只按字符数收敛，不判断业务含义）。
+  const listing = fetch(f.url + "/api/work-items", { headers });
+  const listFrame = await next(a);
+  send(a, { type: "response", id: listFrame.id, ok: true, data: emptyFeed([
+    { id: "w1", title: "进行中", status: "advancing", upstreamStatus: "进行中", upstreamActive: true },
+    { id: "w2", title: "超长与字符串布尔", status: "todo", upstreamStatus: "状".repeat(41), upstreamActive: "false" },
+    { id: "w3", title: "类型不对", status: "todo", upstreamStatus: 42, upstreamActive: 1,
+      workspacePath: "/Users/secret", apiKey: "SECRET" },
+    { id: "w4", title: "边界", status: "todo", upstreamStatus: "状".repeat(40), upstreamActive: false },
+  ]) });
+  const listed = await listing;
+  assert.equal(listed.status, 200);
+  const feedBody = await listed.json() as { items: Array<Record<string, unknown>> };
+  assert.deepEqual(feedBody.items.map((item: Record<string, unknown>) => [item.upstreamStatus, item.upstreamActive]),
+    [["进行中", true], [null, null], [null, null], ["状".repeat(40), false]]);
+  assert.equal(JSON.stringify(feedBody).includes("SECRET"), false);
+  assert.equal(JSON.stringify(feedBody).includes("/Users/"), false);
+
+  // 详情：upstream_inactive 原样返回；旧拼接串与白名单外的原文一律归 run_failed，中继不解析业务文案。
+  const cases: Array<[unknown, string | null]> = [
+    ["upstream_inactive", "upstream_inactive"],
+    ["upstream_inactive:已结束", "run_failed"],
+    ["owner_unknown", "owner_unknown"],
+    ["/Users/secret/run.log", "run_failed"],
+    ["", null],
+    [null, null],
+  ];
+  for (const [reason, expected] of cases) {
+    const detail = fetch(f.url + "/api/work-items/w1", { headers });
+    const detailFrame = await next(a);
+    send(a, { type: "response", id: detailFrame.id, ok: true, data: {
+      item: { id: "w1", title: "上线汇报", status: "waiting_user", upstreamStatus: "已结束", upstreamActive: false,
+        blockedReason: reason, workspacePath: "/Users/secret", apiKey: "SECRET" },
+      session: null,
+    } });
+    const detailBody = await (await detail).json() as { item: Record<string, unknown> };
+    assert.equal(detailBody.item.blockedReason, expected, String(reason));
+    assert.deepEqual([detailBody.item.upstreamStatus, detailBody.item.upstreamActive], ["已结束", false]);
+    assert.equal(JSON.stringify(detailBody).includes("SECRET"), false);
+    assert.equal(JSON.stringify(detailBody).includes("/Users/"), false);
+  }
 });
 
 test("work item endpoints need pairing, validate paging, and map desktop rejections", options, async (t) => {

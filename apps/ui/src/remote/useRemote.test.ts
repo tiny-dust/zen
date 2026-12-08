@@ -633,3 +633,71 @@ describe("useRemote 飞书集成记忆", () => {
     expect(pairingStore.remove).not.toHaveBeenCalled();
   });
 });
+
+describe("useRemote 飞书收集（上游状态）", () => {
+  it("解析 upstreamStatus / upstreamActive，非法值一律 null", async () => {
+    workFeed = {
+      ...workFeed,
+      items: [
+        { ...workItem, id: "w1", upstreamStatus: " 进行中 ", upstreamActive: true },
+        { ...workItem, id: "w2", upstreamStatus: 42, upstreamActive: "false" },
+        { ...workItem, id: "w3", upstreamStatus: "x".repeat(50), upstreamActive: null },
+      ],
+    };
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await flushPromises();
+
+    expect(app.api.workItems.value[0]).toEqual(expect.objectContaining({
+      upstreamStatus: "进行中", upstreamActive: true,
+    }));
+    // 类型不对（数字 / 字符串 "false"）不能当成合法值渲染
+    expect(app.api.workItems.value[1]!.upstreamStatus).toBeNull();
+    expect(app.api.workItems.value[1]!.upstreamActive).toBeNull();
+    // 状态名截断 40 字符；upstreamActive null 表示未核对
+    expect(app.api.workItems.value[2]!.upstreamStatus).toHaveLength(40);
+    expect(app.api.workItems.value[2]!.upstreamActive).toBeNull();
+  });
+
+  it("详情带上游字段，旧中继的 upstream_inactive:<状态名> 归一成原因码", async () => {
+    workDetails = {
+      ...workDetails,
+      w1: {
+        item: {
+          ...workItem,
+          goal: "把飞书任务推进到完成",
+          upstreamStatus: "已结束",
+          upstreamActive: false,
+          blockedReason: "upstream_inactive:已结束",
+          sources: [],
+        },
+        session: null,
+      },
+    };
+    const app = await ready();
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+
+    expect(app.api.workDetail.value?.item.upstreamStatus).toBe("已结束");
+    expect(app.api.workDetail.value?.item.upstreamActive).toBe(false);
+    // 状态名只在 upstreamStatus 里，原因码不带后缀，手机才不会显示机器码
+    expect(app.api.workDetail.value?.item.blockedReason).toBe("upstream_inactive");
+  });
+
+  it("缺字段时上游状态为 null，其它字段照旧（回归）", async () => {
+    const app = await ready();
+    await app.api.refreshWorkItems();
+    await flushPromises();
+
+    expect(app.api.workItems.value).toHaveLength(2);
+    expect(app.api.workItems.value[0]).toEqual(expect.objectContaining({
+      id: "w1", status: "todo", ownerName: "张三", upstreamStatus: null, upstreamActive: null,
+    }));
+
+    await app.api.openWorkItem("w1");
+    await flushPromises();
+    expect(app.api.workDetail.value?.item.upstreamStatus).toBeNull();
+    expect(app.api.workDetail.value?.item.upstreamActive).toBeNull();
+    expect(app.api.workDetail.value?.item.blockedReason).toBe("run_failed");
+  });
+});

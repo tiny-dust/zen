@@ -170,8 +170,24 @@ const WORK_ITEM_STATUSES = new Set(["pending_confirm", "todo", "advancing", "wai
 const WORK_ITEM_STATUS_GROUPS = new Set(["all", "todo", "advancing", "pending_confirm", "done"]);
 const WORK_SESSION_STATES = new Set(["created", "running", "waiting_approval", "waiting_user", "ended", "failed", "unknown"]);
 const WORK_SOURCE_KINDS = new Set(["chat", "minutes"]);
+// 允许下发的原因码；桌面已归一为单码，其余（可能含路径/命令，或旧版拼接串）一律归 run_failed。
+const WORK_BLOCKED_REASONS = new Set(["ambiguous", "dir_missing", "not_authorized", "owner_unknown", "run_failed", "upstream_inactive"]);
+const UPSTREAM_STATUS_MAX = 40;
 function safeNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+/** 上游状态名：只收非空且不超过 40 字符的字符串，其余置 null（手机据此决定是否渲染徽标） */
+function upstreamStatus(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 && value.length <= UPSTREAM_STATUS_MAX ? value : null;
+}
+/** 上游活跃标记：只收布尔，字符串 "false"、0/1 一律 null（= 未核对） */
+function upstreamActive(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+/** 原因码白名单：未知值（含 `upstream_inactive:状态名` 这类旧拼接串）归 run_failed，中继不解析业务文案 */
+function workBlockedReason(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null;
+  return WORK_BLOCKED_REASONS.has(value) ? value : "run_failed";
 }
 /** 飞书收集列表项：id/title 不合法整条丢弃，其余字段不合法逐项降级为 null，不把桌面字段整包透传 */
 function workItemSummary(value: unknown): Record<string, unknown> | null {
@@ -188,6 +204,9 @@ function workItemSummary(value: unknown): Record<string, unknown> | null {
     projectHint: shortText(value.projectHint, 100) ?? null,
     updatedAt: safeNumber(value.updatedAt) ?? 0,
     hasSession: value.hasSession === true,
+    // 上游状态只做展示：数据库里的原文（含状态名拼接）由桌面先归一，中继不再解析。
+    upstreamStatus: upstreamStatus(value.upstreamStatus),
+    upstreamActive: upstreamActive(value.upstreamActive),
   };
 }
 /** 来源摘要：kind 与 name 必须合法，其余字段截断或置 null（原文与链接不出设备） */
@@ -786,7 +805,7 @@ export async function createRelay(options: RelayOptions = {}) {
           item: {
             ...summary,
             goal: shortText(item.goal, 2_000) ?? "",
-            blockedReason: shortText(item.blockedReason, 64) ?? null,
+            blockedReason: workBlockedReason(item.blockedReason),
             sources: Array.isArray(item.sources) ? item.sources.map(workSource).filter(object).slice(0, 20) : [],
           },
           // 读不到会话就整体 null：手机显示「未关联/状态未同步」，不旁路新查询。

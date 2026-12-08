@@ -300,4 +300,27 @@ describe("手机端飞书写操作（真实 store / memory）", () => {
     expect(await request({ id: "other-rm", action: "work.memory.remove", memoryId: "m1" }))
       .toEqual({ type: "response", id: "other-rm", ok: true, data: { ok: false } });
   });
+
+  it("上游停推（真实 store）：列表与详情都带状态名，原因码归一为 upstream_inactive", async () => {
+    const id = seed("todo");
+    // 上游快照由采集侧写入：这里直接落列，模拟工单复查到「已结束」
+    state.db!.prepare("UPDATE wi_items SET upstream_status = ?, upstream_active = 0 WHERE id = ?")
+      .run("已结束", id);
+    expect(updateItem("ou_self", id, { status: "advancing", blockedReason: "upstream_inactive:已结束" }))
+      .toMatchObject({ status: "advancing" });
+
+    const list = await request({ id: "up-list", action: "work.items.list" });
+    expect(list).toMatchObject({ ok: true, data: {
+      items: [{ id, upstreamStatus: "已结束", upstreamActive: false }],
+    } });
+
+    const detail = await request({ id: "up-detail", action: "work.items.get", itemId: id });
+    expect(detail).toMatchObject({ ok: true, data: {
+      item: { status: "advancing", blockedReason: "upstream_inactive",
+        upstreamStatus: "已结束", upstreamActive: false },
+    } });
+    // 上游结束不等于本地完成：状态仍是推进中，也没有被执行失败
+    expect(JSON.stringify(detail)).not.toContain("upstream_inactive:已结束");
+    expect(JSON.stringify(detail)).not.toContain("run_failed");
+  });
 });

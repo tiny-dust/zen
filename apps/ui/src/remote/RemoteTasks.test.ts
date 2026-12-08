@@ -536,3 +536,76 @@ describe("remote Lark inbox actions and memory", () => {
     expect(body).not.toHaveProperty("workspacePath");
   });
 });
+
+describe("remote Lark upstream status", () => {
+  async function openLark(wrapper: ReturnType<typeof mount>) {
+    await openTasks(wrapper);
+    await buttonByText(wrapper, "飞书收集").trigger("click");
+    await flushPromises();
+  }
+
+  it("列表显示上游状态徽标，已结束只换样式、不算完成", async () => {
+    workItemsPage = {
+      ...workItemsPage,
+      items: [
+        { id: "w1", title: "整理飞书任务", status: "todo", ownerName: "张三", dueAt: null,
+          projectHint: null, updatedAt, hasSession: true, upstreamStatus: "进行中", upstreamActive: true },
+        { id: "w2", title: "补齐周报", status: "advancing", ownerName: null, dueAt: null,
+          projectHint: null, updatedAt, hasSession: false, upstreamStatus: "已结束", upstreamActive: false },
+      ],
+    };
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+
+    const badges = wrapper.findAll(".remote-work-upstream");
+    expect(badges.map((item) => item.text())).toEqual(["上游：进行中", "上游：已结束"]);
+    expect(badges[0]!.attributes("data-upstream-active")).toBe("true");
+    expect(badges[0]!.classes()).not.toContain("is-inactive");
+    expect(badges[1]!.attributes("data-upstream-active")).toBe("false");
+    expect(badges[1]!.classes()).toContain("is-inactive");
+    // 上游结束不改任务状态：仍然是待推进 / 推进中
+    expect(wrapper.findAll(".remote-work-status").map((item) => item.text())).toEqual(["待推进", "推进中"]);
+  });
+
+  it("详情显示上游徽标与「不等于完成」文案，不冒充执行失败", async () => {
+    workItemPage = {
+      item: {
+        ...workItemPage.item,
+        upstreamStatus: "已结束",
+        upstreamActive: false,
+        blockedReason: "upstream_inactive",
+      },
+      session: null,
+    };
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+
+    const badge = wrapper.get(".remote-work-detail .remote-work-upstream");
+    expect(badge.text()).toBe("上游：已结束");
+    expect(badge.classes()).toContain("is-inactive");
+    expect(badge.attributes("data-upstream-active")).toBe("false");
+
+    expect(wrapper.text()).toContain("上游已结束/已关闭，已停止自动推进");
+    expect(wrapper.text()).toContain("这不等于任务完成");
+    // 不能落到通用的执行失败文案，也不能把机器码直接显示给用户
+    expect(wrapper.text()).not.toContain("推进执行失败");
+    expect(wrapper.text()).not.toContain("run_failed");
+  });
+
+  it("没有上游字段时列表与详情都不出现徽标（回归）", async () => {
+    const wrapper = await mountPaired();
+    await openLark(wrapper);
+
+    expect(wrapper.findAll(".remote-work-item")).toHaveLength(2);
+    expect(wrapper.findAll(".remote-work-upstream")).toHaveLength(0);
+
+    await wrapper.get(".remote-work-item").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".remote-work-detail").exists()).toBe(true);
+    expect(wrapper.findAll(".remote-work-upstream")).toHaveLength(0);
+    // 既有阻塞原因文案不变
+    expect(wrapper.text()).toContain("推进执行失败");
+  });
+});

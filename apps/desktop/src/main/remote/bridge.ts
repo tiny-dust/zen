@@ -216,6 +216,36 @@ const WORK_REASON_CODES: ReadonlySet<string> = new Set([
   "run_failed",
 ]);
 
+/** 上游停推的原因前缀：库里写的是 `upstream_inactive:<状态名>`，状态名单独走 upstreamStatus */
+const UPSTREAM_INACTIVE = "upstream_inactive";
+/** 原因码未知（可能含路径/命令）时统一归一为它，不透传原文 */
+const RUN_FAILED = "run_failed";
+
+/** 原因码归一：上游停推归到 upstream_inactive；白名单外一律 run_failed */
+function safeWorkBlockedReason(value: string | null | undefined): string | null {
+  if (!value) return null;
+  if (value === UPSTREAM_INACTIVE || value.startsWith(`${UPSTREAM_INACTIVE}:`)) return UPSTREAM_INACTIVE;
+  return WORK_REASON_CODES.has(value) ? value : RUN_FAILED;
+}
+
+/** 上游状态名上限：手机只用于展示，超长截断 */
+const UPSTREAM_STATUS_MAX = 40;
+/** 飞书 ID 形态（oc_/ou_/on_/om_/cli_ 前缀）：状态名不该长这样，一律不下发 */
+const UPSTREAM_ID_LIKE = /^(?:oc|ou|on|om|cli)_/i;
+
+/** 上游状态名白名单：只接受非空字符串；ID 形态或空串置 null（= 不展示） */
+function safeUpstreamStatus(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim().slice(0, UPSTREAM_STATUS_MAX);
+  if (!text || UPSTREAM_ID_LIKE.test(text)) return null;
+  return text;
+}
+
+/** 上游活跃标记：只接受布尔；字符串 "false"、0/1 等一律 null（= 未核对） */
+function safeUpstreamActive(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
 /** 摘录脱敏：抹掉绝对/家目录路径，折叠换行，截断 200 */
 function safeWorkExcerpt(value: unknown): string {
   const text = remoteText(value, 2_000)
@@ -252,6 +282,9 @@ function safeWorkSummary(item: WorkItem): RemoteWorkItemSummary {
     projectHint: item.projectHint ? remoteText(item.projectHint, 100) : null,
     updatedAt: typeof item.lastSeenAt === "number" ? item.lastSeenAt : 0,
     hasSession: Boolean(item.sessionId),
+    // 上游状态只做展示与「停推」说明：顺序无关，null 表示未核对（手机端不渲染该徽标）
+    upstreamStatus: safeUpstreamStatus(item.upstreamStatus),
+    upstreamActive: safeUpstreamActive(item.upstreamActive),
   };
 }
 
@@ -315,8 +348,7 @@ function safeWorkDetail(item: WorkItem, deps: RemoteDeps): RemoteWorkItemDetail 
     item: {
       ...safeWorkSummary(item),
       goal: remoteText(item.goal, 2_000),
-      blockedReason:
-        item.blockedReason && WORK_REASON_CODES.has(item.blockedReason) ? item.blockedReason : item.blockedReason ? "run_failed" : null,
+      blockedReason: safeWorkBlockedReason(item.blockedReason),
       sources: safeWorkSources(item.sources),
     },
     session: safeWorkSession(item, deps),
@@ -1016,7 +1048,7 @@ export class RemoteBridge {
         if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)) {
           return respond(false, undefined, "invalid request");
         }
-        // 状态分组只认 shared 枚举（含新增的 todo），未知值按非法请求拒绝，不静默当「全部」。
+        // 状态分组只认 shared 枚举（含 unhandled / todo），未知值按非法请求拒绝，不静默当「全部」。
         const status = data.status;
         if (status !== undefined && !isWorkItemStatusGroup(status)) {
           return respond(false, undefined, "invalid request");

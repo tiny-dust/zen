@@ -244,6 +244,11 @@ const zhCN = {
         not_authorized: "没有可用的目录授权，无法自动推进。",
         dir_missing: "授权目录不存在，请在桌面重新选择目录。",
         run_failed: "推进执行失败，请在桌面查看会话记录。",
+        upstream_inactive: "上游已结束/已关闭，已停止自动推进；这不等于任务完成。",
+      },
+      /* 上游工单状态：只做展示，手机端没有推进动作 */
+      upstream: {
+        badge: "上游：{status}",
       },
     },
   },
@@ -522,6 +527,11 @@ const enUS: typeof zhCN = {
         not_authorized: "No directory permission available, so auto advance cannot run.",
         dir_missing: "The authorized directory is missing; choose it again on the desktop.",
         run_failed: "Advance failed; check the session on the desktop.",
+        upstream_inactive:
+          "The upstream work item is finished or closed, so auto advance stopped; this does not mean the task is done.",
+      },
+      upstream: {
+        badge: "Upstream: {status}",
       },
     },
   },
