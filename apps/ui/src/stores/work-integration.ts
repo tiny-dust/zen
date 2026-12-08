@@ -4,6 +4,8 @@ import { computed, ref } from "vue";
 import type {
   WorkCollectEvent,
   WorkCollectRun,
+  WorkExtractModelCheckResult,
+  WorkExtractModelSelection,
   WorkIntegrationMemoryEntry,
   WorkIntegrationMemoryInput,
   WorkIntegrationSettings,
@@ -15,6 +17,7 @@ import type {
   WorkLinkSource,
   WorkMemorySaveResult,
   WorkProjectSummary,
+  WorkSchedule,
 } from "@zen/shared";
 
 export type WorkRange = "today" | "week" | "all";
@@ -23,6 +26,12 @@ export type WorkRange = "today" | "week" | "all";
 export type WorkItemSection = WorkItemKind | "unclassified";
 
 export const WORK_ITEM_SECTION_ORDER: WorkItemSection[] = ["code", "daily", "unclassified"];
+
+/**
+ * 任务区只保留三个 Tab：未处理（默认，= 待确认 ∪ 待推进）→ 推进中 → 已完成。
+ * 旧的全部分组（all / todo / pending_confirm）仍保留在后端与手机端，界面不再渲染。
+ */
+export const WORK_ITEM_TABS: WorkItemStatusGroup[] = ["unhandled", "advancing", "done"];
 
 /**
  * 折叠状态只存本机：按「账号 + Tab + 分区」记展开过的组合，默认全部折叠。
@@ -74,7 +83,8 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   const loading = ref(false);
   const collecting = ref(false);
   const range = ref<WorkRange>("all");
-  const itemFilter = ref<WorkItemStatusGroup>("all");
+  // 默认「未处理」：待确认与待推进都在这一屏，不必先切 Tab
+  const itemFilter = ref<WorkItemStatusGroup>("unhandled");
   const lastEvent = ref<WorkCollectEvent | null>(null);
   const error = ref("");
   const expandedSections = ref<ExpandedSections>(readExpandedSections());
@@ -215,6 +225,47 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
 
   /** 旧名别名（文档来源曾被叫作「来源链接」） */
   const setSources = setDocSources;
+
+  type ScheduleError =
+    | "invalid_input"
+    | "invalid_frequency"
+    | "invalid_time"
+    | "invalid_weekdays"
+    | "invalid_month_days"
+    | "interval_too_small";
+
+  /**
+   * 自动查询时段（查询周期 + 起止时间）严格保存：非法值整体拒绝并回原因码，
+   * settings 是「当前真实生效的配置」（失败时就是原配置），页面据 error 提示原因。
+   */
+  async function setSchedule(
+    next: WorkSchedule,
+    intervalMinutes?: number,
+  ): Promise<{ ok: boolean; error?: ScheduleError }> {
+    const api = window.zen?.workIntegration;
+    if (!api) {
+      return { ok: false };
+    }
+    const result = await api.setSchedule(next, intervalMinutes);
+    if (status.value && result.settings) {
+      status.value = { ...status.value, settings: result.settings };
+    }
+    return { ok: result.ok, error: result.error };
+  }
+
+  /**
+   * 「整理用模型」连通性自检：只在用户点「测试」时调一次。
+   * 不传 input 时测已保存的整理模型（未设置则测全局默认）；只回结论与目标标识，不含正文。
+   */
+  async function checkExtractModel(
+    input?: WorkExtractModelSelection,
+  ): Promise<WorkExtractModelCheckResult | null> {
+    const api = window.zen?.workIntegration;
+    if (!api) {
+      return null;
+    }
+    return api.checkExtractModel(input);
+  }
 
   /**
    * 读取可访问的项目空间列表（`meegle project search`，最近访问口径）。
@@ -442,6 +493,8 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     setSettings,
     setSources,
     setDocSources,
+    setSchedule,
+    checkExtractModel,
     loadProjects,
     setProject,
     projectOutcome,

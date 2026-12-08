@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 
-import type { WorkIntegrationStatus, WorkItem } from "@zen/shared";
+import type { WorkIntegrationStatus, WorkItem, WorkSchedule } from "@zen/shared";
 
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
@@ -80,6 +80,14 @@ function installApi(overrides: Partial<WorkApi> = {}) {
       ok: true,
       settings: { ...statusOf().settings, docSources },
     })),
+    setSchedule: vi.fn(async (schedule: WorkSchedule, intervalMinutes?: number) => ({
+      ok: true as const,
+      settings: {
+        ...statusOf().settings,
+        schedule,
+        ...(intervalMinutes === undefined ? {} : { intervalMinutes }),
+      },
+    })),
     listProjects: vi.fn(async () => ({
       ok: true as const,
       projects: [
@@ -91,6 +99,7 @@ function installApi(overrides: Partial<WorkApi> = {}) {
       ok: true,
       settings: { ...statusOf().settings, projectKey, projectName: projectName ?? null },
     })),
+    checkExtractModel: vi.fn(async () => ({ ok: true as const, provider: "tars", model: "gpt-6.1-sol" })),
     runNow: vi.fn(async () => ({ ok: true })),
     listRuns: vi.fn(async () => []),
     listItems: vi.fn(async () => []),
@@ -184,12 +193,32 @@ describe("useWorkIntegrationStore", () => {
     expect(store.settings).toEqual({ ...statusOf().settings, accessDayPolicy: "restday" });
   });
 
-  it("默认按「全部状态 + 全部时间」拉列表，切换分组把状态分组透传给 main", async () => {
+  it("checkExtractModel 只透传候选模型，不写设置；通道缺失返回 null", async () => {
+    const api = installApi();
+    const store = useWorkIntegrationStore();
+
+    const result = await store.checkExtractModel({ providerId: "tars", modelId: "gpt-6.1-sol" });
+    expect(api.checkExtractModel).toHaveBeenCalledWith({ providerId: "tars", modelId: "gpt-6.1-sol" });
+    expect(result).toEqual({ ok: true, provider: "tars", model: "gpt-6.1-sol" });
+
+    // 不传候选值：由 main 侧决定测已保存值还是全局默认
+    await store.checkExtractModel();
+    expect(api.checkExtractModel).toHaveBeenLastCalledWith(undefined);
+    expect(api.setSettings).not.toHaveBeenCalled();
+
+    // preload 未暴露该通道时不抛错，返回 null 由页面跳过展示
+    delete (window as unknown as { zen?: unknown }).zen;
+    expect(await store.checkExtractModel({ providerId: "tars", modelId: "gpt-6.1-sol" })).toBeNull();
+  });
+
+  it("默认按「未处理 + 全部时间」拉列表，切换分组把状态分组透传给 main", async () => {
     const api = installApi();
     const store = useWorkIntegrationStore();
     await store.refresh();
 
-    expect(api.listItems).toHaveBeenLastCalledWith({ status: "all" });
+    // 默认落「未处理」：界面只有未处理 / 推进中 / 已完成三个 Tab
+    expect(store.itemFilter).toBe("unhandled");
+    expect(api.listItems).toHaveBeenLastCalledWith({ status: "unhandled" });
 
     await store.setItemFilter("pending_confirm");
     expect(api.listItems).toHaveBeenLastCalledWith({ status: "pending_confirm" });
@@ -497,6 +526,59 @@ describe("useWorkIntegrationStore", () => {
     const stored = JSON.parse(localStorage.getItem(EXPANDED_SECTIONS_KEY) ?? "{}");
     expect(stored.ou_me).toEqual({ "todo:code": true });
     expect(stored.ou_other).toBeUndefined();
+  });
+
+  it("setSchedule 严格保存：成功回写 settings；失败保留原因码且配置不变", async () => {
+    const api = installApi();
+    const store = useWorkIntegrationStore();
+    await store.refresh();
+
+    const result = await store.setSchedule(
+      { frequency: "weekly", weekdays: [1, 3, 5], startTime: "09:00", endTime: "18:00" },
+      30,
+    );
+
+    expect(api.setSchedule).toHaveBeenCalledWith(
+      { frequency: "weekly", weekdays: [1, 3, 5], startTime: "09:00", endTime: "18:00" },
+      30,
+    );
+    expect(result.ok).toBe(true);
+    expect(store.settings?.schedule).toEqual({
+      frequency: "weekly",
+      weekdays: [1, 3, 5],
+      startTime: "09:00",
+      endTime: "18:00",
+    });
+    expect(store.settings?.intervalMinutes).toBe(30);
+
+    // 后端拒绝时回的就是「当前生效配置」（未改动），页面拿原因码提示，不能假装已生效
+    installApi({
+      setSchedule: vi.fn(async () => ({
+        ok: false as const,
+        error: "invalid_time" as const,
+        settings: statusOf().settings,
+      })),
+    });
+    setActivePinia(createPinia());
+    const failing = useWorkIntegrationStore();
+    await failing.refresh();
+    const before = failing.settings;
+
+    const failed = await failing.setSchedule({ frequency: "daily", startTime: "18:00", endTime: "09:00" });
+
+    expect(failed).toEqual({ ok: false, error: "invalid_time" });
+    expect(failing.settings).toEqual(before);
+  });
+
+  it("preload 没暴露 setSchedule 时不抛错，只回失败", async () => {
+    installApi();
+    const store = useWorkIntegrationStore();
+    await store.refresh();
+    delete (window as unknown as { zen?: unknown }).zen;
+
+    await expect(store.setSchedule({ frequency: "daily", startTime: "09:00", endTime: "18:00" })).resolves.toEqual({
+      ok: false,
+    });
   });
 
   it("再收起分区会清掉对应记录；存储损坏时退回默认折叠", async () => {

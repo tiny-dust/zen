@@ -169,10 +169,12 @@ import type {
   WorkItemKind,
   WorkItemStatus,
   WorkDocSource,
+  WorkExtractModelCheckResult,
   WorkLinkSource,
   WorkMemorySaveResult,
   WorkProjectListResult,
   WorkProjectSummary,
+  WorkSchedule,
 } from "@zen/shared";
 
 export interface RemoteStatus {
@@ -942,6 +944,25 @@ export interface ZenApi {
     setDocSources(docSources: WorkDocSource[]): Promise<WorkDocSourcesSaveResult>;
     /** 旧名兼容：与 setDocSources 同一条通道 */
     setSources(sources: WorkLinkSource[]): Promise<WorkDocSourcesSaveResult>;
+    /**
+     * 自动查询时段（查询周期 + 起止时间）严格保存：格式错 / 结束不晚于开始 /
+     * 每周每月没选日期 / 间隔 < 15 分钟都整体拒绝并回 error。
+     * intervalMinutes 可选：只改时段时不必重复传间隔。
+     */
+    setSchedule(
+      schedule: WorkSchedule,
+      intervalMinutes?: number,
+    ): Promise<{
+      ok: boolean;
+      error?:
+        | "invalid_input"
+        | "invalid_frequency"
+        | "invalid_time"
+        | "invalid_weekdays"
+        | "invalid_month_days"
+        | "interval_too_small";
+      settings: WorkIntegrationSettings;
+    }>;
     /** 可读取的飞书项目空间列表（「最近访问」口径）；失败回原因码 + 提示，不冒充空列表 */
     listProjects(): Promise<WorkProjectListResult>;
     /** 选中的飞书项目空间（simple_name / project_key）+ 展示名；projectKey 传 null 表示清除 */
@@ -958,6 +979,14 @@ export interface ZenApi {
     deleteItem(itemId: string): Promise<WorkItemDeleteResult>;
     assignWorkspace(itemId: string, workspacePath: string): Promise<WorkItem | null>;
     advance(itemId: string): Promise<{ ok: boolean; sessionId?: string; reason?: string }>;
+    /**
+     * 「整理用模型」连通性自检（用户点「测试」才调用，一次极小补全）。
+     * 不传参数测已保存的整理模型（未设置则测全局默认）；只回结论与目标标识，不含正文。
+     */
+    checkExtractModel(input?: {
+      providerId: string;
+      modelId: string;
+    }): Promise<WorkExtractModelCheckResult>;
     listMemory(): Promise<WorkIntegrationMemoryEntry[]>;
     saveMemory(input: WorkIntegrationMemoryInput): Promise<WorkMemorySaveResult>;
     removeMemory(id: string): Promise<{ ok: boolean }>;

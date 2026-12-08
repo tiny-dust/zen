@@ -4,6 +4,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
+import { isUpstreamInactive, upstreamInactiveStatusOf, upstreamStatusOf } from "@/components/work-integration/upstream";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
 import type { WorkItem } from "@zen/shared";
@@ -107,6 +108,32 @@ function projectChipClass(badge: ProjectBadge): string {
  */
 const canAdvance = computed(() => props.item.kind === "code" || props.item.kind === null);
 
+/**
+ * 上游（飞书项目工单）状态徽标：读到工单状态才显示。
+ * 上游离开允许状态时只用中性 / 警示色区分，不写成「失败」或「已完成」——
+ * 上游结束不等于本地验收通过，完成仍由用户确认。
+ */
+const upstreamStatus = computed(() => upstreamStatusOf(props.item));
+const upstreamInactive = computed(() => isUpstreamInactive(props.item));
+
+function upstreamChipClass(): string {
+  return upstreamInactive.value
+    ? "border-[var(--color-line)] text-[var(--color-accent-2)]"
+    : "border-[var(--color-line)] text-[var(--color-mut)]";
+}
+
+/** 阻断原因：上游离开允许状态走专门文案，其余原因码文案不变 */
+const blockedText = computed(() => {
+  const reason = props.item.blockedReason;
+  if (!reason) {
+    return "";
+  }
+  const inactiveStatus = upstreamInactiveStatusOf(reason);
+  return inactiveStatus
+    ? t("workIntegration.upstream.inactiveDetail", { status: inactiveStatus })
+    : t(`workIntegration.blocked.${reason}`, reason);
+});
+
 /** 人工纠正分类：只接受两个明确值，空值表示不改 */
 function onKindChange(event: Event) {
   const value = (event.target as HTMLSelectElement).value;
@@ -150,6 +177,17 @@ function onKindChange(event: Event) {
           <p class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
             {{ item.title }}
           </p>
+          <!-- 上游状态：读到工单状态才显示；离开允许状态只换颜色，不写成失败/完成 -->
+          <span
+            v-if="upstreamStatus"
+            data-upstream-status
+            :data-upstream-value="upstreamStatus"
+            :data-upstream-active="upstreamInactive ? 'false' : 'true'"
+            class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]"
+            :class="upstreamChipClass()"
+          >
+            {{ t("workIntegration.upstream.badge", { status: upstreamStatus }) }}
+          </span>
         </div>
         <p class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--color-mut)]">
           <span>{{ item.ownerName || t("workIntegration.blocked.owner_unknown") }}</span>
@@ -172,7 +210,7 @@ function onKindChange(event: Event) {
           :data-blocked-reason="item.blockedReason"
           class="mt-1 text-[12px] text-[var(--color-accent-2)]"
         >
-          {{ t(`workIntegration.blocked.${item.blockedReason}`, item.blockedReason) }}
+          {{ blockedText }}
         </p>
         <!-- 代码任务才展示目录与版本；日常任务不需要目录 -->
         <p
