@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import type { RawMessage, RawMinutes } from "../work-integration/extract";
 import { OUTBOUND_LINK_MAX_CHARS, sanitizeOutbound } from "../work-integration/extract";
 import { resolveLarkCliPath } from "./cli";
+import { displayNameOf, UNKNOWN_DM_NAME, UNKNOWN_GROUP_NAME } from "./source-name";
 
 const execFileAsync = promisify(execFile);
 
@@ -369,7 +370,6 @@ async function searchMessages(input: {
     "--no-reactions",
     ...input.filter,
   ]);
-  const labelKey = input.chatType === "p2p" ? "chat_partner" : "chat_name";
   return pickArray(payload, ["items", "messages", "data"])
     .map((record) => {
       const messageId = str(record, "message_id", "messageId");
@@ -384,12 +384,16 @@ async function searchMessages(input: {
         partner && typeof partner === "object"
           ? str(partner as Record<string, unknown>, "name")
           : null;
+      const senderName = senderNameOf(record);
       return {
         messageId,
         chatId,
-        // 私聊没有群名：用对方名字作为来源名
-        chatName: str(record, labelKey, "chat_name", "chatName") ?? partnerName ?? chatId,
-        senderName: senderNameOf(record),
+        // 来源名只放「谁私聊我 / 哪个群」：拿不到人可读的名字就显式未知，绝不回退成 chat_id
+        chatName:
+          input.chatType === "p2p"
+            ? displayNameOf(partnerName) ?? displayNameOf(senderName) ?? UNKNOWN_DM_NAME
+            : displayNameOf(str(record, "chat_name", "chatName")) ?? UNKNOWN_GROUP_NAME,
+        senderName,
         senderId: senderIdOf(record),
         sentAt,
         text,

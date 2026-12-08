@@ -6,8 +6,17 @@ export function stripThinkBlocks(text: string): string {
     .trim();
 }
 
-/** 从多种 chat/completions 响应形态里抽出最终文本（思考内容不算正文） */
-export function extractChatText(data: unknown): string {
+/**
+ * 从多种 chat/completions 响应形态里抽出最终文本（思考内容不算正文）。
+ *
+ * `includeReasoningFallback`：正文为空时是否退回 reasoning_content。
+ * 交互类调用需要这个兜底（否则什么也拿不到）；要求固定格式的整理类调用要关掉，
+ * 免得把思考过程当成结果去解析。
+ */
+export function extractChatText(
+  data: unknown,
+  options?: { includeReasoningFallback?: boolean },
+): string {
   const payload = data as {
     choices?: Array<{
       message?: {
@@ -55,6 +64,10 @@ export function extractChatText(data: unknown): string {
   }
   if (typeof message.text === "string" && message.text.trim()) {
     return stripThinkBlocks(message.text);
+  }
+
+  if (options?.includeReasoningFallback === false) {
+    return "";
   }
 
   // 部分 reasoning 模型 content 为空时，正文可能落在 reasoning_content

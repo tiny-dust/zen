@@ -57,6 +57,16 @@ function httpErrorMessage(status: number, bodyText: string): string {
   return record?.error?.message ?? record?.message ?? `HTTP ${status}`;
 }
 
+/**
+ * HTTP 非 2xx 的错误：消息给用户看，状态码挂在 error.status 上给调用方判断。
+ * 供应商的 message 往往只有一句「rate limit exceeded」，不带上状态码调用方只能猜。
+ */
+function httpStatusError(status: number, bodyText: string): Error {
+  const error = new Error(httpErrorMessage(status, bodyText)) as Error & { status?: number };
+  error.status = status;
+  return error;
+}
+
 async function fetchJson(url: string, init: RequestInit, timeoutMs = 20_000): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -86,7 +96,7 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs = 20_000): Pr
       data = { raw: text };
     }
     if (!response.ok) {
-      throw new Error(httpErrorMessage(response.status, text));
+      throw httpStatusError(response.status, text);
     }
     return data;
   } finally {
@@ -369,7 +379,39 @@ async function resolveCompletion(options?: {
   };
 }
 
-/** Responses SSE：必须读到 response.completed，不能把半截输出当成功。 */
+/** 补全目标的日志标识：只有供应商名与模型 id，不含 baseUrl、密钥与提示词 */
+export interface CompletionTargetSummary {
+  providerId: string;
+  providerName: string;
+  modelId: string;
+}
+
+/**
+ * 读补全目标（与 completeOnce 用的是同一份解析规则），只给失败日志定位用。
+ *
+ * 传入 override 时必须回报**实际使用的**目标：覆盖的供应商已被移除就返回 null，
+ * 不能退回去报全局默认，否则日志会指向一个根本没被调用的模型。
+ * 未配置模型或供应商已被移除时返回 null；调用方不能因此改变失败原因码。
+ */
+export async function describeCompletionTarget(
+  override?: { providerId?: string; modelId?: string } | null,
+): Promise<CompletionTargetSummary | null> {
+  const selection = await getSelection();
+  const providerId = override?.providerId || selection.providerId;
+  const modelId = override?.modelId || selection.modelId;
+  if (!providerId || !modelId) {
+    return null;
+  }
+  const provider = override?.providerId
+    ? (await listProviders()).find((item) => item.id === providerId)
+    : selection.provider;
+  if (!provider) {
+    return null;
+  }
+  return { providerId: provider.id, providerName: provider.name || provider.id, modelId };
+}
+
+/** Responses SSE：必须读到 response.completed / response.incomplete，不能把传输中断当成功。 */
 /** 单次补全的 token 用量：与 agent 流事件的 usage 字段同义 */
 export interface CompletionUsage {
   inputTokens: number;
@@ -377,12 +419,32 @@ export interface CompletionUsage {
   cachedInputTokens?: number;
 }
 
+/**
+ * 归一化结束原因，只保留调用方能判断的含义：
+ * - `length`：输出被预算截断（供应商写法 max_tokens / max_output_tokens 一并折算）；
+ * - `stop`：正常结束（end_turn / stop_sequence / completed 一并折算）；
+ * - 其它原值透传；取不到返回 undefined，不造假。
+ */
+export function normalizeFinishReason(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return undefined;
+  }
+  const value = raw.trim();
+  if (value === "length" || value === "max_tokens" || value === "max_output_tokens") {
+    return "length";
+  }
+  if (value === "stop" || value === "end_turn" || value === "stop_sequence" || value === "completed") {
+    return "stop";
+  }
+  return value;
+}
+
 async function streamResponsesText(
   url: string,
   headers: Record<string, string>,
   body: Record<string, unknown>,
   timeoutMs: number,
-): Promise<{ text: string; usage?: CompletionUsage }> {
+): Promise<{ text: string; usage?: CompletionUsage; finishReason?: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -402,14 +464,37 @@ async function streamResponsesText(
       }
       throw new Error(networkErrorMessage(error), { cause: error });
     }
-    if (!response.ok) throw new Error(httpErrorMessage(response.status, await response.text()));
+    if (!response.ok) throw httpStatusError(response.status, await response.text());
     if (!response.body) throw new Error("模型未返回响应流");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
     let output = "";
     let completed = false;
+    let terminal = false;
     let completionUsage: CompletionUsage | undefined;
+    /** completed=stop；incomplete=截断/内容过滤等（原因交给调用方判断能否抢救） */
+    let completedStatus: string | undefined;
+    let incompleteReason: string | undefined;
+    /** 两个终止事件都会带 usage，统一在这里收，避免重复代码 */
+    const captureUsage = (response: {
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        input_tokens_details?: { cached_tokens?: number };
+      };
+    } | undefined) => {
+      const usage = response?.usage;
+      if (usage && typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number") {
+        completionUsage = {
+          inputTokens: usage.input_tokens,
+          outputTokens: usage.output_tokens,
+          ...(typeof usage.input_tokens_details?.cached_tokens === "number"
+            ? { cachedInputTokens: usage.input_tokens_details.cached_tokens }
+            : {}),
+        };
+      }
+    };
     while (true) {
       const { value, done } = await reader.read();
       pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
@@ -429,6 +514,8 @@ async function streamResponsesText(
             type?: string;
             delta?: string;
             response?: {
+              status?: string;
+              incomplete_details?: { reason?: string };
               error?: { message?: string; code?: string };
               usage?: {
                 input_tokens?: number;
@@ -440,28 +527,40 @@ async function streamResponsesText(
           if (item?.type === "response.output_text.delta" && typeof item.delta === "string") output += item.delta;
           if (item?.type === "response.completed") {
             completed = true;
-            const usage = item.response?.usage;
-            if (usage && typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number") {
-              completionUsage = {
-                inputTokens: usage.input_tokens,
-                outputTokens: usage.output_tokens,
-                ...(typeof usage.input_tokens_details?.cached_tokens === "number"
-                  ? { cachedInputTokens: usage.input_tokens_details.cached_tokens }
-                  : {}),
-              };
-            }
+            terminal = true;
+            completedStatus = item.response?.status ?? "completed";
+            captureUsage(item.response);
           }
-          if (item?.type === "response.failed" || item?.type === "response.incomplete") {
+          if (item?.type === "response.incomplete") {
+            // 预算耗尽（max_output_tokens）等：流正常终止但输出不完整。
+            // 不当协议错误整批失败——把原因带出去，调用方决定重试或抢救已完成部分。
+            completed = true;
+            terminal = true;
+            incompleteReason = item.response?.incomplete_details?.reason ?? "incomplete";
+            captureUsage(item.response);
+          }
+          if (item?.type === "response.failed") {
             throw new Error(item.response?.error?.message || item.response?.error?.code || "模型响应未完成");
           }
         }
         end = pending.indexOf("\n\n");
       }
-      if (done) break;
+      if (done || terminal) break;
     }
     if (!completed) throw new Error("模型响应流中断，未收到完成事件");
-    if (!output.trim()) throw new Error("模型未返回文本内容");
-    return { text: output.trim(), usage: completionUsage };
+    const finishReason = normalizeFinishReason(incompleteReason ?? completedStatus);
+    if (!output.trim()) {
+      throw new Error(
+        incompleteReason
+          ? `模型响应未完成（${incompleteReason}）：未返回文本内容`
+          : "模型未返回文本内容",
+      );
+    }
+    return {
+      text: output.trim(),
+      ...(completionUsage ? { usage: completionUsage } : {}),
+      ...(finishReason ? { finishReason } : {}),
+    };
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）：模型响应未完成`);
@@ -481,6 +580,24 @@ export interface CompleteOnceOptions {
   modelId?: string;
   /** 推理档位："lowest" 自动取该模型支持的最低档；其余值按显式档位透传 */
   reasoningEffort?: string;
+  /**
+   * 要求结构化 JSON 输出：仅 openai 兼容 chat/completions 会带上
+   * `response_format: { type: "json_object" }`；协议不支持时静默跳过（不发探测请求）。
+   */
+  jsonObject?: boolean;
+  /**
+   * 只要最终正文：正文为空时**不**退回 reasoning_content。
+   * 需要按固定格式解析的调用（任务整理）必须开启，否则思考过程会被当成结果。
+   */
+  finalTextOnly?: boolean;
+}
+
+/** 单次补全的返回：正文 + 用量 + 结束原因 */
+export interface CompleteOnceResult {
+  text: string;
+  usage?: CompletionUsage;
+  /** 归一化后的结束原因（stop / length / 其它原值）；协议不提供时为 undefined */
+  finishReason?: string;
 }
 
 export async function completeOnce(
@@ -490,11 +607,11 @@ export async function completeOnce(
   return (await completeOnceWithUsage(prompt, options)).text;
 }
 
-/** 与 completeOnce 相同，但把供应商上报的 token 用量带出来（预规划等旁路调用记 usage 用） */
+/** 与 completeOnce 相同，但把供应商上报的 token 用量与结束原因带出来（旁路调用记 usage / 判截断用） */
 export async function completeOnceWithUsage(
   prompt: string,
   options?: CompleteOnceOptions,
-): Promise<{ text: string; usage?: CompletionUsage }> {
+): Promise<CompleteOnceResult> {
   const { provider, modelId, maxTokens, url, headers, effort } = await resolveCompletion(options);
   // 补全（尤其推理模型）远慢于列表类请求，默认放宽到 120s。
   const timeoutMs = options?.timeoutMs ?? 120_000;
@@ -526,6 +643,8 @@ export async function completeOnceWithUsage(
     );
     const payload = data as {
       content?: Array<{ type?: string; text?: string }>;
+      /** end_turn / max_tokens / stop_sequence；max_tokens 归一化为 length */
+      stop_reason?: string;
       usage?: {
         input_tokens?: number;
         output_tokens?: number;
@@ -541,8 +660,10 @@ export async function completeOnceWithUsage(
       throw new Error("模型未返回文本内容");
     }
     const usage = payload.usage;
+    const finishReason = normalizeFinishReason(payload.stop_reason);
     return {
       text,
+      ...(finishReason ? { finishReason } : {}),
       ...(usage && typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number"
         ? {
             usage: {
@@ -567,6 +688,8 @@ export async function completeOnceWithUsage(
         max_tokens: maxTokens,
         stream: false,
         ...(effort ? { reasoning_effort: effort } : {}),
+        // 只有 openai 兼容 chat/completions 认这个字段；anthropic / responses 分支在上面直接返回
+        ...(options?.jsonObject ? { response_format: { type: "json_object" } } : {}),
         messages: options?.system
           ? [
               { role: "system", content: options.system },
@@ -577,7 +700,17 @@ export async function completeOnceWithUsage(
     },
     timeoutMs,
   );
-  const text = extractChatText(data);
+  // finalTextOnly：不拿 reasoning_content 当正文（思考内容不是结果，解析不了固定格式）
+  const text = extractChatText(data, {
+    includeReasoningFallback: options?.finalTextOnly !== true,
+  });
+  const choice = (data as {
+    choices?: Array<{
+      finish_reason?: string;
+      message?: { reasoning_content?: string };
+    }>;
+  })?.choices?.[0];
+  const finishReason = normalizeFinishReason(choice?.finish_reason);
   const chatUsage = (data as {
     usage?: {
       prompt_tokens?: number;
@@ -588,9 +721,6 @@ export async function completeOnceWithUsage(
   if (!text) {
     // 推理模型把 max_tokens 全部耗在 reasoning 上时 content 为空（实测 glm/o 系）：
     // 带上模型名与原因，调用方 toast/错误提示能直接定位到模型
-    const choice = (data as {
-      choices?: Array<{ finish_reason?: string; message?: { reasoning_content?: string } }>;
-    })?.choices?.[0];
     const reasoningBurned =
       choice?.finish_reason === "length" || Boolean(choice?.message?.reasoning_content);
     throw new Error(
@@ -601,6 +731,7 @@ export async function completeOnceWithUsage(
   }
   return {
     text,
+    ...(finishReason ? { finishReason } : {}),
     ...(chatUsage && typeof chatUsage.prompt_tokens === "number" && typeof chatUsage.completion_tokens === "number"
       ? {
           usage: {
