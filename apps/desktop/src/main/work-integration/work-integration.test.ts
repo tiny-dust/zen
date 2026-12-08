@@ -59,7 +59,12 @@ vi.mock("../lark/read", () => ({
     return { token: "docx1", title: entry?.title ?? null, content: entry?.content ?? "" };
   },
 }));
-vi.mock("../model-api", () => ({ completeOnce: async () => '{"items":[]}' }));
+vi.mock("../model-api", () => ({
+  completeOnce: async () => '{"items":[]}',
+  completeOnceWithUsage: async () => ({ text: '{"items":[]}', finishReason: "stop" }),
+  // 失败日志的模型标识；这些用例不校验日志，返回 null 即可
+  describeCompletionTarget: async () => null,
+}));
 vi.mock("./settings", () => ({
   readWorkIntegrationSettings: () => state.settings,
   writeWorkIntegrationSettings: (patch: Partial<WorkIntegrationSettings>) => ({
@@ -72,7 +77,12 @@ vi.mock("./settings", () => ({
   },
 }));
 
-import { collectNow, scanLinkSources } from "./collector";
+import {
+  collectNow,
+  extractRetryBudget,
+  extractTokenBudget,
+  scanLinkSources,
+} from "./collector";
 import {
   buildExtractPrompt,
   dedupeKeyOf,
@@ -693,7 +703,9 @@ describe("collector：只调用已授权 scope 的来源", () => {
   });
 
   it("私聊只收别人发的：来源名标为「私聊·对方」", async () => {
-    const extract = vi.fn().mockResolvedValue(JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }));
+    const extract = vi
+      .fn()
+      .mockResolvedValue({ text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }), finishReason: "stop" });
     await collectNow({
       trigger: "manual",
       deps: {
@@ -715,7 +727,9 @@ describe("collector：只调用已授权 scope 的来源", () => {
   });
 
   it("只拿到一条消息：只进模型一次，来源一条", async () => {
-    const extract = vi.fn().mockResolvedValue(JSON.stringify({ items: [draft] }));
+    const extract = vi
+      .fn()
+      .mockResolvedValue({ text: JSON.stringify({ items: [draft] }), finishReason: "stop" });
     await collectNow({
       trigger: "manual",
       deps: { searchGroupMentions: vi.fn().mockResolvedValue([{ ...message }]), extract },
@@ -735,7 +749,7 @@ describe("collector：只调用已授权 scope 的来源", () => {
         fetchMinuteArtifacts: vi.fn().mockResolvedValue([
           { minuteToken: "mt_1", title: "周会", ownerName: null, startedAt: Date.now(), summary: "登录单测", todos: [] },
         ]),
-        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
       },
     });
     expect(result.ok).toBe(true);
@@ -828,7 +842,7 @@ describe("collector：只调用已授权 scope 的来源", () => {
   it("两次收集同一条行动项：仍只有一条任务项", async () => {
     const deps = {
       searchGroupMentions: vi.fn().mockResolvedValue([message]),
-      extract: vi.fn().mockResolvedValue(JSON.stringify({ items: [draft] })),
+      extract: vi.fn().mockResolvedValue({ text: JSON.stringify({ items: [draft] }), finishReason: "stop" }),
     };
     await collectNow({ trigger: "manual", deps });
     await collectNow({ trigger: "manual", deps });
@@ -850,7 +864,8 @@ describe("collector：只调用已授权 scope 的来源", () => {
     };
     const result = await collectNow({ trigger: "manual", deps });
     expect(result.ok).toBe(false);
-    expect(result.error).toBe("extract_failed");
+    // 失败原因带分类码：普通 Error 无法判定来源 → unknown
+    expect(result.error).toBe("extract_failed:unknown");
     expect(listRuns("ou_self")[0]?.ok).toBe(false);
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
@@ -1605,37 +1620,44 @@ describe("extract：区分「合法空 items」与「解析失败」", () => {
 });
 
 describe("collector：模型输出解析失败不能记成成功 0 条", () => {
-  it("模型返回非 JSON → 整批 ok=false / extract_invalid_response", async () => {
+  it("模型返回非 JSON → 整批 ok=false / extract_no_json（不重试、不落半截）", async () => {
+    const extract = vi.fn().mockResolvedValue({
+      text: "抱歉，这批材料我看不出行动项。",
+      finishReason: "stop",
+    });
     const result = await collectNow({
       trigger: "manual",
       deps: {
         searchGroupMentions: vi.fn().mockResolvedValue([message]),
-        extract: vi.fn().mockResolvedValue("抱歉，这批材料我看不出行动项。"),
+        extract,
       },
     });
 
     expect(result.ok).toBe(false);
-    expect(result.error).toBe("extract_invalid_response");
+    expect(result.error).toBe("extract_no_json");
+    // 不是截断 → 不触发 1.5× 预算重试
+    expect(extract).toHaveBeenCalledTimes(1);
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
-    expect(run?.error).toBe("extract_invalid_response");
+    expect(run?.error).toBe("extract_no_json");
     // 查到的消息仍然如实记录，方便判断「查到了但整理失败」
     expect(run?.messagesScanned).toBe(1);
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 
-  it("模型返回缺 items 的 JSON → 同样是失败，不写成成功", async () => {
+  it("模型返回缺 items 的 JSON → extract_missing_items，不写成成功", async () => {
     const result = await collectNow({
       trigger: "manual",
       deps: {
         searchGroupMentions: vi.fn().mockResolvedValue([message]),
-        extract: vi.fn().mockResolvedValue('{"result":"nothing"}'),
+        extract: vi.fn().mockResolvedValue({ text: '{"result":"nothing"}', finishReason: "stop" }),
       },
     });
 
     expect(result.ok).toBe(false);
-    expect(result.error).toBe("extract_invalid_response");
+    expect(result.error).toBe("extract_missing_items");
     expect(listRuns("ou_self")[0]?.ok).toBe(false);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 
   it("合法空 items 仍算成功 0 条", async () => {
@@ -1643,7 +1665,7 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
       trigger: "manual",
       deps: {
         searchGroupMentions: vi.fn().mockResolvedValue([message]),
-        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
       },
     });
 
@@ -1652,6 +1674,93 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(true);
     expect(run?.error).toBeNull();
+  });
+});
+
+describe("collector：输出预算、截断重试与抢救", () => {
+  /** 第 2 条写了一半的模型输出：括号没配平，第 1 条是完整的 */
+  const truncatedText =
+    '{"items":[' +
+    '{"title":"补齐登录模块的单测","goal":"目标一","ownerSelf":true,"ownerName":null,' +
+    '"dueAt":null,"projectHint":null,"sourceIndexes":[0],"kind":"code","intentClear":true},' +
+    '{"title":"第二件事写到一半';
+
+  it("预算按任务数给足：1 条 → 1200，30 条 → 7400，超界 → 8000", () => {
+    expect(extractTokenBudget(1)).toBe(1200);
+    expect(extractTokenBudget(30)).toBe(7400);
+    expect(extractTokenBudget(200)).toBe(8000);
+    // 重试 1.5×，且封顶 12000
+    expect(extractRetryBudget(7400)).toBe(11100);
+    expect(extractRetryBudget(9000)).toBe(12000);
+  });
+
+  it("首次调用按任务数传预算，未截断时只调一次模型", async () => {
+    const extract = vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" });
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(extract.mock.calls[0]?.[1]).toEqual({
+      maxTokens: extractTokenBudget(DEFAULT_WORK_INTEGRATION_SETTINGS.maxItemsPerRun),
+    });
+  });
+
+  it("截断：1.5× 预算只重试一次，仍截断则抢救出完整条目并标记 extract_truncated_salvaged", async () => {
+    const extract = vi
+      .fn()
+      .mockResolvedValueOnce({ text: truncatedText, finishReason: "length" })
+      .mockResolvedValueOnce({ text: truncatedText, finishReason: "length" });
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+    });
+
+    expect(extract).toHaveBeenCalledTimes(2);
+    const firstBudget = (extract.mock.calls[0]?.[1] as { maxTokens: number }).maxTokens;
+    const retryBudget = (extract.mock.calls[1]?.[1] as { maxTokens: number }).maxTokens;
+    expect(retryBudget).toBe(Math.min(12_000, Math.round(firstBudget * 1.5)));
+
+    // 抢救成功：只写完整的那一条，不写半截
+    expect(result.ok).toBe(true);
+    expect(result.itemsNew).toBe(1);
+    const run = listRuns("ou_self")[0];
+    expect(run?.ok).toBe(true);
+    expect(run?.error).toBe("extract_truncated_salvaged");
+    expect(run?.itemsNew).toBe(1);
+    expect(listItems({ ownerOpenId: "ou_self" }).map((item) => item.title)).toEqual([
+      "补齐登录模块的单测",
+    ]);
+  });
+
+  it("截断且没有任何完整条目可救：extract_truncated，不写半截任务", async () => {
+    const extract = vi.fn().mockResolvedValue({ text: '{"items":[', finishReason: "length" });
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+    });
+
+    // 只重试一次，不循环
+    expect(extract).toHaveBeenCalledTimes(2);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("extract_truncated");
+    expect(result.itemsNew).toBe(0);
+    expect(listRuns("ou_self")[0]?.error).toBe("extract_truncated");
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+  });
+
+  it("finishReason=length 但 JSON 完整可解析：不误报截断、不重试", async () => {
+    const extract = vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "length" });
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(listRuns("ou_self")[0]?.error).toBeNull();
   });
 });
 
@@ -1671,7 +1780,7 @@ describe("collector：chatCount 记本批真实会话数", () => {
           .mockResolvedValue([
             { ...message, messageId: "om_3", chatId: "oc_c", chatName: "李四", sourceKind: "dm" },
           ]),
-        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
       },
     });
 
@@ -1688,7 +1797,7 @@ describe("collector：chatCount 记本批真实会话数", () => {
             { ...message, messageId: "om_1", chatId: "oc_a" },
             { ...message, messageId: "om_2", chatId: "oc_a" },
           ]),
-        extract: vi.fn().mockResolvedValue('{"items":[]}'),
+        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
       },
     });
 
@@ -1929,7 +2038,7 @@ describe("删除：软删除 + 去重墓碑", () => {
   it("collector 命中墓碑时计入 itemsSkipped，不新建也不复活", async () => {
     const deps = {
       searchGroupMentions: vi.fn().mockResolvedValue([message]),
-      extract: vi.fn().mockResolvedValue(JSON.stringify({ items: [draft] })),
+      extract: vi.fn().mockResolvedValue({ text: JSON.stringify({ items: [draft] }), finishReason: "stop" }),
     };
     await collectNow({ trigger: "manual", deps });
     const created = listItems({ ownerOpenId: "ou_self" })[0]!;
@@ -2039,6 +2148,62 @@ describe("筛选：状态分组与分类", () => {
     expect(listItems({ ownerOpenId: "ou_self", status: "pending_confirm" })).toHaveLength(1);
   });
 
+  it("unhandled 分组：待确认 ∪ 待推进，不含推进中与已完成", () => {
+    const todoId = seedItem({ title: "待推进任务", kind: "code" }, 400);
+    const pendingId = seedItem({ title: "待确认任务", ownerSelf: false }, 300);
+    const advancingId = seedItem({ title: "推进中任务", kind: "code" }, 500);
+    const doneId = seedItem({ title: "已完成任务", kind: "code" }, 600);
+    updateItem("ou_self", advancingId, { status: "advancing" });
+    updateItem("ou_self", doneId, { status: "done" });
+
+    const unhandled = listItems({ ownerOpenId: "ou_self", status: "unhandled" });
+    expect(unhandled.map((item) => item.id).sort()).toEqual([todoId, pendingId].sort());
+    // 与老的 todo / pending_confirm 分组是同一批数据（老分组继续可用）
+    expect(unhandled).toHaveLength(
+      listItems({ ownerOpenId: "ou_self", status: "todo" }).length +
+        listItems({ ownerOpenId: "ou_self", status: "pending_confirm" }).length,
+    );
+  });
+
+  it("unhandled 分组：待分类历史项也算未处理，组内顺序仍是未操作 → 待推进", () => {
+    const todoId = seedItem({ title: "待推进任务", kind: "code" }, 400);
+    const pendingId = seedItem({ title: "待确认任务", ownerSelf: false }, 300);
+    const legacyId = seedItem({ title: "未分类待推进", kind: "daily" }, 200);
+    state.db!.prepare("UPDATE wi_items SET kind = NULL WHERE id = ?").run(legacyId);
+
+    // kind 为空 → 优先级 0（未操作），排在 todo（优先级 1）之前；同为 0 时按 last_seen_at 倒序
+    expect(
+      listItems({ ownerOpenId: "ou_self", status: "unhandled" }).map((item) => item.id),
+    ).toEqual([pendingId, legacyId, todoId]);
+    expect(countItems("ou_self")).toMatchObject({ unhandled: 3, todo: 2, pendingConfirm: 1 });
+  });
+
+  it("unhandled 分组：键集分页不重不漏，也不跨组带出推进中/已完成", () => {
+    const ids = [600, 500, 400, 300, 200].map((at, index) =>
+      seedItem({ title: `任务${index}`, kind: "code" }, at),
+    );
+    // 最新的一条已完成、第二新的推进中：都不该出现在未处理分页里
+    updateItem("ou_self", ids[0]!, { status: "done" });
+    updateItem("ou_self", ids[1]!, { status: "advancing" });
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let guard = 0; guard < 5; guard += 1) {
+      const page = listItemsPage("ou_self", {
+        status: "unhandled",
+        limit: 2,
+        ...(cursor ? { cursor } : {}),
+      });
+      expect(page.ok).toBe(true);
+      if (!page.ok) return;
+      seen.push(...page.items.map((item) => item.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    // 只剩 3 条未处理：按 last_seen_at 倒序（400 → 300 → 200）
+    expect(seen).toEqual([ids[2], ids[3], ids[4]]);
+  });
+
   it("kind 筛选：code / daily / unclassified", () => {
     seedItem({ title: "代码任务", kind: "code" });
     seedItem({ title: "日常任务", kind: "daily" });
@@ -2086,9 +2251,10 @@ describe("多链接来源：到期判定与收集记录", () => {
       docSources: [link(), link({ id: "l2", url: "https://example.feishu.cn/base/xyz", label: "任务清单" })],
     });
     state.docs["https://example.feishu.cn/base/xyz"] = { error: "source_type_unsupported" };
-    const extract = vi
-      .fn()
-      .mockResolvedValue(JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }));
+    const extract = vi.fn().mockResolvedValue({
+      text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+      finishReason: "stop",
+    });
 
     const result = await collectNow({ trigger: "manual", deps: { extract } });
 
@@ -2148,7 +2314,7 @@ describe("多链接来源：到期判定与收集记录", () => {
   it("读到正文但没提取出任务：ok 且 count 0（不是失败）", async () => {
     state.settings = baseSettings({ docSources: [link()] });
     state.docs = { [link().url]: { content: "纯背景介绍，没有待办" } };
-    const extract = vi.fn().mockResolvedValue('{"items":[]}');
+    const extract = vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" });
 
     const result = await collectNow({ trigger: "manual", deps: { extract } });
 
@@ -2166,9 +2332,10 @@ describe("多链接来源：到期判定与收集记录", () => {
   it("只扫链接：读到正文也能产出任务（sourceIndexes 指到链接）", async () => {
     state.settings = baseSettings({ docSources: [link()] });
     state.docs = { [link().url]: { content: "需求：补齐登录模块单测", title: "需求文档" } };
-    const extract = vi
-      .fn()
-      .mockResolvedValue(JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }));
+    const extract = vi.fn().mockResolvedValue({
+      text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+      finishReason: "stop",
+    });
 
     const result = await scanLinkSources({ trigger: "manual", deps: { extract } });
 
@@ -2369,22 +2536,25 @@ describe("collector：飞书项目（负责+参与、未关闭/未完成）", ()
         },
         extract: async (prompt) => {
           prompts.push(prompt);
-          return JSON.stringify({
-            items: [
-              {
-                title: "登录页偶发白屏",
-                ownerSelf: true,
-                ownerName: null,
-                dueAt: null,
-                projectHint: "A 空间",
-                goal: "定位并修复登录页白屏",
-                kind: "code",
-                intentClear: true,
-                // 本轮只有项目材料：下标 0 就是这张工单
-                sourceIndexes: [0],
-              },
-            ],
-          });
+          return {
+            text: JSON.stringify({
+              items: [
+                {
+                  title: "登录页偶发白屏",
+                  ownerSelf: true,
+                  ownerName: null,
+                  dueAt: null,
+                  projectHint: "A 空间",
+                  goal: "定位并修复登录页白屏",
+                  kind: "code",
+                  intentClear: true,
+                  // 本轮只有项目材料：下标 0 就是这张工单
+                  sourceIndexes: [0],
+                },
+              ],
+            }),
+            finishReason: "stop",
+          };
         },
       },
     });

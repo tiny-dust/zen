@@ -16,6 +16,7 @@ import {
   isWorkItemKind,
   isWorkItemStatusGroup,
   WORK_ITEM_ADVANCING_STATUSES,
+  WORK_ITEM_UNHANDLED_STATUSES,
 } from "@zen/shared";
 
 import { getDb } from "../model-db-connection";
@@ -72,6 +73,8 @@ export function ensureWorkIntegrationTables(): void {
       kind TEXT,
       confirm_reason TEXT,
       deleted_at INTEGER,
+      upstream_status TEXT,
+      upstream_active INTEGER,
       first_seen_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
@@ -93,6 +96,14 @@ export function ensureWorkIntegrationTables(): void {
       created_at INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_wi_sources_unique ON wi_sources(item_id, kind, source_id);
+
+    -- 停查补收进度：记录「已完整处理到哪个时间」，按飞书账号隔离。
+    -- 只在整段收集（读取 + 整理 + 落库）全部成功后推进，失败不推进（见 catchup.ts）。
+    CREATE TABLE IF NOT EXISTS wi_scan_progress (
+      owner_open_id TEXT PRIMARY KEY,
+      covered_until INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
   `);
   // 已存在的库补列（CREATE TABLE IF NOT EXISTS 不会给老表加字段）
   const runColumns = db.prepare("PRAGMA table_info(wi_runs)").all() as Array<{ name: string }>;
@@ -110,6 +121,12 @@ export function ensureWorkIntegrationTables(): void {
   addItemColumn("confirm_reason", "TEXT");
   // 软删除：保留行本身就是去重键墓碑，下次扫描同一条消息不会立刻重建
   addItemColumn("deleted_at", "INTEGER");
+  // 跨轮「变更」的旧值摘要（标题/目标/截止日），只作可读记录
+  addItemColumn("change_note", "TEXT");
+  // 上游（飞书项目工单）快照：状态名 + 是否仍在允许状态内。
+  // 只用于展示与「停止自动推进」，不代表本地完成（完成仍由用户确认）。
+  addItemColumn("upstream_status", "TEXT");
+  addItemColumn("upstream_active", "INTEGER");
   ensured = true;
 }
 
@@ -145,6 +162,9 @@ interface ItemRow {
   kind: string | null;
   confirm_reason: string | null;
   deleted_at: number | null;
+  change_note: string | null;
+  upstream_status: string | null;
+  upstream_active: number | null;
   first_seen_at: number;
   last_seen_at: number;
 }
@@ -173,6 +193,32 @@ const WORK_ITEM_PRIORITY_SQL = `CASE
     ELSE 2
   END`;
 const WORK_ITEM_ORDER_SQL = `priority ASC, last_seen_at DESC, id ASC`;
+
+/**
+ * 状态分组 → SQL 条件（"all" 不过滤，返回 null）。
+ * unhandled（待确认 ∪ 待推进）与 advancing（advancing/waiting_user/failed）是集合；
+ * todo / pending_confirm / done 与具体状态同名，等值匹配。
+ */
+function statusGroupClause(
+  group: WorkItemStatusGroup,
+): { sql: string; params: WorkItemStatus[] } | null {
+  if (group === "all") {
+    return null;
+  }
+  if (group === "unhandled") {
+    return {
+      sql: `status IN (${WORK_ITEM_UNHANDLED_STATUSES.map(() => "?").join(",")})`,
+      params: WORK_ITEM_UNHANDLED_STATUSES,
+    };
+  }
+  if (group === "advancing") {
+    return {
+      sql: `status IN (${WORK_ITEM_ADVANCING_STATUSES.map(() => "?").join(",")})`,
+      params: WORK_ITEM_ADVANCING_STATUSES,
+    };
+  }
+  return { sql: "status = ?", params: [group] };
+}
 
 function toRun(row: RunRow): WorkCollectRun {
   return {
@@ -289,6 +335,39 @@ export function lastRun(ownerOpenId: string): WorkCollectRun | null {
   return listRuns(ownerOpenId, 1)[0] ?? null;
 }
 
+/* ---------------- 停查补收进度（按账号隔离） ----------------
+ * covered_until = 「已完整处理到哪个时间」。自动收集的窗口从它开始，
+ * 不是固定回看 lookbackMinutes（那样停查期间的信息会被永久跳过）。
+ */
+
+/** 读进度；null 表示还没有记录（首次启用，用 lookbackMinutes 初始化） */
+export function readScanProgress(ownerOpenId: string): number | null {
+  ensureWorkIntegrationTables();
+  const row = getDb()
+    .prepare("SELECT covered_until FROM wi_scan_progress WHERE owner_open_id = ?")
+    .get(ownerOpenId) as { covered_until: number } | undefined;
+  return row && Number.isFinite(row.covered_until) ? row.covered_until : null;
+}
+
+/**
+ * 推进进度：只允许向前（同一 tick 内多段顺序调用，乱序或重放都不会把进度改小）。
+ * 调用方必须确认整段收集全部成功——失败推进就等于永久漏掉那段时间。
+ */
+export function writeScanProgress(ownerOpenId: string, coveredUntil: number): void {
+  ensureWorkIntegrationTables();
+  if (!Number.isFinite(coveredUntil)) {
+    return;
+  }
+  getDb()
+    .prepare(
+      `INSERT INTO wi_scan_progress (owner_open_id, covered_until, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(owner_open_id) DO UPDATE SET
+         covered_until = MAX(covered_until, excluded.covered_until),
+         updated_at = excluded.updated_at`,
+    )
+    .run(ownerOpenId, Math.round(coveredUntil), Date.now());
+}
+
 /** 同源候选：来源里已经出现过同一条消息（kind + sourceId）的任务项，老的排前面 */
 function sameSourceCandidates(
   ownerOpenId: string,
@@ -321,6 +400,181 @@ function sameSourceCandidates(
   return found;
 }
 
+/**
+ * 跨轮召回：按「同会话 + 同发送者」找回少量已有任务，作为整理时的只读上下文。
+ *
+ * - 只召回当前账号、未删除、未完成的任务：已完成/已删除的事再来一次要新建，不能重开旧条；
+ * - 同一次最多 8 条，按最近一次收集时间倒序（太旧的先让位）；
+ * - 会话名与发送者必须同时对上，避免「同名的人在不同群里」串成一条。
+ */
+export const WORK_RECALL_LIMIT = 8;
+
+export interface WorkItemRecallEntry {
+  id: string;
+  title: string;
+  goal: string;
+  status: WorkItemStatus;
+  sourceName: string | null;
+  excerpt: string | null;
+  lastSeenAt: number;
+}
+
+export function recallItemsForContext(input: {
+  ownerOpenId: string;
+  /** 本批消息的「来源名 + 发送者」组合（来源名已含「私聊·」前缀） */
+  chats: Array<{ chatName: string; senderName: string | null }>;
+  limit?: number;
+}): WorkItemRecallEntry[] {
+  ensureWorkIntegrationTables();
+  const limit = Math.min(
+    WORK_RECALL_LIMIT,
+    Math.max(1, Math.trunc(input.limit ?? WORK_RECALL_LIMIT)),
+  );
+  // 同一个人可能连发多条：组合去重，最多 20 组（再多也不会召回更多任务）
+  const pairs: Array<[string, string | null]> = [];
+  const seen = new Set<string>();
+  for (const chat of input.chats) {
+    const name = typeof chat.chatName === "string" ? chat.chatName.trim() : "";
+    if (!name) {
+      continue;
+    }
+    const sender = typeof chat.senderName === "string" ? chat.senderName.trim() || null : null;
+    const key = `${name}\u0000${sender ?? ""}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    pairs.push([name, sender]);
+    if (pairs.length >= 20) {
+      break;
+    }
+  }
+  if (!pairs.length) {
+    return [];
+  }
+  const condition = pairs
+    .map(() => "(s.source_name = ? AND (s.author_name = ? OR s.author_name IS NULL))")
+    .join(" OR ");
+  const params: Array<string | number | null> = [input.ownerOpenId];
+  for (const [name, sender] of pairs) {
+    params.push(name, sender);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM wi_items i
+       WHERE i.owner_open_id = ? AND i.deleted_at IS NULL AND i.status <> 'done'
+         AND EXISTS (
+           SELECT 1 FROM wi_sources s
+           WHERE s.item_id = i.id AND s.kind = 'chat' AND (${condition})
+         )
+       ORDER BY i.last_seen_at DESC, i.id ASC LIMIT ?`,
+    )
+    .all(...params, limit) as ItemRow[];
+  const sources = sourcesOf(rows.map((row) => row.id));
+  return rows.map((row) => {
+    const list = sources.get(row.id) ?? [];
+    const latest = list.reduce<WorkItemSource | null>(
+      (best, entry) => (!best || (entry.sentAt ?? 0) >= (best.sentAt ?? 0) ? entry : best),
+      null,
+    );
+    return {
+      id: row.id,
+      title: row.title,
+      goal: row.goal,
+      status: row.status as WorkItemStatus,
+      sourceName: latest?.sourceName ?? null,
+      excerpt: latest?.excerpt ?? null,
+      lastSeenAt: row.last_seen_at,
+    };
+  });
+}
+
+/**
+ * 关联目标的校验：只认属于当前账号、未删除、未完成的任务。
+ * 模型给的编号已由收集侧映射成真实 id，这里再按 owner 复核一次（不信任上游）；
+ * 已完成/已删除返回 null → 走新建，不重开、不复活。
+ */
+function resolveRelatedItem(ownerOpenId: string, draft: WorkItemDraft): { id: string } | null {
+  const ref = typeof draft.relatedItemId === "string" ? draft.relatedItemId.trim() : "";
+  if (!ref || (draft.relation ?? "new") === "new") {
+    return null;
+  }
+  const row = getDb()
+    .prepare(
+      `SELECT id FROM wi_items
+       WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL AND status <> 'done'`,
+    )
+    .get(ref, ownerOpenId) as { id: string } | undefined;
+  return row ?? null;
+}
+
+/* ---------------- 上游状态快照（飞书项目工单） ---------------- */
+
+/** 上游离开允许状态时写进 blocked_reason 的可读原因前缀（状态名接在后面） */
+const UPSTREAM_INACTIVE_PREFIX = "upstream_inactive";
+
+function upstreamInactiveReasonOf(status: string | null): string {
+  return status ? `${UPSTREAM_INACTIVE_PREFIX}:${status}` : UPSTREAM_INACTIVE_PREFIX;
+}
+
+/** 本轮读到的工单快照：状态名 + 是否仍在允许状态内 */
+export interface UpstreamSnapshot {
+  status: string | null;
+  active: boolean;
+}
+
+/**
+ * 「变更」落库：覆盖标题 / 目标 / 截止日（状态、目录、会话一律不动），
+ * 旧值摘要写进 changeNote，用户能看出这次改了什么。
+ * 项目来源额外刷新上游状态快照（active 且旧原因是我们写的「已停推」时清掉）。
+ */
+function applyChangeFields(input: {
+  itemId: string;
+  draft: WorkItemDraft;
+  ownerName: string | null;
+  now: number;
+  upstream?: UpstreamSnapshot;
+}): void {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT title, goal, due_at FROM wi_items WHERE id = ?")
+    .get(input.itemId) as { title: string; goal: string; due_at: number | null } | undefined;
+  if (!row) {
+    return;
+  }
+  const note = [
+    `原标题：${row.title}`,
+    `原目标：${row.goal}`,
+    row.due_at ? `原截止：${new Date(row.due_at).toISOString().slice(0, 10)}` : null,
+  ]
+    .filter((line): line is string => Boolean(line))
+    .join("；")
+    .slice(0, 400);
+  db.prepare(
+    `UPDATE wi_items SET title = ?, goal = ?, due_at = COALESCE(?, due_at),
+       owner_name = COALESCE(?, owner_name), change_note = ?, last_seen_at = ?, updated_at = ?,
+       upstream_status = COALESCE(?, upstream_status),
+       upstream_active = COALESCE(?, upstream_active),
+       blocked_reason = CASE WHEN ? = 1 AND blocked_reason LIKE '${UPSTREAM_INACTIVE_PREFIX}%'
+         THEN NULL ELSE blocked_reason
+       END
+     WHERE id = ?`,
+  ).run(
+    input.draft.title,
+    input.draft.goal,
+    input.draft.dueAt,
+    input.ownerName,
+    note,
+    input.now,
+    input.now,
+    input.upstream ? input.upstream.status : null,
+    input.upstream ? (input.upstream.active ? 1 : 0) : null,
+    // 只有「上游确实回到允许状态」时才清掉我们写的「已停推」原因
+    input.upstream && input.upstream.active ? 1 : 0,
+    input.itemId,
+  );
+}
+
 function insertItemSources(
   itemId: string,
   sources: Array<Omit<WorkItemSource, "id">>,
@@ -350,6 +604,7 @@ function insertItemSources(
  * 合并时的字段更新（不新建）：标题取本次识别结果，负责人取更完整的一次，
  * 目标 / 截止日 / 分类只补空；状态、目录、会话、阻塞原因一律不动——
  * 用户已有的推进进度不能因为又扫到同一条消息被重置。
+ * 项目来源会顺带刷新上游状态快照；上游回到允许状态时清掉我们写的「已停推」原因。
  */
 function updateMergedFields(input: {
   itemId: string;
@@ -357,6 +612,7 @@ function updateMergedFields(input: {
   ownerName: string | null;
   confirmReason: WorkItemConfirmReason | null;
   now: number;
+  upstream?: UpstreamSnapshot;
 }): void {
   getDb()
     .prepare(
@@ -367,6 +623,11 @@ function updateMergedFields(input: {
          kind = COALESCE(kind, ?),
          confirm_reason = CASE WHEN status = 'pending_confirm'
            THEN COALESCE(confirm_reason, ?) ELSE confirm_reason END,
+         upstream_status = COALESCE(?, upstream_status),
+         upstream_active = COALESCE(?, upstream_active),
+         blocked_reason = CASE WHEN ? = 1 AND blocked_reason LIKE '${UPSTREAM_INACTIVE_PREFIX}%'
+           THEN NULL ELSE blocked_reason
+         END,
          last_seen_at = ?, updated_at = ?
        WHERE id = ?`,
     )
@@ -378,15 +639,127 @@ function updateMergedFields(input: {
       input.draft.projectHint,
       input.draft.kind,
       input.confirmReason,
+      input.upstream ? input.upstream.status : null,
+      input.upstream ? (input.upstream.active ? 1 : 0) : null,
+      // 只有「上游确实回到允许状态」时才清掉我们写的「已停推」原因
+      input.upstream && input.upstream.active ? 1 : 0,
       input.now,
       input.now,
       input.itemId,
     );
 }
 
+/** 项目来源的幂等键前缀：一条工单的身份就是「哪张工单」，与标题无关 */
+const PROJECT_DEDUPE_PREFIX = "project:";
+
+/** 草稿里第一条项目来源（同一条工单 = 项目 + 类型 + ID，来自 projectWorkItemKey） */
+function firstProjectSourceOf(
+  sources: Array<Omit<WorkItemSource, "id">>,
+): Omit<WorkItemSource, "id"> | null {
+  return sources.find((source) => source.kind === "project") ?? null;
+}
+
+/**
+ * 项目来源的任务项：身份优先于标题相似度。
+ *
+ * - 同一 `(kind='project', sourceId)` 永远落到同一条任务上：工单改名、负责人变化、截止日缺失
+ *   都只更新原条目，**不新建**；判定不看标题、不依赖模型；
+ * - 已删除（墓碑）命中时不复活、不重挂来源：删除是用户的明确意图；
+ * - 已完成项不会被改回未完成：这里只刷新标题/目标/上游状态，状态机由用户操作与推进流程驱动；
+ * - 新建时幂等键用 `project:<sourceId>`，与「归一化标题|截止日」键空间不冲突。
+ */
+function upsertProjectSourcedItem(input: {
+  ownerOpenId: string;
+  draft: WorkItemDraft;
+  sources: Array<Omit<WorkItemSource, "id">>;
+  source: Omit<WorkItemSource, "id">;
+  ownerName: string | null;
+  status: WorkItemStatus;
+  confirmReason: WorkItemConfirmReason | null;
+  upstream: UpstreamSnapshot;
+  now: number;
+}): { itemId: string; created: boolean; skippedDeleted: boolean; changed: boolean } {
+  const db = getDb();
+  const findByIdentity = db.prepare(
+    `SELECT i.id, i.deleted_at FROM wi_sources s JOIN wi_items i ON i.id = s.item_id
+     WHERE i.owner_open_id = ? AND s.kind = 'project' AND s.source_id = ?
+     ORDER BY i.first_seen_at ASC, i.id ASC LIMIT 1`,
+  );
+  const existing = findByIdentity.get(input.ownerOpenId, input.source.sourceId) as
+    | { id: string; deleted_at: number | null }
+    | undefined;
+  const changed = input.draft.relation === "change";
+
+  const applyTo = (itemId: string): void => {
+    const fields = {
+      itemId,
+      draft: input.draft,
+      ownerName: input.ownerName,
+      now: input.now,
+      upstream: input.upstream,
+    };
+    if (changed) {
+      applyChangeFields(fields);
+    } else {
+      updateMergedFields({ ...fields, confirmReason: input.confirmReason });
+    }
+    insertItemSources(itemId, input.sources, input.now);
+  };
+
+  if (existing) {
+    if (existing.deleted_at !== null) {
+      return { itemId: existing.id, created: false, skippedDeleted: true, changed: false };
+    }
+    applyTo(existing.id);
+    return { itemId: existing.id, created: false, skippedDeleted: false, changed };
+  }
+
+  const dedupeKey = `${PROJECT_DEDUPE_PREFIX}${input.source.sourceId}`;
+  const byKey = db
+    .prepare("SELECT id, deleted_at FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
+    .get(input.ownerOpenId, dedupeKey) as { id: string; deleted_at: number | null } | undefined;
+  if (byKey) {
+    if (byKey.deleted_at !== null) {
+      return { itemId: byKey.id, created: false, skippedDeleted: true, changed: false };
+    }
+    applyTo(byKey.id);
+    return { itemId: byKey.id, created: false, skippedDeleted: false, changed: false };
+  }
+
+  const itemId = randomUUID();
+  db.prepare(
+    `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
+       due_at, project_hint, kind, confirm_reason, upstream_status, upstream_active,
+       first_seen_at, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    itemId,
+    input.ownerOpenId,
+    dedupeKey,
+    input.draft.title,
+    input.draft.goal,
+    input.status,
+    input.ownerName,
+    input.draft.dueAt,
+    input.draft.projectHint,
+    input.draft.kind,
+    input.confirmReason,
+    input.upstream.status,
+    input.upstream.active ? 1 : 0,
+    input.now,
+    input.now,
+    input.now,
+    input.now,
+  );
+  insertItemSources(itemId, input.sources, input.now);
+  return { itemId, created: true, skippedDeleted: false, changed: false };
+}
+
 /**
  * 落一条任务项。判定顺序：
  *
+ * 0. 项目来源优先：草稿引用了飞书项目工单时，按 `(kind='project', sourceId)` 认身份——
+ *    同一工单即使标题改了也只更新原条目，不新建、不复活已完成/已删除的条目。
  * 1. 同源优先于标题：同一 owner 下已有条目引用了相同 (kind, sourceId) 时，先看标题是否
  *    指向同一件事（isSameTaskTitle）。是 → 合并来源与字段，不新建；不是 → 同一条消息里的
  *    另一件事，照常新建。
@@ -408,8 +781,10 @@ export function upsertItem(input: {
   draft: WorkItemDraft;
   sources: Array<Omit<WorkItemSource, "id">>;
   selfName: string | null;
+  /** 草稿引用的项目工单当前状态（只有项目来源才有） */
+  upstream?: UpstreamSnapshot;
   now?: number;
-}): { itemId: string; created: boolean; skippedDeleted: boolean } {
+}): { itemId: string; created: boolean; skippedDeleted: boolean; changed: boolean } {
   ensureWorkIntegrationTables();
   const db = getDb();
   const now = input.now ?? Date.now();
@@ -420,21 +795,57 @@ export function upsertItem(input: {
     status === "pending_confirm" ? (ownerSelf ? "intent_unclear" : "owner_unknown") : null;
   const ownerName = input.draft.ownerName ?? (ownerSelf ? input.selfName : null);
 
-  // ① 同源：同一条消息已经落过任务，标题指向同一件事就合并（措辞、负责人变化都不算新任务）
+  // ⓪ 项目工单身份：同一条工单只更新原条目（标题/截止/上游状态），不新建、不看标题相似度。
+  const projectSource = firstProjectSourceOf(input.sources);
+  if (projectSource && input.upstream) {
+    return upsertProjectSourcedItem({
+      ownerOpenId: input.ownerOpenId,
+      draft: input.draft,
+      sources: input.sources,
+      source: projectSource,
+      ownerName,
+      status,
+      confirmReason,
+      upstream: input.upstream,
+      now,
+    });
+  }
+
+  // ① 跨轮关联：模型指认了本轮召回过的已有任务时，按关系落到原任务上——
+  //    supplement 合并来源并补空字段，change 覆盖标题/目标/截止日并留旧值摘要。
+  //    仅同一个人不算理由：没有 relatedItemId 就继续走下面的标题判定。
+  const related = resolveRelatedItem(input.ownerOpenId, input.draft);
+  if (related) {
+    const relation = input.draft.relation === "change" ? "change" : "supplement";
+    if (relation === "change") {
+      applyChangeFields({ itemId: related.id, draft: input.draft, ownerName, now });
+    } else {
+      updateMergedFields({ itemId: related.id, draft: input.draft, ownerName, confirmReason, now });
+    }
+    insertItemSources(related.id, input.sources, now);
+    return {
+      itemId: related.id,
+      created: false,
+      skippedDeleted: false,
+      changed: relation === "change",
+    };
+  }
+
+  // ② 同源：同一条消息已经落过任务，标题指向同一件事就合并（措辞、负责人变化都不算新任务）
   const candidates = sameSourceCandidates(input.ownerOpenId, input.sources);
   const sameTask = candidates.find((candidate) =>
     isSameTaskTitle(candidate.title, input.draft.title),
   );
   if (sameTask) {
     if (sameTask.deleted_at !== null) {
-      return { itemId: sameTask.id, created: false, skippedDeleted: true };
+      return { itemId: sameTask.id, created: false, skippedDeleted: true, changed: false };
     }
     updateMergedFields({ itemId: sameTask.id, draft: input.draft, ownerName, confirmReason, now });
     insertItemSources(sameTask.id, input.sources, now);
-    return { itemId: sameTask.id, created: false, skippedDeleted: false };
+    return { itemId: sameTask.id, created: false, skippedDeleted: false, changed: false };
   }
 
-  // ② 没有来源或同源标题都不同：按幂等键去重（无来源的草稿走这里，行为与修复前一致）
+  // ③ 没有来源或同源标题都不同：按幂等键去重（无来源的草稿走这里，行为与修复前一致）
   const key = dedupeKeyOf(input.draft);
   const existing = db
     .prepare("SELECT id, deleted_at FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
@@ -443,7 +854,7 @@ export function upsertItem(input: {
   const itemId = existing?.id ?? randomUUID();
   if (existing) {
     if (existing.deleted_at !== null) {
-      return { itemId, created: false, skippedDeleted: true };
+      return { itemId, created: false, skippedDeleted: true, changed: false };
     }
     updateMergedFields({ itemId, draft: input.draft, ownerName, confirmReason, now });
   } else {
@@ -471,7 +882,7 @@ export function upsertItem(input: {
   }
 
   insertItemSources(itemId, input.sources, now);
-  return { itemId, created: !existing, skippedDeleted: false };
+  return { itemId, created: !existing, skippedDeleted: false, changed: false };
 }
 
 /** 历史合并要读的列（比读路径多 dedupe_key / owner_open_id） */
@@ -489,6 +900,8 @@ interface MergeRow {
   session_id: string | null;
   kind: string | null;
   confirm_reason: string | null;
+  upstream_status: string | null;
+  upstream_active: number | null;
   first_seen_at: number;
   last_seen_at: number;
 }
@@ -538,6 +951,9 @@ function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
   const sessionId =
     survivor.session_id ??
     (duplicate.workspace_path === workspacePath ? duplicate.session_id : null);
+  // 上游快照优先保留已有值，缺失时用重复项的补上
+  const upstreamStatus = survivor.upstream_status ?? duplicate.upstream_status;
+  const upstreamActive = survivor.upstream_active ?? duplicate.upstream_active;
   // 幂等键换成新格式；被别人占用时保留原键，避免唯一索引冲突
   const nextKey = dedupeKeyOf({ title, dueAt });
   const keyTaken = db
@@ -546,6 +962,7 @@ function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
   db.prepare(
     `UPDATE wi_items SET title = ?, goal = ?, owner_name = ?, due_at = ?, project_hint = ?,
        status = ?, kind = ?, confirm_reason = ?, workspace_path = ?, session_id = ?,
+       upstream_status = ?, upstream_active = ?,
        dedupe_key = ?, first_seen_at = ?, last_seen_at = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
@@ -559,6 +976,8 @@ function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
     status === "pending_confirm" ? (survivor.confirm_reason ?? duplicate.confirm_reason) : null,
     workspacePath,
     sessionId,
+    upstreamStatus,
+    upstreamActive,
     keyTaken ? survivor.dedupe_key : nextKey,
     Math.min(survivor.first_seen_at, duplicate.first_seen_at),
     Math.max(survivor.last_seen_at, duplicate.last_seen_at),
@@ -724,6 +1143,10 @@ function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
       row.confirm_reason === "kind_unclear"
         ? row.confirm_reason
         : null,
+    changeNote: row.change_note ?? null,
+    // 上游快照：null 表示还没核对过（对话/文档来源或首次同步前），不代表已完成
+    upstreamStatus: row.upstream_status,
+    upstreamActive: row.upstream_active === null ? null : row.upstream_active === 1,
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
     sources,
@@ -735,17 +1158,12 @@ export function listItems(input: { ownerOpenId: string } & WorkItemFilter): Work
   const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
   const params: Array<string | number> = [input.ownerOpenId];
   // 状态筛选：接受状态分组（界面 Tab）或具体状态；"all" 不过滤
-  if (input.status && input.status !== "all") {
+  if (input.status) {
     if (isWorkItemStatusGroup(input.status)) {
-      if (input.status === "advancing") {
-        clauses.push(
-          `status IN (${WORK_ITEM_ADVANCING_STATUSES.map(() => "?").join(",")})`,
-        );
-        params.push(...WORK_ITEM_ADVANCING_STATUSES);
-      } else {
-        // pending_confirm / done 与具体状态同名，直接等值匹配
-        clauses.push("status = ?");
-        params.push(input.status);
+      const group = statusGroupClause(input.status);
+      if (group) {
+        clauses.push(group.sql);
+        params.push(...group.params);
       }
     } else {
       clauses.push("status = ?");
@@ -857,15 +1275,11 @@ export function listItemsPage(
   );
   const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
   const params: Array<string | number> = [ownerOpenId];
-  if (input.status && input.status !== "all") {
-    if (input.status === "advancing") {
-      clauses.push(`status IN (${WORK_ITEM_ADVANCING_STATUSES.map(() => "?").join(",")})`);
-      params.push(...WORK_ITEM_ADVANCING_STATUSES);
-    } else {
-      // todo / pending_confirm / done 与具体状态同名，直接等值匹配
-      clauses.push("status = ?");
-      params.push(input.status);
-    }
+  // 分组与 listItems 共用同一套条件：unhandled 是集合，其余与具体状态同名
+  const group = input.status ? statusGroupClause(input.status) : null;
+  if (group) {
+    clauses.push(group.sql);
+    params.push(...group.params);
   }
   let cursorClause = "1 = 1";
   if (input.cursor !== undefined) {
@@ -898,6 +1312,170 @@ export function listItemsPage(
     items: page.map((row) => toItem(row, sources.get(row.id) ?? [])),
     nextCursor,
   };
+}
+
+/* ---------------- 已跟踪工单的上游同步 ---------------- */
+
+/** 已跟踪的项目工单：身份来自来源键（projectKey|typeKey|workItemId） */
+export interface TrackedProjectItem {
+  itemId: string;
+  status: WorkItemStatus;
+  projectKey: string;
+  typeKey: string;
+  workItemId: string;
+  upstreamStatus: string | null;
+  upstreamActive: boolean | null;
+}
+
+/**
+ * 列出需要核对上游状态的已跟踪工单：未删除、未完成（已完成是用户结论，不再复查），
+ * 有界（默认 50 条）、最近更新的优先。来源键解析不出来的行直接跳过（不猜）。
+ */
+export function listTrackedProjectItems(ownerOpenId: string, limit = 50): TrackedProjectItem[] {
+  ensureWorkIntegrationTables();
+  const bounded = Math.min(200, Math.max(1, Math.trunc(limit)));
+  const rows = getDb()
+    .prepare(
+      `SELECT i.id AS item_id, i.status AS item_status, i.upstream_status, i.upstream_active,
+         s.source_id
+       FROM wi_items i JOIN wi_sources s ON s.item_id = i.id AND s.kind = 'project'
+       WHERE i.owner_open_id = ? AND i.deleted_at IS NULL AND i.status <> 'done'
+       ORDER BY i.updated_at DESC, i.id ASC LIMIT ?`,
+    )
+    .all(ownerOpenId, bounded) as Array<{
+    item_id: string;
+    item_status: string;
+    upstream_status: string | null;
+    upstream_active: number | null;
+    source_id: string;
+  }>;
+  const seen = new Set<string>();
+  const items: TrackedProjectItem[] = [];
+  for (const row of rows) {
+    const [projectKey, typeKey, workItemId] = row.source_id.split("|");
+    if (!projectKey || !typeKey || !workItemId) {
+      continue;
+    }
+    const identity = `${row.item_id}\u0000${row.source_id}`;
+    if (seen.has(identity)) {
+      continue;
+    }
+    seen.add(identity);
+    items.push({
+      itemId: row.item_id,
+      status: row.item_status as WorkItemStatus,
+      projectKey,
+      typeKey,
+      workItemId,
+      upstreamStatus: row.upstream_status,
+      upstreamActive: row.upstream_active === null ? null : row.upstream_active === 1,
+    });
+  }
+  return items;
+}
+
+/**
+ * 写上游快照（同一任务项，不新建）。
+ *
+ * - 值没变就不写：避免每轮收集把 updated_at / last_seen_at 刷成「刚刚更新」；
+ * - 离开允许状态：upstream_active=0，并把可读原因写进 blocked_reason（原本没有原因时才写），
+ *   这样后续自动推进会跳过它，界面也能说明「上游已结束/已关闭」；
+ * - 回到允许状态：清掉我们自己写的「已停推」原因，不动其它原因码；
+ * - 不改进度：不取消会话、不改 status（完成仍由用户确认）。
+ */
+export function updateProjectUpstream(input: {
+  ownerOpenId: string;
+  itemId: string;
+  status: string | null;
+  active: boolean;
+  /** 上游标题；只在非空且确实变化时写入 */
+  title?: string | null;
+  now?: number;
+}): { changed: boolean } {
+  ensureWorkIntegrationTables();
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT title, upstream_status, upstream_active, blocked_reason FROM wi_items
+       WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
+    )
+    .get(input.itemId, input.ownerOpenId) as
+    | {
+        title: string;
+        upstream_status: string | null;
+        upstream_active: number | null;
+        blocked_reason: string | null;
+      }
+    | undefined;
+  if (!row) {
+    return { changed: false };
+  }
+  const upstreamTitle = typeof input.title === "string" ? input.title.trim().slice(0, 200) : "";
+  const nextTitle = upstreamTitle || row.title;
+  const nextActive = input.active ? 1 : 0;
+  const nextBlocked = input.active
+    ? row.blocked_reason?.startsWith(UPSTREAM_INACTIVE_PREFIX)
+      ? null
+      : row.blocked_reason
+    : (row.blocked_reason ?? upstreamInactiveReasonOf(input.status));
+  if (
+    row.title === nextTitle &&
+    row.upstream_status === input.status &&
+    row.upstream_active === nextActive &&
+    row.blocked_reason === nextBlocked
+  ) {
+    return { changed: false };
+  }
+  db.prepare(
+    `UPDATE wi_items SET title = ?, upstream_status = ?, upstream_active = ?, blocked_reason = ?,
+       updated_at = ?
+     WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
+  ).run(
+    nextTitle,
+    input.status,
+    nextActive,
+    nextBlocked,
+    input.now ?? Date.now(),
+    input.itemId,
+    input.ownerOpenId,
+  );
+  return { changed: true };
+}
+
+/* ---------------- 自动推进的候选选取 ---------------- */
+
+/** 每轮自动推进的上限：一次收集最多为几条未完成任务建会话（防止一次炸开） */
+export const WORK_AUTO_ADVANCE_LIMIT = 5;
+
+/**
+ * 自动推进的候选：**所有**满足条件的未完成任务，不只是本轮新建的。
+ *
+ * 条件（顺序即优先级，最多 5 条、最近更新的优先）：
+ * - 未删除、`kind = 'code'`（日常任务不建会话）；
+ * - `status IN ('todo', 'failed')`：failed 只在不带 blocked_reason 时才重试，符合现有重试门禁；
+ *   pending_confirm 不入选（自动推进本来就不接手，见 advance.ts 的门禁）；
+ * - 没有会话（推进中 / 等待用户的任务不重复启动）；
+ * - 没有 blocked_reason（目录、归属、上次失败等原因未清前不反复撞墙）；
+ * - `upstream_active` 不是 0（上游已结束/已关闭/挂起的工单停止后续自动推进）。
+ */
+export function listAutoAdvanceCandidates(
+  ownerOpenId: string,
+  limit = WORK_AUTO_ADVANCE_LIMIT,
+): Array<{ id: string; title: string }> {
+  ensureWorkIntegrationTables();
+  const bounded = Math.min(20, Math.max(1, Math.trunc(limit)));
+  return getDb()
+    .prepare(
+      `SELECT id, title FROM wi_items
+       WHERE owner_open_id = ? AND deleted_at IS NULL
+         AND kind = 'code'
+         AND status IN ('todo', 'failed')
+         AND session_id IS NULL
+         AND blocked_reason IS NULL
+         AND (upstream_active IS NULL OR upstream_active <> 0)
+       ORDER BY updated_at DESC, id ASC LIMIT ?`,
+    )
+    .all(ownerOpenId, bounded) as Array<{ id: string; title: string }>;
 }
 
 /** 状态迁移走白名单；非法迁移返回 null，调用方负责报原因 */
@@ -1003,6 +1581,8 @@ export function countItems(ownerOpenId: string, now = Date.now()): {
   week: number;
   pendingConfirm: number;
   todo: number;
+  /** 未处理 = 待确认 ∪ 待推进（与 unhandled 分组一致） */
+  unhandled: number;
 } {
   ensureWorkIntegrationTables();
   const startOfDay = new Date(now);
@@ -1034,6 +1614,16 @@ export function countItems(ownerOpenId: string, now = Date.now()): {
           "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'todo' AND deleted_at IS NULL",
         )
         .get(ownerOpenId) as { n: number }
+    ).n,
+    // 未处理 Tab 的集合与 counts.unhandled 对齐：待确认 ∪ 待推进（含待分类的历史项）
+    unhandled: (
+      getDb()
+        .prepare(
+          `SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ?
+             AND status IN (${WORK_ITEM_UNHANDLED_STATUSES.map(() => "?").join(",")})
+             AND deleted_at IS NULL`,
+        )
+        .get(ownerOpenId, ...WORK_ITEM_UNHANDLED_STATUSES) as { n: number }
     ).n,
   };
 }

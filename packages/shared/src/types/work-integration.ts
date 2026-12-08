@@ -93,6 +93,22 @@ export interface WorkItem {
   kind: WorkItemKind | null;
   /** 处于 pending_confirm 时的具体原因；旧数据为 null */
   confirmReason: WorkItemConfirmReason | null;
+  /**
+   * 最近一次「变更」的摘要（旧标题/目标/截止日），由跨轮关联写入；没有变更或旧数据为 null。
+   * 只是可读记录，不参与推进判定。
+   */
+  changeNote?: string | null;
+  /**
+   * 上游（飞书项目工单）最近一次读到的状态名；非项目来源或还没核对过为 null。
+   * 只作展示与推进门禁用，**不代表本地完成**（完成仍由用户确认）。
+   */
+  upstreamStatus?: string | null;
+  /**
+   * 上游是否仍在允许状态内：false = 已离开允许集合（已结束/已关闭/挂起等），
+   * 停止后续自动推进；null / undefined = 未核对（对话、文档来源或首次同步前）。
+   * 不取消正在运行的会话，也不把任务标成完成。
+   */
+  upstreamActive?: boolean | null;
   firstSeenAt: number;
   lastSeenAt: number;
   sources: WorkItemSource[];
@@ -165,6 +181,175 @@ export const WORK_ACCESS_DAY_POLICIES: WorkAccessDayPolicy[] = ["all", "workday"
 
 export function isWorkAccessDayPolicy(value: unknown): value is WorkAccessDayPolicy {
   return typeof value === "string" && (WORK_ACCESS_DAY_POLICIES as string[]).includes(value);
+}
+
+/* ---------------- 自动查询时段（查询周期 + 起止时间） ----------------
+ * 只影响自动收集：手动「立即收集」不受时段限制。
+ * 时区固定 Asia/Shanghai（桌面侧 schedule.ts 判定），不随电脑时区漂移。
+ */
+
+/**
+ * 查询周期：
+ * - daily：每天；
+ * - weekly：每周选中星期几（weekdays）；
+ * - monthly：每月选中几号（monthDays，短月按当月最后一天执行）；
+ * - natural_workday / natural_restday：周一至周五 / 周六日（不考虑调休）；
+ * - legal_workday / legal_restday：中国大陆法定工作日 / 休息日（含调休补班，见 legal-days.ts）。
+ */
+export type WorkScheduleFrequency =
+  | "daily"
+  | "weekly"
+  | "monthly"
+  | "legal_workday"
+  | "natural_workday"
+  | "legal_restday"
+  | "natural_restday";
+
+export const WORK_SCHEDULE_FREQUENCIES: WorkScheduleFrequency[] = [
+  "daily",
+  "weekly",
+  "monthly",
+  "legal_workday",
+  "natural_workday",
+  "legal_restday",
+  "natural_restday",
+];
+
+export function isWorkScheduleFrequency(value: unknown): value is WorkScheduleFrequency {
+  return typeof value === "string" && (WORK_SCHEDULE_FREQUENCIES as string[]).includes(value);
+}
+
+/** "HH:mm"，24 小时制，必须两位补零 */
+export const WORK_SCHEDULE_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** 自动收集的间隔下限（分钟）：避免把 lark-cli 打满 */
+export const WORK_MIN_INTERVAL_MINUTES = 15;
+
+/**
+ * 自动查询时段：开始时间包含、结束时间不包含；只支持同日（endTime > startTime）。
+ * weekdays 只在 weekly 下有效（1-7，周一=1）；monthDays 只在 monthly 下有效（1-31）。
+ */
+export interface WorkSchedule {
+  frequency: WorkScheduleFrequency;
+  /** weekly：1-7（周一=1），可多选 */
+  weekdays?: number[];
+  /** monthly：1-31，可多选；短月按当月最后一天执行 */
+  monthDays?: number[];
+  startTime: string;
+  endTime: string;
+}
+
+/** 默认 = 每天全天：与引入查询时段前的行为一致 */
+export const DEFAULT_WORK_SCHEDULE: WorkSchedule = {
+  frequency: "daily",
+  startTime: "00:00",
+  endTime: "23:59",
+};
+
+/** 时段校验的失败原因（写入时原样回给界面） */
+export type WorkScheduleParseError =
+  | "invalid_input"
+  | "invalid_frequency"
+  | "invalid_time"
+  | "invalid_weekdays"
+  | "invalid_month_days";
+
+export type WorkScheduleParseResult =
+  | { ok: true; value: WorkSchedule }
+  | { ok: false; error: WorkScheduleParseError };
+
+/** "HH:mm" → 当天的分钟数；格式非法返回 null */
+export function scheduleMinutesOf(time: string): number | null {
+  const matched = WORK_SCHEDULE_TIME_PATTERN.exec(typeof time === "string" ? time : "");
+  if (!matched) {
+    return null;
+  }
+  return Number(matched[1]) * 60 + Number(matched[2]);
+}
+
+/** 1-31 的整数集合；重复值去掉，非法返回 null */
+function pickDayList(raw: unknown, max: number): number[] | null {
+  if (!Array.isArray(raw) || !raw.length) {
+    return null;
+  }
+  const values = new Set<number>();
+  for (const entry of raw) {
+    if (typeof entry !== "number" || !Number.isInteger(entry) || entry < 1 || entry > max) {
+      return null;
+    }
+    values.add(entry);
+  }
+  return [...values].sort((left, right) => left - right);
+}
+
+/**
+ * 严格校验查询时段：非法值一律拒绝并回原因（写入路径用这个，不静默改配置）。
+ * weekly 必须选至少一天，monthly 必须选至少一天；其余周期忽略这两项（结果里不带）。
+ */
+export function parseWorkSchedule(raw: unknown): WorkScheduleParseResult {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "invalid_input" };
+  }
+  const record = raw as Record<string, unknown>;
+  const frequency = record["frequency"];
+  if (!isWorkScheduleFrequency(frequency)) {
+    return { ok: false, error: "invalid_frequency" };
+  }
+  const startTime = typeof record["startTime"] === "string" ? record["startTime"].trim() : "";
+  const endTime = typeof record["endTime"] === "string" ? record["endTime"].trim() : "";
+  const startMinutes = scheduleMinutesOf(startTime);
+  const endMinutes = scheduleMinutesOf(endTime);
+  // 只支持同日时段：结束必须晚于开始，否则「一直在窗口内」或永远不触发
+  if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) {
+    return { ok: false, error: "invalid_time" };
+  }
+  const schedule: WorkSchedule = { frequency, startTime, endTime };
+  if (frequency === "weekly") {
+    const weekdays = pickDayList(record["weekdays"], 7);
+    if (!weekdays) {
+      return { ok: false, error: "invalid_weekdays" };
+    }
+    schedule.weekdays = weekdays;
+  }
+  if (frequency === "monthly") {
+    const monthDays = pickDayList(record["monthDays"], 31);
+    if (!monthDays) {
+      return { ok: false, error: "invalid_month_days" };
+    }
+    schedule.monthDays = monthDays;
+  }
+  return { ok: true, value: schedule };
+}
+
+/** 宽松归一化（读配置用）：非法返回 null，由调用方回落到默认值 */
+export function normalizeWorkSchedule(raw: unknown): WorkSchedule | null {
+  const parsed = parseWorkSchedule(raw);
+  return parsed.ok ? parsed.value : null;
+}
+
+/** 旧字段 accessDayPolicy → 查询周期（迁移用：all 就是默认的每天全天） */
+export function frequencyFromDayPolicy(policy: WorkAccessDayPolicy): WorkScheduleFrequency {
+  if (policy === "workday") {
+    return "legal_workday";
+  }
+  if (policy === "restday") {
+    return "legal_restday";
+  }
+  return "daily";
+}
+
+/**
+ * 查询周期 → 旧字段 accessDayPolicy 的等价显示值。
+ * 新配置以 schedule 为唯一真相：旧界面/手机端仍读 accessDayPolicy，这里只是派生展示值。
+ */
+export function dayPolicyFromFrequency(frequency: WorkScheduleFrequency): WorkAccessDayPolicy {
+  if (frequency === "legal_workday") {
+    return "workday";
+  }
+  if (frequency === "legal_restday") {
+    return "restday";
+  }
+  return "all";
 }
 
 /* ---------------- 文档来源（设置里的「飞书文档地址」，可多条） ----------------
@@ -257,6 +442,110 @@ export interface WorkProjectListResult {
   hint?: string | null;
 }
 
+/**
+ * 整理（材料 → 任务）用的模型覆盖：`null` 表示跟随全局默认补全模型。
+ * 只存 id，密钥与 baseUrl 仍由供应商配置提供。
+ */
+export interface WorkExtractModelSelection {
+  providerId: string;
+  modelId: string;
+}
+
+/** 模型/供应商 id 的长度上限：超长一律视为非法，不落盘 */
+export const WORK_EXTRACT_MODEL_MAX_LENGTH = 200;
+
+/** 严格归一化：providerId 与 modelId 都必须是非空字符串且不超过上限，否则返回 null（跟随全局默认） */
+export function normalizeWorkExtractModel(raw: unknown): WorkExtractModelSelection | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Record<string, unknown>;
+  const providerId = typeof record["providerId"] === "string" ? record["providerId"].trim() : "";
+  const modelId = typeof record["modelId"] === "string" ? record["modelId"].trim() : "";
+  if (!providerId || !modelId) {
+    return null;
+  }
+  if (
+    providerId.length > WORK_EXTRACT_MODEL_MAX_LENGTH ||
+    modelId.length > WORK_EXTRACT_MODEL_MAX_LENGTH
+  ) {
+    return null;
+  }
+  return { providerId, modelId };
+}
+
+/**
+ * 「整理用模型」连通性自检结果：只回结论与目标标识，不含提示词与响应正文。
+ * error 是原因码（invalid_input / timeout / http_<code> / unknown），不是上游原文。
+ */
+export interface WorkExtractModelCheckResult {
+  ok: boolean;
+  error?: string;
+  /** 实际测试的供应商（覆盖时是覆盖值；未覆盖时是全局默认的供应商名） */
+  provider: string;
+  /** 实际测试的模型 id */
+  model: string;
+  /** HTTP 状态码（能判定时）；超时与 unknown 没有 */
+  status?: number;
+}
+
+/* ---------------- 忽略项（发给模型前丢弃的会话/应用/机器人） ----------------
+ * 这些名字不是「有人跟我说事」：机器人推送、应用通知、代办助手都会被整理成任务，
+ * 用户要的是把它们挡在整理之前，而不是每次收完再手删。
+ */
+
+/** 忽略项条数上限 */
+export const MAX_WORK_IGNORE_SOURCES = 40;
+
+/** 单条忽略项长度上限（字符） */
+export const WORK_IGNORE_SOURCE_MAX_CHARS = 60;
+
+/** 默认忽略的三项：应用/机器人推送，不是人指派的任务 */
+export const DEFAULT_WORK_IGNORE_SOURCES: readonly string[] = [
+  "Zen Cli",
+  "Reynold Agent",
+  "假勤",
+];
+
+/** 匹配键：大小写无关 + 去掉所有空白（含全角空格）；匹配与去重共用同一套规则 */
+export function ignoreMatchKeyOf(value: string): string {
+  return value.toLowerCase().replace(/[\s\u3000]+/g, "");
+}
+
+/**
+ * 严格归一化忽略项：
+ * - 只收非空字符串；超过长度上限的整条丢弃（不截断，避免截出另一个名字）；
+ * - 按匹配键去重，保留首次出现的写法；
+ * - 最多 MAX_WORK_IGNORE_SOURCES 条；
+ * - 传进来的不是数组（脏配置）时回落默认值，不静默关掉忽略能力。
+ */
+export function normalizeWorkIgnoreSources(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_WORK_IGNORE_SOURCES];
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const name = entry.trim();
+    if (!name || name.length > WORK_IGNORE_SOURCE_MAX_CHARS) {
+      continue;
+    }
+    const key = ignoreMatchKeyOf(name);
+    if (!key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(name);
+    if (out.length >= MAX_WORK_IGNORE_SOURCES) {
+      break;
+    }
+  }
+  return out;
+}
+
 export interface WorkIntegrationSettings {
   /** 定时收集开关（与自动推进独立） */
   enabled: boolean;
@@ -268,8 +557,17 @@ export interface WorkIntegrationSettings {
   maxItemsPerRun: number;
   /** 单次回溯窗口（分钟），首次收集用 */
   lookbackMinutes: number;
-  /** 只在匹配的日期自动收集；旧配置缺该字段时为 all */
+  /**
+   * 旧字段：只在匹配的日期自动收集。
+   * 现在由 `schedule.frequency` 派生读写（保留是为了旧界面/手机端继续能显示），
+   * 新配置请写 `schedule`。
+   */
   accessDayPolicy: WorkAccessDayPolicy;
+  /**
+   * 自动查询时段：查询周期 + 起止时间。缺该字段的旧配置读出来是「每天 00:00–23:59」，
+   * 即行为不变；经过 readWorkIntegrationSettings 后一定有值。
+   */
+  schedule?: WorkSchedule;
   /**
    * 飞书项目空间（simple_name / project_key）；null 表示未配置。
    * 这是读取需求/缺陷的主字段：配置后按「当前负责 + 我参与、未关闭/未完成」读取。
@@ -287,6 +585,20 @@ export interface WorkIntegrationSettings {
    * 旧配置里的 `sources` 读取时迁移到这里，写回时不再写 `sources`。
    */
   docSources: WorkDocSource[];
+  /**
+   * 整理（材料 → 任务）用的模型；null 表示跟随全局默认补全模型。
+   * 读取时严格校验，缺字段/非法值一律落 null（不保留脏配置）。
+   *
+   * 类型上可选是为了兼容旧的整份字面量（与 projectKey / projectName 同因）：
+   * 经过 readWorkIntegrationSettings 后一定是明确的 null 或对象，消费方仍按 `?? null` 处理。
+   */
+  extractModel?: WorkExtractModelSelection | null;
+  /**
+   * 忽略项：会话名 / 应用名 / 机器人名命中（大小写与空格不敏感）就在发给模型前丢弃该条材料，
+   * 已有的历史任务不动。默认忽略三个应用机器人。
+   * 可选与 projectKey 同因（兼容旧的整份字面量）：经 readWorkIntegrationSettings 后一定有数组。
+   */
+  ignoreSources?: string[];
 }
 
 export const DEFAULT_WORK_INTEGRATION_SETTINGS: WorkIntegrationSettings = {
@@ -297,10 +609,16 @@ export const DEFAULT_WORK_INTEGRATION_SETTINGS: WorkIntegrationSettings = {
   maxItemsPerRun: 30,
   lookbackMinutes: 24 * 60,
   accessDayPolicy: "all",
+  // 每天 00:00–23:59（全天）：与引入查询时段前的行为一致
+  schedule: DEFAULT_WORK_SCHEDULE,
   projectKey: null,
   projectName: null,
   projectUrl: null,
   docSources: [],
+  // 默认跟随全局默认补全模型（与引入该字段前一致）
+  extractModel: null,
+  // 默认忽略三个应用/机器人：它们的推送不是「有人跟我说事」
+  ignoreSources: [...DEFAULT_WORK_IGNORE_SOURCES],
 };
 
 export interface WorkIntegrationCounts {
@@ -308,6 +626,11 @@ export interface WorkIntegrationCounts {
   week: number;
   pendingConfirm: number;
   todo: number;
+  /**
+   * 未处理（= 待确认 ∪ 待推进，即 unhandled 分组）的条数。
+   * 可选是为了兼容旧界面构造的整份 counts 字面量；经 buildStatus 后一定有值。
+   */
+  unhandled?: number;
 }
 
 export interface WorkIntegrationStatus {
@@ -322,6 +645,25 @@ export interface WorkIntegrationStatus {
    * 自动收集被暂停。为 null 表示没有受限原因。
    */
   dayPolicyNote: string | null;
+  /**
+   * 自动查询时段状态（界面显示「当前不在查询时段，下次 XX:XX」「正在补收」）：
+   * - inWindow：当前是否在查询时段内（不在时段内不读飞书、不调模型）；
+   * - nextWindowAt：下一次进入查询时段的开始时间戳；无法确定（法定数据未覆盖）为 null；
+   * - note：受限说明（例如「法定日期数据未覆盖 2026 年」），没有则为 null；
+   * - catchingUp：是否还有停查期间的积压没补收完（进度落后超过一段）。
+   * 可选是为了兼容旧界面构造的整份状态字面量，经过 buildStatus 后一定有值。
+   */
+  schedule?: WorkIntegrationScheduleStatus;
+  /** 已完成收集到的时间（按账号隔离）；null 表示还没有进度记录 */
+  coveredUntil?: number | null;
+}
+
+/** 查询时段状态（WorkIntegrationStatus.schedule） */
+export interface WorkIntegrationScheduleStatus {
+  inWindow: boolean;
+  nextWindowAt: number | null;
+  note: string | null;
+  catchingUp: boolean;
 }
 
 /* ---------------- 手机端只读视图 ----------------
@@ -350,6 +692,13 @@ export interface RemoteWorkItemSummary {
   /** 最近一次收集时间（无独立 updatedAt 字段，取 last_seen_at） */
   updatedAt: number;
   hasSession: boolean;
+  /** 上游（飞书项目工单）最近读到的状态名，已截断 40 字符；未核对或非项目来源为 null */
+  upstreamStatus: string | null;
+  /**
+   * 上游是否仍在允许状态内：false = 已离开允许集合（已结束/已关闭等）；null = 未核对。
+   * 上游结束**不代表**本地任务完成，完成仍由用户确认。
+   */
+  upstreamActive: boolean | null;
 }
 
 /** 来源摘要：已脱敏、截断到 200 字符，不含原文与链接参数 */
@@ -374,7 +723,10 @@ export interface RemoteWorkItemSession {
 export interface RemoteWorkItemDetail {
   item: RemoteWorkItemSummary & {
     goal: string;
-    /** 已归一为原因码；未知原因一律 run_failed */
+    /**
+     * 已归一为原因码：上游停止推进统一为 `upstream_inactive`（状态名在 upstreamStatus），
+     * 未知原因一律 run_failed。
+     */
     blockedReason: string | null;
     sources: RemoteWorkItemSource[];
   };
@@ -414,20 +766,34 @@ export interface WorkCollectEvent {
 /**
  * 状态分组（界面 Tab）：
  * - all：全部；
+ * - unhandled：未处理（待确认 ∪ 待推进；含 kind 为 null 的待分类项，它们本来就在这两类里）；
  * - todo：待推进（复用具体状态 todo，不新增库状态）；
  * - advancing：推进中（advancing / waiting_user / failed，不含待推进）；
  * - pending_confirm：待确认（含具体原因 confirmReason）；
  * - done：已完成。
+ *
+ * 保留 todo / pending_confirm 等老分组：手机端与旧界面仍按它们筛选。
  */
-export type WorkItemStatusGroup = "all" | "todo" | "advancing" | "pending_confirm" | "done";
+export type WorkItemStatusGroup =
+  | "all"
+  | "unhandled"
+  | "todo"
+  | "advancing"
+  | "pending_confirm"
+  | "done";
 
+/** 界面 Tab 顺序：未处理（默认）→ 推进中 → 已完成；其余老分组排在后面只为兼容 */
 export const WORK_ITEM_STATUS_GROUPS: WorkItemStatusGroup[] = [
+  "unhandled",
+  "advancing",
+  "done",
   "all",
   "todo",
-  "advancing",
   "pending_confirm",
-  "done",
 ];
+
+/** 「unhandled」分组包含的具体状态（两者都在等用户/等待办，尚未进入推进） */
+export const WORK_ITEM_UNHANDLED_STATUSES: WorkItemStatus[] = ["todo", "pending_confirm"];
 
 /** 「advancing」分组包含的具体状态（待推进另立分组，不再混入） */
 export const WORK_ITEM_ADVANCING_STATUSES: WorkItemStatus[] = [

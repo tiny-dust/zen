@@ -19,7 +19,9 @@ import type { MeegleExec } from "./meegle";
  *
  * 口径（已在本机 meegle v1.0.28 核对，见各函数注释里的 CLI 事实）：
  * - 取数范围 = 「当前负责」+「我参与」，两种关系各查一次；
- * - 只留「未关闭 / 未完成」：关闭态从空间自己的状态选项里认出来，不硬编码状态名；
+ * - 需求：只留状态为「开始」「进行中」的需求（白名单与本类型 `meta-fields` 的真实
+ *   option 名求交，交不出来报 state_filter_unverified）；不看流程节点；
+ * - 缺陷：只留「已确认」之后、尚未结束的缺陷（挂起/关闭/完成/取消/归档都不算）；
  * - 合并去重键 = `project_key + work_item_type_key + work_item_id`（不按标题去重）；
  * - 任何「读不全 / 认不出」的情况都报可识别原因码，绝不返回 0 条冒充成功。
  *
@@ -63,6 +65,14 @@ export interface ProjectWorkItem {
 export const STATE_FILTER_UNVERIFIED = "state_filter_unverified";
 /** 空间里没匹配到需求/缺陷类型：无类型可查，同样不是「成功 0 条」 */
 export const MEEGLE_TYPE_UNRESOLVED = "meegle_type_unresolved";
+
+/**
+ * 需求纳入的状态白名单：只要「开始」「进行中」，不看流程节点。
+ * 口径来源：用户明确要求「需求只统计开始、进行中两种状态」。
+ * 运行时必须与该类型 `meta-fields` 的真实 option 名求交（见 requirementStateLabelsOf），
+ * 交不出一个就报 state_filter_unverified，不静默返回 0 条。
+ */
+export const REQUIREMENT_ACTIVE_STATE_LABELS = ["开始", "进行中"] as const;
 
 /** 项目读取依赖：默认走真实 CLI，测试注入假 runner */
 export interface ProjectReadDeps {
@@ -193,30 +203,118 @@ const TERMINAL_STATE_LABELS: ReadonlySet<string> = new Set([
   "systemended",
 ]);
 
+/**
+ * 暂停/挂起态的名字白名单：工单没结束但也不该当成待办推进。
+ * 依据：用户要求排除「挂起」等暂停态；同义名一并列出（含英文空间里的常见写法）。
+ */
+const PAUSED_STATE_LABELS: ReadonlySet<string> = new Set([
+  "挂起",
+  "已挂起",
+  "暂停",
+  "已暂停",
+  "中止",
+  "onhold",
+  "hold",
+  "suspended",
+  "paused",
+  "pending",
+]);
+
+/**
+ * 缺陷「已确认」之后的状态名白名单（纳入集）。
+ *
+ * 来源与限制：
+ * - 名字取自飞书项目缺陷流程的常见节点，运行时必须与 `meta-fields` 里
+ *   `work_item_status` 的实际 option 名逐一精确匹配；匹配不到一个就报
+ *   state_filter_unverified，不做模糊/包含匹配、不把「确认中」当成「已确认」。
+ * - 本机可访问的三个空间（meegle 1.0.28）缺陷状态是英文流程
+ *   （Open / In progress / Resolved / Reopened / Closed / 已终止），没有中文「已确认」，
+ *   因此中文名字只能在目标空间里落地验证，这里不做「看起来像就放过」的降级。
+ */
+const DEFECT_CONFIRMED_STATE_LABELS: ReadonlySet<string> = new Set([
+  "已确认",
+  "确认通过",
+  "已受理",
+  "处理中",
+  "修复中",
+  "已修复",
+  "待验证",
+  "验证中",
+  "重新打开",
+  "重开",
+  "进行中",
+  "open",
+  "inprogress",
+  "reopened",
+  "resolved",
+  "fixed",
+  "triaged",
+  "confirmed",
+  "accepted",
+]);
+
 /** 去掉空白、统一小写后判断是否为终止态 */
 export function isTerminalStateLabel(label: string): boolean {
   const key = label.replace(/[\s\u3000]+/g, "").toLowerCase();
   return TERMINAL_STATE_LABELS.has(key);
 }
 
+/** 终止态 + 暂停态：两类都不处理（缺陷用来兜住白名单，复查用来判断是否离开允许集合） */
+export function isExcludedStateLabel(label: string): boolean {
+  const key = label.replace(/[\s\u3000]+/g, "").toLowerCase();
+  return TERMINAL_STATE_LABELS.has(key) || PAUSED_STATE_LABELS.has(key);
+}
+
+/** 缺陷「已确认」之后的状态名（先认名字，再由排除集兜一层） */
+export function isDefectConfirmedStateLabel(label: string): boolean {
+  const key = label.replace(/[\s\u3000]+/g, "").toLowerCase();
+  return DEFECT_CONFIRMED_STATE_LABELS.has(key);
+}
+
 /**
- * 从 `workitem meta-fields` 的字段配置里取出「已关闭/已完成」的状态名。
- * 返回 null 表示口径认不出来（没有 work_item_status 字段，或一个终止态选项都没认出）。
+ * 从该类型 `work_item_status` 的选项名里挑出「终止/暂停」状态名。
+ * 返回 null 表示口径认不出来（一个终止/暂停选项都没认出）。
  *
  * 依据（本机实测）：`work_item_status` 的 option 用 option_name 作为 MQL 值位，
  * 例如 `'已关闭'`；`option_id`（如 2uV7fE3UT）在 WHERE 里查不到任何数据。
+ * 另实测：把不在选项里的状态名写进 MQL，服务端直接报
+ * `attrValueLabel not found ... available values`，所以值必须来自这份配置。
  */
-export function closedStateLabelsOf(
-  fields: Array<{ fieldKey: string; options: Array<{ name: string }> }>,
-): string[] | null {
-  const status = fields.find((field) => field.fieldKey === "work_item_status");
-  if (!status || !status.options.length) {
-    return null;
-  }
-  const closed = status.options
-    .map((option) => option.name.trim())
-    .filter((name) => name.length > 0 && isTerminalStateLabel(name));
-  return closed.length ? closed : null;
+export function excludedStateLabelsOf(stateOptions: readonly string[]): string[] | null {
+  const excluded = stateOptions
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0 && isExcludedStateLabel(name));
+  return excluded.length ? excluded : null;
+}
+
+/**
+ * 从同一份选项名里挑出缺陷「已确认之后」的状态名（缺陷用纳入集）。
+ * 返回 null 表示认不出来（该类型的缺陷流程里没有可识别的「已确认」状态）。
+ * 白名单与本类型选项求交，避免把不存在的状态名写进 MQL（服务端会直接报错）；
+ * 同时去掉终止/暂停态，保证「已确认」不会把已结束的缺陷捞回来。
+ */
+export function confirmedDefectStateLabelsOf(stateOptions: readonly string[]): string[] | null {
+  const confirmed = stateOptions
+    .map((name) => name.trim())
+    .filter(
+      (name) =>
+        name.length > 0 && isDefectConfirmedStateLabel(name) && !isExcludedStateLabel(name),
+    );
+  return confirmed.length ? confirmed : null;
+}
+
+/**
+ * 需求纳入的状态名 = `REQUIREMENT_ACTIVE_STATE_LABELS` 与本类型选项求交。
+ * 返回 null 表示该类型的选项里一个「开始/进行中」都没有：口径认不出，
+ * 调用方必须报 state_filter_unverified，不能退化成「全部未关闭」或静默 0 条。
+ * 只认精确名字（不做包含匹配），并再排除终止/暂停态兜一层。
+ */
+export function requirementStateLabelsOf(stateOptions: readonly string[]): string[] | null {
+  const options = new Set(stateOptions.map((name) => name.trim()));
+  const included = REQUIREMENT_ACTIVE_STATE_LABELS.filter(
+    (name) => options.has(name) && !isExcludedStateLabel(name),
+  );
+  return included.length ? [...included] : null;
 }
 
 /* ---------------- MQL ---------------- */
@@ -230,8 +328,10 @@ export interface ProjectMqlInput {
   projectKey: string;
   typeKey: string;
   relation: ProjectWorkItemRelation;
-  /** 已确认口径的终止态名字；空数组表示不过滤（调用方必须先确认口径） */
-  closedLabels: string[];
+  /** 纳入白名单（`work_item_status` IN ...）：需求与缺陷都只查允许状态 */
+  includeStateLabels?: string[];
+  /** 排除黑名单（`work_item_status` NOT IN ...）：一般不用，需求已改走白名单 */
+  excludeStateLabels?: string[];
 }
 
 /**
@@ -242,8 +342,10 @@ export interface ProjectMqlInput {
  * - 参与：`array_contains(all_participate_persons(), current_login_user())`
  *   （`participate_persons()` 只在 `get_node_attribute(...)` 第二个参数里合法，
  *   顶层用会报语义错误，所以参与口径用 all_participate_persons()。）
- * 状态过滤写进 MQL：`\`work_item_status\` NOT IN ('已关闭','已终止')`，
- * 值位是状态名（label），不是 option_id。
+ * 状态过滤写进 MQL，值位是状态名（label），不是 option_id；
+ * 不在选项里的状态名会让服务端直接报错（attrValueLabel not found），所以调用方
+ * 必须先用 meta-fields 把名字核出来再传进来。
+ * 流程节点不参与口径：用户口径只看状态（需求 开始/进行中）。
  */
 export function buildProjectWorkItemMql(input: ProjectMqlInput): string {
   const relationFilter =
@@ -251,8 +353,12 @@ export function buildProjectWorkItemMql(input: ProjectMqlInput): string {
       ? "array_contains(`current_status_operator`, current_login_user())"
       : "array_contains(all_participate_persons(), current_login_user())";
   const conditions = [relationFilter];
-  if (input.closedLabels.length) {
-    const list = input.closedLabels.map(quoteMqlLiteral).join(", ");
+  if (input.includeStateLabels?.length) {
+    const list = input.includeStateLabels.map(quoteMqlLiteral).join(", ");
+    conditions.push(`\`work_item_status\` IN (${list})`);
+  }
+  if (input.excludeStateLabels?.length) {
+    const list = input.excludeStateLabels.map(quoteMqlLiteral).join(", ");
     conditions.push(`\`work_item_status\` NOT IN (${list})`);
   }
   return [
@@ -458,10 +564,13 @@ function parseQueryPage(body: Record<string, unknown>): QueryPage {
  * 之后每页只带 `--session-id` + `--group-pagination-list`（再传 --mql 会重跑首页）。
  * 页数不足/超出都报 meegle_query_incomplete —— 漏页就是漏项，不能当成功。
  */
-async function queryAllPages(exec: MeegleExec, input: ProjectMqlInput): Promise<unknown[]> {
-  const mql = buildProjectWorkItemMql(input);
+async function queryRowsByMql(
+  exec: MeegleExec,
+  projectKey: string,
+  mql: string,
+): Promise<unknown[]> {
   const first = parseQueryPage(
-    await meegleJson(exec, ["workitem", "query", "--project-key", input.projectKey, "--mql", mql]),
+    await meegleJson(exec, ["workitem", "query", "--project-key", projectKey, "--mql", mql]),
   );
   const rows = [...first.rows];
   if (first.total === null || first.total <= rows.length) {
@@ -484,7 +593,7 @@ async function queryAllPages(exec: MeegleExec, input: ProjectMqlInput): Promise<
         "workitem",
         "query",
         "--project-key",
-        input.projectKey,
+        projectKey,
         "--session-id",
         first.sessionId,
         "--group-pagination-list",
@@ -500,6 +609,10 @@ async function queryAllPages(exec: MeegleExec, input: ProjectMqlInput): Promise<
     throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, `got_${rows.length}_of_${first.total}`);
   }
   return rows;
+}
+
+async function queryAllPages(exec: MeegleExec, input: ProjectMqlInput): Promise<unknown[]> {
+  return queryRowsByMql(exec, input.projectKey, buildProjectWorkItemMql(input));
 }
 
 /* ---------------- 元数据 ---------------- */
@@ -572,7 +685,11 @@ async function metaTypesOf(
   return types;
 }
 
-async function closedStatesOf(
+/**
+ * 取该类型的 `work_item_status` 选项名（MQL 里唯一合法的值位）。
+ * 返回 null 表示没有这份配置（字段缺失 / 没有选项），调用方必须按「口径未核实」处理。
+ */
+async function stateOptionsOf(
   exec: MeegleExec,
   projectKey: string,
   typeKey: string,
@@ -592,23 +709,34 @@ async function closedStatesOf(
     typeKey,
   ]);
   const list = Array.isArray(body["list"]) ? (body["list"] as unknown[]) : [];
-  const fields: Array<{ fieldKey: string; options: Array<{ name: string }> }> = [];
+  let options: string[] | null = null;
   for (const entry of list) {
     const record = entry as { field_key?: unknown; option?: unknown };
-    if (typeof record?.field_key !== "string") {
+    if (record?.field_key !== "work_item_status" || !Array.isArray(record.option)) {
       continue;
     }
-    const options = Array.isArray(record.option)
-      ? (record.option as unknown[]).flatMap((option) => {
-          const name = (option as { option_name?: unknown })?.option_name;
-          return typeof name === "string" ? [{ name }] : [];
-        })
-      : [];
-    fields.push({ fieldKey: record.field_key, options });
+    const names = (record.option as unknown[]).flatMap((option) => {
+      const name = (option as { option_name?: unknown })?.option_name;
+      return typeof name === "string" && name.trim() ? [name.trim()] : [];
+    });
+    options = names.length ? names : null;
+    break;
   }
-  const closed = closedStateLabelsOf(fields);
-  stateCache.set(cacheKey, { at: now, value: closed });
-  return closed;
+  stateCache.set(cacheKey, { at: now, value: options });
+  return options;
+}
+
+/**
+ * 允许状态集合按类型算一次：需求 = 「开始/进行中」∩ 选项；缺陷 = 「已确认之后」∩ 选项。
+ * 返回 null 表示口径认不出（调用方必须报 state_filter_unverified）。
+ */
+function allowedStateLabelsOf(
+  kind: ProjectWorkItemKind,
+  stateOptions: readonly string[],
+): string[] | null {
+  return kind === "requirement"
+    ? requirementStateLabelsOf(stateOptions)
+    : confirmedDefectStateLabelsOf(stateOptions);
 }
 
 /* ---------------- 对外入口 ---------------- */
@@ -634,11 +762,14 @@ export async function listProjects(
 }
 
 /**
- * 读取与本人相关、且未关闭/未完成的需求与缺陷。
+ * 读取与本人相关、且符合口径的需求与缺陷：
+ * - 需求：状态为「开始」或「进行中」（不看流程节点）；
+ * - 缺陷：已确认之后且未完成（排除待确认/挂起/关闭/完成/取消/归档）。
  *
  * 失败语义：
  * - 类型匹配不到任何一类 → meegle_type_unresolved；
- * - 状态口径认不出来 → state_filter_unverified（不当成「全部」继续读）；
+ * - 状态口径认不出来（该类型选项里没有需求白名单 / 缺陷「已确认」） →
+ *   state_filter_unverified（不当成「全部」继续读，也不返回 0 条）；
  * - 查询/翻页失败 → meegle_*（见 meegle.ts）；
  * 全部失败都是抛错，不存在「读不到就返回空数组」的分支。
  */
@@ -659,25 +790,35 @@ export async function readProjectWorkItems(input: {
   const urlTypeOf = (typeKey: string): string =>
     metaTypes.find((entry) => entry.typeKey === typeKey)?.apiName ?? typeKey;
 
-  // 状态口径逐个类型确认；任一类认不出就整体失败（不能对某一类「全量」读取）
-  const closedByType = new Map<string, string[]>();
+  // 口径逐个类型确认；任一类认不出就整体失败（不能对某一类「全量」读取）
+  const planByType = new Map<string, ProjectMqlInput>();
   for (const type of types) {
-    const closed = await closedStatesOf(exec, projectKey, type.typeKey, now);
-    if (!closed) {
-      throw new MeegleError(STATE_FILTER_UNVERIFIED, type.typeKey);
+    const stateOptions = await stateOptionsOf(exec, projectKey, type.typeKey, now);
+    if (!stateOptions) {
+      throw new MeegleError(STATE_FILTER_UNVERIFIED, `${type.typeKey}:no_state_field`);
     }
-    closedByType.set(type.typeKey, closed);
+    const includeStateLabels = allowedStateLabelsOf(type.kind, stateOptions);
+    if (!includeStateLabels) {
+      throw new MeegleError(
+        STATE_FILTER_UNVERIFIED,
+        type.kind === "requirement"
+          ? `${type.typeKey}:no_active_state`
+          : `${type.typeKey}:no_confirmed_state`,
+      );
+    }
+    planByType.set(type.typeKey, {
+      projectKey,
+      typeKey: type.typeKey,
+      relation: "owner",
+      includeStateLabels,
+    });
   }
 
   const groups: Array<{ relation: ProjectWorkItemRelation; items: ProjectWorkItem[] }> = [];
   for (const type of types) {
+    const plan = planByType.get(type.typeKey)!;
     for (const relation of ["owner", "participant"] as const) {
-      const rows = await queryAllPages(exec, {
-        projectKey,
-        typeKey: type.typeKey,
-        relation,
-        closedLabels: closedByType.get(type.typeKey) ?? [],
-      });
+      const rows = await queryAllPages(exec, { ...plan, relation });
       const items: ProjectWorkItem[] = [];
       for (const row of rows) {
         const fields = fieldsOfRow(row);
@@ -706,6 +847,119 @@ export async function readProjectWorkItems(input: {
   return mergeProjectWorkItems(groups);
 }
 
+/** 已跟踪工单的复查结果（只用来同步上游快照，不参与去重） */
+export interface TrackedProjectState {
+  projectKey: string;
+  typeKey: string;
+  id: string;
+  /** 上游标题；读不到为 null */
+  title: string | null;
+  /** 上游状态名；读不到为 null */
+  status: string | null;
+  /** 是否仍在允许状态内（需求 开始/进行中；缺陷 已确认之后且未结束/未挂起） */
+  active: boolean;
+  updatedAt: number | null;
+}
+
+/** 单次复查每组最多带多少 ID（一次 IN 查询，防止把 CLI 打满） */
+const TRACKED_STATE_CHUNK = 50;
+
+/**
+ * 按工单 ID 复查已跟踪工单的当前状态（只读）。
+ *
+ * 用途：本轮「允许状态」查询里没再出现的工单，要分清是状态变了、权限变了还是查询失败。
+ * 所以这里**不带**关系条件与状态条件，只按 `work_item_id IN (...)` 读；
+ * 读到状态就按类型口径判断是否仍在允许集合，读不到（行不存在）交给调用方按「不判完成」处理。
+ *
+ * 依据（本机 meegle 1.0.28 实测）：`WHERE \`work_item_id\` IN (7186039908)` 可直接查回
+ * 指定工单的 `work_item_status` / `name` / `updated_at`，不需要关系过滤。
+ * 失败语义与 readProjectWorkItems 一致：口径认不出抛 state_filter_unverified。
+ */
+export async function readTrackedProjectStates(input: {
+  projectKey: string;
+  targets: Array<{ typeKey: string; id: string }>;
+  deps?: ProjectReadDeps;
+}): Promise<TrackedProjectState[]> {
+  if (!input.targets.length) {
+    return [];
+  }
+  const exec = execOf(input.deps);
+  const now = nowOf(input.deps);
+  const projectKey = input.projectKey;
+  const metaTypes = await metaTypesOf(exec, projectKey, now);
+  const types = pickTypes(metaTypes);
+  if (!types.length) {
+    throw new MeegleError(MEEGLE_TYPE_UNRESOLVED, "no_requirement_or_defect_type");
+  }
+  // 按类型分组：只有仍在读取范围内的类型才复查（停用/改名的类型不猜）
+  const idsByType = new Map<string, string[]>();
+  for (const target of input.targets) {
+    if (!types.some((entry) => entry.typeKey === target.typeKey)) {
+      continue;
+    }
+    // work_item_id 是数值字段：非数字 ID 写进 IN 会被服务端当非法值
+    if (!/^\d+$/.test(target.id)) {
+      continue;
+    }
+    const list = idsByType.get(target.typeKey) ?? [];
+    if (!list.includes(target.id)) {
+      list.push(target.id);
+    }
+    idsByType.set(target.typeKey, list);
+  }
+
+  const results: TrackedProjectState[] = [];
+  for (const type of types) {
+    const ids = idsByType.get(type.typeKey);
+    if (!ids?.length) {
+      continue;
+    }
+    const stateOptions = await stateOptionsOf(exec, projectKey, type.typeKey, now);
+    if (!stateOptions) {
+      throw new MeegleError(STATE_FILTER_UNVERIFIED, `${type.typeKey}:no_state_field`);
+    }
+    const allowed = allowedStateLabelsOf(type.kind, stateOptions);
+    if (!allowed) {
+      throw new MeegleError(
+        STATE_FILTER_UNVERIFIED,
+        type.kind === "requirement"
+          ? `${type.typeKey}:no_active_state`
+          : `${type.typeKey}:no_confirmed_state`,
+      );
+    }
+    for (let start = 0; start < ids.length; start += TRACKED_STATE_CHUNK) {
+      const chunk = ids.slice(start, start + TRACKED_STATE_CHUNK);
+      const mql = [
+        "SELECT `work_item_id`, `name`, `work_item_status`, `updated_at`",
+        `FROM \`${projectKey}\`.\`${type.typeKey}\``,
+        `WHERE \`work_item_id\` IN (${chunk.join(", ")})`,
+      ].join(" ");
+      const rows = await queryRowsByMql(exec, projectKey, mql);
+      for (const row of rows) {
+        const fields = fieldsOfRow(row);
+        const id = idOf(fields.get("work_item_id"));
+        if (!id) {
+          continue;
+        }
+        const status = statusOf(fields.get("work_item_status"));
+        const title = stringOf(fields.get("name"));
+        results.push({
+          projectKey,
+          typeKey: type.typeKey,
+          id,
+          title: title ? title.trim().slice(0, 200) : null,
+          status,
+          // 状态下读不到时不判「已离开」：缺失不等于已结束，避免误停推进
+          active:
+            status === null ? true : allowed.includes(status) && !isExcludedStateLabel(status),
+          updatedAt: updatedAtOf(fields.get("updated_at")),
+        });
+      }
+    }
+  }
+  return results;
+}
+
 /** 项目读取失败码 → 可执行提示（人可读、不含凭据；界面与收集记录共用） */
 export function projectFailureHint(code: string): string | null {
   switch (code) {
@@ -716,7 +970,7 @@ export function projectFailureHint(code: string): string | null {
     case MEEGLE_NO_ACCESS:
       return "meegle 已登录，但当前账号读不到该项目：确认项目是否正确，或找项目管理员开通访问权限。";
     case STATE_FILTER_UNVERIFIED:
-      return "无法确认该项目里「已关闭/已完成」对应哪些状态，为避免把已关闭工单当成待办，本次没有读取。请在项目里核对状态配置后重试。";
+      return "无法确认该项目里「开始/进行中」「已关闭/已完成/已确认」对应哪些状态，为避免把不该推进的工单当成待办，本次没有读取。请在项目里核对状态配置后重试。";
     case MEEGLE_TYPE_UNRESOLVED:
       return "该项目里没有找到「需求」或「缺陷」类型的工作项，无法读取。请确认选择的空间是否正确。";
     case MEEGLE_QUERY_INCOMPLETE:

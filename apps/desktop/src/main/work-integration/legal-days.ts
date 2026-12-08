@@ -143,8 +143,11 @@ export function shanghaiDateKeyOf(now: number | Date): string {
   return `${pick("year")}-${pick("month")}-${pick("day")}`;
 }
 
-/** 0=周日 … 6=周六；日期键本身已是上海日历日，按 UTC 求星期不会偏移 */
-function weekdayOf(dateKey: string): number {
+/**
+ * 0=周日 … 6=周六；日期键本身已是上海日历日，按 UTC 求星期不会偏移。
+ * 导出给 schedule.ts 判 weekly / 自然工作日用，避免两处各写一份换算。
+ */
+export function weekdayOfDateKey(dateKey: string): number {
   const [year, month, day] = dateKey.split("-").map(Number);
   return new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 1)).getUTCDay();
 }
@@ -174,7 +177,7 @@ export function legalDayOf(now: number | Date): LegalDay {
   if (holidays.has(dateKey)) {
     return { dateKey, year, known: true, isWorkday: false };
   }
-  const weekday = weekdayOf(dateKey);
+  const weekday = weekdayOfDateKey(dateKey);
   return { dateKey, year, known: true, isWorkday: weekday >= 1 && weekday <= 5 };
 }
 

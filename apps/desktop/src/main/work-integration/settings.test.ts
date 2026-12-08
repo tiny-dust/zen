@@ -40,12 +40,15 @@ describe("work-integration 设置读写", () => {
       "autoAdvance",
       "docSources",
       "enabled",
+      "extractModel",
+      "ignoreSources",
       "intervalMinutes",
       "lookbackMinutes",
       "maxItemsPerRun",
       "projectKey",
       "projectName",
       "projectUrl",
+      "schedule",
       "workspacePath",
     ]);
     // 旧配置没有文档来源与项目空间
@@ -88,6 +91,11 @@ describe("work-integration 设置读写", () => {
       projectName: null,
       projectUrl: null,
       docSources: [],
+      extractModel: null,
+      // 旧配置没有忽略项：读成默认三项（Zen Cli / Reynold Agent / 假勤）
+      ignoreSources: [...DEFAULT_WORK_INTEGRATION_SETTINGS.ignoreSources!],
+      // 旧配置没有 schedule：读成「每天 00:00–23:59」，行为不变
+      schedule: { frequency: "daily", startTime: "00:00", endTime: "23:59" },
     });
     expect(Object.keys(settings)).not.toContain("chatScopes");
     expect(Object.keys(settings)).not.toContain("chatNames");
@@ -445,5 +453,176 @@ describe("飞书项目空间 projectKey：主字段 + 旧链接迁移", () => {
   it("project_key（24 位十六进制）也能存：两种标识都合法", () => {
     writeWorkIntegrationSettings({ projectKey: "6a7324814b79b6249de89f09" });
     expect(readWorkIntegrationSettings().projectKey).toBe("6a7324814b79b6249de89f09");
+  });
+});
+
+describe("整理用模型 extractModel：合法值保留，非法值丢弃为 null", () => {
+  const legal = { providerId: "tars", modelId: "C3KFV3DW/claude-fable-5-2" };
+
+  it("默认跟随全局：没写该字段时读成 null，且能落盘合法值", () => {
+    writeFileSync(settingsFile(), JSON.stringify({ enabled: true }), "utf8");
+    expect(readWorkIntegrationSettings().extractModel).toBeNull();
+
+    const written = writeWorkIntegrationSettings({ extractModel: legal });
+    expect(written.extractModel).toEqual(legal);
+    expect(readWorkIntegrationSettings().extractModel).toEqual(legal);
+    // 落盘是结构化字段，不是字符串
+    const onDisk = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>;
+    expect(onDisk["extractModel"]).toEqual(legal);
+  });
+
+  it("首尾空格会被 trim 后再落盘", () => {
+    writeWorkIntegrationSettings({
+      extractModel: { providerId: " tars ", modelId: " gpt-6.1-sol " },
+    });
+    expect(readWorkIntegrationSettings().extractModel).toEqual({
+      providerId: "tars",
+      modelId: "gpt-6.1-sol",
+    });
+  });
+
+  it("显式 null 表示清除覆盖（回到跟随全局默认）", () => {
+    writeWorkIntegrationSettings({ extractModel: legal });
+    writeWorkIntegrationSettings({ extractModel: null });
+    expect(readWorkIntegrationSettings().extractModel).toBeNull();
+  });
+
+  it("非法值一律丢弃为 null：缺字段 / 非字符串 / 超长 / 非对象", () => {
+    const cases: unknown[] = [
+      { providerId: "tars" }, // 缺 modelId
+      { modelId: "gpt-6.1-sol" }, // 缺 providerId
+      { providerId: "", modelId: "gpt-6.1-sol" }, // 空串
+      { providerId: "tars", modelId: "   " }, // 只有空白
+      { providerId: 123, modelId: "gpt-6.1-sol" }, // 非字符串
+      { providerId: "tars", modelId: { id: "x" } }, // 非字符串
+      { providerId: "t".repeat(201), modelId: "gpt-6.1-sol" }, // 超长
+      { providerId: "tars", modelId: "m".repeat(201) }, // 超长
+      "tars/gpt-6.1-sol", // 不是对象
+      null,
+      42,
+    ];
+    for (const value of cases) {
+      writeFileSync(
+        settingsFile(),
+        JSON.stringify({ enabled: true, extractModel: value }),
+        "utf8",
+      );
+      const settings = readWorkIntegrationSettings();
+      expect(settings.extractModel).toBeNull();
+      // 脏值不能影响其它字段
+      expect(settings.enabled).toBe(true);
+    }
+  });
+
+  it("写补丁里是非法值时同样落 null（不留半截配置）", () => {
+    writeWorkIntegrationSettings({ extractModel: legal });
+    const next = writeWorkIntegrationSettings({
+      extractModel: { providerId: "tars" } as unknown as typeof legal,
+    });
+    expect(next.extractModel).toBeNull();
+    expect(readWorkIntegrationSettings().extractModel).toBeNull();
+  });
+
+  it("正好 200 字符仍然合法（边界）", () => {
+    const providerId = "p".repeat(200);
+    const modelId = "m".repeat(200);
+    writeWorkIntegrationSettings({ extractModel: { providerId, modelId } });
+    expect(readWorkIntegrationSettings().extractModel).toEqual({ providerId, modelId });
+  });
+});
+
+describe("自动查询时段 schedule：默认、迁移与校验", () => {
+  const dailyAllDay = { frequency: "daily", startTime: "00:00", endTime: "23:59" };
+
+  it("旧配置没有 schedule：读成每天全天（行为不变）", () => {
+    writeFileSync(settingsFile(), JSON.stringify({ enabled: true }), "utf8");
+    const settings = readWorkIntegrationSettings();
+    expect(settings.schedule).toEqual(dailyAllDay);
+    expect(settings.accessDayPolicy).toBe("all");
+  });
+
+  it("旧配置的 accessDayPolicy 迁移成频率，行为保持不变", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ enabled: true, accessDayPolicy: "workday" }),
+      "utf8",
+    );
+    expect(readWorkIntegrationSettings().schedule).toEqual({
+      frequency: "legal_workday",
+      startTime: "00:00",
+      endTime: "23:59",
+    });
+
+    writeFileSync(settingsFile(), JSON.stringify({ accessDayPolicy: "restday" }), "utf8");
+    expect(readWorkIntegrationSettings().schedule).toEqual({
+      frequency: "legal_restday",
+      startTime: "00:00",
+      endTime: "23:59",
+    });
+  });
+
+  it("写 schedule：保留时段并派生 accessDayPolicy（旧界面继续能显示）", () => {
+    const written = writeWorkIntegrationSettings({
+      schedule: { frequency: "weekly", weekdays: [1, 3, 5], startTime: "09:00", endTime: "18:30" },
+    });
+    expect(written.schedule).toEqual({
+      frequency: "weekly",
+      weekdays: [1, 3, 5],
+      startTime: "09:00",
+      endTime: "18:30",
+    });
+    // 非法定频率 → accessDayPolicy 派生为 all（不再额外做日期门禁）
+    expect(written.accessDayPolicy).toBe("all");
+
+    const legal = writeWorkIntegrationSettings({
+      schedule: { frequency: "legal_workday", startTime: "09:00", endTime: "18:00" },
+    });
+    expect(legal.accessDayPolicy).toBe("workday");
+    expect(readWorkIntegrationSettings().schedule?.frequency).toBe("legal_workday");
+  });
+
+  it("旧字段 accessDayPolicy 仍可写：翻译成 frequency，时段沿用当前值", () => {
+    writeWorkIntegrationSettings({
+      schedule: { frequency: "daily", startTime: "09:00", endTime: "18:00" },
+    });
+    const next = writeWorkIntegrationSettings({ accessDayPolicy: "workday" });
+    expect(next.schedule).toEqual({
+      frequency: "legal_workday",
+      startTime: "09:00",
+      endTime: "18:00",
+    });
+  });
+
+  it("配置文件里的非法 schedule 被丢弃，回落每天全天", () => {
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({
+        enabled: true,
+        // endTime 早于 startTime：不同日时段不支持
+        schedule: { frequency: "daily", startTime: "18:00", endTime: "09:00" },
+      }),
+      "utf8",
+    );
+    const settings = readWorkIntegrationSettings();
+    expect(settings.schedule).toEqual(dailyAllDay);
+    expect(settings.enabled).toBe(true);
+  });
+
+  it("写补丁里的非法 schedule 不改已有设置", () => {
+    writeWorkIntegrationSettings({
+      schedule: { frequency: "daily", startTime: "09:00", endTime: "18:00" },
+    });
+    const next = writeWorkIntegrationSettings({
+      schedule: { frequency: "daily", startTime: "9:00", endTime: "18:00" },
+    });
+    expect(next.schedule).toEqual({ frequency: "daily", startTime: "09:00", endTime: "18:00" });
+  });
+
+  it("间隔下限仍是 15 分钟（与查询时段无关）", () => {
+    const next = writeWorkIntegrationSettings({
+      schedule: { frequency: "daily", startTime: "09:00", endTime: "18:00" },
+      intervalMinutes: 5,
+    });
+    expect(next.intervalMinutes).toBe(15);
   });
 });

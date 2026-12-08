@@ -4,6 +4,7 @@ import type {
   WorkCollectEvent,
   WorkCollectRun,
   WorkDocSource,
+  WorkExtractModelCheckResult,
   WorkIntegrationMemoryEntry,
   WorkIntegrationMemoryInput,
   WorkIntegrationSettings,
@@ -21,18 +22,31 @@ import {
   normalizeWorkLinkUrl,
   normalizeWorkProjectKey,
   normalizeWorkProjectUrl,
+  parseWorkSchedule,
   WORK_DOC_SOURCE_MIN_INTERVAL_MINUTES,
+  WORK_MIN_INTERVAL_MINUTES,
 } from "@zen/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
 import { advanceItem } from "./advance";
+import { runAutoTick } from "./auto-tick";
+import { isCatchingUp, runCatchupCollect } from "./catchup";
 import { collectNow, isCollecting, scanDocSources } from "./collector";
-import { dayPolicyNoteOf, isLegalDay } from "./legal-days";
+import { checkExtractModel } from "./extract-model";
+import { dayPolicyNoteOf } from "./legal-days";
 import { listMemory, removeMemory, saveMemory } from "./memory";
 import { listProjects } from "./project";
+import { scheduleWindowOf } from "./schedule";
 import { readWorkIntegrationSettings, writeWorkIntegrationSettings } from "./settings";
-import { isDocSourceDue } from "./sources";
-import { countItems, deleteItem, listItems, listRuns, setItemKind, updateItem } from "./store";
+import {
+  countItems,
+  deleteItem,
+  listItems,
+  listRuns,
+  readScanProgress,
+  setItemKind,
+  updateItem,
+} from "./store";
 
 type Broadcast = (channel: string, payload: unknown) => void;
 
@@ -59,14 +73,27 @@ async function buildStatus(): Promise<WorkIntegrationStatus> {
   const auth = await readLarkAuthSnapshot();
   const settings = readWorkIntegrationSettings();
   const owner = auth.available ? auth.userOpenId : null;
+  const now = Date.now();
+  // 查询时段状态：界面据此显示「当前不在查询时段，下次 XX:XX」「正在补收」
+  const windowState = scheduleWindowOf(now, settings.schedule);
+  const coveredUntil = owner ? readScanProgress(owner) : null;
   return {
     auth,
     settings,
     lastRun: owner ? (listRuns(owner, 1)[0] ?? null) : null,
-    counts: owner ? countItems(owner) : { today: 0, week: 0, pendingConfirm: 0, todo: 0 },
+    counts: owner
+      ? countItems(owner)
+      : { today: 0, week: 0, pendingConfirm: 0, todo: 0, unhandled: 0 },
     running: isCollecting(),
     // 日期策略的受限说明：年度数据未覆盖时告诉用户为什么自动收集没跑
-    dayPolicyNote: dayPolicyNoteOf(Date.now(), settings.accessDayPolicy),
+    dayPolicyNote: dayPolicyNoteOf(now, settings.accessDayPolicy),
+    schedule: {
+      inWindow: windowState.inWindow,
+      nextWindowAt: windowState.nextWindowAt,
+      note: windowState.note,
+      catchingUp: isCatchingUp(coveredUntil, now),
+    },
+    coveredUntil,
   };
 }
 
@@ -78,36 +105,51 @@ function startTicker(): void {
   }
   timer = setInterval(() => {
     const settings = readWorkIntegrationSettings();
-    if (!settings.enabled) {
-      return;
-    }
     const now = Date.now();
-    // 日期门禁放在间隔判断之前：日期不匹配时连「上次收集时间」都不推进，
-    // 等进入匹配的日期就能按既有间隔正常收集。手动「立即收集」不走这里。
-    if (!isLegalDay(now, settings.accessDayPolicy)) {
-      return;
-    }
-    const batchDue = now - lastTickAt >= settings.intervalMinutes * 60_000;
-    // 文档来源各按自己的 intervalMinutes 到期；不必等整批间隔
-    const docsDue = settings.docSources.some((source) => isDocSourceDue(source, now));
-    if (!batchDue && !docsDue) {
-      return;
-    }
-    if (batchDue) {
-      lastTickAt = now;
-      void collectNow({
-        trigger: "auto",
-        onEvent: (event: WorkCollectEvent) => broadcastFn?.("wi:run-event", event),
-      }).then(() => emitChanged());
-      return;
-    }
-    void scanDocSources({
-      trigger: "auto",
+    // 门禁顺序见 auto-tick.ts：开关 → 查询时段（时段外不发请求、不推进 lastTickAt）
+    // → 是否到期 → 真的收集。手动「立即收集」不走这里，不受时段限制。
+    const state = {
+      get lastTickAt() {
+        return lastTickAt;
+      },
+      set lastTickAt(value: number) {
+        lastTickAt = value;
+      },
+    };
+    void runAutoTick({
+      now,
+      settings,
+      state,
       onEvent: (event: WorkCollectEvent) => broadcastFn?.("wi:run-event", event),
-    }).then((result) => {
-      if (result.scanned) {
-        emitChanged();
-      }
+      deps: {
+        readOwner: currentOwner,
+        collectAuto: async ({ ownerOpenId, now: tickAt, lookbackMinutes, onEvent }) => {
+          // 窗口 = [covered_until ?? now - lookback, now]，长窗口分段补收（见 catchup.ts）
+          const result = await runCatchupCollect({
+            ownerOpenId,
+            now: tickAt,
+            lookbackMinutes,
+            ...(onEvent ? { onEvent } : {}),
+          });
+          if (result.windows.length || result.error) {
+            if (result.error) {
+              console.warn(`[work-integration] 自动收集未完整推进（下次继续）：${result.error}`);
+            }
+            emitChanged();
+          }
+          return result;
+        },
+        scanDocs: async ({ onEvent }) => {
+          const result = await scanDocSources({
+            trigger: "auto",
+            ...(onEvent ? { onEvent } : {}),
+          });
+          if (result.scanned) {
+            emitChanged();
+          }
+          return result;
+        },
+      },
     });
   }, TICK_MS);
   timer.unref?.();
@@ -146,6 +188,22 @@ type ProjectUrlSaveResult = {
   settings: WorkIntegrationSettings;
 };
 
+/**
+ * 查询时段保存结果：格式错 / 结束不晚于开始 / 每周每月没选日期 / 间隔过小
+ * 都整体拒绝并回原因，不静默改用户刚填的值。
+ */
+type ScheduleSaveResult = {
+  ok: boolean;
+  error?:
+    | "invalid_input"
+    | "invalid_frequency"
+    | "invalid_time"
+    | "invalid_weekdays"
+    | "invalid_month_days"
+    | "interval_too_small";
+  settings: WorkIntegrationSettings;
+};
+
 export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
   broadcastFn = broadcast;
   startTicker();
@@ -159,6 +217,51 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
       emitChanged();
       return next;
     },
+  );
+
+  /**
+   * 自动查询时段的严格保存：时间段格式错、结束不晚于开始、每周/每月没选日期、
+   * 间隔小于 15 分钟都整体拒绝并回原因（不静默改用户填的值）。
+   * 只写入合法值；`wi:settings:set` 里的 schedule 走同一条校验（非法值不落盘）。
+   */
+  const saveSchedule = async (
+    _event: unknown,
+    input: { schedule?: unknown; intervalMinutes?: unknown },
+  ): Promise<ScheduleSaveResult> => {
+    const settings = readWorkIntegrationSettings();
+    const parsed = parseWorkSchedule(input?.schedule);
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error, settings };
+    }
+    const rawInterval = input?.intervalMinutes;
+    if (rawInterval !== undefined) {
+      if (typeof rawInterval !== "number" || !Number.isFinite(rawInterval)) {
+        return { ok: false, error: "invalid_input", settings };
+      }
+      if (Math.round(rawInterval) < WORK_MIN_INTERVAL_MINUTES) {
+        return { ok: false, error: "interval_too_small", settings };
+      }
+    }
+    const next = writeWorkIntegrationSettings({
+      schedule: parsed.value,
+      ...(typeof rawInterval === "number" ? { intervalMinutes: Math.round(rawInterval) } : {}),
+    });
+    emitChanged();
+    return { ok: true, settings: next };
+  };
+  ipcMain.handle("wi:schedule:set", saveSchedule as never);
+
+  /**
+   * 「整理用模型」连通性自检（只读）：用户点「测试」时才调用，不会在后台自动跑。
+   * 只发一次极小补全（16 token / 20s），只回 { ok, error?, provider, model, status? }；
+   * 提示词与响应正文都不返回给渲染层，也不落日志。
+   */
+  ipcMain.handle(
+    "wi:extract-model:check",
+    async (
+      _event,
+      input?: { providerId?: unknown; modelId?: unknown },
+    ): Promise<WorkExtractModelCheckResult> => checkExtractModel(input),
   );
 
   /**

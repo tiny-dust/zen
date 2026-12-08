@@ -51,6 +51,8 @@ export interface AdvanceResult {
     | "ambiguous"
     | "no_item"
     | "already_running"
+    /** 上游工单已离开允许状态（已结束/已关闭/挂起）：不再自动推进 */
+    | "upstream_inactive"
     /** 会话建不出来（工作区/会话写入失败），已回滚 */
     | "session_create_failed"
     /** 会话已建但任务状态没写回，已删掉刚建的会话 */
@@ -98,6 +100,11 @@ export async function advanceItem(options: {
   }
   if (item.status === "done") {
     return { ok: false, reason: "already_running" };
+  }
+  // 上游工单已离开允许状态（需求→已结束/已终止、缺陷→已关闭/挂起等）：
+  // 只更新快照，不再自动为它建会话；正在跑的会话不取消，完成仍由用户确认。
+  if (!manual && item.upstreamActive === false) {
+    return { ok: false, reason: "upstream_inactive" };
   }
   // 日常任务不需要代码执行会话（手动也不建：这类任务只等用户标记完成）
   if (item.kind === "daily") {

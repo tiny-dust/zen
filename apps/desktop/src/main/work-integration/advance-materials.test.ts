@@ -46,7 +46,10 @@ vi.mock("../lark/read", () => ({
     return { token: "docx1", title: entry?.title ?? null, content: entry?.content ?? "" };
   },
 }));
-vi.mock("../model-api", () => ({ completeOnce: async () => '{"items":[]}' }));
+vi.mock("../model-api", () => ({
+  completeOnce: async () => '{"items":[]}',
+  describeCompletionTarget: async () => null,
+}));
 vi.mock("./settings", () => ({
   readWorkIntegrationSettings: () => state.settings,
   writeWorkIntegrationSettings: (patch: Partial<WorkIntegrationSettings>) => ({
@@ -341,8 +344,10 @@ describe("收集记录：链接来源可被推进复用", () => {
     const run = await collectNow({
       trigger: "manual",
       deps: {
-        extract: async () =>
-          JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+        extract: async () => ({
+          text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+          finishReason: "stop",
+        }),
       },
     });
     expect(run.ok).toBe(true);
