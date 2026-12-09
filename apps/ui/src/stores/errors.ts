@@ -17,6 +17,9 @@ const KIND_LABELS: Record<ErrorReportKind, string> = {
   vue: "Vue 组件错误",
   "resource-error": "资源加载失败",
   "render-process-gone": "渲染进程崩溃",
+  "browser-mount-failed": "浏览器视图挂载失败",
+  "browser-crash": "网页渲染崩溃",
+  "browser-scope-bind": "浏览器工作区切换",
 };
 
 /**

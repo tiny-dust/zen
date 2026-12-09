@@ -150,3 +150,19 @@ describe("buildFixPrompt", () => {
     expect(full).toContain("网络环境问题");
   });
 });
+
+describe("buildFixPrompt 浏览器诊断类异常", () => {
+  it.each([
+    ["browser-mount-failed", "浏览器视图挂载失败"],
+    ["browser-crash", "网页渲染崩溃"],
+    ["browser-scope-bind", "浏览器工作区切换"],
+  ] as const)("%s 渲染中文类型标签", (kind, label) => {
+    const prompt = buildFixPrompt(recordOf("r1", { kind }), null);
+    expect(prompt).toContain(`类型：${label}`);
+  });
+
+  it("未知 kind 仍回退显示原始字符串，不吞掉信息", () => {
+    const legacy = { ...recordOf("r1"), kind: "legacy-kind" as ErrorReportRecord["kind"] };
+    expect(buildFixPrompt(legacy, null)).toContain("类型：legacy-kind");
+  });
+});

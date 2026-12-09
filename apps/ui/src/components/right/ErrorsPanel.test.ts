@@ -80,6 +80,18 @@ describe("ErrorsPanel", () => {
     expect(text).not.toContain("×1");
   });
 
+  it.each([
+    ["browser-mount-failed", "视图挂载失败"],
+    ["browser-crash", "网页崩溃"],
+    ["browser-scope-bind", "工作区切换"],
+  ] as const)("浏览器诊断类异常 %s 渲染中文类型标签", async (kind, label) => {
+    listMock.mockResolvedValue([recordOf("r1", { source: "main", kind })]);
+    const wrapper = await mountPanel();
+    expect(wrapper.text()).toContain(label);
+    // 不再露出未翻译的键名
+    expect(wrapper.text()).not.toContain(`errors.kind.${kind}`);
+  });
+
   it("分析结果 inline 展示，软件相关时出现修复按钮", async () => {
     listMock.mockResolvedValue([recordOf("r1")]);
     const wrapper = await mountPanel();

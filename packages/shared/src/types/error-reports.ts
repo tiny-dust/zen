@@ -7,14 +7,20 @@
 
 export type ErrorReportSource = "main" | "renderer";
 
-/** 采集入口：uncaughtException / unhandledRejection / 渲染层 window-error / Vue errorHandler / 渲染进程崩溃 */
+/**
+ * 采集入口：uncaughtException / unhandledRejection / 渲染层 window-error / Vue errorHandler /
+ * 渲染进程崩溃；browser-* 三类是内嵌浏览器的诊断（挂载失败 / 页面崩溃 / 工作区绑定切换）
+ */
 export type ErrorReportKind =
   | "uncaught"
   | "unhandled"
   | "window-error"
   | "vue"
   | "resource-error"
-  | "render-process-gone";
+  | "render-process-gone"
+  | "browser-mount-failed"
+  | "browser-crash"
+  | "browser-scope-bind";
 
 export interface ErrorReportRecord {
   id: string;
