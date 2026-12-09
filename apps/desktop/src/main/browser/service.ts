@@ -12,6 +12,8 @@ import type {
 
 import { BrowserAutofillApi } from "./browser-autofill";
 import { kernelLabels, withTimeout } from "./browser-utils";
+import { reportBrowserError } from "./error-report";
+import { resolveHostWindow } from "./host-window";
 import { watchNavigationDownload } from "./navigation-download";
 import { httpUrl, isLoopbackConnectionFailure, localhostCandidates, navigationErrorCode } from "./navigation";
 
@@ -24,14 +26,18 @@ export interface BrowserDebugInfo {
   hasWindow: boolean;
   contentView: boolean;
   bounds: BrowserViewBounds | null;
+  /** 是否存在生效的可见意图（不含 dialog 压制） */
   wantVisible: boolean;
+  /** 当前可见来源集合（排查「谁在要求可见 / 谁在压制」） */
+  visibleSources: string[];
   viewBounds: Electron.Rectangle | null;
   viewVisible: boolean | null;
   /**
    * 视图是否真的挂在宿主窗口 contentView 的 children 里。
-   * false 且 hasView=true → 「没挂上」；true 但仍看不到 → 「挂了但没显示」。
+   * false 且 hasView=true → 「没挂上」；true 但仍看不到 → 「挂了但没显示」；
+   * null → 拿不到 children，无法判断（不再默认报「已挂载」）。
    */
-  parented: boolean;
+  parented: boolean | null;
   state: string;
   url: string;
   pageId: number | null;
@@ -51,10 +57,21 @@ export interface BrowserDebugInfo {
 export class BrowserService extends BrowserAutofillApi implements BrowserAgentBridge {
   /** 本服务归属的工作区 scope（workspaceId；公共区为 "common"），与渲染层浏览器分桶 key 一致 */
   readonly scope: string;
+  /** 注册表当前活动工作区（诊断 activeScope 用）；单实例自用时回落自身 scope */
+  private activeScopeProvider: (() => string) | null = null;
 
   constructor(scope: string) {
     super();
     this.scope = scope;
+  }
+
+  /** 由注册表注入：状态里的 activeScope 要报「注册表真正在用的工作区」，不是本服务自己的 */
+  setActiveScopeProvider(fn: () => string): void {
+    this.activeScopeProvider = fn;
+  }
+
+  override getStatus(): BrowserStatus {
+    return { ...super.getStatus(), activeScope: this.activeScopeProvider?.() ?? this.scope };
   }
 
   private activeNavigation: { controller: AbortController; contents: Electron.WebContents | null } | null = null;
@@ -206,17 +223,16 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
     try {
       const viewWc =
         this.view && !this.view.webContents.isDestroyed() ? this.view.webContents : null;
-      const win =
-        this.hostWindow && !this.hostWindow.isDestroyed()
-          ? this.hostWindow
-          : BrowserWindow.getAllWindows()[0];
-      if (win && !win.isDestroyed()) {
-        // 窗口在系统层面没拿到焦点时，webContents.focus() 抢不回来
-        if (!win.isFocused()) {
-          win.focus();
-        }
-        win.webContents.focus();
+      // 只聚焦解析出的主窗口：没有主窗口就如实返回失败，不再拿 getAllWindows()[0]
+      const win = resolveHostWindow(this.viewState.hostWindow);
+      if (!win) {
+        return { ok: false };
       }
+      // 窗口在系统层面没拿到焦点时，webContents.focus() 抢不回来
+      if (!win.isFocused()) {
+        win.focus();
+      }
+      win.webContents.focus();
       if (viewWc) {
         void viewWc
           .executeJavaScript("try { window.blur(); } catch (e) {}", true)
@@ -231,18 +247,17 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
   debugInfo(): BrowserDebugInfo {
     let viewBounds: Electron.Rectangle | null = null;
     let viewVisible: boolean | null = null;
-    let parented = false;
+    let parented: boolean | null = false;
+    const host = resolveHostWindow(this.viewState.hostWindow);
     try {
       if (this.view) {
         viewBounds = this.view.getBounds();
         viewVisible = this.view.getVisible();
         // 空白排查关键字段：视图有没有真的挂进宿主窗口（不是「挂了但没显示」）。
-        // 拿不到 children（API 差异/异常）按已挂载处理，避免诊断字段误导排查方向
-        const win = this.hostWindow;
-        parented = true;
-        if (win && !win.isDestroyed()) {
-          const children = win.contentView.children as unknown[] | undefined;
-          if (Array.isArray(children)) parented = children.includes(this.view);
+        // 拿不到 children（API 差异/异常）报 null（判断不了），不再默认「已挂载」误导排查
+        if (host) {
+          const children = host.contentView.children as unknown[] | undefined;
+          parented = Array.isArray(children) ? children.includes(this.view) : null;
         }
       }
     } catch {
@@ -250,12 +265,11 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
     }
     return {
       hasView: Boolean(this.view && !this.view.webContents.isDestroyed()),
-      hasWindow: Boolean(this.hostWindow && !this.hostWindow.isDestroyed()),
-      contentView:
-        Boolean(this.hostWindow) &&
-        typeof this.hostWindow?.contentView?.addChildView === "function",
-      bounds: this.bounds,
-      wantVisible: this.wantVisible,
+      hasWindow: Boolean(host),
+      contentView: Boolean(host) && typeof host?.contentView?.addChildView === "function",
+      bounds: this.viewState.bounds,
+      wantVisible: this.viewState.wantsVisible(),
+      visibleSources: [...this.viewState.visibleSources],
       viewBounds,
       viewVisible,
       parented,
@@ -273,8 +287,7 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
     this.activeNavigation?.controller.abort(NAVIGATION_CANCELLED);
     this.teardownView();
     this.destroyPipWindow();
-    this.pipMode = "off";
-    this.wantVisible = false;
+    this.viewState.reset();
     this.failedNavigationUrl = null;
     this.setStatus({
       state: "stopped",
@@ -296,6 +309,25 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
     const { chromeVersion, electronVersion } = kernelLabels();
     return `Electron ${electronVersion} / Chromium ${chromeVersion}`;
   }
+}
+
+/** agent 操作某个 scope 的桥：每次调用解析「当前」注册表里的服务 */
+export function createScopeBrowserBridge(scope: string | undefined): BrowserAgentBridge {
+  /** 每次调用都取当前注册表：渲染层崩溃恢复会重建注册表，长期持有旧实例会操作已 dispose 的服务 */
+  const service = (): BrowserService => getBrowserRegistry().forScope(scope);
+  return {
+    status: () => service().status(),
+    ensureRunning: () => service().ensureRunning(),
+    open: (url) => service().open(url),
+    snapshot: () => service().snapshot(),
+    extract: () => service().extract(),
+    click: (selector) => service().click(selector),
+    type: (selector, text, options) => service().type(selector, text, options),
+    console: (limit) => service().console(limit),
+    performance: () => service().performance(),
+    screenshot: () => service().screenshot(),
+    evaluate: (expression) => service().evaluate(expression),
+  } satisfies BrowserAgentBridge;
 }
 
 /** 默认 scope：公共区（与渲染层 chat store 的 sessionWorkspaceId 兜底一致） */
@@ -341,7 +373,10 @@ export class BrowserServiceRegistry {
     this.elementSourceResolver = fn;
   }
 
-  /** 切换当前工作区：旧工作区视图立即隐藏（画中画悬浮除外），页面后台保留 */
+  /**
+   * 切换当前工作区：旧工作区视图立即隐藏（画中画悬浮除外），页面后台保留。
+   * 返回「切换前」的活动 scope，调用方可据此记录 scope 绑定（不采 token，只记 key）。
+   */
   bindScope(key: string): BrowserService {
     const next = normalizeScope(key);
     if (next !== this.activeKey) {
@@ -360,6 +395,8 @@ export class BrowserServiceRegistry {
     let service = this.services.get(scope);
     if (!service) {
       service = new BrowserService(scope);
+      // 诊断字段 activeScope 跟着注册表走（恢复/切换后不会停在旧值）
+      service.setActiveScopeProvider(() => this.activeKey);
       if (this.settings) {
         service.applyBrowserSettings(this.settings);
       }
@@ -396,6 +433,24 @@ export class BrowserServiceRegistry {
   /** 当前工作区的服务（getBrowserService 的语义：用户正在看的浏览器） */
   active(): BrowserService {
     return this.forScope(this.activeKey);
+  }
+
+  /** 当前活动工作区 scope（诊断/状态收口用） */
+  currentScope(): string {
+    return this.activeKey;
+  }
+
+  /**
+   * 某工作区的状态（含注册表级诊断）：非活动工作区的页面即便存活，面板里也一定看不到，
+   * 如实标注 other-workspace；activeScope 由服务侧注入，供 UI 与渲染层 scope 对比。
+   */
+  statusFor(key?: unknown): BrowserStatus {
+    const scope = normalizeScope(key);
+    const status = this.forScope(scope).getStatus();
+    if (scope !== this.activeKey && status.pageAlive) {
+      return { ...status, attached: false, hiddenReason: "other-workspace" };
+    }
+    return status;
   }
 
   /** 全局浏览器设置应用到全部服务；新建服务时沿用缓存 */
@@ -442,21 +497,63 @@ export class BrowserServiceRegistry {
     this.services.clear();
     this.activeKey = DEFAULT_BROWSER_SCOPE;
   }
+
+  /**
+   * 渲染层 reload / 崩溃：只解除界面绑定，页面与几何保留在后台。
+   * 与 disposeAll 的区别：这里不销毁 WebContents，新界面 attach 回来后同一页面继续显示。
+   */
+  releaseUiBindings(): void {
+    for (const service of this.services.values()) {
+      if (!service.isPipFloating()) {
+        service.releaseUiBinding();
+      }
+    }
+  }
 }
 
 let registry: BrowserServiceRegistry | null = null;
+let registryFactory: () => BrowserServiceRegistry = () => new BrowserServiceRegistry();
+/**
+ * 注册表级一次性配置（元素源码解析器 / 事件出口 / 全局设置）。
+ * 渲染层崩溃恢复会 dispose 旧注册表并懒建新实例：这些配置必须随新实例重放，
+ * 否则新注册表没有 sink（状态/拾取事件不再转发）也没有 UA/缩放设置。
+ */
+const registrySetups: Array<(target: BrowserServiceRegistry) => void> = [];
+
+/** 测试注入：替换注册表创建工厂（不影响已创建的实例） */
+export function setBrowserRegistryFactory(factory: () => BrowserServiceRegistry): void {
+  registryFactory = factory;
+}
+
+/** 注册注册表级配置：立即应用到当前实例，并在之后每次新建实例时重放 */
+export function setupBrowserRegistry(setup: (target: BrowserServiceRegistry) => void): void {
+  if (!registrySetups.includes(setup)) {
+    registrySetups.push(setup);
+  }
+  if (registry) {
+    setup(registry);
+  }
+}
+
+/** 仅测试：清空注册表级配置（不影响当前实例） */
+export function resetBrowserRegistrySetups(): void {
+  registrySetups.length = 0;
+}
 
 export function getBrowserRegistry(): BrowserServiceRegistry {
   if (!registry) {
-    registry = new BrowserServiceRegistry();
+    registry = registryFactory();
+    for (const setup of registrySetups) {
+      setup(registry);
+    }
   }
   return registry;
 }
 
 /**
  * 兼容旧调用方（agent 桥 / 系统弹窗保护 / 外链打开）：当前工作区的浏览器服务。
- * agent-runner 在 run 创建时捕获该实例——run 期间用户切走工作区后，agent 继续操作
- * 原工作区的浏览器（隔离正确），不会把页面开进当前工作区。
+ * 需要「长期跟某个工作区」的调用方（agent run）请用 createScopeBrowserBridge，
+ * 每次调用解析当前注册表，崩溃恢复后不会拿着已 dispose 的实例。
  */
 export function getBrowserService(): BrowserService {
   return getBrowserRegistry().active();
@@ -465,6 +562,11 @@ export function getBrowserService(): BrowserService {
 export function shutdownBrowserService(): void {
   registry?.disposeAll();
   registry = null;
+}
+
+/** 渲染层 reload / 崩溃：解除界面绑定、保留页面，等新界面重新 attach（不再销毁 WebContents） */
+export function releaseBrowserUiBinding(): void {
+  registry?.releaseUiBindings();
 }
 
 /** 渲染层 reload / 窗口重建：全部服务重新指向主窗口（画中画悬浮的服务不动） */
@@ -482,4 +584,15 @@ export function hideAllBrowserViews(): void {
       service.setVisible(false);
     }
   });
+}
+
+/** scope 绑定采集：只记工作区 key 与 sender 是否主窗口，不记 token / 会话内容 */
+export function reportScopeBinding(previous: string, next: string, fromMainWindow: boolean): void {
+  if (previous === next) {
+    return;
+  }
+  reportBrowserError(
+    "browser-scope-bind",
+    `浏览器工作区绑定 ${previous} → ${next}（sender=${fromMainWindow ? "main" : "other"}）`,
+  );
 }

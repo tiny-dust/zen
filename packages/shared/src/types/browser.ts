@@ -35,6 +35,23 @@ export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
   pipBounds: null,
 };
 
+/**
+ * 面板里看不到页面的原因（诊断用）。判断不了时给 null，不猜：
+ * - no-window：没有可挂载的宿主窗口；
+ * - detached：视图没挂在窗口 contentView 上；
+ * - hidden：挂在窗口上但被隐藏（面板收起/未推几何/系统弹窗压制）；
+ * - pip-moved：页面在画中画悬浮窗里，面板里当然看不到；
+ * - crashed：渲染进程已崩溃，页面销毁；
+ * - other-workspace：页面在另一个工作区（非当前活动 scope）。
+ */
+export type BrowserHiddenReason =
+  | "no-window"
+  | "detached"
+  | "hidden"
+  | "pip-moved"
+  | "crashed"
+  | "other-workspace";
+
 export interface BrowserStatus {
   state: BrowserRunState;
   /** 内嵌 Chromium 版本（Electron 自带，随 Zen 应用更新） */
@@ -56,6 +73,18 @@ export interface BrowserStatus {
   canGoBack: boolean;
   canGoForward: boolean;
   error?: string;
+  /**
+   * 诊断字段（主进程一律填；旧渲染层可忽略，故标 optional）：
+   * 页面是否存活 —— 有活动 WebContents 且渲染进程未崩溃。
+   * 「state=running」只代表导航可用，不代表页面可见，判断可见请用 attached/hiddenReason。
+   */
+  pageAlive?: boolean;
+  /** 诊断字段：视图是否真的挂到当前窗口且自身可见。没有证据时为 false，不谎报已挂载 */
+  attached?: boolean;
+  /** 诊断字段：面板里看不到页面的原因；看得见或判断不了时为 null */
+  hiddenReason?: BrowserHiddenReason | null;
+  /** 诊断字段：主进程当前活动工作区 scope，供 UI 与渲染层 scope 对比（不一致会导致页面开在别处） */
+  activeScope?: string;
 }
 
 export interface BrowserHistoryItem {

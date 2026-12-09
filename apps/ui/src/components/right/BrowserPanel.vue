@@ -39,6 +39,7 @@ const {
   consoleEntries,
   isPip,
   isPipHidden,
+  visibility,
   browserSettings,
 } = storeToRefs(browserStore);
 
@@ -111,6 +112,35 @@ const formattedHistory = computed(() =>
     timeLabel: formatTime(item.visitedAt),
   })),
 );
+
+/**
+ * 页面存在但面板里看不到时的提示条：state=running 只代表导航可用，
+ * 这里按主进程诊断（attached / hiddenReason / activeScope）给出真实原因。
+ * 空面板不允许"看起来已打开"——没有证据就说明无法确认。
+ */
+const VISIBILITY_HINT_KEYS = {
+  "other-workspace": "panels.browserHiddenOtherWorkspace",
+  detached: "panels.browserHiddenViewHidden",
+  hidden: "panels.browserHiddenViewHidden",
+  "no-window": "panels.browserHiddenNoWindow",
+  crashed: "panels.browserHiddenCrashed",
+  "pip-moved": "panels.browserHiddenPipMoved",
+  unknown: "panels.browserHiddenUnknown",
+} as const;
+
+const visibilityBanner = computed(() => {
+  // 新标签页没有页面；画中画后台态有自己的提示条与动作
+  if (showHome.value || isPipHidden.value || !status.value.url) {
+    return null;
+  }
+  const current = visibility.value;
+  if (current.state === "visible") {
+    return null;
+  }
+  const reason = current.state === "hidden" && current.reason ? current.reason : "unknown";
+  const action = reason === "crashed" ? "reopen" : reason === "detached" || reason === "hidden" ? "show" : null;
+  return { reason, message: t(VISIBILITY_HINT_KEYS[reason]), action };
+});
 
 function formatTime(ts: number): string {
   try {
@@ -300,15 +330,16 @@ watch(
   },
 );
 
-// 主进程会在渲染层重载/切窗口后主动隐藏视图，布局不变时就没人再推 bounds，
-// 表现为「提示已打开但内容区空白」；状态回落成不可见且仍有页面时补推几次。
+// 状态驱动：可见性由主进程状态机裁决，这里只在面板确实能显示时按最新诊断补一次
+// setVisible(true)（store 内按原因判断、只补一次），不再定时重推 bounds——
+// 重推会和切工作区/画中画抢同一个视图。
 watch(
-  () => `${browserStore.status.visible ? 1 : 0}|${browserStore.status.url}`,
+  () => `${browserStore.visibility.state}|${browserStore.visibility.reason ?? ""}|${browserStore.status.url}`,
   () => {
-    // 只有面板真的能显示时才自愈；否则 pushBounds 会继续把视图隐藏，形成回环。
-    if (!browserStore.status.visible && browserStore.status.url && hostVisible() && browserStore.overlayDepth === 0) {
-      void browserStore.resyncVisibility();
+    if (!hostVisible() || browserStore.overlayDepth > 0) {
+      return;
     }
+    void browserStore.rescueVisibility();
   },
 );
 </script>
@@ -579,6 +610,38 @@ watch(
     </div>
     <div v-else-if="status.error && !opening" class="flex-none text-[11px] text-[var(--color-err)]">
       {{ status.error }}
+    </div>
+
+    <!-- 页面存在但面板里看不到：条形提示说明原因，需要时给一键修复（不遮挡内容区） -->
+    <div
+      v-if="visibilityBanner"
+      data-browser-visibility-banner
+      :data-reason="visibilityBanner.reason"
+      :data-action="visibilityBanner.action ?? 'none'"
+      class="flex flex-none items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-2 py-1 text-[11px] text-[var(--color-dim)]"
+    >
+      <Globe class="size-3.5 flex-none" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate" role="status">{{ visibilityBanner.message }}</span>
+      <Button
+        v-if="visibilityBanner.action === 'show'"
+        variant="ghost"
+        size="xs"
+        data-browser-visibility-action="show"
+        class="h-auto flex-none px-1 font-normal text-[11px] md:text-[11px] text-[var(--color-accent)]"
+        @click="browserStore.showView()"
+      >
+        {{ t("panels.browserHiddenShow") }}
+      </Button>
+      <Button
+        v-else-if="visibilityBanner.action === 'reopen'"
+        variant="ghost"
+        size="xs"
+        data-browser-visibility-action="reopen"
+        class="h-auto flex-none px-1 font-normal text-[11px] md:text-[11px] text-[var(--color-accent)]"
+        @click="browserStore.reloadPage()"
+      >
+        {{ t("panels.browserHiddenReopen") }}
+      </Button>
     </div>
 
     <!-- 画中画已关闭、页面后台运行：提示并允许拉回面板/恢复悬浮 -->

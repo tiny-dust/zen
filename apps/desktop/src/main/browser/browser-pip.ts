@@ -5,95 +5,79 @@ import type { BrowserStatus } from "@zen/shared";
 
 import { saveBrowserSettings } from "../zen-dir";
 import { BrowserContentApi } from "./browser-content";
+import { resolveHostWindow } from "./host-window";
 
 /**
  * 画中画悬浮窗：把内嵌浏览器 WebContentsView 从主窗口迁到 frameless / alwaysOnTop 小窗。
- * 三种模式（pipMode）：
+ * 三种模式由视图状态机派生（view-state.ts）：
  * - off      视图挂在主窗口右栏（默认）
  * - floating 视图挂在悬浮窗，浮在所有窗口上方，可拖动 / 缩放
  * - hidden   悬浮窗已关、页面在后台继续运行（面板不接管，可从面板再切回画中画）
- * 页面 webContents 全程不销毁，切换只是「搬 view」。
+ * 页面 webContents 全程不销毁，切换只是「搬 view」；窗口只认显式记录的 pipWindow / 主窗口，
+ * 不猜 getAllWindows()[0]（会把页面挂到托盘/桌宠等辅助窗口上）。
  */
 export class BrowserPipApi extends BrowserContentApi {
   /** 本工作区的浏览器是否悬浮在指定窗口上（画中画顶栏 IPC 按 sender 窗口归属路由用） */
   ownsPipWindow(win: BrowserWindow | null): boolean {
-    return Boolean(win && this.pipWindow && !this.pipWindow.isDestroyed() && this.pipWindow === win);
+    const pip = this.viewState.pipWindow;
+    return Boolean(win && pip && !pip.isDestroyed() && pip === win);
   }
 
-  /** 进入画中画：off/hidden → floating */
+  /** 进入画中画：off/hidden → floating（提交 pip 意图，由 applyBounds 完成搬运） */
   async enterPip(): Promise<BrowserStatus> {
     const status = await this.ensureRunning();
     if (status.state !== "running" || !this.view) {
       return status;
     }
-    if (this.pipMode === "floating") {
+    if (this.viewState.pipMode === "floating") {
       // 已在悬浮：只聚焦
-      if (this.pipWindow && !this.pipWindow.isDestroyed()) {
-        this.pipWindow.show();
-        this.pipWindow.focus();
+      const current = this.viewState.pipWindow;
+      if (current && !current.isDestroyed()) {
+        current.show();
+        current.focus();
       }
       return this.getStatus();
     }
-    // 从主窗口摘下（页面不销毁），再挂到悬浮窗
-    const host = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : null;
-    if (host) this.detachViewFrom(host);
     const pip = this.createPipWindow();
-    this.pipWindow = pip;
-    this.pipMode = "floating";
-    this.attachViewTo(pip);
-    this.wantVisible = true;
+    this.viewState.enterPip(pip);
     pip.show();
     pip.focus();
     this.applyBounds();
     return this.getStatus();
   }
 
-  /** 返回面板：floating → 视图重挂主窗口；hidden → 仅清后台标记，等面板 bounds 推送接管 */
+  /** 返回面板：floating → 视图回主窗口；hidden → 仅清后台标记，等面板 bounds 推送接管 */
   async exitPip(): Promise<BrowserStatus> {
-    if (this.pipMode === "hidden") {
-      this.pipMode = "off";
+    if (this.viewState.pipMode === "hidden") {
+      this.viewState.exitPip();
       // 不立即点亮：面板是否可见由渲染层说了算，bounds 推送到位后自然贴合
-      this.wantVisible = false;
+      this.viewState.submitVisible(false, "panel");
       this.applyBounds();
       return this.getStatus();
     }
-    if (this.pipMode !== "floating") {
+    if (this.viewState.pipMode !== "floating") {
       return this.getStatus();
     }
-    const view = this.view;
     this.destroyPipWindow();
-    this.pipMode = "off";
-    if (view && !view.webContents.isDestroyed()) {
-      // 复用面板 attach 逻辑：hostWindow 缺失时回退到现存窗口（macOS 关窗后 activate 重建场景）
-      const fallback = BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null;
-      const win = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : fallback;
-      if (win) {
-        this.hostWindow = win;
-        this.attachViewTo(win);
-      }
+    this.viewState.exitPip();
+    // 回到主窗口：只认解析出的主窗口；解析不到就保持隐藏等界面 attach（不再猜别的窗口）
+    const host = resolveHostWindow(this.viewState.hostWindow);
+    if (host) {
+      this.viewState.setHostWindow(host);
     }
-    // 统一隐藏、等渲染层 bounds 推送点亮：面板开着时 store.exitPip 会立刻推送；
-    // 面板没开（或该工作区已切到后台）时按缓存 bounds 点亮会用陈旧矩形盖住
-    // 当前 UI——多工作区画中画返回串台的根源之一
-    this.wantVisible = false;
+    // 面板开着时 store.exitPip 会立刻推送 bounds；没开时按缓存几何点亮会用陈旧矩形盖住当前 UI
+    this.viewState.submitVisible(false, "panel");
     this.applyBounds();
     return this.getStatus();
   }
 
   /** 关闭悬浮窗（顶栏「关闭」按钮）：floating → hidden，页面后台运行 */
   async hidePip(): Promise<BrowserStatus> {
-    if (this.pipMode !== "floating") {
+    if (this.viewState.pipMode !== "floating") {
       return this.getStatus();
     }
-    const view = this.view;
     this.destroyPipWindow();
-    this.pipMode = "hidden";
-    this.wantVisible = false;
-    try {
-      view?.setVisible(false);
-    } catch {
-      // ignore
-    }
+    this.viewState.hidePip();
     this.applyBounds();
     return this.getStatus();
   }
@@ -133,12 +117,11 @@ export class BrowserPipApi extends BrowserContentApi {
     pip.on("resize", () => this.applyBounds());
     // 非受控关闭（系统强杀窗口等）：页面转入后台运行而不是销毁
     pip.on("closed", () => {
-      if (this.pipWindow === pip) {
-        this.pipWindow = null;
-        this.pipMode = "hidden";
-        this.wantVisible = false;
-        this.applyBounds();
+      if (this.viewState.pipWindow !== pip) {
+        return;
       }
+      this.viewState.hidePip();
+      this.applyBounds();
     });
     void pip
       .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PIP_TOPBAR_HTML)}`)
@@ -148,8 +131,7 @@ export class BrowserPipApi extends BrowserContentApi {
 
   /** 关闭并销毁悬浮窗；关闭前记住几何（含位置），下次进入画中画还原 */
   protected destroyPipWindow(): void {
-    const pip = this.pipWindow;
-    this.pipWindow = null;
+    const pip = this.viewState.pipWindow;
     // 悬浮窗关掉后视图随之脱离，归属记录一起清掉
     if (pip) this.detachViewFrom(pip);
     if (!pip || pip.isDestroyed()) {

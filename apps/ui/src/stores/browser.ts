@@ -7,6 +7,7 @@ import type {
   BrowserElementRef,
   BrowserExtractResult,
   BrowserBookmarkItem,
+  BrowserHiddenReason,
   BrowserHistoryItem,
   BrowserImportSourceId,
   BrowserSettings,
@@ -30,6 +31,13 @@ export { normalizeBrowserUrl };
 interface NavigationFailure {
   url: string;
   message: string;
+}
+
+/** 面板里页面到底看不看得见：主进程诊断字段的三态结论（unknown = 没有证据，不谎报可见） */
+export interface BrowserVisibility {
+  state: "visible" | "hidden" | "unknown";
+  /** 仅 state === "hidden" 时有值 */
+  reason: BrowserHiddenReason | null;
 }
 
 interface BrowserBucketState {
@@ -134,6 +142,43 @@ export const useBrowserStore = defineStore("browser", () => {
   const isRunning = computed(() => status.value.state === "running");
   const isPip = computed(() => status.value.pip);
   const isPipHidden = computed(() => status.value.pipHidden);
+  /** 诊断字段透传：旧主进程没给时保持 undefined（下游一律按 unknown 处理，不谎报可见） */
+  const pageAlive = computed(() => status.value.pageAlive);
+  const attached = computed(() => status.value.attached);
+  const hiddenReason = computed(() => status.value.hiddenReason ?? null);
+  const activeScope = computed(() => status.value.activeScope ?? null);
+  /**
+   * 可见性三态：state=running 只代表导航可用，不能当「已打开且可见」。
+   * - hidden(reason)：主进程给出明确原因，或渲染层工作区与主进程活动工作区不一致
+   * - visible：主进程确认已挂到当前窗口且自身可见
+   * - unknown：诊断字段缺失（旧主进程）或主进程自己判断不了 —— 不谎报可见
+   */
+  const visibility = computed<BrowserVisibility>(() => {
+    const current = status.value;
+    const reason = current.hiddenReason ?? null;
+    if (reason) {
+      return { state: "hidden", reason };
+    }
+    // 页面开在别的工作区：即使 attached 为 true 也在当前面板之外
+    const scope = buckets.activeKey;
+    if (scope && current.activeScope && scope !== current.activeScope) {
+      return { state: "hidden", reason: "other-workspace" };
+    }
+    if (current.attached === true) {
+      return { state: "visible", reason: null };
+    }
+    return { state: "unknown", reason: null };
+  });
+
+  /** 面板里重新显示被隐藏的视图（复用现有 setVisible 通道），随后按当前布局重推几何 */
+  async function showView(): Promise<void> {
+    const zen = window.zen?.browser;
+    if (!zen?.setVisible) {
+      return;
+    }
+    await zen.setVisible(true);
+    await pushBoundsNow();
+  }
   const kernelLabel = computed(() => {
     if (status.value.electronVersion || status.value.chromeVersion) {
       return `Electron ${status.value.electronVersion} · Chromium ${status.value.chromeVersion}`;
@@ -480,9 +525,6 @@ export const useBrowserStore = defineStore("browser", () => {
     window.dispatchEvent(new CustomEvent("zen:browser-bounds-sync"));
   }
 
-  let resyncing = false;
-  let resyncUrl = "";
-  let resyncAt = 0;
   let boundsTimer: ReturnType<typeof setTimeout> | null = null;
   async function syncBoundsHost() {
     if (boundsTimer) {
@@ -518,24 +560,43 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   /**
-   * 自愈：主进程在渲染层重载、切窗口或系统弹窗后会主动隐藏视图，只等面板重新推 bounds。
-   * 布局没变时没有任何监听会触发，于是出现「页面已加载但内容区空白」——这里补几次重推。
+   * 一次性补救（状态驱动，不再定时重推）：主进程诊断出「页面在、视图却没显示」，
+   * 且原因属于可自愈的 detached / hidden 时，补一次 setVisible(true)。
+   * 可见性由主进程状态机统一裁决，渲染层不重推几何、不循环——切工作区
+   * （other-workspace）与画中画后台态都不该被这里拉回前台。
    */
-  async function resyncVisibility(attempts = 3): Promise<void> {
-    if (!status.value.url || showHome.value || status.value.visible || resyncing) return;
-    // 同一地址短时间内只自愈一次：pushBounds 会触发主进程广播，广播再触发自愈就会死循环。
-    if (resyncUrl === status.value.url && Date.now() - resyncAt < 2000) return;
-    resyncUrl = status.value.url;
-    resyncAt = Date.now();
-    resyncing = true;
+  let rescuing = false;
+  let rescuedKey = "";
+  async function rescueVisibility(): Promise<void> {
+    const current = visibility.value;
+    if (current.state === "visible") {
+      // 已确认可见：清掉一次性标记，下一次真隐藏还能再补一次
+      rescuedKey = "";
+      return;
+    }
+    const zen = window.zen?.browser;
+    if (!zen?.setVisible || showHome.value || !status.value.url) {
+      return;
+    }
+    // 悬浮/后台态由主进程 PiP 逻辑接管：setVisible(true) 会把页面抢回主窗口
+    if (isPip.value || isPipHidden.value) {
+      return;
+    }
+    if (current.state !== "hidden" || (current.reason !== "detached" && current.reason !== "hidden")) {
+      return;
+    }
+    const key = `${status.value.url}|${current.reason}`;
+    if (rescuing || rescuedKey === key) {
+      return;
+    }
+    rescuing = true;
+    rescuedKey = key;
     try {
-      for (let index = 0; index < attempts; index += 1) {
-        if (status.value.visible) return;
-        await pushBoundsNow();
-        await new Promise((resolve) => setTimeout(resolve, 120));
-      }
+      await zen.setVisible(true);
+    } catch {
+      // IPC 失败保留提示条，让用户看到真实原因
     } finally {
-      resyncing = false;
+      rescuing = false;
     }
   }
 
@@ -986,6 +1047,12 @@ export const useBrowserStore = defineStore("browser", () => {
     isRunning,
     isPip,
     isPipHidden,
+    pageAlive,
+    attached,
+    hiddenReason,
+    activeScope,
+    visibility,
+    showView,
     browserSettings,
     kernelLabel,
     bindEvents,
@@ -1033,7 +1100,7 @@ export const useBrowserStore = defineStore("browser", () => {
     setBoundsPusher,
     focusHostInput,
     beginFileDialog,
-    resyncVisibility,
+    rescueVisibility,
     beginOverlay,
     endOverlay,
     onAgentBrowserTool,

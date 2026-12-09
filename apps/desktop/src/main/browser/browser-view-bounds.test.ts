@@ -142,13 +142,13 @@ describe("BrowserViewManager applyBounds", () => {
     expect(manager.getStatus()).toMatchObject({ visible: true, pip: false, pipHidden: false });
   });
 
-  it("pipMode=hidden 后面板重新推可见：pipHidden 复位并把视图挂回主窗口", async () => {
+  it("画中画转入后台（hidden）后面板重新推可见：pipHidden 复位并把视图挂回主窗口", async () => {
     const { manager, view } = await running();
     manager.setBounds({ x: 0, y: 50, width: 800, height: 600 });
     manager.setVisible(true);
 
-    // 模拟关闭悬浮窗（browser-pip.hidePip）：进入 hidden、面板暂时不接管
-    (manager as unknown as { pipMode: string }).pipMode = "hidden";
+    // 模拟关闭悬浮窗（browser-pip.hidePip → ViewState.hidePip）：进入 hidden、面板暂时不接管
+    (manager as unknown as { viewState: { hidePip(): void } }).viewState.hidePip();
     manager.setVisible(false);
     expect(manager.getStatus()).toMatchObject({ visible: false, pipHidden: true });
     expect(view.getVisible()).toBe(false);

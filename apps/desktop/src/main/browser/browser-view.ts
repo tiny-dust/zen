@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { BrowserWindow, WebContentsView } from "electron";
+import { WebContentsView } from "electron";
 
 import type {
   BrowserConsoleEntry,
@@ -13,8 +13,11 @@ import type {
 import { DEFAULT_BROWSER_SETTINGS } from "@zen/shared";
 
 import { kernelLabels, surfaceBounds, withTimeout } from "./browser-utils";
+import { reportBrowserError } from "./error-report";
+import { resolveHostWindow } from "./host-window";
 import { httpUrl, matchesNavigationUrl, navigationErrorCode } from "./navigation";
 import { installPasswordCapture } from "./password-capture";
+import { decideSurface, ViewState, type SurfaceSize, type VisibleSource } from "./view-state";
 
 type StatusListener = (status: BrowserStatus) => void;
 type PickListener = (ref: BrowserElementRef) => void;
@@ -25,6 +28,10 @@ type MainFrameLoad = { url: string; sameDocument: boolean; committed: boolean; r
  * 产品内浏览器底层：Electron WebContentsView。
  * 关键约束：launch 不得 await 可能挂起的 debugger 协议；所有 IPC 路径要有超时。
  * 状态字段与视图生命周期都收敛在本层，上层（browser-cdp / browser-content / service）按子域扩展。
+ *
+ * 「挂在哪 / 是否可见 / 几何多少」只有一份真相：this.viewState。
+ * 所有入口（面板 bounds、弹窗压制、画中画、agent 截图、崩溃恢复）都只提交意图，
+ * 由 applyBounds 统一裁决——散落的多份布尔字段会让一条路径修好、另一条路径又被覆盖。
  */
 export class BrowserViewManager {
   protected state: BrowserStatus = {
@@ -40,36 +47,30 @@ export class BrowserViewManager {
     canGoBack: false,
     canGoForward: false,
   };
-  protected hostWindow: BrowserWindow | null = null;
+  /** 本 scope 的视图意图（可见来源集合 / 几何 / 宿主 / 画中画窗）：applyBounds 唯一输入 */
+  protected readonly viewState = new ViewState();
   protected view: WebContentsView | null = null;
-  protected bounds: BrowserViewBounds | null = null;
-  protected wantVisible = false;
   protected consoleBuffer: BrowserConsoleEntry[] = [];
   protected networkBuffer: BrowserNetworkEntry[] = [];
   protected statusListeners = new Set<StatusListener>();
   protected pickListeners = new Set<PickListener>();
   protected debuggerAttached = false;
   protected failedNavigationUrl: string | null = null;
+  /** 最近一次页面销毁是否由渲染进程崩溃引起（诊断 hiddenReason=crashed 用） */
+  private crashed = false;
   private mainFrameLoad: MainFrameLoad | null = null;
   private explicitLoad: ExplicitLoad | null = null;
   private stoppedInPageUrl: string | null = null;
-  /** 系统弹窗（sheet/文件选择）显示期间的压制计数，防止 WebContentsView 盖住弹窗 */
-  protected dialogSuppress = 0;
   /** 浏览器设置（UA / 缩放），由 service 层从 ~/.zen/config.json 载入并应用 */
   protected settings: BrowserSettings = { ...DEFAULT_BROWSER_SETTINGS };
-  /** 画中画模式：off=面板内；floating=悬浮窗；hidden=悬浮窗已关、页面后台运行 */
-  protected pipMode: "off" | "floating" | "hidden" = "off";
-  /** 画中画悬浮窗（floating 时存在） */
-  protected pipWindow: BrowserWindow | null = null;
-  /** 画中画顶栏高度（px），页面视图贴在其下方 */
-  protected static readonly PIP_TOPBAR = 32;
   /** 显示路径的可读失败原因（恢复显示时据此清掉旧错误，不误伤导航错误） */
   private static readonly HOST_UNAVAILABLE = "主窗口不可用，无法显示内嵌浏览器视图";
   private static readonly VIEW_UNMOUNTED = "内嵌浏览器视图未挂载到窗口，页面无法显示";
-  /** 最近一次面板推来的有效几何：agent 在面板收起后仍按该尺寸渲染页面 */
-  private lastGoodBounds: BrowserViewBounds | null = null;
-  /** 视图当前挂在哪个窗口的 contentView 上（游离态为 null） */
-  private attachedWindow: BrowserWindow | null = null;
+  /**
+   * 视图实际挂在哪个窗口上（观察值，不是真相）：唯一真相是 viewState 的 hostWindow / pipWindow。
+   * 两者不一致时以状态机为准并打一条 warn，避免再长出「双真相」。
+   */
+  private attachedWindow: Electron.BrowserWindow | null = null;
 
   /** 应用浏览器设置：UA 持久生效；缩放作用于 webContents zoom（视图 bounds 仍由面板决定） */
   applyBrowserSettings(settings: BrowserSettings): void {
@@ -89,7 +90,7 @@ export class BrowserViewManager {
 
   /** 是否处于画中画悬浮状态（主窗口 reload 自动隐藏逻辑需跳过） */
   isPipFloating(): boolean {
-    return this.pipMode === "floating";
+    return this.viewState.pipMode === "floating";
   }
 
   onStatus(listener: StatusListener): () => void {
@@ -107,7 +108,71 @@ export class BrowserViewManager {
   }
 
   getStatus(): BrowserStatus {
-    return { ...this.state };
+    // 诊断字段按当前视图实时计算（不能只放 state 里：视图可见性可以在 setStatus 之外变化）
+    return { ...this.state, ...this.visibilityDiagnostics() };
+  }
+
+  /**
+   * 可见性诊断：只报有证据的结论，回答「为什么面板里看不到页面」。
+   * 旧实现里 diagnostic 默认「已挂载」，会让排障信息看起来正常却证明不了可见，
+   * 这里改成：判断不了就给 attached=false + hiddenReason=null（未知 ≠ 正常）。
+   */
+  protected visibilityDiagnostics(): Pick<
+    BrowserStatus,
+    "pageAlive" | "attached" | "hiddenReason"
+  > {
+    const view = this.view;
+    if (!view || view.webContents.isDestroyed()) {
+      return { pageAlive: false, attached: false, hiddenReason: this.crashed ? "crashed" : null };
+    }
+    // 画中画悬浮：页面活着但挂在悬浮窗上，面板里本来就看不到
+    if (this.viewState.pipMode === "floating") {
+      return { pageAlive: true, attached: false, hiddenReason: "pip-moved" };
+    }
+    // 悬浮窗已关的后台态：视图主动摘出窗口，页面在后台跑，不属于挂载故障
+    if (this.viewState.pipMode === "hidden") {
+      return { pageAlive: true, attached: false, hiddenReason: "hidden" };
+    }
+    const win = resolveHostWindow(this.viewState.hostWindow);
+    if (!win) {
+      return { pageAlive: true, attached: false, hiddenReason: "no-window" };
+    }
+    const parented = this.viewParented(win);
+    if (parented === false) {
+      return { pageAlive: true, attached: false, hiddenReason: "detached" };
+    }
+    let viewVisible: boolean | null;
+    try {
+      viewVisible = view.getVisible();
+    } catch {
+      viewVisible = null;
+    }
+    if (parented === null || viewVisible === null) {
+      // children / getVisible 都拿不到：挂没挂上无法确认，不谎报已挂载
+      return { pageAlive: true, attached: false, hiddenReason: null };
+    }
+    if (!viewVisible) {
+      return { pageAlive: true, attached: false, hiddenReason: "hidden" };
+    }
+    return { pageAlive: true, attached: true, hiddenReason: null };
+  }
+
+  /**
+   * 三态挂载判断：true=确定挂上，false=确定没挂，null=拿不到 children 无法判断。
+   * 显示路径用 viewParentedTo（未知按已挂载，避免误熄灭正常视图）；
+   * 诊断用这个，未知如实报「不知道」。
+   */
+  private viewParented(win: Electron.BrowserWindow | null): boolean | null {
+    const view = this.view;
+    if (!view) return false;
+    if (!win || win.isDestroyed()) return false;
+    try {
+      const children = win.contentView.children as unknown[] | undefined;
+      if (!Array.isArray(children)) return null;
+      return children.includes(view);
+    } catch {
+      return null;
+    }
   }
 
   protected setStatus(patch: Partial<BrowserStatus>): void {
@@ -118,137 +183,187 @@ export class BrowserViewManager {
     }
   }
 
-  attachToWindow(win: BrowserWindow | null): void {
-    if (!win || win.isDestroyed()) {
+  /** 提交宿主意图：只接受解析出的主窗口，解析不到就保留原状态（由 applyBounds 报 no-window） */
+  attachToWindow(win: Electron.BrowserWindow | null): void {
+    const resolved = resolveHostWindow(win);
+    if (!resolved) {
+      if (win) {
+        console.warn("[zen-browser] 拒绝把浏览器视图挂到非主窗口");
+      }
+      this.applyBounds();
       return;
     }
-    this.hostWindow = win;
-  }
-
-  setBounds(bounds: BrowserViewBounds | null): void {
-    // 面板收起时渲染层推 null：保留上一份有效几何，页面按它保持可截图尺寸
-    if (bounds && bounds.width > 1 && bounds.height > 1) {
-      this.lastGoodBounds = bounds;
-    }
-    this.bounds = bounds;
+    this.viewState.setHostWindow(resolved);
     this.applyBounds();
   }
 
-  setVisible(visible: boolean): void {
-    this.wantVisible = visible;
+  /** 提交几何意图；null = 面板收起（保留 lastGoodBounds 供 agent 按真实尺寸渲染） */
+  setBounds(bounds: BrowserViewBounds | null): void {
+    this.viewState.setBounds(bounds);
+    this.applyBounds();
+  }
+
+  /**
+   * 提交可见意图。同一来源重复提交幂等；只有来源集合清空（或 dialog 压制）才隐藏。
+   * 渲染层面板是最常见的 "panel" 来源；恢复流程用 "recovery"。
+   */
+  setVisible(visible: boolean, source: VisibleSource = "panel"): void {
+    this.viewState.submitVisible(visible, source);
     this.applyBounds();
   }
 
   /**
    * 弹窗期间隐藏内嵌浏览器视图：macOS sheet / 文件选择等系统弹窗层级低于
    * contentView 上的 WebContentsView，会整个被盖住。返回恢复函数，弹窗关闭后调用。
+   * 同一来源幂等：嵌套弹窗按「最后一次恢复」还原，不做计数（计数会与状态机分叉）。
    */
   hideForDialog(): () => void {
-    this.dialogSuppress += 1;
+    this.viewState.setDialogSuppress(true);
     this.applyBounds();
     return () => {
-      this.dialogSuppress = Math.max(0, this.dialogSuppress - 1);
+      this.viewState.setDialogSuppress(false);
       this.applyBounds();
     };
   }
 
+  /** 渲染层 reload / 崩溃恢复：只解除界面侧可见意图，页面与几何留在后台等新界面 attach */
+  releaseUiBinding(): void {
+    this.viewState.releaseUiBinding();
+    this.applyBounds();
+  }
+
+  /**
+   * 唯一裁决入口：读状态机 → 决定显示在哪/多大/为什么隐藏 → 执行挂载与可见性。
+   * 不读任何散字段，也不再「猜」宿主窗口。
+   */
   protected applyBounds(): void {
     const view = this.view;
     if (!view) {
       return;
     }
-    const b = this.bounds;
-    const show = this.wantVisible && this.dialogSuppress === 0 && b && b.width > 1 && b.height > 1;
+    this.syncAttachedWindow();
+    const host = this.resolveHost();
+    const pip = this.livePipWindow();
+    const floating = this.viewState.pipMode === "floating" && pip !== null;
+    const decision = decideSurface({
+      bounds: this.viewState.bounds,
+      visibleSources: this.viewState.visibleSources,
+      pipMode: floating ? "floating" : this.viewState.pipMode,
+      hostSize: this.contentSize(host),
+      pipSize: this.contentSize(pip),
+    });
     try {
-      // 画中画隐藏态：面板还收着时保持后台运行、不点亮视图
-      if (this.pipMode === "hidden") {
-        if (!this.wantVisible) {
-          view.setVisible(false);
-          this.setStatus({ visible: false, pip: false, pipHidden: true });
-          return;
+      if (!decision.show) {
+        // 隐藏态也挂回宿主：游离的视图会被诊断成 detached，界面会误判成挂载故障
+        if (!floating && host) {
+          this.ensureParented(host);
         }
-        // 面板重新展开：退出后台隐藏态，交回面板几何（否则视图永远停在隐藏态，页面加载了也看不见）
-        this.pipMode = "off";
-        // 与 pipMode 同时复位：pipHidden 残留会让渲染层 syncBounds 永久早退，再也不推 bounds
-        this.setStatus({ pip: false, pipHidden: false });
-      }
-      // 画中画悬浮态：视图贴满悬浮窗顶栏下方区域，忽略面板 bounds 推送
-      if (this.pipMode === "floating") {
-        const pip = this.pipWindow && !this.pipWindow.isDestroyed() ? this.pipWindow : null;
-        if (!pip) {
-          return;
-        }
-        const size = pip.getContentSize();
-        const w = Number(size[0]) || 480;
-        const h = Number(size[1]) || 300;
-        view.setVisible(true);
-        view.setBounds({
-          x: 0,
-          y: BrowserViewManager.PIP_TOPBAR,
-          width: Math.max(40, w),
-          height: Math.max(40, h - BrowserViewManager.PIP_TOPBAR),
-        });
-        this.setStatus({ visible: true, pip: true, pipHidden: false });
-        return;
-      }
-      if (!show) {
         // 隐藏前保留一个真实尺寸：0×0 的视图会让页面布局塌成 0（innerWidth=0、canvas 宽 0），
         // 之后 agent 截图只能得到空帧，恢复可见也要等页面重新布局。
         this.keepRenderedSize();
         view.setVisible(false);
-        this.setStatus({ visible: false, pip: false, pipHidden: false });
-        return;
-      }
-      // 钳制：不允许盖住窗口 chrome（标题栏/交通灯区），也不越出合理范围
-      const win = this.hostWindow && !this.hostWindow.isDestroyed() ? this.hostWindow : null;
-      if (!win) {
-        // 没有可挂载的宿主窗口：不能把视图报成可见，否则渲染层会停止自愈
-        this.keepRenderedSize();
-        view.setVisible(false);
+        const noHost = decision.hiddenReason === "no-window";
         this.setStatus({
           visible: false,
           pip: false,
-          pipHidden: false,
-          error: BrowserViewManager.HOST_UNAVAILABLE,
+          pipHidden: this.viewState.pipMode === "hidden",
+          ...(noHost ? { error: BrowserViewManager.HOST_UNAVAILABLE } : {}),
         });
+        if (noHost) {
+          reportMountFailed("no-window");
+        }
         return;
       }
-      const size = win.getContentSize();
-      const winW = Number(size[0]) || 2000;
-      const winH = Number(size[1]) || 1200;
-      const minTop = 40; // --titlebar-h 38 + 余量
-      const rect = {
-        x: Math.max(0, Math.min(Math.round(b.x), Math.max(0, winW - 50))),
-        y: Math.max(minTop, Math.min(Math.round(b.y), Math.max(minTop, winH - 40))),
-        width: Math.max(40, Math.min(Math.round(b.width), Math.max(40, winW))),
-        height: Math.max(40, Math.min(Math.round(b.height), Math.max(40, winH - minTop))),
-      };
-      // 面板重新打开时确保视图真的挂在窗口上：agent 后台操作会把它摘出窗口渲染，
-      // 只设 bounds/visible 而不重新挂回，页面就是"加载了但看不见"。
-      this.attachViewTo(win);
-      if (!this.viewParentedTo(win)) {
-        // attachViewTo 会吞掉窗口关闭竞态的异常；这里要给出可读原因，否则用户只看到空白
+      const target = floating ? pip : host;
+      if (!target) {
+        this.keepRenderedSize();
         view.setVisible(false);
-        this.setStatus({
-          visible: false,
-          error: BrowserViewManager.VIEW_UNMOUNTED,
-        });
+        this.setStatus({ visible: false, pip: false, pipHidden: false, error: BrowserViewManager.HOST_UNAVAILABLE });
+        reportMountFailed("no-window");
+        return;
+      }
+      const parented = this.ensureParented(target);
+      if (parented === false) {
+        // 挂载失败要给出可读原因，否则用户只看到空白
+        view.setVisible(false);
+        this.setStatus({ visible: false, error: BrowserViewManager.VIEW_UNMOUNTED });
+        reportMountFailed("unmounted");
         return;
       }
       view.setVisible(true);
-      view.setBounds(rect);
+      view.setBounds(decision.rect);
       // 恢复显示时清掉上一次挂载失败的提示，但不误伤导航错误（那由 commitPage 维护）
       const mountError = this.state.error;
       const clearMountError =
         mountError === BrowserViewManager.HOST_UNAVAILABLE ||
         mountError === BrowserViewManager.VIEW_UNMOUNTED;
-      this.setStatus(clearMountError ? { visible: true, error: undefined } : { visible: true });
+      this.setStatus({
+        visible: true,
+        pip: floating,
+        pipHidden: false,
+        ...(clearMountError ? { error: undefined } : {}),
+      });
     } catch (error) {
       this.setStatus({
         visible: false,
         error: error instanceof Error ? error.message : "设置浏览器视图区域失败",
       });
     }
+  }
+
+  /** 解析后的宿主：状态机里的意图窗口先过存活/主窗口过滤，解析结果写回状态机 */
+  private resolveHost(): Electron.BrowserWindow | null {
+    const host = resolveHostWindow(this.viewState.hostWindow);
+    if (host !== this.viewState.hostWindow) {
+      this.viewState.setHostWindow(host);
+    }
+    return host;
+  }
+
+  /** 画中画窗口只认状态机里显式记录的那个；已销毁就回到 hidden，不再找别的窗口顶上 */
+  private livePipWindow(): Electron.BrowserWindow | null {
+    const pip = this.viewState.pipWindow;
+    if (!pip) {
+      return null;
+    }
+    if (pip.isDestroyed()) {
+      this.viewState.hidePip();
+      return null;
+    }
+    return pip;
+  }
+
+  private contentSize(win: Electron.BrowserWindow | null): SurfaceSize | null {
+    if (!win) {
+      return null;
+    }
+    try {
+      const [width, height] = win.getContentSize();
+      const w = Number(width) || 0;
+      const h = Number(height) || 0;
+      return w > 1 && h > 1 ? { width: w, height: h } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 观察字段与状态机不一致时以状态机为准（视图的真实归属仍以 contentView.children 为准）。
+   * 只校正记录，不动视图；真正挂载由 ensureParented 完成。
+   */
+  private syncAttachedWindow(): void {
+    const intended = this.viewState.pipMode === "floating" ? this.viewState.pipWindow : this.viewState.hostWindow;
+    const current = this.attachedWindow;
+    if (!current || current === intended) {
+      return;
+    }
+    console.warn("[zen-browser] attachedWindow 与状态机宿主不一致，按状态机校正");
+    // 旧窗口仍然持有视图时先别覆盖记录：ensureParented 要靠它把视图从旧窗口摘下来，
+    // 直接改成目标窗口会漏掉 removeChildView，视图同时挂在两个窗口上
+    if (!current.isDestroyed() && this.viewParentedTo(current)) {
+      return;
+    }
+    this.attachedWindow = intended && !intended.isDestroyed() ? intended : null;
   }
 
   /** 隐藏态也要保住真实尺寸：0×0 让页面布局塌成 0，截图只能拿到空帧 */
@@ -258,22 +373,36 @@ export class BrowserViewManager {
     try {
       const current = view.getBounds();
       if (current.width > 1 && current.height > 1) return;
-      view.setBounds(surfaceBounds(this.lastGoodBounds));
+      view.setBounds(surfaceBounds(this.viewState.lastGoodBounds));
     } catch {
       // 视图可能恰好销毁，忽略
     }
   }
 
-  /** 把视图挂进某个窗口（子类移动视图时走这里，保证归属记录与真实状态一致） */
-  protected attachViewTo(win: BrowserWindow): void {
+  /**
+   * 确保视图挂到目标窗口（必要时先从不一致的旧宿主摘下）。
+   * 返回 true=挂上/判断不了，false=挂载失败（调用方据此报 unmounted）。
+   */
+  private ensureParented(win: Electron.BrowserWindow): boolean {
     const view = this.view;
-    if (!view || win.isDestroyed()) return;
+    if (!view) return false;
+    if (this.viewParentedTo(win)) {
+      this.attachedWindow = win;
+      return true;
+    }
+    const foreign = this.attachedWindow;
+    if (foreign && foreign !== win && !foreign.isDestroyed()) {
+      this.detachViewFrom(foreign);
+    }
     try {
       win.contentView.addChildView(view);
-      this.attachedWindow = win;
     } catch {
-      // 窗口正在关闭
+      // 窗口正在关闭等竞态：如实报挂载失败，不谎报可见
+      reportMountFailed("detached");
+      return false;
     }
+    this.attachedWindow = win;
+    return true;
   }
 
   /**
@@ -281,7 +410,7 @@ export class BrowserViewManager {
    * 只有在能确定没挂上时才返回 false：拿不到 children（API 差异/异常）一律按已挂载处理，
    * 免得把「判断不了」当成「没挂上」而主动熄灭本来正常的视图。
    */
-  private viewParentedTo(win: BrowserWindow | null): boolean {
+  private viewParentedTo(win: Electron.BrowserWindow | null): boolean {
     const view = this.view;
     if (!view || !win || win.isDestroyed()) return false;
     try {
@@ -293,8 +422,8 @@ export class BrowserViewManager {
     }
   }
 
-  /** 把视图从窗口摘下（仍存活，只是不再参与该窗口的合成） */
-  protected detachViewFrom(win: BrowserWindow): void {
+  /** 把视图从窗口摘下（仍存活，只是不再参与该窗口的合成；子类移动视图时可用） */
+  protected detachViewFrom(win: Electron.BrowserWindow): void {
     const view = this.view;
     if (!view) return;
     try {
@@ -306,50 +435,37 @@ export class BrowserViewManager {
   }
 
   /**
-   * 在「页面有帧可截」的前提下执行一次 agent 操作，结束后恢复原状。
+   * 在「页面有帧可截」的前提下执行一次 agent 操作，结束后按当前状态机重新裁决。
    * 面板收起/画中画隐藏时视图是隐藏的：Chromium 不给隐藏页面出帧，capturePage 只会回空图。
    * 做法同 Antumi 的 keepAwake——把视图摘出窗口（不遮挡任何 UI）后点亮，按上次有效几何
-   * 渲染，操作完再隐藏并挂回去；全程不改变渲染层看到的 status.visible。
+   * 渲染，操作完再隐藏；全程不改变渲染层看到的 status.visible。
+   *
+   * 关键：结束时不再「无条件挂回旧 host」。期间可能进了画中画、开了系统弹窗、
+   * 或宿主窗口已被替换，回放旧快照会把视图挂到错误窗口（截图后挂错窗口的根因）。
    */
   protected async withAgentSurface<T>(run: () => Promise<T>): Promise<T> {
     const view = this.view;
     const wc = view?.webContents;
     if (!view || !wc || wc.isDestroyed()) return run();
     // 已经在屏幕上（面板可见/画中画悬浮）就不折腾视图
-    if (this.state.visible || this.pipMode === "floating") return run();
+    if (this.state.visible || this.viewState.pipMode === "floating") return run();
+    // 系统弹窗压制期间不点亮：否则 WebContentsView 会盖住弹窗（宁可交给 CDP 兜底）
+    if (this.viewState.has("dialog")) return run();
 
     const host = this.attachedWindow;
     const throttled = wc.getBackgroundThrottling();
     try {
       if (host) this.detachViewFrom(host);
-      view.setBounds(surfaceBounds(this.lastGoodBounds));
+      this.viewState.submitVisible(true, "agent-surface");
+      view.setBounds(surfaceBounds(this.viewState.lastGoodBounds));
       view.setVisible(true);
       wc.setBackgroundThrottling(false);
       return await run();
     } finally {
-      try {
-        view.setVisible(false);
-      } catch {
-        // 视图可能已销毁
-      }
-      if (host && this.view === view && !host.isDestroyed()) {
-        this.attachViewTo(host);
-      }
+      this.viewState.submitVisible(false, "agent-surface");
       if (!wc.isDestroyed()) wc.setBackgroundThrottling(throttled);
       this.applyBounds();
     }
-  }
-
-  private requireWindow(): BrowserWindow {
-    const win =
-      this.hostWindow && !this.hostWindow.isDestroyed()
-        ? this.hostWindow
-        : BrowserWindow.getAllWindows()[0];
-    if (!win || win.isDestroyed()) {
-      throw new Error("主窗口不可用");
-    }
-    this.hostWindow = win;
-    return win;
   }
 
   async ensureRunning(): Promise<BrowserStatus> {
@@ -361,10 +477,15 @@ export class BrowserViewManager {
   }
 
   private launch(): BrowserStatus {
+    // 新的启动流程：上一次崩溃标记不再适用（否则启动失败会被误报成 crashed）
+    this.crashed = false;
     this.setStatus({ state: "starting", error: undefined });
     try {
-      const pip = this.pipMode === "floating" ? this.pipWindow : null;
-      const win = pip && !pip.isDestroyed() ? pip : this.requireWindow();
+      const pip = this.viewState.pipMode === "floating" ? this.livePipWindow() : null;
+      const win = pip ?? this.resolveHost();
+      if (!win) {
+        throw new Error("主窗口不可用");
+      }
       this.teardownView();
 
       if (typeof win.contentView?.addChildView !== "function") {
@@ -385,8 +506,9 @@ export class BrowserViewManager {
         },
       });
       this.view = view;
-      win.contentView.addChildView(view);
-      this.attachedWindow = win;
+      if (!this.ensureParented(win)) {
+        throw new Error(BrowserViewManager.VIEW_UNMOUNTED);
+      }
 
       const wc = view.webContents;
       // 应用持久化设置（UA / 缩放）：新视图也要带上，重启后仍生效
@@ -474,6 +596,13 @@ export class BrowserViewManager {
       wc.on("render-process-gone", (_event, details) => {
         if (!isCurrent()) return;
         const error = new Error(`页面渲染进程已退出（${details.reason}）`);
+        // 诊断用：崩溃后状态里要能区分「崩溃」与「正常停止」
+        this.crashed = true;
+        // 采集：只记 reason/exitCode，不带 URL 与页面内容
+        reportBrowserError(
+          "browser-crash",
+          `内嵌页面渲染进程退出（reason=${details.reason}, exitCode=${details.exitCode}）`,
+        );
         const retryUrl = this.mainFrameLoad?.url || this.state.url;
         if (retryUrl && retryUrl !== "about:blank") this.failedNavigationUrl = retryUrl;
         this.teardownView();
@@ -488,9 +617,8 @@ export class BrowserViewManager {
         this.teardownView();
         this.onViewUnavailable(wc, new Error("页面已关闭"));
         // 当前页面被销毁时一起关闭 PiP，避免留下空壳窗口。
-        const pip = this.pipWindow;
-        this.pipWindow = null;
-        this.pipMode = "off";
+        const pip = this.viewState.pipWindow;
+        this.viewState.reset();
         if (pip && !pip.isDestroyed()) pip.destroy();
         this.setStatus({
           state: "stopped", pageId: null, visible: false, picking: false, pip: false, pipHidden: false,
@@ -515,8 +643,8 @@ export class BrowserViewManager {
       // - 无 bounds（面板未开，如 agent 后台启动）→ 保持隐藏。
       // 旧实现在这里无条件 wantVisible=true 并用 fallbackBounds 猜测矩形点亮，
       // 会把视图亮在错误位置盖住其它面板/内容（遮挡 bug 根因之一）。
-      if (!this.bounds || this.bounds.width < 2) {
-        this.wantVisible = false;
+      if (!this.viewState.bounds || this.viewState.bounds.width < 2) {
+        this.viewState.submitVisible(false, "panel");
       }
       this.applyBounds();
 
@@ -613,7 +741,7 @@ export class BrowserViewManager {
     this.stoppedInPageUrl = null;
     this.attachedWindow = null;
     if (!view) return;
-    const win = this.pipMode === "floating" ? this.pipWindow : this.hostWindow;
+    const win = this.viewState.pipMode === "floating" ? this.viewState.pipWindow : this.viewState.hostWindow;
     try {
       if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
     } catch {
@@ -626,4 +754,9 @@ export class BrowserViewManager {
       // WebContents 可能已销毁。
     }
   }
+}
+
+/** 去重 key 稳定：同一原因（含 scope 前缀由调用方拼）只累计次数，不刷屏 */
+function reportMountFailed(reason: "no-window" | "detached" | "unmounted"): void {
+  reportBrowserError("browser-mount-failed", `内嵌浏览器视图挂载失败：${reason}`);
 }

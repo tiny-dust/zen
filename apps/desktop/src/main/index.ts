@@ -49,6 +49,7 @@ import {
   attachBrowserWindow,
   getBrowserService,
   hideAllBrowserViews,
+  releaseBrowserUiBinding,
   shutdownBrowserService,
 } from "./browser/service";
 import { registerCacheIpc } from "./cache-ipc";
@@ -304,8 +305,10 @@ function createWindow(): BrowserWindow {
   // 渲染进程异常退出时自动恢复，避免整窗黑屏
   window.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason !== "clean-exit") {
-      // 先摘掉可能残留的 WebContentsView（全部工作区），再 reload
-      shutdownBrowserService();
+      // 只解除界面绑定（隐藏视图、清掉面板/弹窗意图），页面 WebContents 保留：
+      // reload 完成后 did-finish-load → attachBrowserWindow 会把同一页面挂到新渲染层，
+      // 不再像旧实现那样 shutdownBrowserService() 把所有工作区的页面一起销毁
+      releaseBrowserUiBinding();
       window.webContents.reload();
       // 异常退出落异常中心（clean-exit 视为正常退出，不记录）
       void recordErrorReport(

@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useBrowserStore } from "@/stores/browser";
-import type { BrowserOpenResult, BrowserStatus } from "@zen/shared";
+import type { BrowserHiddenReason, BrowserOpenResult, BrowserStatus } from "@zen/shared";
 
 import { useChatStore } from "@/stores/chat";
 import { LEGACY_HISTORY_KEY } from "@/stores/browser-history";
@@ -280,58 +280,193 @@ describe("browser 画中画回到面板后恢复 bounds", () => {
   });
 });
 
-describe("resyncVisibility 自愈", () => {
-  it("页面已加载但视图被隐藏时补推 bounds，恢复可见后停止", async () => {
-    vi.useFakeTimers();
+describe("rescueVisibility 一次性补救（定时重推已删除）", () => {
+  function stubRescueZen() {
+    const setVisible = vi.fn(async () => emptyStatus());
     const setBounds = vi.fn(async () => emptyStatus());
-    vi.stubGlobal("zen", { browser: { setBounds } });
+    vi.stubGlobal("zen", { browser: { setVisible, setBounds } });
+    return { setVisible, setBounds };
+  }
+
+  /** 有已提交页面、主进程诊断为「页面在但视图没显示」的 store */
+  function hiddenStore(reason: BrowserHiddenReason, patch: Partial<BrowserStatus> = {}) {
     const store = useBrowserStore();
     store.showHome = false;
-    store.status = { ...emptyStatus(), state: "running", url: "https://a.test/", visible: false };
+    store.status = {
+      ...emptyStatus(),
+      state: "running",
+      url: "https://a.test/",
+      pageAlive: true,
+      attached: false,
+      hiddenReason: reason,
+      ...patch,
+    };
+    return store;
+  }
 
+  it("attached:false + hiddenReason=hidden 时只补一次 setVisible(true)", async () => {
+    const { setVisible } = stubRescueZen();
+    const store = hiddenStore("hidden");
+
+    await store.rescueVisibility();
+    // 主进程继续广播同样的隐藏诊断：不应再补第二次
+    store.status = { ...store.status };
+    await store.rescueVisibility();
+
+    expect(setVisible).toHaveBeenCalledTimes(1);
+    expect(setVisible).toHaveBeenCalledWith(true);
+  });
+
+  it("5 秒内没有任何重复 setBounds（自愈循环已删除）", async () => {
+    vi.useFakeTimers();
+    const { setVisible, setBounds } = stubRescueZen();
+    const store = hiddenStore("detached");
     let pushes = 0;
     store.setBoundsPusher(async () => {
       pushes += 1;
-      // 第二次推送后模拟主进程把视图点亮
-      if (pushes >= 2) store.status = { ...store.status, visible: true };
+      await setBounds();
     });
 
-    void store.resyncVisibility(3);
-    await vi.advanceTimersByTimeAsync(600);
-    expect(pushes).toBe(2);
+    // 先让「离开新标签页」排的那次正常几何同步落地，再只看补救之后的行为
+    await vi.advanceTimersByTimeAsync(100);
+    setBounds.mockClear();
+    pushes = 0;
+
+    await store.rescueVisibility();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(pushes).toBe(0);
+    expect(setBounds).not.toHaveBeenCalled();
+    expect(setVisible).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 
-  it("没有已提交页面时不推 bounds，避免新标签页亮起空白视图", async () => {
+  it("hiddenReason=other-workspace 时不补 setVisible：切工作区不该被 UI 拉回", async () => {
+    const { setVisible } = stubRescueZen();
+    const store = hiddenStore("other-workspace");
+
+    await store.rescueVisibility();
+
+    expect(setVisible).not.toHaveBeenCalled();
+  });
+
+  it("画中画后台运行（pipHidden）不把页面抢回面板", async () => {
+    const { setVisible } = stubRescueZen();
+    const store = hiddenStore("hidden", { pipHidden: true });
+
+    await store.rescueVisibility();
+
+    expect(setVisible).not.toHaveBeenCalled();
+  });
+
+  it("没有已提交页面时不补，避免新标签页亮起空白视图", async () => {
+    const { setVisible } = stubRescueZen();
     const store = useBrowserStore();
     store.showHome = true;
-    store.status = { ...emptyStatus(), visible: false };
-    let pushes = 0;
-    store.setBoundsPusher(async () => {
-      pushes += 1;
-    });
-    await store.resyncVisibility(2);
-    expect(pushes).toBe(0);
+    store.status = { ...emptyStatus(), state: "running", visible: false };
+
+    await store.rescueVisibility();
+
+    expect(setVisible).not.toHaveBeenCalled();
+  });
+
+  it("确认可见后再次隐藏仍能再补一次（标记按可见态复位）", async () => {
+    const { setVisible } = stubRescueZen();
+    const store = hiddenStore("hidden");
+    await store.rescueVisibility();
+
+    store.status = { ...store.status, attached: true, hiddenReason: null };
+    await store.rescueVisibility();
+    store.status = { ...store.status, attached: false, hiddenReason: "hidden" };
+    await store.rescueVisibility();
+
+    expect(setVisible).toHaveBeenCalledTimes(2);
   });
 });
 
-describe("resyncVisibility 防止回环", () => {
-  it("同一地址 2 秒内只自愈一次，避免与主进程广播互相触发", async () => {
-    vi.useFakeTimers();
+describe("browser 可见性诊断（visibility）", () => {
+  it("透传 pageAlive / attached / hiddenReason / activeScope", () => {
     const store = useBrowserStore();
-    store.showHome = false;
-    store.status = { ...emptyStatus(), state: "running", url: "https://loop.test/", visible: false };
+    store.status = {
+      ...emptyStatus(),
+      state: "running",
+      url: "https://a.test/",
+      pageAlive: true,
+      attached: true,
+      hiddenReason: null,
+      activeScope: "ws-a",
+    };
+
+    expect(store.pageAlive).toBe(true);
+    expect(store.attached).toBe(true);
+    expect(store.hiddenReason).toBeNull();
+    expect(store.activeScope).toBe("ws-a");
+    expect(store.visibility).toEqual({ state: "visible", reason: null });
+  });
+
+  it.each(["detached", "hidden", "no-window", "crashed", "pip-moved"] as const)(
+    "hiddenReason=%s 时结论为 hidden 并保留原因",
+    (reason) => {
+      const store = useBrowserStore();
+      store.status = { ...emptyStatus(), state: "running", url: "https://a.test/", pageAlive: true, attached: false, hiddenReason: reason };
+
+      // state=running 只代表导航可用，不能推断页面可见
+      expect(store.isRunning).toBe(true);
+      expect(store.visibility).toEqual({ state: "hidden", reason });
+    },
+  );
+
+  it("渲染层工作区与 activeScope 不一致时按 other-workspace 处理（attached 为 true 也一样）", () => {
+    const store = useBrowserStore();
+    store.bindWorkspaceScope("ws-a");
+    store.status = {
+      ...emptyStatus(),
+      state: "running",
+      url: "https://a.test/",
+      pageAlive: true,
+      attached: true,
+      hiddenReason: null,
+      activeScope: "ws-b",
+    };
+
+    expect(store.visibility).toEqual({ state: "hidden", reason: "other-workspace" });
+  });
+
+  it("工作区一致时不误判 other-workspace", () => {
+    const store = useBrowserStore();
+    store.bindWorkspaceScope("ws-a");
+    store.status = {
+      ...emptyStatus(),
+      state: "running",
+      url: "https://a.test/",
+      pageAlive: true,
+      attached: true,
+      hiddenReason: null,
+      activeScope: "ws-a",
+    };
+
+    expect(store.visibility).toEqual({ state: "visible", reason: null });
+  });
+
+  it("旧主进程缺诊断字段时是 unknown：既不算可见也不算已隐藏", () => {
+    const store = useBrowserStore();
+    store.status = { ...emptyStatus(), state: "running", url: "https://a.test/" };
+
+    expect(store.visibility).toEqual({ state: "unknown", reason: null });
+  });
+
+  it("showView 复用 setVisible 通道并重推一次几何", async () => {
+    const setVisible = vi.fn(async () => emptyStatus());
+    vi.stubGlobal("zen", { browser: { setVisible } });
+    const store = useBrowserStore();
     let pushes = 0;
     store.setBoundsPusher(async () => {
       pushes += 1;
     });
 
-    void store.resyncVisibility(3);
-    await vi.advanceTimersByTimeAsync(400);
-    const afterFirst = pushes;
-    void store.resyncVisibility(3);
-    await vi.advanceTimersByTimeAsync(400);
-    expect(pushes).toBe(afterFirst);
-    vi.useRealTimers();
+    await store.showView();
+
+    expect(setVisible).toHaveBeenCalledWith(true);
+    expect(pushes).toBe(1);
   });
 });
