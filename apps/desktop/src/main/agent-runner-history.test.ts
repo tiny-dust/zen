@@ -38,7 +38,10 @@ vi.mock("./agent-images", () => ({
   withImageAnalysisText: vi.fn(),
 }));
 vi.mock("./agent-services", () => ({ getAgentServicesRegistry: vi.fn(() => null) }));
-vi.mock("./browser/service", () => ({ getBrowserRegistry: vi.fn(() => ({ forScope: () => ({}) })) }));
+vi.mock("./browser/service", () => ({
+  getBrowserRegistry: vi.fn(() => ({ forScope: () => ({}) })),
+  createScopeBrowserBridge: vi.fn(() => ({})),
+}));
 vi.mock("./lark/ipc", () => ({ notifyLarkEvent: vi.fn() }));
 vi.mock("./memory", () => ({
   appendMemoryNote: vi.fn(),

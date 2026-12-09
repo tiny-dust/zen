@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import { mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { dirname, extname, isAbsolute, join, normalize, relative } from "node:path";
 
 export interface ReadFileResult {
   path: string;
@@ -118,6 +118,96 @@ const MAX_READ_BYTES = 2 * 1024 * 1024;
 /** 二进制嗅探窗口：开头含 NUL 字节即视为非文本 */
 const BINARY_SNIFF_BYTES = 8192;
 
+/** viewImage 支持的图片格式（扩展名 → MIME） */
+const IMAGE_MEDIA_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+/** 单张图片上限：超过则拒绝（base64 后约 1.37 倍，再大会拖垮请求） */
+export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/** 图片扩展名 → MIME；非图片/不支持的格式返回 undefined */
+export function imageMediaTypeOf(path: string): string | undefined {
+  return IMAGE_MEDIA_TYPES[extname(path).toLowerCase()];
+}
+
+/** 浏览器截图缓存目录（main 侧 browser-content 写同一目录） */
+export function screenshotCacheDir(): string {
+  return toSlash(join(homedir(), ".zen", "cache", "screenshots"));
+}
+
+function isInsideDir(dir: string, target: string): boolean {
+  const rel = relative(toSlash(normalize(dir)), target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export interface ImageFileInfo {
+  /** 展示路径：工作区内为相对路径，工作区外为归一化绝对路径 */
+  path: string;
+  /** 磁盘绝对路径（读字节用） */
+  absolutePath: string;
+  mediaType: string;
+  bytes: number;
+}
+
+export interface InspectImageOptions {
+  /** 允许的图片目录（默认工作区 + ~/.zen/cache/screenshots；测试可注入） */
+  allowedDirs?: string[];
+}
+
+/**
+ * 校验图片可读性并返回元数据（不读字节）：只允许工作区与截图缓存目录内的
+ * png/jpg/jpeg/webp，且不超过 MAX_IMAGE_BYTES。失败原因带稳定前缀码
+ * （unsupported_type / too_large / not_allowed_path），便于调用方与模型区分。
+ */
+export async function inspectImageFile(
+  workspaceRoot: string,
+  relativePath: string,
+  options: InspectImageOptions = {},
+): Promise<ImageFileInfo> {
+  const fullPath = resolveWorkspacePath(workspaceRoot, relativePath);
+  const display = toDisplayPath(workspaceRoot, fullPath, relativePath);
+  const mediaType = imageMediaTypeOf(fullPath);
+  if (!mediaType) {
+    throw new Error(
+      `unsupported_type: ${display} 不是受支持的图片格式（仅支持 png/jpg/jpeg/webp）`,
+    );
+  }
+  const allowedDirs =
+    options.allowedDirs ?? [toSlash(normalize(workspaceRoot)), screenshotCacheDir()];
+  if (!allowedDirs.some((dir) => isInsideDir(dir, fullPath))) {
+    throw new Error(
+      `not_allowed_path: ${display} 不在允许的图片目录内（工作区或 ~/.zen/cache/screenshots）`,
+    );
+  }
+  let info;
+  try {
+    info = await stat(fullPath);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") {
+      throw new Error(`file not found: ${display} (use listDir to explore the workspace)`);
+    }
+    throw new Error(`failed to read ${display}: ${toErrorMessage(error)}`);
+  }
+  if (!info.isFile()) {
+    throw new Error(`not_allowed_path: ${display} 不是普通文件`);
+  }
+  if (info.size > MAX_IMAGE_BYTES) {
+    throw new Error(
+      `too_large: ${display} 为 ${info.size} 字节，超过图片上限 ${MAX_IMAGE_BYTES} 字节（8MB）`,
+    );
+  }
+  return { path: display, absolutePath: fullPath, mediaType, bytes: info.size };
+}
+
+/** 读取图片为 base64（调用方已通过 inspectImageFile 校验路径与大小） */
+export async function readImageBase64(absolutePath: string): Promise<string> {
+  return await readFile(absolutePath, "base64");
+}
+
 export async function readWorkspaceFile(
   workspaceRoot: string,
   relativePath: string,
@@ -152,8 +242,11 @@ export async function readWorkspaceFile(
       const { bytesRead } = await handle.read(buffer, 0, limit, 0);
       const data = buffer.subarray(0, bytesRead);
       if (data.subarray(0, Math.min(bytesRead, BINARY_SNIFF_BYTES)).includes(0)) {
+        // 图片与一般二进制的出路不同：终端只会吐出乱码，看图得走附件/视觉通道
         throw new Error(
-          `${display} appears to be a binary file (UTF-8 text tools cannot read it; use runTerminal for binary files)`,
+          imageMediaTypeOf(fullPath)
+            ? `${display} 是图片文件，文本工具无法读取内容；如需我查看图片，请把它作为附件发送（拖入输入框或粘贴）。`
+            : `${display} 是二进制文件，文本工具无法读取；请用对应程序打开，或改用能解析该格式的工具。`,
         );
       }
       content = data.toString("utf8");

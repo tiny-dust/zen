@@ -121,7 +121,7 @@ export function rewriteSubAgentPanelEvent(
 
 /** Plan 阶段只暴露可确认无副作用的本地探查工具；未知、MCP、shell、浏览器交互与子 Agent 均不暴露。 */
 const PLAN_READ_TOOLS = new Set([
-  "readFile", "listDir", "searchFiles", "loadSkill", "readMemory", "askUser",
+  "readFile", "listDir", "searchFiles", "viewImage", "loadSkill", "readMemory", "askUser",
   "browserStatus", "browserSnapshot", "browserExtract", "browserConsole", "browserPerformance",
   // 派发/汇总本身不写盘：子 Agent 继承 planReadOnly，读写工具在子会话里同样被拦
   "spawnAgent", "waitForAgents", "collectAgentResults",

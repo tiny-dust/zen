@@ -6,9 +6,14 @@ import { afterEach, describe, it } from "node:test";
 
 import {
   editWorkspaceFile,
+  imageMediaTypeOf,
+  inspectImageFile,
   listWorkspaceDir,
+  MAX_IMAGE_BYTES,
+  readImageBase64,
   readWorkspaceFile,
   resolveWorkspacePath,
+  screenshotCacheDir,
   searchWorkspaceFilesNode,
   writeWorkspaceFile,
 } from "./index.ts";
@@ -195,7 +200,15 @@ describe("workspace file snapshots", () => {
   it("rejects binary files and reads oversized files partially", async () => {
     const root = await makeRoot();
     await writeFile(join(root, "img.png"), Buffer.from([0x00, 0x01, 0x02, 0x00, 0x03]));
-    await assert.rejects(readWorkspaceFile(root, "img.png"), /binary file.*runTerminal/s);
+    // 图片：给「作为附件发送」的出路，不再误导用户用终端读（终端只会得到乱码）
+    await assert.rejects(readWorkspaceFile(root, "img.png"), /是图片文件.*作为附件发送/s);
+    // 其它二进制：指向对应程序/解析工具，同样不提 runTerminal
+    await writeFile(join(root, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0x00, 0x03]));
+    await assert.rejects(readWorkspaceFile(root, "blob.bin"), (error: Error) => {
+      assert.match(error.message, /是二进制文件/);
+      assert.doesNotMatch(error.message, /runTerminal/);
+      return true;
+    });
 
     // 2.1MB 文本：只读前 2MB 并附说明（不整文件载入）
     await writeFile(join(root, "big.txt"), Buffer.alloc(2 * 1024 * 1024 + 4096, 0x61));

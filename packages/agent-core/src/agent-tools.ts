@@ -30,6 +30,7 @@ import type {
 import { isAskUserOptionPriority, MCP_TOOL_NAME_MAX, mcpToolWireName } from "@zen/shared";
 import type { LockLabel, ResourceLock } from "./resource-lock";
 import type { AgentSessionConfig } from "./agent-config";
+import { createViewImageTool, protocolCarriesToolImages } from "./agent-image-tool";
 import { uuidLike } from "./agent-parts";
 import { runWebFetch } from "./agent-webfetch";
 import { searchWeb } from "./agent-websearch";
@@ -698,6 +699,11 @@ export function buildToolSet(
       execute: async ({ url, startIndex, maxChars }) => runWebFetch(url, { startIndex, maxChars }),
     }),
   };
+
+  // 视觉通道：仅当协议能把图片放进工具结果时注册（openai-chat 的工具结果只能是字符串）
+  if (protocolCarriesToolImages(config.protocol)) {
+    toolSet.viewImage = createViewImageTool(workspaceRoot);
+  }
 
   if (runtime?.multiAgentTools) {
     Object.assign(toolSet, runtime.multiAgentTools);

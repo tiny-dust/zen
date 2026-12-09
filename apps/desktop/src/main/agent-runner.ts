@@ -10,7 +10,7 @@ import { buildApprovalGate } from "./approval-gate";
 import { CliApprovals } from "./cli-approvals";
 import { getCuaService } from "./abilities/cua";
 import { detectCliRuntimes, startCliRun } from "./cli-runtime";
-import { getBrowserRegistry } from "./browser/service";
+import { createScopeBrowserBridge } from "./browser/service";
 import { createCodexResponseFetch, getChatGptAuthStatus, resolveChatGptCredentials } from "./chatgpt-auth";
 import { chatGptRequestTarget } from "./model-api";
 import { notifyLarkEvent } from "./lark/ipc";
@@ -1024,7 +1024,8 @@ async function runAgentSinglePhase(
       skillExtraPaths: agentSettings.skillExtraPaths,
       mcpTools,
       // 后台会话必须使用自己的浏览器 scope，不能借用用户当前正在看的工作区视图。
-      browserBridge: getBrowserRegistry().forScope(request.workspaceId),
+      // 桥每次调用解析当前注册表：渲染层崩溃恢复会重建注册表，长期持有实例会操作已 dispose 的服务。
+      browserBridge: createScopeBrowserBridge(request.workspaceId),
       // CUA 桌面自动化桥：agent settings cuaEnabled 总开关（默认 off）开启才注册 cua.* 工具；
       // 权限系统把鼠标/键盘类 cua 工具按 exec 风险逐次确认
       cuaBridge: !request.background && agentSettings.cuaEnabled === true

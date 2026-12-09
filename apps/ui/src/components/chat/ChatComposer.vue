@@ -49,6 +49,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { ComposerElementMark } from "@/lib/browser-element";
 import type { CliRuntimeId, GeneratedImageRecord, ReasoningEffort } from "@zen/shared";
+import { PLAN_APPROVAL_MESSAGE } from "@zen/shared";
 
 const { t } = useI18n();
 const emit = defineEmits<{ openWorkflow: [] }>();
@@ -371,6 +372,29 @@ function runSlashCommand(id: SlashCommandId) {
       permissionPickerRef.value?.openPanel();
       break;
   }
+}
+
+/**
+ * 计划批准：只把批准指令填进正文（可编辑、不发送、不直接批准），
+ * 由用户自己按回车/点发送——文案与 main 侧判定同为 PLAN_APPROVAL_MESSAGE。
+ * 指令必须落在正文开头：main 与 store 都按 `trim().startsWith(PLAN_APPROVAL_MESSAGE)` 判定，
+ * 插到草稿中间（如「补充说明：批准执行」）手发时不会被识别为批准。
+ * 正文已有该指令（开头或末尾，如「补充\n批准执行」）时不重复叠加。
+ */
+function fillPlanApproval() {
+  const current = input.value;
+  const alreadyFilled =
+    current.trimStart().startsWith(PLAN_APPROVAL_MESSAGE) ||
+    current.trimEnd().endsWith(PLAN_APPROVAL_MESSAGE);
+  if (!alreadyFilled) {
+    // 正文为空：直接填指令；有草稿：指令放最前面，草稿原样留在下方，不清空、不动附件
+    input.value = current.trim()
+      ? `${PLAN_APPROVAL_MESSAGE}\n${current}`
+      : PLAN_APPROVAL_MESSAGE;
+  }
+  editorRef.value?.focus();
+  // 光标落尾：不打乱草稿内容，用户可直接回车发送（或继续在末尾补充）
+  editorRef.value?.setCaretSoon(input.value.length);
 }
 
 /** 发送：`//xxx` 表示字面量文本，去掉一个斜杠再发，避免被当成命令 */
@@ -877,7 +901,7 @@ function removeAttachment(id: string) {
                 <Square v-if="voiceRecording" class="size-[18px]" />
                 <Mic v-else class="size-[18px]" />
               </Button>
-              <!-- 计划模式批准：以「批准执行」消息继续，main 侧切回互动模式 -->
+              <!-- 计划模式批准：把「批准执行」填进正文（可编辑、不发送），由用户自己回车/点发送 -->
               <Button
                 v-if="showPlanApproval"
                 variant="ghost"
@@ -885,7 +909,7 @@ function removeAttachment(id: string) {
                 :class="isCompactBar ? 'size-7 justify-center' : 'h-7 px-2'"
                 :aria-label="t('session-mode.sessionMode.plan.approve')"
                 :title="t('session-mode.sessionMode.plan.approveTitle')"
-                @click="chatStore.approvePlan()"
+                @click="fillPlanApproval"
               >
                 <Check class="size-[18px]" aria-hidden="true" />
                 <span v-if="!isCompactBar" class="whitespace-nowrap">{{ t("session-mode.sessionMode.plan.approve") }}</span>

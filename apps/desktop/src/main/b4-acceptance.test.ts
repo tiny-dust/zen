@@ -108,6 +108,7 @@ vi.mock("./zen-dir", () => ({
 vi.mock("./browser/service", () => ({
   getBrowserService: vi.fn(() => null),
   getBrowserRegistry: vi.fn(() => ({ forScope: vi.fn(() => ({})) })),
+  createScopeBrowserBridge: vi.fn(() => ({})),
 }));
 vi.mock("./lark/ipc", () => ({ notifyLarkEvent: vi.fn() }));
 vi.mock("./mcp-ipc", () => ({ enabledMcpTools: vi.fn(async () => []) }));

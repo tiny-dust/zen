@@ -77,6 +77,8 @@ vi.mock("./agent-services", () => ({ getAgentServicesRegistry: vi.fn(() => null)
 vi.mock("./browser/service", () => ({
   getBrowserService: vi.fn(() => null),
   getBrowserRegistry: vi.fn(() => ({ forScope: vi.fn(() => ({})) })),
+  // agent 桥按 scope 惰性解析当前注册表：这里只需要一个可赋给 AgentSession 的占位对象
+  createScopeBrowserBridge: vi.fn(() => ({})),
 }));
 vi.mock("./lark/ipc", () => ({ notifyLarkEvent: vi.fn() }));
 vi.mock("./memory", () => ({

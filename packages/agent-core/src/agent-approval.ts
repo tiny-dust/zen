@@ -36,6 +36,7 @@ export function riskForTool(toolName: string): ToolRisk {
     toolName === "readFile" ||
     toolName === "listDir" ||
     toolName === "searchFiles" ||
+    toolName === "viewImage" ||
     toolName === "updateTasks" ||
     toolName === "webSearch" ||
     toolName === "webFetch" ||

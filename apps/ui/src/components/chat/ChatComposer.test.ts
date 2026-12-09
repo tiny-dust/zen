@@ -418,6 +418,202 @@ describe("ChatComposer 发送交互", () => {
   });
 });
 
+// 计划模式的批准按钮不再是「点了就发送」：只把「批准执行」填进正文（可编辑、保留草稿与附件），
+// 由用户自己回车/点发送。指令字面量与 store/main 判定同源（@zen/shared PLAN_APPROVAL_MESSAGE）。
+describe("ChatComposer 计划批准填入正文", () => {
+  const APPROVE = "批准执行";
+  const imageAttachment = {
+    id: "att-1",
+    name: "shot.png",
+    path: "/cache/shot.png",
+    size: 1024,
+    isImage: true,
+  };
+
+  /** 计划产出后（末条是 assistant）+ 空闲 + plan 模式：满足批准按钮的展示前提 */
+  function seedPlanReady() {
+    const chat = useChatStore();
+    chat.messages = [
+      { id: "m1", role: "assistant", content: "计划如下", createdAt: 1, parts: [] },
+    ];
+    chat.sessionMode = "plan";
+    chat.status = "idle";
+    return chat;
+  }
+
+  function approveButton(wrapper: ReturnType<typeof composer>) {
+    return wrapper.get(`button[aria-label="${APPROVE}"]`);
+  }
+
+  function editorText(wrapper: ReturnType<typeof composer>) {
+    return wrapper.get(".composer-editor").element.textContent ?? "";
+  }
+
+  /** 编辑器当前光标在源文本上的偏移 */
+  function caretOffset(wrapper: ReturnType<typeof composer>) {
+    const el = wrapper.get(".composer-editor").element;
+    const range = window.getSelection()?.getRangeAt(0);
+    if (!range) {
+      return -1;
+    }
+    const probe = document.createRange();
+    probe.selectNodeContents(el);
+    probe.setEnd(range.startContainer, range.startOffset);
+    return probe.toString().length;
+  }
+
+  /** 把光标放到纯文本编辑器的指定偏移（模拟用户点进正文中间） */
+  function placeCaret(wrapper: ReturnType<typeof composer>, offset: number) {
+    const el = wrapper.get(".composer-editor").element as HTMLElement;
+    el.focus();
+    const range = document.createRange();
+    range.setStart(el.firstChild as Node, offset);
+    range.collapse(true);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  it("点击只把批准指令填进正文、光标落尾并聚焦，不发送也不直接批准", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    const approve = vi.spyOn(chat, "approvePlan");
+    await wrapper.vm.$nextTick();
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+
+    expect(editorText(wrapper)).toBe(APPROVE);
+    expect(chat.input).toBe(APPROVE);
+    expect(approve).not.toHaveBeenCalled();
+    expect(agentRun).not.toHaveBeenCalled();
+    expect(chat.sessionMode).toBe("plan");
+    // 光标落在文字末尾，且焦点回到输入框（用户可直接继续编辑/回车发送）
+    expect(document.activeElement).toBe(wrapper.get(".composer-editor").element);
+    expect(caretOffset(wrapper)).toBe(APPROVE.length);
+  });
+
+  it("草稿非空且光标在中间时，指令仍落在正文开头（不覆盖草稿）", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    await wrapper.vm.$nextTick();
+
+    type(wrapper, "补充说明AB");
+    await wrapper.vm.$nextTick();
+    placeCaret(wrapper, 4);
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+
+    const expected = `${APPROVE}\n补充说明AB`;
+    expect(chat.input).toBe(expected);
+    expect(editorText(wrapper)).toBe(expected);
+    // main / store 的判定口径：trim 后以指令开头才算批准（光标位置不再影响结果）
+    expect(chat.input.trim().startsWith(APPROVE)).toBe(true);
+    expect(chat.input).toContain("补充说明AB");
+    // 光标落尾：草稿保持完整，用户可直接回车发送
+    expect(caretOffset(wrapper)).toBe(expected.length);
+  });
+
+  it("正文里已有批准指令时不重复叠加", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    await wrapper.vm.$nextTick();
+
+    type(wrapper, APPROVE);
+    await wrapper.vm.$nextTick();
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+
+    expect(editorText(wrapper)).toBe(APPROVE);
+    expect(chat.input).toBe(APPROVE);
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("填入批准指令不清草稿、不动已选附件", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    chat.attachments = [imageAttachment];
+    await wrapper.vm.$nextTick();
+
+    type(wrapper, "补充说明：");
+    await wrapper.vm.$nextTick();
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+
+    expect(editorText(wrapper)).toBe(`${APPROVE}\n补充说明：`);
+    expect(chat.attachments).toHaveLength(1);
+    expect(chat.attachments[0]).toMatchObject({ name: "shot.png", path: "/cache/shot.png" });
+    expect(wrapper.find("[data-composer-attachments]").exists()).toBe(true);
+  });
+
+  it("指令已在正文末尾时同样视为已填，不重复插入", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    await wrapper.vm.$nextTick();
+
+    const draft = `补充说明\n${APPROVE}`;
+    type(wrapper, draft);
+    await wrapper.vm.$nextTick();
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+
+    expect(chat.input).toBe(draft);
+    expect(editorText(wrapper)).toBe(draft);
+  });
+
+  it("填入后由用户手动回车才发出去，并回到互动模式", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    await wrapper.vm.$nextTick();
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(agentRun).not.toHaveBeenCalled();
+
+    await wrapper.get(".composer-editor").trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(agentRun).toHaveBeenCalledTimes(1);
+    expect(agentRun.mock.calls[0][0]).toMatchObject({ userMessage: APPROVE });
+    expect(chat.sessionMode).toBe("interactive");
+  });
+
+  it("有草稿时手动回车发送也走批准链路：userMessage 以指令开头、不靠 approvePlan 标记", async () => {
+    const wrapper = composer();
+    await flushPromises();
+    const chat = seedPlanReady();
+    await wrapper.vm.$nextTick();
+
+    type(wrapper, "顺便把日志补上");
+    await wrapper.vm.$nextTick();
+
+    await approveButton(wrapper).trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(agentRun).not.toHaveBeenCalled();
+
+    await wrapper.get(".composer-editor").trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(agentRun).toHaveBeenCalledTimes(1);
+    const request = agentRun.mock.calls[0][0] as { userMessage: string; approvePlan?: boolean };
+    // main 侧按字符串开头识别批准，因此这里必须靠文本命中，而不是走 approvePlan 快捷标记
+    expect(request.userMessage.trim().startsWith(APPROVE)).toBe(true);
+    expect(request.userMessage).toContain("顺便把日志补上");
+    expect(request.approvePlan).toBeUndefined();
+    expect(chat.sessionMode).toBe("interactive");
+  });
+});
+
 // 输入区从上到下的固定顺序：提问卡 → 派发汇总 → 技能面板 / 语音 / 元素引用 → 附件 → 技能 tag → 输入壳。
 // 汇总卡与 tag 行都放在输入区容器里（容器本身 flex-none 贴底），消息刷新不会把它们推走。
 describe("ChatComposer 输入区顺序", () => {
