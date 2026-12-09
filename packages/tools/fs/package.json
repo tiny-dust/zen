@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit --allowImportingTsExtensions",
-    "test": "node --experimental-strip-types --test src/index.test.ts"
+    "test": "node --experimental-strip-types --test src/index.test.ts src/image.test.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.2"
