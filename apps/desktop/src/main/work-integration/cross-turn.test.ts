@@ -7,16 +7,18 @@ import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
 const state = vi.hoisted(() => ({
   db: null as unknown,
   settings: null as WorkIntegrationSettings | null,
-  /** 本轮 searchDms 返回的消息（结构与 RawMessage 一致，避免在 hoisted 里引用类型） */
-  messages: [] as Array<{
-    messageId: string;
-    chatId: string;
-    chatName: string;
-    senderName: string | null;
-    senderId: string | null;
-    sentAt: number;
-    text: string;
-    sourceKind: "group_mention" | "dm";
+  /** 本轮项目读取返回的需求（结构与 ProjectWorkItem 一致，避免在 hoisted 里引用类型） */
+  items: [] as Array<{
+    projectKey: string;
+    typeKey: string;
+    id: string;
+    title: string;
+    kind: "requirement" | "defect";
+    status: string | null;
+    relations: Array<"owner" | "participant">;
+    ownerSummary: string | null;
+    updatedAt: number | null;
+    url: string;
   }>,
   /** 每轮发出去的提示词 */
   prompts: [] as string[],
@@ -34,14 +36,10 @@ vi.mock("../lark/auth", () => ({
     userOpenId: "ou_self",
     userName: "张三",
     userAvatarUrl: null,
-    userScopes: ["search:message", "im:message.p2p_msg:get_as_user"],
+    userScopes: [],
   }),
 }));
 vi.mock("../lark/read", () => ({
-  searchGroupMentions: async () => [],
-  searchDms: async () => state.messages,
-  searchMinutes: async () => [],
-  fetchMinuteArtifacts: async () => [],
   readFeishuDoc: async () => {
     throw new Error("unused");
   },
@@ -63,79 +61,41 @@ vi.mock("./settings", () => ({
 
 import { collectNow } from "./collector";
 import { buildExtractPrompt, parseExtractResultStrict, recallAliasOf } from "./extract";
-import type { ExtractInput, RawMessage, WorkItemDraft } from "./extract";
+import type { ExtractInput } from "./extract";
 import {
   ensureWorkIntegrationTables,
   getItem,
   listItems,
-  recallItemsForContext,
   resetWorkIntegrationTablesForTest,
   updateItem,
-  upsertItem,
 } from "./store";
 
 const OWNER = "ou_self";
 
 function baseSettings(patch: Partial<WorkIntegrationSettings> = {}): WorkIntegrationSettings {
-  return { ...DEFAULT_WORK_INTEGRATION_SETTINGS, lookbackMinutes: 60, ...patch };
-}
-
-function dm(overrides: Partial<RawMessage> = {}): RawMessage {
   return {
-    messageId: "om_new",
-    chatId: "oc_dm_1",
-    chatName: "李四",
-    senderName: "李四",
-    senderId: "ou_other",
-    sentAt: Date.now(),
-    text: "颜色再调深一点，走蓝色系",
-    sourceKind: "dm",
-    ...overrides,
+    ...DEFAULT_WORK_INTEGRATION_SETTINGS,
+    lookbackMinutes: 60,
+    projectKey: "proj_a",
+    ...patch,
   };
 }
 
-function draft(overrides: Partial<WorkItemDraft> = {}): WorkItemDraft {
+/** 一条项目需求（默认「进行中」、负责人是我） */
+function requirement(overrides: Partial<(typeof state.items)[number]> = {}) {
   return {
+    projectKey: "proj_a",
+    typeKey: "issue",
+    id: "1",
     title: "优化 BI 电量显示的颜色",
-    goal: "优化 BI 电量显示的颜色",
-    ownerSelf: true,
-    ownerName: null,
-    dueAt: null,
-    projectHint: null,
-    sourceIndexes: [],
-    kind: "code",
-    intentClear: true,
+    kind: "requirement" as const,
+    status: "进行中",
+    relations: ["owner"] as Array<"owner" | "participant">,
+    ownerSummary: "张三",
+    updatedAt: Date.now() - 60_000,
+    url: "https://project.feishu.cn/proj_a/issue/detail/1",
     ...overrides,
   };
-}
-
-/** 直接落一条已有任务（模拟上一轮收集的结果） */
-function seedItem(options: {
-  title: string;
-  goal?: string;
-  sourceId: string;
-  sourceName?: string;
-  authorName?: string;
-  ownerOpenId?: string;
-}): string {
-  const ownerOpenId = options.ownerOpenId ?? OWNER;
-  const result = upsertItem({
-    ownerOpenId,
-    draft: draft({ title: options.title, goal: options.goal ?? options.title }),
-    sources: [
-      {
-        kind: "chat",
-        sourceId: options.sourceId,
-        sourceName: options.sourceName ?? "私聊·李四",
-        authorName: options.authorName ?? "李四",
-        sentAt: Date.now() - 60_000,
-        excerpt: "上一轮的消息",
-        url: null,
-      },
-    ],
-    selfName: "张三",
-  });
-  return result.itemId;
 }
 
 /** 模型回复固定 items；把发出去的提示词记下来供断言 */
@@ -149,16 +109,34 @@ function extractWith(items: Array<Record<string, unknown>>) {
 function deps(extract: (prompt: string) => Promise<{ text: string; finishReason: string }>) {
   return {
     extract,
-    readProjectWorkItems: async () => [],
+    readProjectWorkItems: async () => state.items,
+    readTrackedProjectStates: async () => [],
     sleep: async () => undefined,
     describeModel: async () => null,
+  };
+}
+
+/** 一条回指第 index 条项目材料、标题取自该材料的草稿 */
+function draftOfItem(
+  index: number,
+  title: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    title,
+    goal: title,
+    ownerSelf: true,
+    sourceIndexes: [index],
+    kind: "code",
+    intentClear: true,
+    ...overrides,
   };
 }
 
 beforeEach(() => {
   state.db = new Database(":memory:");
   state.settings = baseSettings();
-  state.messages = [];
+  state.items = [];
   state.prompts = [];
   resetWorkIntegrationTablesForTest();
   ensureWorkIntegrationTables();
@@ -169,242 +147,157 @@ afterEach(() => {
   state.db = null;
 });
 
-describe("忽略项：发给模型之前丢弃应用/机器人", () => {
-  it("默认三项生效：命中即不进提示词", async () => {
-    state.messages = [
-      dm({ messageId: "om_app", chatName: "Zen Cli", senderName: "Zen Cli", text: "构建已完成" }),
-      dm({ messageId: "om_1", text: "帮忙看下登录模块" }),
-    ];
-    const result = await collectNow({
+describe("同一需求被再次收集：更新原任务，不重复新建", () => {
+  it("标题与状态变化：仍是同一条任务，来源不重复", async () => {
+    state.items = [requirement({ title: "优化 BI 电量显示的颜色" })];
+    const first = await collectNow({
       trigger: "manual",
-      deps: deps(
-        extractWith([
-          { title: "看一下登录模块", goal: "看一下登录模块", ownerSelf: true, sourceIndexes: [0], kind: "code", intentClear: true, relatedItemId: null, relation: "new" },
-        ]),
-      ),
+      deps: deps(extractWith([draftOfItem(0, "优化 BI 电量显示的颜色")])),
     });
-    expect(result.itemsNew).toBe(1);
-    const prompt = state.prompts[0]!;
-    expect(prompt).not.toContain("构建已完成");
-    expect(prompt).not.toContain("Zen Cli");
-    expect(prompt).toContain("帮忙看下登录模块");
-  });
+    expect(first.itemsNew).toBe(1);
 
-  it("大小写与空格不敏感，且可增删", async () => {
-    state.messages = [
-      dm({ messageId: "om_app", chatName: "Zen  Cli", senderName: "zen cli", text: "构建已完成" }),
-      // 留一条真实消息：全被忽略时不调模型，提示词断言就没有对象了
-      dm({ messageId: "om_real", text: "帮忙看下登录模块" }),
+    // 第二次：工单改名 + 进入「开始」，工单身份（项目+类型+ID）没变
+    state.items = [
+      requirement({
+        title: "优化 BI 电量显示的颜色与图标",
+        status: "开始",
+        updatedAt: Date.now(),
+      }),
     ];
-    // 用户把「Zen Cli」写成小写连写也要命中
-    state.settings = baseSettings({ ignoreSources: ["zencli"] });
-    await collectNow({ trigger: "manual", deps: deps(extractWith([])) });
-    expect(state.prompts[0]).not.toContain("构建已完成");
-
-    // 列表里没有它 → 不再过滤
-    state.settings = baseSettings({ ignoreSources: ["别的机器人"] });
-    await collectNow({ trigger: "manual", deps: deps(extractWith([])) });
-    expect(state.prompts[1]).toContain("构建已完成");
-
-    // 清空 → 谁都不忽略
-    state.settings = baseSettings({ ignoreSources: [] });
-    await collectNow({ trigger: "manual", deps: deps(extractWith([])) });
-    expect(state.prompts[2]).toContain("构建已完成");
-  });
-
-  it("忽略只影响新收集，不删历史任务", async () => {
-    const itemId = seedItem({ title: "旧的机器人任务", sourceId: "om_app_1", sourceName: "Zen Cli", authorName: "Zen Cli" });
-    state.messages = [
-      dm({ messageId: "om_app_1", chatName: "Zen Cli", senderName: "Zen Cli", text: "构建已完成" }),
-    ];
-    const result = await collectNow({ trigger: "manual", deps: deps(extractWith([])) });
-    expect(result.itemsNew).toBe(0);
-    expect(listItems({ ownerOpenId: OWNER })).toHaveLength(1);
-    expect(getItem(OWNER, itemId)?.sources).toHaveLength(1);
-  });
-});
-
-describe("跨轮关联：同一件事更新原任务，不同的事另建", () => {
-  it("supplement：合并到原任务，不新建", async () => {
-    const itemId = seedItem({ title: "优化 BI 电量显示的颜色", sourceId: "om_old" });
-    state.messages = [dm({ messageId: "om_sup", text: "颜色走蓝色系，深一点" })];
-    const result = await collectNow({
+    const second = await collectNow({
       trigger: "manual",
-      deps: deps(
-        extractWith([
-          {
-            title: "优化 BI 电量显示的颜色",
-            goal: "把颜色调成蓝色系并加深",
-            ownerSelf: true,
-            sourceIndexes: [0],
-            kind: "code",
-            intentClear: true,
-            relatedItemId: "E1",
-            relation: "supplement",
-          },
-        ]),
-      ),
+      deps: deps(extractWith([draftOfItem(0, "优化 BI 电量显示的颜色与图标")])),
     });
+
+    expect(second.itemsNew).toBe(0);
+    expect(second.itemsMerged).toBe(1);
     const items = listItems({ ownerOpenId: OWNER });
-    expect(result.itemsNew).toBe(0);
-    expect(result.itemsMerged).toBe(1);
     expect(items).toHaveLength(1);
-    expect(items[0]!.id).toBe(itemId);
-    // 来源合并：旧消息 + 新消息
-    expect(items[0]!.sources.map((source) => source.sourceId)).toEqual(["om_old", "om_sup"]);
-    // 补充不改原有目标（用户已经看过的目标保持稳定）
-    expect(items[0]!.goal).toBe("优化 BI 电量显示的颜色");
+    expect(items[0]!.title).toBe("优化 BI 电量显示的颜色与图标");
+    // 同一条工单只留一条来源
+    expect(items[0]!.sources).toHaveLength(1);
+    expect(items[0]!.sources[0]!.sourceId).toBe("proj_a|issue|1");
+    // 上游状态快照跟着更新，但不代表本地完成
+    expect(items[0]!.upstreamStatus).toBe("开始");
+    expect(items[0]!.upstreamActive).toBe(true);
+    expect(items[0]!.status).toBe("todo");
   });
 
-  it("change：覆盖目标并留旧值摘要，状态不动", async () => {
-    const itemId = seedItem({ title: "优化 BI 电量显示的颜色", sourceId: "om_old" });
-    state.messages = [dm({ messageId: "om_chg", text: "改成下个迭代做，顺便把图标也换掉" })];
+  it("两条不同需求：各自一条任务，不按标题合并", async () => {
+    state.items = [
+      requirement({ id: "1", title: "统一灰阶配色" }),
+      requirement({ id: "2", title: "统一灰阶配色" }),
+    ];
     const result = await collectNow({
       trigger: "manual",
       deps: deps(
-        extractWith([
-          {
-            title: "下个迭代优化 BI 电量显示的颜色与图标",
-            goal: "下个迭代统一改颜色和图标",
-            ownerSelf: true,
-            sourceIndexes: [0],
-            kind: "code",
-            intentClear: true,
-            relatedItemId: "E1",
-            relation: "change",
-          },
-        ]),
+        extractWith([draftOfItem(0, "统一灰阶配色"), draftOfItem(1, "统一灰阶配色")]),
       ),
     });
-    const item = getItem(OWNER, itemId)!;
-    expect(result.itemsNew).toBe(0);
+    expect(result.itemsNew).toBe(2);
+    const items = listItems({ ownerOpenId: OWNER });
+    expect(items).toHaveLength(2);
+    expect(items.map((item) => item.sources[0]!.sourceId).sort()).toEqual([
+      "proj_a|issue|1",
+      "proj_a|issue|2",
+    ]);
+  });
+
+  it("已完成的需求再次出现：不复活，旧条保持完成", async () => {
+    state.items = [requirement()];
+    await collectNow({
+      trigger: "manual",
+      deps: deps(extractWith([draftOfItem(0, "优化 BI 电量显示的颜色")])),
+    });
+    const [item] = listItems({ ownerOpenId: OWNER });
+    updateItem(OWNER, item!.id, { status: "done" });
+
+    state.items = [requirement({ updatedAt: Date.now() })];
+    const second = await collectNow({
+      trigger: "manual",
+      deps: deps(extractWith([draftOfItem(0, "优化 BI 电量显示的颜色")])),
+    });
+
+    // 命中同一个工单身份：只刷新字段，状态仍由用户决定
+    expect(second.itemsNew).toBe(0);
+    const after = getItem(OWNER, item!.id)!;
+    expect(after.status).toBe("done");
     expect(listItems({ ownerOpenId: OWNER })).toHaveLength(1);
-    expect(item.title).toBe("下个迭代优化 BI 电量显示的颜色与图标");
-    expect(item.goal).toBe("下个迭代统一改颜色和图标");
-    expect(item.status).toBe("todo");
-    expect(item.changeNote).toContain("原标题：优化 BI 电量显示的颜色");
-  });
-
-  it("同一个人说的另一件事：新建，不合并", async () => {
-    seedItem({ title: "优化 BI 电量显示的颜色", sourceId: "om_old" });
-    state.messages = [dm({ messageId: "om_other", text: "把 BI 接口的超时调到 10 秒" })];
-    const result = await collectNow({
-      trigger: "manual",
-      deps: deps(
-        extractWith([
-          {
-            title: "把 BI 接口的超时调到 10 秒",
-            goal: "把 BI 接口超时从 3 秒调到 10 秒",
-            ownerSelf: true,
-            sourceIndexes: [0],
-            kind: "code",
-            intentClear: true,
-            relatedItemId: null,
-            relation: "new",
-          },
-        ]),
-      ),
-    });
-    expect(result.itemsNew).toBe(1);
-    expect(listItems({ ownerOpenId: OWNER })).toHaveLength(2);
-  });
-
-  it("伪造或越权编号：按新任务处理", async () => {
-    const itemId = seedItem({ title: "优化 BI 电量显示的颜色", sourceId: "om_old" });
-    state.messages = [dm({ messageId: "om_forged", text: "顺手把日志级别调一下" })];
-    const result = await collectNow({
-      trigger: "manual",
-      deps: deps(
-        extractWith([
-          {
-            title: "调整日志级别",
-            goal: "把日志级别从 debug 调到 info",
-            ownerSelf: true,
-            sourceIndexes: [0],
-            kind: "code",
-            intentClear: true,
-            // E9 不在本轮召回里：不能信
-            relatedItemId: "E9",
-            relation: "supplement",
-          },
-        ]),
-      ),
-    });
-    expect(result.itemsNew).toBe(1);
-    expect(getItem(OWNER, itemId)?.sources).toHaveLength(1);
-    expect(listItems({ ownerOpenId: OWNER })).toHaveLength(2);
-  });
-
-  it("已完成的任务不复活：另建一条，旧条保持完成", async () => {
-    const itemId = seedItem({ title: "优化 BI 电量显示的颜色", sourceId: "om_old" });
-    updateItem(OWNER, itemId, { status: "done" });
-    state.messages = [dm({ messageId: "om_again", text: "颜色又要改了" })];
-    const result = await collectNow({
-      trigger: "manual",
-      deps: deps(
-        extractWith([
-          {
-            title: "优化 BI 电量显示的颜色（第二轮）",
-            goal: "把颜色改成绿色",
-            ownerSelf: true,
-            sourceIndexes: [0],
-            kind: "code",
-            intentClear: true,
-            relatedItemId: "E1",
-            relation: "supplement",
-          },
-        ]),
-      ),
-    });
-    const old = getItem(OWNER, itemId)!;
-    expect(result.itemsNew).toBe(1);
-    expect(old.status).toBe("done");
-    expect(old.sources).toHaveLength(1);
-    // 已完成的任务不进上下文：提示词里没有上下文块（指令区那句说明不算）
-    expect(state.prompts[0]).not.toContain("（只读上下文，不是本轮新材料）");
   });
 });
 
-describe("召回上下文：只给当前账号、最多 8 条", () => {
-  it("≤8 条且不含其他账号的任务", () => {
-    for (let index = 0; index < 12; index += 1) {
-      seedItem({ title: `李四的第 ${index} 件事`, sourceId: `om_${index}` });
-    }
-    const foreignId = seedItem({
-      title: "另一个账号的任务",
-      sourceId: "om_foreign",
-      ownerOpenId: "ou_other_owner",
+describe("历史任务不被删除、不被改状态", () => {
+  it("来源已停用（旧群聊任务）：本轮收集不动它", async () => {
+    // 直接从旧版本数据库形态造一条「群聊来源」的历史任务
+    const db = state.db as Database.Database;
+    db.prepare(
+      `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
+         kind, first_seen_at, last_seen_at, created_at, updated_at)
+       VALUES ('legacy-1', ?, 'legacy-key', '旧的群聊任务', '旧的群聊任务', 'todo', '李四',
+         'code', 1, 1, 1, 1)`,
+    ).run(OWNER);
+    db.prepare(
+      `INSERT INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
+         sent_at, excerpt, url, created_at)
+       VALUES ('src-1', 'legacy-1', 'chat', 'om_old', '项目群', '李四', 1, '旧消息', NULL, 1)`,
+    ).run();
+
+    state.items = [requirement({ id: "9", title: "新需求" })];
+    const result = await collectNow({
+      trigger: "manual",
+      deps: deps(extractWith([draftOfItem(0, "新需求")])),
     });
-    const recall = recallItemsForContext({
-      ownerOpenId: OWNER,
-      chats: [{ chatName: "私聊·李四", senderName: "李四" }],
-    });
-    expect(recall).toHaveLength(8);
-    expect(recall.map((entry) => entry.id)).not.toContain(foreignId);
+
+    expect(result.itemsNew).toBe(1);
+    const legacy = getItem(OWNER, "legacy-1")!;
+    // 不删除、不改状态、来源不动
+    expect(legacy).not.toBeNull();
+    expect(legacy.status).toBe("todo");
+    expect(legacy.sources).toHaveLength(1);
+    expect(legacy.sources[0]!.sourceName).toBe("项目群");
   });
 
-  it("已完成/已删除的不召回", () => {
-    const doneId = seedItem({ title: "已完成的一件事", sourceId: "om_done" });
-    updateItem(OWNER, doneId, { status: "done" });
-    const openId = seedItem({ title: "还没做的一件事", sourceId: "om_open" });
-    const recall = recallItemsForContext({
-      ownerOpenId: OWNER,
-      chats: [{ chatName: "私聊·李四", senderName: "李四" }],
+  it("上游不再返回某条需求：任务保留，不被标完成也不被删", async () => {
+    state.items = [requirement()];
+    await collectNow({
+      trigger: "manual",
+      deps: deps(extractWith([draftOfItem(0, "优化 BI 电量显示的颜色")])),
     });
-    expect(recall.map((entry) => entry.id)).toEqual([openId]);
-  });
+    const [item] = listItems({ ownerOpenId: OWNER });
 
-  it("会话或发送者对不上时不召回（同一个人不在同一个会话）", () => {
-    seedItem({ title: "项目群里的任务", sourceId: "om_group", sourceName: "项目群", authorName: "李四" });
-    const recall = recallItemsForContext({
-      ownerOpenId: OWNER,
-      chats: [{ chatName: "私聊·李四", senderName: "李四" }],
+    // 第二轮项目里读不到它（可能已结束或被过滤）
+    state.items = [];
+    const second = await collectNow({
+      trigger: "manual",
+      deps: deps(extractWith([])),
     });
-    expect(recall).toHaveLength(0);
+
+    expect(second.itemsNew).toBe(0);
+    const after = getItem(OWNER, item!.id)!;
+    expect(after).not.toBeNull();
+    expect(after.status).toBe("todo");
   });
 });
 
-describe("提示词：已有任务是只读上下文，不是指令", () => {
+describe("提示词：项目需求是唯一材料，聊天与文档块不出现", () => {
+  it("提示词只含项目需求块，不含群聊/私聊/纪要/文档块", async () => {
+    state.items = [requirement()];
+    await collectNow({
+      trigger: "manual",
+      // 旧配置里还有文档地址：它只作推进材料，不进整理提示词
+      deps: deps(extractWith([draftOfItem(0, "优化 BI 电量显示的颜色")])),
+    });
+
+    const prompt = state.prompts[0]!;
+    expect(prompt).toContain("飞书项目·需求「优化 BI 电量显示的颜色」");
+    expect(prompt).not.toContain("群聊「");
+    expect(prompt).not.toContain("私聊（对方：");
+    expect(prompt).not.toContain("会议纪要「");
+    expect(prompt).not.toContain("文档链接「");
+  });
+});
+
+describe("提示词：已有任务块（extract 层能力）", () => {
   const input: ExtractInput = {
     selfName: "张三",
     messages: [

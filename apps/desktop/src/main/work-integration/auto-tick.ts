@@ -2,35 +2,33 @@ import type { WorkCollectEvent, WorkIntegrationSettings } from "@zen/shared";
 
 import { scheduleWindowOf } from "./schedule";
 import type { ScheduleWindowState } from "./schedule";
-import { isDocSourceDue } from "./sources";
 
 /**
  * 自动收集的 tick 门禁（定时器 30 秒一跳）。
  *
  * 顺序固定：开关 → 查询时段 → 是否到期 → 真的发请求。
- * 查询时段外**什么都不做**：不读飞书、不调模型，也不推进 `lastTickAt`
+ * 查询时段外**什么都不做**：不读飞书项目、不调模型，也不推进 `lastTickAt`
  * （否则时段一开就要再等一个 intervalMinutes）。手动「立即收集」不走这里。
+ *
+ * 收集内容只有「飞书项目需求现状快照」：项目是快照读取，按时间分段补收没有意义，
+ * 因此一个 tick 只同步一次（见 catchup.ts）；文档来源也不再单独扫描（只作推进材料）。
  */
 export type AutoTickOutcome =
   | "disabled" // 定时收集未开启
   | "out_of_window" // 不在查询时段（或法定数据未覆盖）：不发请求、不推进 lastTickAt
-  | "not_due" // 在时段内但还没到间隔 / 文档来源都未到期
+  | "not_due" // 在时段内但还没到间隔
   | "no_owner" // 没有已登录的飞书账号：不读飞书、不推进 lastTickAt
-  | "collected" // 跑了一轮自动收集（可能是多段补收）
-  | "scanned_docs"; // 只扫了到期的文档来源
+  | "collected"; // 跑了一轮项目现状同步
 
 export interface AutoTickDeps {
   /** 当前已授权的飞书账号；null 表示未登录 */
   readOwner: () => Promise<string | null>;
-  /** 自动收集（含停查补收分段）；lookbackMinutes 只用于首次启用的窗口初始化 */
+  /** 自动收集：一次项目现状同步（项目是现状快照，不需要时间窗口） */
   collectAuto: (input: {
     ownerOpenId: string;
     now: number;
-    lookbackMinutes: number;
     onEvent?: (event: WorkCollectEvent) => void;
   }) => Promise<unknown>;
-  /** 只扫到期文档来源 */
-  scanDocs: (input: { onEvent?: (event: WorkCollectEvent) => void }) => Promise<unknown>;
 }
 
 export interface AutoTickInput {
@@ -62,27 +60,20 @@ export async function runAutoTick(input: AutoTickInput): Promise<AutoTickOutcome
   if (!windowState.inWindow) {
     return "out_of_window";
   }
-  const batchDue = now - state.lastTickAt >= settings.intervalMinutes * 60_000;
-  const docsDue = (settings.docSources ?? []).some((source) => isDocSourceDue(source, now));
-  if (!batchDue && !docsDue) {
+  const due = now - state.lastTickAt >= settings.intervalMinutes * 60_000;
+  if (!due) {
     return "not_due";
   }
   const owner = await deps.readOwner();
   if (!owner) {
     return "no_owner";
   }
-  if (batchDue) {
-    // 先推进 lastTickAt 再 await：避免上一轮还没结束就被下一跳重入
-    state.lastTickAt = now;
-    await deps.collectAuto({
-      ownerOpenId: owner,
-      now,
-      lookbackMinutes: settings.lookbackMinutes,
-      ...(input.onEvent ? { onEvent: input.onEvent } : {}),
-    });
-    return "collected";
-  }
-  // 文档来源各按自己的 intervalMinutes 到期；不必等整批间隔
-  await deps.scanDocs(input.onEvent ? { onEvent: input.onEvent } : {});
-  return "scanned_docs";
+  // 先推进 lastTickAt 再 await：避免上一轮还没结束就被下一跳重入
+  state.lastTickAt = now;
+  await deps.collectAuto({
+    ownerOpenId: owner,
+    now,
+    ...(input.onEvent ? { onEvent: input.onEvent } : {}),
+  });
+  return "collected";
 }

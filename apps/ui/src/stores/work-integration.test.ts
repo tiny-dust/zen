@@ -270,41 +270,6 @@ describe("useWorkIntegrationStore", () => {
     expect(api.listMemory).toHaveBeenCalled();
   });
 
-  it("来源链接按链接 id 反查最近一次收集结局：0 条算「暂无任务」而不是成功", async () => {
-    installApi({
-      listRuns: vi.fn(async () => [
-        {
-          id: "run-2",
-          trigger: "manual" as const,
-          startedAt: 2,
-          finishedAt: 2,
-          ok: true,
-          windowStart: 1,
-          windowEnd: 2,
-          chatCount: 0,
-          minutesCount: 0,
-          messagesScanned: 0,
-          itemsNew: 0,
-          itemsMerged: 0,
-          itemsSkipped: 0,
-          error: null,
-          sources: [
-            { id: "link:l1" as const, status: "failed" as const, count: 0, reason: "source_unsupported" },
-            { id: "link:l2" as const, status: "ok" as const, count: 0, reason: null },
-            { id: "link:l3" as const, status: "ok" as const, count: 4, reason: null },
-          ],
-        },
-      ]),
-    });
-    const store = useWorkIntegrationStore();
-    await store.refresh();
-
-    expect(store.linkOutcome("l1")).toEqual({ status: "failed", count: 0, reason: "source_unsupported" });
-    expect(store.linkOutcome("l2")?.status).toBe("empty");
-    expect(store.linkOutcome("l3")).toEqual({ status: "ok", count: 4, reason: null });
-    expect(store.linkOutcome("never")).toBeNull();
-  });
-
   it("保存文档地址失败时保留 error 供页面提示，不回写 settings", async () => {
     installApi({
       setDocSources: vi.fn(async () => ({

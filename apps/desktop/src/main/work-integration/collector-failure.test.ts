@@ -52,8 +52,8 @@ vi.mock("./settings", () => ({
 }));
 
 import { classifyExtractFailure, collectNow } from "./collector";
+import type { ProjectWorkItem } from "./project";
 import { OUTBOUND_TOTAL_MAX_CHARS_MANY } from "./extract";
-import type { RawMessage } from "./extract";
 import {
   ensureWorkIntegrationTables,
   listItems,
@@ -62,20 +62,39 @@ import {
 } from "./store";
 
 function baseSettings(patch: Partial<WorkIntegrationSettings> = {}): WorkIntegrationSettings {
-  return { ...DEFAULT_WORK_INTEGRATION_SETTINGS, lookbackMinutes: 60, ...patch };
+  return { ...DEFAULT_WORK_INTEGRATION_SETTINGS, lookbackMinutes: 60, projectKey: "proj_a", ...patch };
 }
 
-function messageAt(index: number, sentAt: number): RawMessage {
+/**
+ * 一条项目需求材料。标题带 `#i#` marker，用来断言「编号 → 来源」的映射没错位；
+ * updatedAt 递增，最新的一条是编号最大的（预算截断时保留最新的）。
+ */
+function projectItemAt(index: number, updatedAt: number): ProjectWorkItem {
   return {
-    messageId: `om_${index}`,
-    chatId: "oc_a",
-    chatName: "项目群",
-    senderName: "李四",
-    senderId: "ou_other",
-    sentAt,
-    text: `#${index}#${"啊".repeat(700)}`,
-    sourceKind: "group_mention",
+    projectKey: "proj_a",
+    typeKey: "issue",
+    id: String(index),
+    title: `#${index}#${"啊".repeat(160)}`,
+    kind: "requirement",
+    status: "进行中",
+    relations: ["owner"],
+    ownerSummary: "张三",
+    updatedAt,
+    url: `https://project.feishu.cn/proj_a/issue/detail/${index}`,
   };
+}
+
+/** 项目来源的读取注入：固定返回这批需求（不再有群聊/私聊/纪要） */
+function projectRead(items: ProjectWorkItem[]) {
+  return vi.fn(async (projectKey: string) => {
+    expect(projectKey).toBe("proj_a");
+    return items;
+  });
+}
+
+/** 项目工单来源键：projectKey|typeKey|id */
+function projectSourceId(index: number): string {
+  return `proj_a|issue|${index}`;
 }
 
 /** 模型侧「按材料编号回指」：从 prompt 里找出带 marker 的那条材料的编号 */
@@ -141,7 +160,7 @@ afterEach(() => {
 describe("collector：整理调用失败的分类与降载重试", () => {
   it("超时（AbortError）：退避后降载重试一次成功，run 仍记 extract_failed:timeout", async () => {
     const sleep = fakeSleep();
-    const messages = [0, 1, 2, 3, 4].map((i) => messageAt(i, 1_000 + i));
+    const messages = [0, 1, 2, 3, 4].map((i) => projectItemAt(i, 1_000 + i));
     const extract = vi
       .fn()
       // 第一次：超时
@@ -154,7 +173,7 @@ describe("collector：整理调用失败的分类与降载重试", () => {
 
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     expect(result.ok).toBe(true);
@@ -178,17 +197,17 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     expect(run?.error).toBe("extract_failed:timeout");
     const items = listItems({ ownerOpenId: "ou_self" });
     expect(items).toHaveLength(1);
-    expect(items[0]?.sources[0]?.sourceId).toBe("om_4");
+    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId(4));
   });
 
   it("两次都超时：最终 extract_failed:timeout，不写半截任务", async () => {
     const sleep = fakeSleep();
-    const messages = [0, 1, 2].map((i) => messageAt(i, 1_000 + i));
+    const messages = [0, 1, 2].map((i) => projectItemAt(i, 1_000 + i));
     const extract = vi.fn().mockRejectedValue(abortError());
 
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     // 只重试一次，不循环
@@ -198,20 +217,20 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
     expect(run?.error).toBe("extract_failed:timeout");
-    // 查到的消息仍如实记录；一条任务都没有落库
-    expect(run?.messagesScanned).toBe(3);
+    // 只读项目需求：消息统计口径恒为 0；一条任务都没有落库
+    expect(run?.messagesScanned).toBe(0);
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 
   it("非超时错误（HTTP 400）：不退避、不降载重试，直接落 extract_failed:http_400", async () => {
     const sleep = fakeSleep();
-    const messages = [0, 1].map((i) => messageAt(i, 1_000 + i));
+    const messages = [0, 1].map((i) => projectItemAt(i, 1_000 + i));
     const badRequest = Object.assign(new Error("invalid request"), { status: 400 });
     const extract = vi.fn().mockRejectedValue(badRequest);
 
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     expect(extract).toHaveBeenCalledTimes(1);
@@ -223,7 +242,7 @@ describe("collector：整理调用失败的分类与降载重试", () => {
 
   it("材料 120 条：预算降到 16000，保留最新材料且 sourceIndexes 仍映射到正确来源", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const messages = Array.from({ length: 120 }, (_, i) => messageAt(i, 1_000 + i));
+    const messages = Array.from({ length: 120 }, (_, i) => projectItemAt(i, 1_000 + i));
     const extract = vi.fn(async (prompt: string) => ({
       text: draftJson(indexOfMarker(prompt, "#119#"), "补齐登录模块单测"),
       finishReason: "stop",
@@ -231,7 +250,7 @@ describe("collector：整理调用失败的分类与降载重试", () => {
 
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract },
+      deps: { readProjectWorkItems: projectRead(messages), extract },
     });
 
     expect(result.ok).toBe(true);
@@ -250,12 +269,12 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     const items = listItems({ ownerOpenId: "ou_self" });
     expect(items).toHaveLength(1);
     // 编号截断后仍映射回最新那条消息，不挂到别的来源上
-    expect(items[0]?.sources[0]?.sourceId).toBe("om_119");
+    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId(119));
   });
 
   it("降载重试后材料编号重排：sourceIndexes 仍映射回最新那条消息", async () => {
     const sleep = fakeSleep();
-    const messages = Array.from({ length: 40 }, (_, i) => messageAt(i, 1_000 + i));
+    const messages = Array.from({ length: 40 }, (_, i) => projectItemAt(i, 1_000 + i));
     const extract = vi
       .fn()
       .mockRejectedValueOnce(abortError())
@@ -266,16 +285,16 @@ describe("collector：整理调用失败的分类与降载重试", () => {
 
     await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     const items = listItems({ ownerOpenId: "ou_self" });
     expect(items).toHaveLength(1);
-    expect(items[0]?.sources[0]?.sourceId).toBe("om_39");
-    expect(items[0]?.sources[0]?.excerpt).toContain("#39#");
+    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId(39));
+    expect(items[0]?.sources[0]?.sourceName).toContain("#39#");
   });
 
-  it("错误明细不含聊天正文与凭据（脱敏后只进日志）", async () => {
+  it("错误明细不含材料正文与凭据（脱敏后只进日志）", async () => {
     const failure = classifyExtractFailure(
       new Error("调用失败 sk-abcdefghijklmnopqrstuvwxyz 路径 /Users/reynold/secret/repo 密码：hunter2secret"),
     );
@@ -283,12 +302,12 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     expect(failure.detail).not.toContain("sk-abcdefghijklmnopqrstuvwxyz");
     expect(failure.detail).not.toContain("/Users/reynold");
     expect(failure.detail).not.toContain("hunter2secret");
-    // 落库的原因码只有分类码，不带任何消息内容
-    const messages = [messageAt(0, 1_000)];
+    // 落库的原因码只有分类码，不带任何材料内容
+    const messages = [projectItemAt(0, 1_000)];
     await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue(messages),
+        readProjectWorkItems: projectRead(messages),
         extract: vi.fn().mockRejectedValue(new Error("model down sk-abcdefghijklmnopqrstuvwxyz")),
       },
     });
@@ -319,7 +338,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
 
   it("502：退避 2 秒后用降载材料 + 180s 重试，第二次成功则 ok", async () => {
     const sleep = fakeSleep();
-    const messages = [0, 1, 2, 3, 4].map((i) => messageAt(i, 1_000 + i));
+    const messages = [0, 1, 2, 3, 4].map((i) => projectItemAt(i, 1_000 + i));
     const extract = vi
       .fn()
       .mockRejectedValueOnce(httpError(502, "HTTP 502 Bad Gateway"))
@@ -330,7 +349,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
 
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     expect(result.ok).toBe(true);
@@ -355,12 +374,12 @@ describe("collector：5xx 有界重试与失败日志", () => {
   it("两次 502：只调 2 次，落 extract_failed:http_502，日志带 provider/model/status/attempt", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const sleep = fakeSleep();
-    const messages = [0, 1, 2].map((i) => messageAt(i, 1_000 + i));
+    const messages = [0, 1, 2].map((i) => projectItemAt(i, 1_000 + i));
     const extract = vi.fn().mockRejectedValue(httpError(502, "HTTP 502 Bad Gateway"));
 
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     // 只重试一次，不循环
@@ -371,7 +390,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
     expect(run?.error).toBe("extract_failed:http_502");
-    expect(run?.messagesScanned).toBe(3);
+    expect(run?.messagesScanned).toBe(0);
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
 
     const lines = warn.mock.calls.map((call) => String(call[0]));
@@ -399,7 +418,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
     const result = await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([messageAt(0, 1_000)]),
+        readProjectWorkItems: projectRead([projectItemAt(0, 1_000)]),
         extract,
         sleep,
       },
@@ -416,14 +435,14 @@ describe("collector：5xx 有界重试与失败日志", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const sleep = fakeSleep();
     // 聊天正文带 marker；错误消息里塞一个假 key
-    const messages = [messageAt(0, 1_000)];
+    const messages = [projectItemAt(0, 1_000)];
     const extract = vi
       .fn()
       .mockRejectedValue(httpError(502, "HTTP 502 sk-abcdefghijklmnopqrstuvwxyz"));
 
     await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue(messages), extract, sleep },
+      deps: { readProjectWorkItems: projectRead(messages), extract, sleep },
     });
 
     const logged = warn.mock.calls.map((call) => String(call[0])).join("\n");
@@ -453,7 +472,7 @@ describe("collector：设置里的「整理用模型」覆盖全局默认", () =
     const result = await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([messageAt(0, 1_000)]),
+        readProjectWorkItems: projectRead([projectItemAt(0, 1_000)]),
         extract,
         describeModel,
       },
@@ -486,7 +505,7 @@ describe("collector：设置里的「整理用模型」覆盖全局默认", () =
     await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([messageAt(0, 1_000)]),
+        readProjectWorkItems: projectRead([projectItemAt(0, 1_000)]),
         extract,
         sleep,
       },
@@ -506,7 +525,7 @@ describe("collector：设置里的「整理用模型」覆盖全局默认", () =
     await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([messageAt(0, 1_000)]),
+        readProjectWorkItems: projectRead([projectItemAt(0, 1_000)]),
         extract,
         describeModel,
       },

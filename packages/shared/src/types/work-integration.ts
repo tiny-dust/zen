@@ -58,9 +58,9 @@ export function isWorkItemConfirmReason(value: unknown): value is WorkItemConfir
 export interface WorkItemSource {
   id: string;
   /**
-   * chat / minutes：对话与纪要摘录；
-   * link：来源是一篇文档（url 是文档地址，excerpt 是正文开头），推进时据此回读原文；
-   * project：来源是飞书项目的一张工单（excerpt 是状态/类型/关联关系，url 是工单链接），
+   * chat / minutes / link：历史来源（群聊、私聊、纪要、文档）。
+   * 现在不再产生这类来源，历史任务仍原样保留、可手动推进，但不再被自动推进；
+   * project：来源是飞书项目的一张需求工单（excerpt 是状态/类型/关联关系，url 是工单链接），
    * 推进时只带这些结构化摘要，不回读整篇正文。
    */
   kind: "chat" | "minutes" | "link" | "project";
@@ -124,6 +124,28 @@ export const WORK_SOURCE_IDS: WorkSourceId[] = [
   "feishu_project",
 ];
 
+/**
+ * 已停用的来源：群 @我 / 私聊 / 会议纪要。
+ *
+ * 集成只处理「飞书项目里的需求」，这三个来源既不查接口也不进整理提示词；
+ * 收集记录里它们固定以 `status: "skipped" + reason: "source_disabled"` 出现，
+ * 界面据此显示「群消息/私聊/纪要已停用」，而不是看起来像「查了但 0 条」。
+ */
+export const WORK_DISABLED_SOURCE_IDS: WorkSourceId[] = [
+  "group_mention",
+  "dm",
+  "meeting_minutes",
+];
+
+/** 已停用来源在收集记录里的原因码 */
+export const WORK_SOURCE_DISABLED_REASON = "source_disabled";
+
+/**
+ * 没有配置飞书项目空间时的收集失败码：直接报出来，
+ * 不退化成「成功 0 条」（那会让人以为项目里确实没有待办）。
+ */
+export const WORK_PROJECT_NOT_CONFIGURED = "project_not_configured";
+
 /** 来源结局 id：内置来源枚举 + 多链接来源的 `link:<sourceId>` */
 export type WorkSourceStatusId = WorkSourceId | `link:${string}`;
 
@@ -157,6 +179,11 @@ export interface WorkCollectRun {
   ok: boolean;
   windowStart: number;
   windowEnd: number;
+  /**
+   * 会话数 / 纪要数 / 扫描消息数：这三个字段是群聊、私聊、纪要时代的遗留统计。
+   * 集成现在只读飞书项目需求，它们恒为 0（字段保留是为了不破坏历史记录解析与手机端投影）。
+   * 「读了多少条需求」看 sources 里 `feishu_project` 那一行的 count。
+   */
   chatCount: number;
   minutesCount: number;
   messagesScanned: number;
@@ -570,7 +597,8 @@ export interface WorkIntegrationSettings {
   schedule?: WorkSchedule;
   /**
    * 飞书项目空间（simple_name / project_key）；null 表示未配置。
-   * 这是读取需求/缺陷的主字段：配置后按「当前负责 + 我参与、未关闭/未完成」读取。
+   * 这是读取的**唯一**主字段：配置后只读「当前负责 + 我参与」且状态为「开始/进行中」的需求；
+   * 未配置时收集直接返回 `project_not_configured`，不回落到群聊/私聊/纪要。
    */
   projectKey?: string | null;
   /** 空间展示名；只用于界面显示，读取时按 projectKey。未知为 null */

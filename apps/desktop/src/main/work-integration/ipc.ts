@@ -30,8 +30,8 @@ import {
 import { readLarkAuthSnapshot } from "../lark/auth";
 import { advanceItem } from "./advance";
 import { runAutoTick } from "./auto-tick";
-import { isCatchingUp, runCatchupCollect } from "./catchup";
-import { collectNow, isCollecting, scanDocSources } from "./collector";
+import { isCatchingUp, runProjectSync } from "./catchup";
+import { collectNow, isCollecting } from "./collector";
 import { checkExtractModel } from "./extract-model";
 import { dayPolicyNoteOf } from "./legal-days";
 import { listMemory, removeMemory, saveMemory } from "./memory";
@@ -123,30 +123,17 @@ function startTicker(): void {
       onEvent: (event: WorkCollectEvent) => broadcastFn?.("wi:run-event", event),
       deps: {
         readOwner: currentOwner,
-        collectAuto: async ({ ownerOpenId, now: tickAt, lookbackMinutes, onEvent }) => {
-          // 窗口 = [covered_until ?? now - lookback, now]，长窗口分段补收（见 catchup.ts）
-          const result = await runCatchupCollect({
+        collectAuto: async ({ ownerOpenId, now: tickAt, onEvent }) => {
+          // 一次项目现状同步（见 catchup.ts）：项目是快照读取，不按时间分段补收
+          const result = await runProjectSync({
             ownerOpenId,
             now: tickAt,
-            lookbackMinutes,
             ...(onEvent ? { onEvent } : {}),
           });
-          if (result.windows.length || result.error) {
-            if (result.error) {
-              console.warn(`[work-integration] 自动收集未完整推进（下次继续）：${result.error}`);
-            }
-            emitChanged();
+          if (!result.ok) {
+            console.warn(`[work-integration] 自动同步失败（下次继续）：${result.error}`);
           }
-          return result;
-        },
-        scanDocs: async ({ onEvent }) => {
-          const result = await scanDocSources({
-            trigger: "auto",
-            ...(onEvent ? { onEvent } : {}),
-          });
-          if (result.scanned) {
-            emitChanged();
-          }
+          emitChanged();
           return result;
         },
       },

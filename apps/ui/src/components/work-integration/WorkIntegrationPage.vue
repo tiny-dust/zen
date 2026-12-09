@@ -17,17 +17,13 @@ import { useModelsStore } from "@/stores/models";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
 import {
-  DEFAULT_WORK_IGNORE_SOURCES,
-  ignoreMatchKeyOf,
-  MAX_WORK_IGNORE_SOURCES,
   MAX_WORK_LINK_SOURCES,
   normalizeWorkLinkUrl,
   normalizeWorkProjectKey,
   scheduleMinutesOf,
-  WORK_IGNORE_SOURCE_MAX_CHARS,
-  WORK_LINK_SOURCE_MIN_INTERVAL_MINUTES,
   WORK_MIN_INTERVAL_MINUTES,
   WORK_SCHEDULE_FREQUENCIES,
+  WORK_SOURCE_DISABLED_REASON,
 } from "@zen/shared";
 import type {
   WorkExtractModelSelection,
@@ -81,7 +77,7 @@ const canCollect = computed(() => !!auth.value?.available && !collecting.value);
 const canAddLink = computed(() => docSources.value.length < MAX_WORK_LINK_SOURCES);
 
 const RANGES: WorkRange[] = ["today", "week", "all"];
-const INTERVALS = [WORK_LINK_SOURCE_MIN_INTERVAL_MINUTES, 30, 60, 180, 360];
+const INTERVALS = [WORK_MIN_INTERVAL_MINUTES, 30, 60, 180, 360];
 /** 查询间隔沿用同一组候选（都 ≥ 15 分钟下限） */
 const SCHEDULE_INTERVALS = INTERVALS.filter((minutes) => minutes >= WORK_MIN_INTERVAL_MINUTES);
 
@@ -328,6 +324,20 @@ function sourceReason(reason: string): string {
   const key = `workIntegration.runs.${group}.${reason}`;
   const text = t(key);
   return text === key ? reason : text;
+}
+
+/**
+ * 来源原因展示：项目来源的原因码与设置区共用一张表（meegle_cli_missing 等），
+ * 收集记录里也说人话，不露原始原因码；其余原因走通用表。
+ */
+function sourceReasonText(source: WorkSourceStatus): string {
+  if (source.id === "feishu_project" && source.reason) {
+    const state = reasonState(source.reason);
+    if (state) {
+      return t(`workIntegration.project.status.${state}`);
+    }
+  }
+  return source.reason ? sourceReason(source.reason) : "";
 }
 
 /* ---------------- 项目上下文 ---------------- */
@@ -793,11 +803,6 @@ function onDraftText(field: "label" | "url", value: string) {
   }
 }
 
-function onDraftInterval(event: Event) {
-  if (linkDraft.value) {
-    linkDraft.value.intervalMinutes = Number((event.target as HTMLSelectElement).value);
-  }
-}
 
 function onDraftEnabled(event: Event) {
   if (linkDraft.value) {
@@ -863,147 +868,8 @@ function onDocText(source: WorkLinkSource, field: "label" | "url", event: Event)
   patchDocSource(source, { [field]: (event.target as HTMLInputElement).value.trim() });
 }
 
-function onDocInterval(source: WorkLinkSource, event: Event) {
-  patchDocSource(source, { intervalMinutes: Number((event.target as HTMLSelectElement).value) });
-}
-
 function onDocEnabled(source: WorkLinkSource, event: Event) {
   patchDocSource(source, { enabled: (event.target as HTMLInputElement).checked });
-}
-
-/**
- * 每条文档的最近一次扫描结局来自收集记录里的 `link:<id>`：
- * 没扫过 / 扫过但结果没回传要分开显示，不能统一显示「暂无」。
- */
-type LinkStatusKey = "never" | "unknown" | "ok" | "empty" | "unsupported" | "skipped" | "denied" | "failed";
-
-function linkStatusKey(link: WorkLinkSource): LinkStatusKey {
-  const outcome = store.linkOutcome(link.id);
-  if (!outcome) {
-    return link.lastScannedAt ? "unknown" : "never";
-  }
-  if (outcome.reason === "source_unsupported") {
-    return "unsupported";
-  }
-  return outcome.status;
-}
-
-function linkStatusLabel(link: WorkLinkSource): string {
-  return t(`workIntegration.links.status.${linkStatusKey(link)}`, { n: store.linkOutcome(link.id)?.count ?? 0 });
-}
-
-function linkStatusTone(link: WorkLinkSource): string {
-  switch (linkStatusKey(link)) {
-    case "ok":
-      return "text-[var(--color-ok)]";
-    case "denied":
-      return "text-[var(--color-del)]";
-    case "failed":
-    case "unsupported":
-      return "text-[var(--color-accent-2)]";
-    default:
-      return "text-[var(--color-mut)]";
-  }
-}
-
-const LINK_REASONS = new Set([
-  "source_unsupported",
-  "lark_permission_denied",
-  "lark_not_logged_in",
-  "lark_timeout",
-  "lark_cli_failed",
-  "lark_unexpected_response",
-]);
-
-function linkReason(reason: string): string {
-  return LINK_REASONS.has(reason) ? t(`workIntegration.links.reasons.${reason}`) : reason;
-}
-
-/* ---------------- 忽略项（应用 / 机器人） ----------------
- * 命中会话名 / 应用名 / 机器人名的消息在送模型前就被丢弃，已有任务不删。
- * 名单整体替换保存（setSettings），本地先拦空值 / 超长 / 重复 / 超上限，规则与主进程一致。
- */
-
-const ignoreDraft = ref("");
-const ignoreError = ref("");
-const ignoreSaving = ref(false);
-
-/** 后端一定回数组；旧配置/夹具缺字段时按默认三项展示（与主进程默认值一致） */
-const ignoreSources = computed<readonly string[]>(
-  () => settings.value?.ignoreSources ?? DEFAULT_WORK_IGNORE_SOURCES,
-);
-
-const ignoreAtLimit = computed(() => ignoreSources.value.length >= MAX_WORK_IGNORE_SOURCES);
-const ignoreDraftName = computed(() => ignoreDraft.value.trim());
-const ignoreDraftTooLong = computed(() => ignoreDraftName.value.length > WORK_IGNORE_SOURCE_MAX_CHARS);
-const ignoreDraftDuplicate = computed(() => {
-  const key = ignoreMatchKeyOf(ignoreDraftName.value);
-  return !!key && ignoreSources.value.some((item) => ignoreMatchKeyOf(item) === key);
-});
-
-/** 行内原因：空值只禁用不报错，其余情况直接说清为什么加不进去 */
-const ignoreDraftBlockedReason = computed(() => {
-  if (ignoreAtLimit.value) {
-    return t("workIntegration.ignore.errors.limit", {
-      max: MAX_WORK_IGNORE_SOURCES,
-    });
-  }
-  if (ignoreDraftTooLong.value) {
-    return t("workIntegration.ignore.errors.too_long", { max: WORK_IGNORE_SOURCE_MAX_CHARS });
-  }
-  if (ignoreDraftDuplicate.value) {
-    return t("workIntegration.ignore.errors.duplicate");
-  }
-  return "";
-});
-
-const canAddIgnore = computed(
-  () =>
-    !ignoreSaving.value &&
-    !ignoreAtLimit.value &&
-    !!ignoreDraftName.value &&
-    !ignoreDraftTooLong.value &&
-    !ignoreDraftDuplicate.value,
-);
-
-function onIgnoreDraft(value: string) {
-  ignoreDraft.value = value;
-  ignoreError.value = "";
-}
-
-/** 保存失败就地显示原因（后端拒绝或通道异常都不静默） */
-async function saveIgnoreSources(next: string[]): Promise<boolean> {
-  ignoreSaving.value = true;
-  ignoreError.value = "";
-  try {
-    await store.setSettings({ ignoreSources: next });
-    return true;
-  } catch (error) {
-    ignoreError.value = t("workIntegration.ignore.errors.save_failed", {
-      reason: error instanceof Error ? error.message : String(error ?? ""),
-    });
-    return false;
-  } finally {
-    ignoreSaving.value = false;
-  }
-}
-
-async function onAddIgnore() {
-  if (!canAddIgnore.value) {
-    return;
-  }
-  const name = ignoreDraftName.value;
-  if (await saveIgnoreSources([...ignoreSources.value, name])) {
-    ignoreDraft.value = "";
-  }
-}
-
-function onRemoveIgnore(name: string) {
-  if (ignoreSaving.value) {
-    return;
-  }
-  const key = ignoreMatchKeyOf(name);
-  void saveIgnoreSources(ignoreSources.value.filter((item) => ignoreMatchKeyOf(item) !== key));
 }
 
 /* ---------------- 整理用模型（只影响飞书任务的整理请求） ----------------
@@ -1223,10 +1089,8 @@ onBeforeUnmount(() => {
         <h1 class="text-[15px] font-semibold text-[var(--color-txt-strong)]">
           {{ t("workIntegration.title") }}
         </h1>
-        <p class="mt-0.5 text-[12px] text-[var(--color-mut)]">{{ identityText }}</p>
-        <p class="mt-0.5 text-[12px] text-[var(--color-dim)]">
-          {{ t("workIntegration.identity.changeHint") }}
-        </p>
+        <p class="mt-0.5 text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.subtitle") }}</p>
+        <p class="mt-0.5 text-[12px] text-[var(--color-dim)]">{{ identityText }}</p>
       </div>
       <div class="flex shrink-0 items-center gap-2">
         <Button variant="outline" size="sm" :disabled="!canCollect" @click="onRunNow">
@@ -1299,9 +1163,20 @@ onBeforeUnmount(() => {
     <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
       <!-- 任务 -->
       <div v-if="tab === 'items'" class="flex flex-col gap-2">
-        <p v-if="!items.length" class="py-10 text-center text-[13px] text-[var(--color-mut)]">
-          {{ runs.length ? t("workIntegration.item.emptyRange") : t("workIntegration.item.emptyAll") }}
-        </p>
+        <div v-if="!items.length" class="flex flex-col items-center gap-2 py-10">
+          <p class="text-center text-[13px] text-[var(--color-mut)]">
+            {{ runs.length ? t("workIntegration.item.emptyRange") : t("workIntegration.item.emptyAll") }}
+          </p>
+          <!-- 未配置项目空间时收集整批失败（project_not_configured），空态直接给出路 -->
+          <template v-if="!settings?.projectKey">
+            <p data-project-missing class="text-center text-[12px] text-[var(--color-accent-2)]">
+              {{ t("workIntegration.item.projectMissing") }}
+            </p>
+            <Button variant="outline" size="sm" data-action="go-settings" @click="tab = 'settings'">
+              {{ t("workIntegration.item.goSettings") }}
+            </Button>
+          </template>
+        </div>
 
         <!-- 三个 Tab 一致：按分类折叠分区，代码在上、日常在下、待分类单独一段；默认折叠 -->
         <Collapsible
@@ -1481,8 +1356,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <p class="mt-1 text-[var(--color-mut)]">
-            {{ t("workIntegration.runs.scanned", { messages: run.messagesScanned, minutes: run.minutesCount }) }}
-            · {{ t("workIntegration.runs.created", { n: run.itemsNew }) }}
+            {{ t("workIntegration.runs.created", { n: run.itemsNew }) }}
             · {{ t("workIntegration.runs.merged", { n: run.itemsMerged }) }}
             <!-- 只表达「任务项被跳过」；来源级跳过在各来源行里显示 -->
             <template v-if="run.itemsSkipped > 0">
@@ -1500,18 +1374,27 @@ onBeforeUnmount(() => {
               class="flex flex-wrap items-center gap-x-2"
               :data-source="source.id"
             >
-              <!-- 多链接来源自带 label；内置来源用固定枚举文案 -->
+              <!-- 已停用来源（群聊 / 私聊 / 纪要）后端固定回 skipped + source_disabled -->
               <span class="text-[var(--color-mut)]">
                 {{ source.label || t(`workIntegration.runs.sources.${source.id}`) }}
               </span>
-              <span :class="sourceTone(source.status)">
-                {{
-                  source.status === "ok"
-                    ? t("workIntegration.runs.sourceStatus.ok", { n: source.count })
-                    : t(`workIntegration.runs.sourceStatus.${source.status}`)
-                }}
+              <span
+                v-if="source.status === 'skipped' && source.reason === WORK_SOURCE_DISABLED_REASON"
+                data-source-disabled
+                class="text-[var(--color-mut)]"
+              >
+                {{ t("workIntegration.runs.sourceStatus.disabled") }}
               </span>
-              <span v-if="source.reason" class="text-[var(--color-dim)]">{{ sourceReason(source.reason) }}</span>
+              <template v-else>
+                <span :class="sourceTone(source.status)">
+                  {{
+                    source.status === "ok"
+                      ? t("workIntegration.runs.sourceStatus.ok", { n: source.count })
+                      : t(`workIntegration.runs.sourceStatus.${source.status}`)
+                  }}
+                </span>
+                <span v-if="source.reason" class="text-[var(--color-dim)]">{{ sourceReasonText(source) }}</span>
+              </template>
             </li>
           </ul>
           <p v-if="run.error" class="mt-1 text-[var(--color-del)]">
@@ -1786,7 +1669,7 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
-        <!-- 飞书文档地址：多条，各自独立间隔与扫描结果 -->
+        <!-- 飞书文档参考材料：只作推进时的参考，不再按间隔扫描 -->
         <section data-settings="links" class="flex flex-col gap-2">
           <div class="flex items-center gap-2">
             <p class="text-[13px] text-[var(--color-txt)]">{{ t("workIntegration.links.title") }}</p>
@@ -1838,29 +1721,6 @@ onBeforeUnmount(() => {
                 />
                 {{ t("workIntegration.links.enabled") }}
               </label>
-              <span class="flex items-center gap-1">
-                <span>{{ t("workIntegration.links.interval") }}</span>
-                <select
-                  data-link-field="interval"
-                  class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-1.5 py-0.5"
-                  :aria-label="t('workIntegration.links.interval')"
-                  :value="link.intervalMinutes"
-                  @change="onDocInterval(link, $event)"
-                >
-                  <option v-for="minutes in INTERVALS" :key="minutes" :value="minutes">
-                    {{ minutes }} min
-                  </option>
-                </select>
-              </span>
-              <span :data-link-status="linkStatusKey(link)" :class="linkStatusTone(link)">
-                {{ linkStatusLabel(link) }}
-              </span>
-              <span v-if="store.linkOutcome(link.id)?.reason" class="text-[var(--color-dim)]">
-                {{ linkReason(store.linkOutcome(link.id)!.reason!) }}
-              </span>
-              <span v-if="link.lastScannedAt" class="text-[var(--color-dim)]">
-                {{ new Date(link.lastScannedAt).toLocaleString() }}
-              </span>
               <span class="flex-1" />
               <Button size="sm" variant="ghost" data-action="remove-link" @click="onRemoveDoc(link)">
                 {{ t("workIntegration.actions.remove") }}
@@ -1902,20 +1762,6 @@ onBeforeUnmount(() => {
                 />
                 {{ t("workIntegration.links.enabled") }}
               </label>
-              <span class="flex items-center gap-1">
-                <span>{{ t("workIntegration.links.interval") }}</span>
-                <select
-                  data-link-draft-field="interval"
-                  class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-1.5 py-0.5"
-                  :aria-label="t('workIntegration.links.interval')"
-                  :value="linkDraft.intervalMinutes"
-                  @change="onDraftInterval"
-                >
-                  <option v-for="minutes in INTERVALS" :key="minutes" :value="minutes">
-                    {{ minutes }} min
-                  </option>
-                </select>
-              </span>
               <span v-if="draftUrlError" data-link-draft-error class="text-[var(--color-accent-2)]">
                 {{ draftUrlError }}
               </span>
@@ -1935,67 +1781,6 @@ onBeforeUnmount(() => {
               </Button>
             </div>
           </article>
-        </section>
-
-        <!-- 忽略项：命中会话/应用/机器人名的消息在送模型前就被丢弃，已有任务不删 -->
-        <section data-settings="ignore" class="flex flex-col gap-2">
-          <div class="flex items-center gap-2">
-            <p class="text-[13px] text-[var(--color-txt)]">{{ t("workIntegration.ignore.title") }}</p>
-            <span data-ignore-count class="text-[11px] tabular-nums text-[var(--color-mut)]">
-              {{ t("workIntegration.ignore.count", { n: ignoreSources.length, max: MAX_WORK_IGNORE_SOURCES }) }}
-            </span>
-          </div>
-          <p class="text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.ignore.hint") }}</p>
-          <p v-if="!ignoreSources.length" data-ignore-empty class="py-2 text-[12px] text-[var(--color-mut)]">
-            {{ t("workIntegration.ignore.empty") }}
-          </p>
-          <ul v-else class="flex flex-col gap-1.5">
-            <li
-              v-for="name in ignoreSources"
-              :key="name"
-              :data-ignore-name="name"
-              class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] px-2.5 py-1.5 text-[12px] text-[var(--color-txt)]"
-            >
-              <span class="min-w-0 flex-1 truncate">{{ name }}</span>
-              <Button
-                size="sm"
-                variant="ghost"
-                data-action="remove-ignore"
-                :disabled="ignoreSaving"
-                :aria-label="t('workIntegration.ignore.remove', { name })"
-                @click="onRemoveIgnore(name)"
-              >
-                {{ t("workIntegration.actions.remove") }}
-              </Button>
-            </li>
-          </ul>
-          <div class="flex flex-wrap items-center gap-2">
-            <Input
-              :model-value="ignoreDraft"
-              data-ignore-field="draft"
-              class="h-8 w-[240px]"
-              :aria-label="t('workIntegration.ignore.addLabel')"
-              :placeholder="t('workIntegration.ignore.placeholder')"
-              :disabled="ignoreAtLimit"
-              @update:model-value="(value) => onIgnoreDraft(String(value))"
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              data-action="add-ignore"
-              :disabled="!canAddIgnore"
-              @click="onAddIgnore"
-            >
-              {{ t("workIntegration.ignore.add") }}
-            </Button>
-          </div>
-          <p v-if="ignoreDraftBlockedReason" data-ignore-draft-error class="text-[12px] text-[var(--color-accent-2)]">
-            {{ ignoreDraftBlockedReason }}
-          </p>
-          <!-- 保存失败就地显示原因，不静默吞掉 -->
-          <p v-if="ignoreError" data-ignore-error class="text-[12px] text-[var(--color-del)]">
-            {{ ignoreError }}
-          </p>
         </section>
 
         <!-- 整理用模型：只影响飞书任务的整理请求，默认跟随全局默认模型 -->

@@ -54,12 +54,6 @@ function readExpandedSections(): ExpandedSections {
   }
 }
 
-/** 单条来源链接最近一次扫描的结局（由最近一次收集记录里的 `link:<id>` 反查） */
-export type WorkLinkOutcome =
-  | { status: "ok"; count: number; reason: string | null }
-  | { status: "empty"; count: 0; reason: string | null }
-  | { status: "skipped" | "denied" | "failed"; count: 0; reason: string | null };
-
 function rangeBounds(range: WorkRange): { from?: number; to?: number } {
   const now = new Date();
   if (range === "all") {
@@ -379,23 +373,6 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     await loadMemory();
   }
 
-  /** 最近一次收集里某条链接来源的结局；找不到表示还没扫过 */
-  function linkOutcome(linkId: string): WorkLinkOutcome | null {
-    for (const run of runs.value) {
-      const hit = run.sources.find((source) => source.id === `link:${linkId}`);
-      if (!hit) {
-        continue;
-      }
-      if (hit.status === "ok") {
-        return hit.count > 0
-          ? { status: "ok", count: hit.count, reason: hit.reason }
-          : { status: "empty", count: 0, reason: hit.reason };
-      }
-      return { status: hit.status, count: 0, reason: hit.reason };
-    }
-    return null;
-  }
-
   /** 推进结果：materials 用于「缺文档 / 无权限」非阻断提示 */
   type WorkAdvanceOutcome = {
     ok: boolean;
@@ -506,7 +483,6 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     setItemKind,
     saveMemory,
     removeMemory,
-    linkOutcome,
     subscribe,
   };
 });

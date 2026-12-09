@@ -66,6 +66,12 @@ interface FakeProject {
   items: FakeWorkItem[];
 }
 
+/**
+ * 这些用例覆盖读取实现的完整口径（需求 + 缺陷）。
+ * 生产收集流程默认只读需求（`DEFAULT_READ_KINDS`），所以这里显式声明要读两类。
+ */
+const BOTH_KINDS = ["requirement", "defect"] as const;
+
 const REQUIREMENT_STATUSES = [
   { name: "未开始", key: "to_be_started" },
   { name: "进行中", key: "doing" },
@@ -390,7 +396,7 @@ describe("飞书项目：类型与状态口径", () => {
       items: [requirement({ id: 5, typeKey: "prd", name: "产品需求 5" })],
     });
     const { exec, calls } = fakeExec([project]);
-    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
     expect(items.map((item) => item.typeKey)).toEqual(["prd"]);
     // 停用类型连 meta-fields 都不查
@@ -524,7 +530,7 @@ describe("飞书项目：需求状态口径（开始 / 进行中）", () => {
       ],
     });
     const { exec, calls } = fakeExec([project]);
-    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
     expect(items.map((item) => item.id)).toEqual(["1", "2"]);
     // 白名单写进 MQL（不是本地丢弃），且不再带流程节点条件
@@ -551,7 +557,7 @@ describe("飞书项目：需求状态口径（开始 / 进行中）", () => {
       items: [requirement({ id: 1, statusLabel: "待办", statusKey: "todo" })],
     });
     const { exec, calls } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       STATE_FILTER_UNVERIFIED,
     );
     // 口径没核实就不发业务查询
@@ -563,6 +569,28 @@ describe("飞书项目：需求状态口径（开始 / 进行中）", () => {
     // 功能需求流程里没有「进行中」：只查「开始」，不写不存在的状态名
     expect(requirementStateLabelsOf(["开始", "需求导入", "已终止"])).toEqual(["开始"]);
     expect(requirementStateLabelsOf(["产品评审", "开发中", "已完成"])).toBeNull();
+  });
+});
+
+describe("飞书项目：默认只读需求（缺陷不再收集）", () => {
+  it("不传 kinds 时只查需求类型：缺陷类型连字段接口都不问", async () => {
+    const project = fakeProject({
+      items: [requirement({ id: 1 }), workItem({ id: 2, name: "缺陷也要读吗" })],
+    });
+    const { exec, calls } = fakeExec([project]);
+
+    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+
+    // 只落需求；缺陷即使状态符合口径也不读
+    expect(items.map((item) => item.kind)).toEqual(["requirement"]);
+    // 缺陷类型的 MQL 一次都不发
+    const mqls = calls
+      .filter((args) => args[1] === "query" && args.includes("--mql"))
+      .map((args) => args[args.indexOf("--mql") + 1]!);
+    expect(mqls.every((mql) => mql.includes("FROM `proj_a`.`story`"))).toBe(true);
+    expect(calls.some((args) => args.includes("issue") && args.includes("--work-item-type"))).toBe(
+      false,
+    );
   });
 });
 
@@ -581,7 +609,7 @@ describe("飞书项目：缺陷口径（已确认且未完成）", () => {
       ],
     });
     const { exec, calls } = fakeExec([project]);
-    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
     expect(items.map((item) => item.id)).toEqual(["1", "2", "3"]);
     const mqls = calls
@@ -608,7 +636,7 @@ describe("飞书项目：缺陷口径（已确认且未完成）", () => {
       items: [workItem({ id: 1, statusLabel: "待排查", statusKey: "triage" })],
     });
     const { exec, calls } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       STATE_FILTER_UNVERIFIED,
     );
     expect(calls.some((args) => args[1] === "query")).toBe(false);
@@ -621,7 +649,7 @@ describe("飞书项目：缺陷口径（已确认且未完成）", () => {
       items: [workItem({ id: 1 })],
     });
     const { exec } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       STATE_FILTER_UNVERIFIED,
     );
   });
@@ -639,7 +667,7 @@ describe("飞书项目：读取（假 runner）", () => {
       ],
     });
     const { exec, calls } = fakeExec([project]);
-    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
     expect(items).toHaveLength(3);
     const byId = new Map(items.map((item) => [item.id, item]));
@@ -668,7 +696,7 @@ describe("飞书项目：读取（假 runner）", () => {
       ],
     });
     const { exec } = fakeExec([project]);
-    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
     expect(items).toHaveLength(2);
     expect(new Set(items.map((item) => item.typeKey))).toEqual(new Set(["issue", "story"]));
   });
@@ -681,8 +709,8 @@ describe("飞书项目：读取（假 runner）", () => {
     projectB.items = [workItem({ id: 99, projectKey: "proj_b" })];
     const { exec: execA } = fakeExec([projectA]);
     const { exec: execB } = fakeExec([projectB]);
-    const itemsA = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec: execA } });
-    const itemsB = await readProjectWorkItems({ projectKey: "proj_b", deps: { exec: execB } });
+    const itemsA = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec: execA } });
+    const itemsB = await readProjectWorkItems({ projectKey: "proj_b", kinds: BOTH_KINDS, deps: { exec: execB } });
     expect(itemsA[0]!.projectKey).toBe("proj_a");
     expect(itemsB[0]!.projectKey).toBe("proj_b");
     expect(projectWorkItemKey(itemsA[0]!)).not.toBe(projectWorkItemKey(itemsB[0]!));
@@ -697,7 +725,7 @@ describe("飞书项目：读取（假 runner）", () => {
       items,
     });
     const { exec, calls } = fakeExec([project]);
-    const read = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    const read = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
     // 缺陷 123 条（需求类型不在空间里）：负责、参与各翻 3 页，ID 唯一（合并后仍是 123）
     expect(read).toHaveLength(123);
@@ -719,7 +747,7 @@ describe("飞书项目：失败必须可区分（绝不当成功 0 条）", () =
       stderr: "bash: line 1: exec: meegle: not found",
       spawnError: null,
     });
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       "meegle_cli_missing",
     );
   });
@@ -731,7 +759,7 @@ describe("飞书项目：失败必须可区分（绝不当成功 0 条）", () =
       stderr: "Note: Not logged in. Run `meegle auth login`",
       spawnError: null,
     });
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       "meegle_not_logged_in",
     );
   });
@@ -745,7 +773,7 @@ describe("飞书项目：失败必须可区分（绝不当成功 0 条）", () =
       }),
       spawnError: null,
     });
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       "meegle_no_access",
     );
   });
@@ -757,7 +785,7 @@ describe("飞书项目：失败必须可区分（绝不当成功 0 条）", () =
       stderr: "boom",
       spawnError: null,
     });
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       "meegle_cli_failed",
     );
   });
@@ -770,7 +798,7 @@ describe("飞书项目：失败必须可区分（绝不当成功 0 条）", () =
       ],
     });
     const { exec } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
       MEEGLE_TYPE_UNRESOLVED,
     );
   });
@@ -788,7 +816,7 @@ describe("飞书项目：失败必须可区分（绝不当成功 0 条）", () =
       }
       return exec(args);
     };
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", deps: { exec: broken } }))).toBe(
+    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec: broken } }))).toBe(
       "meegle_query_incomplete",
     );
   });
@@ -837,6 +865,7 @@ describe("飞书项目：按工单 ID 复查上游状态", () => {
         { typeKey: "story", id: "12" },
         { typeKey: "issue", id: "21" },
       ],
+      kinds: BOTH_KINDS,
       deps: { exec },
     });
 

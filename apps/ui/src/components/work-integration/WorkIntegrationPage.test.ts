@@ -274,6 +274,31 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
+  it("没选项目空间时任务空态给引导，点按钮切到设置", async () => {
+    installApi(true);
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    expect(wrapper.find("[data-project-missing]").text()).toContain("还没有选择飞书项目空间");
+    await wrapper.find('[data-action="go-settings"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-settings="project"]').exists()).toBe(true);
+
+    wrapper.unmount();
+  });
+
+  it("已选项目空间时任务空态不出现项目引导", async () => {
+    installApi(true, {
+      status: vi.fn(async () => statusOf(true, { settings: settingsOf({ projectKey: "ips_project" }) })),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    expect(wrapper.find("[data-project-missing]").exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
   it("未登录时「立即收集」禁用", async () => {
     installApi(false);
     const wrapper = mount(WorkIntegrationPage);
@@ -779,39 +804,34 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
-  it("多来源链接逐条显示最近扫描结果与原因，单条失败不影响其它条", async () => {
+  it("文档地址只作推进参考材料：逐条列出现有文档，不显示扫描间隔与扫描状态", async () => {
     installApi(true, {
       status: vi.fn(async () =>
         statusOf(true, {
           settings: settingsOf({
             docSources: [
               { id: "l1", url: "https://a.feishu.cn/docx/1", label: "迭代看板", intervalMinutes: 60, enabled: true, lastScannedAt: 100 },
-              { id: "l2", url: "https://a.feishu.cn/sheets/2", label: "缺陷表", intervalMinutes: 30, enabled: true, lastScannedAt: 100 },
-              { id: "l3", url: "https://a.feishu.cn/base/3", label: "未扫过", intervalMinutes: 30, enabled: false, lastScannedAt: null },
+              { id: "l2", url: "https://a.feishu.cn/sheets/2", label: "需求表", intervalMinutes: 30, enabled: false, lastScannedAt: null },
             ],
           }),
         }),
       ),
-      listRuns: vi.fn(async () => [
-        runOf([
-          { id: "link:l1" as const, status: "failed" as const, count: 0, reason: "source_unsupported", label: "迭代看板" },
-          { id: "link:l2" as const, status: "ok" as const, count: 0, reason: null, label: "缺陷表" },
-        ]),
-      ]),
     });
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    expect(wrapper.findAll("[data-link-id]")).toHaveLength(3);
-    const statusOf_ = (id: string) => wrapper.find(`[data-link-id="${id}"] [data-link-status]`);
-    expect(statusOf_("l1").attributes("data-link-status")).toBe("unsupported");
-    expect(statusOf_("l1").text()).toContain("类型暂不支持");
-    expect(wrapper.find('[data-link-id="l1"]').text()).toContain("还没接入读取");
-    // 另一条 0 条成功要显示「暂无任务」，不能被拖成同一种失败
-    expect(statusOf_("l2").attributes("data-link-status")).toBe("empty");
-    expect(statusOf_("l2").text()).toContain("暂无任务");
-    expect(statusOf_("l3").attributes("data-link-status")).toBe("never");
+    const rows = wrapper.findAll("[data-link-id]");
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => (row.find('[data-link-field="label"]').element as HTMLInputElement).value)).toEqual([
+      "迭代看板",
+      "需求表",
+    ]);
+    // 后端已不再扫描：间隔与扫描状态都不再渲染
+    expect(wrapper.find('[data-link-field="interval"]').exists()).toBe(false);
+    expect(wrapper.find("[data-link-status]").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("扫描间隔");
+    expect(wrapper.text()).not.toContain("尚未扫描");
 
     wrapper.unmount();
   });
@@ -864,11 +884,6 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     const toggled = api.setDocSources.mock.calls.at(-1)?.[0] as Array<{ enabled: boolean }>;
     expect(toggled[0]?.enabled).toBe(false);
-
-    await wrapper.find("[data-link-id] [data-link-field='interval']").setValue("180");
-    await flushPromises();
-    const intervals = api.setDocSources.mock.calls.at(-1)?.[0] as Array<{ intervalMinutes: number }>;
-    expect(intervals[0]?.intervalMinutes).toBe(180);
 
     wrapper.unmount();
   });
@@ -1306,26 +1321,26 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
-  it("设置页说明只读取飞书文档内容用于找与「我」相关的任务", async () => {
+  it("设置页说明文档只作推进参考材料，不再定期扫描", async () => {
     installApi(true);
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    expect(wrapper.text()).toContain("只读取这些飞书文档的内容");
-    expect(wrapper.text()).toContain("不影响其它文档");
+    expect(wrapper.text()).toContain("只在推进需求时按相关性读取");
+    expect(wrapper.text()).toContain("不会阻断推进");
 
     wrapper.unmount();
   });
 
-  it("收集记录逐条列出各来源的结局：成功 / 跳过 / 无权 / 读取失败", async () => {
+  it("收集记录：停用来源显示「已停用」，项目来源照常显示读到的需求条数", async () => {
     installApi(true, {
       listRuns: vi.fn(async () => [
         runOf([
-          { id: "group_mention" as const, status: "ok" as const, count: 2, reason: null },
-          { id: "dm" as const, status: "denied" as const, count: 0, reason: "lark_permission_denied" },
-          { id: "meeting_minutes" as const, status: "failed" as const, count: 0, reason: "lark_timeout" },
-          { id: "feishu_project" as const, status: "skipped" as const, count: 0, reason: "scope_unverified" },
+          { id: "group_mention" as const, status: "skipped" as const, count: 0, reason: "source_disabled" },
+          { id: "dm" as const, status: "skipped" as const, count: 0, reason: "source_disabled" },
+          { id: "meeting_minutes" as const, status: "skipped" as const, count: 0, reason: "source_disabled" },
+          { id: "feishu_project" as const, status: "ok" as const, count: 3, reason: null },
         ]),
       ]),
     });
@@ -1333,30 +1348,36 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await openTab(wrapper, "runs");
 
-    const text = wrapper.text();
-    expect(text).toContain("群聊 @ 我");
-    expect(text).toContain("已查询 2 条");
-    expect(text).toContain("无权读取");
-    expect(text).toContain("读取失败");
-    expect(text).toContain("读取飞书超时");
-    expect(text).toContain("已跳过");
+    // 三个停用来源固定 skipped + source_disabled：显示「已停用」，不能像「查了 0 条」
+    expect(wrapper.findAll("[data-source-disabled]")).toHaveLength(3);
     expect(wrapper.findAll("[data-source]")).toHaveLength(4);
+    expect(wrapper.find('[data-source="group_mention"]').text()).toContain("已停用");
+    expect(wrapper.text()).not.toContain("已查询 0 条");
+    // 项目来源照常显示条数
+    expect(wrapper.find('[data-source="feishu_project"]').text()).toContain("已查询 3 条");
 
     wrapper.unmount();
   });
 
-  it("缺 scope 的来源显示缺哪个权限，不露出原始 i18n 键", async () => {
+  it("整批失败是「没选项目空间」时给出明确引导，不显示原因码", async () => {
+    installApi(true, {
+      listRuns: vi.fn(async () => [runOf([], { ok: false, error: "project_not_configured" })]),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openTab(wrapper, "runs");
+
+    expect(wrapper.text()).toContain("还没有选择飞书项目空间");
+    expect(wrapper.text()).toContain("「飞书项目空间」");
+    expect(wrapper.text()).not.toContain("project_not_configured");
+
+    wrapper.unmount();
+  });
+
+  it("项目来源的失败原因用可读文案，不露 meegle 原因码", async () => {
     installApi(true, {
       listRuns: vi.fn(async () => [
-        runOf([
-          { id: "group_mention" as const, status: "skipped" as const, count: 0, reason: "scope_not_granted:search:message" },
-          {
-            id: "dm" as const,
-            status: "skipped" as const,
-            count: 0,
-            reason: "scope_not_granted:search:message,im:message.p2p_msg:get_as_user",
-          },
-        ]),
+        runOf([{ id: "feishu_project" as const, status: "skipped" as const, count: 0, reason: "meegle_cli_missing" }]),
       ]),
     });
     const wrapper = mount(WorkIntegrationPage);
@@ -1364,8 +1385,8 @@ describe("WorkIntegrationPage", () => {
     await openTab(wrapper, "runs");
 
     const text = wrapper.text();
-    expect(text).toContain("缺少 search:message");
-    expect(text).toContain("缺少 search:message, im:message.p2p_msg:get_as_user");
+    expect(text).toContain("没找到 meegle CLI");
+    expect(text).not.toContain("meegle_cli_missing");
     expect(text).not.toContain("workIntegration.");
 
     wrapper.unmount();
@@ -1780,123 +1801,15 @@ describe("WorkIntegrationPage", () => {
   });
 });
 
-describe("WorkIntegrationPage 忽略项", () => {
-  /** 默认三项与主进程默认值一致；夹具里显式给数组，与真实后端返回一致 */
-  const DEFAULTS = ["Zen Cli", "Reynold Agent", "假勤"];
-
-  it("默认展示三个忽略项与应用/机器人说明", async () => {
-    installApi(true, { status: vi.fn(async () => statusOf(true, { settings: settingsOf({ ignoreSources: DEFAULTS }) })) });
-    const wrapper = mount(WorkIntegrationPage);
-    await flush();
-    await openTab(wrapper, "settings");
-
-    const rows = wrapper.findAll("[data-ignore-name]");
-    expect(rows.map((row) => row.attributes("data-ignore-name"))).toEqual(DEFAULTS);
-    expect(wrapper.find("[data-ignore-count]").text()).toBe("已设置 3/40");
-    expect(wrapper.find('[data-settings="ignore"]').text()).toContain("送给模型整理之前被忽略");
-    expect(wrapper.find('[data-settings="ignore"]').text()).toContain("不会删除已有任务");
-
-    wrapper.unmount();
-  });
-
-  it("添加时发出去空格后的 ignoreSources", async () => {
-    const api = installApi(true, { status: vi.fn(async () => statusOf(true, { settings: settingsOf({ ignoreSources: DEFAULTS }) })) });
-    const wrapper = mount(WorkIntegrationPage);
-    await flush();
-    await openTab(wrapper, "settings");
-
-    await wrapper.find('[data-ignore-field="draft"]').setValue("  新机器人  ");
-    await flush();
-    await wrapper.find('[data-action="add-ignore"]').trigger("click");
-    await flush();
-
-    expect(api.setSettings).toHaveBeenCalledWith({ ignoreSources: [...DEFAULTS, "新机器人"] });
-    expect(
-      wrapper.findAll("[data-ignore-name]").map((row) => row.attributes("data-ignore-name")),
-    ).toEqual([...DEFAULTS, "新机器人"]);
-    expect((wrapper.find('[data-ignore-field="draft"]').element as HTMLInputElement).value).toBe("");
-
-    wrapper.unmount();
-  });
-
-  it("逐条删除只移除命中的那一条", async () => {
-    const api = installApi(true, { status: vi.fn(async () => statusOf(true, { settings: settingsOf({ ignoreSources: DEFAULTS }) })) });
-    const wrapper = mount(WorkIntegrationPage);
-    await flush();
-    await openTab(wrapper, "settings");
-
-    await wrapper.find('[data-ignore-name="假勤"] [data-action="remove-ignore"]').trigger("click");
-    await flush();
-
-    expect(api.setSettings).toHaveBeenCalledWith({ ignoreSources: ["Zen Cli", "Reynold Agent"] });
-    expect(wrapper.findAll("[data-ignore-name]")).toHaveLength(2);
-
-    wrapper.unmount();
-  });
-
-  it("重复项（大小写 / 空格不敏感）被拦住，不发保存请求", async () => {
-    const api = installApi(true, { status: vi.fn(async () => statusOf(true, { settings: settingsOf({ ignoreSources: DEFAULTS }) })) });
-    const wrapper = mount(WorkIntegrationPage);
-    await flush();
-    await openTab(wrapper, "settings");
-
-    await wrapper.find('[data-ignore-field="draft"]').setValue("zencli");
-    await flush();
-
-    expect(wrapper.find('[data-action="add-ignore"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.find("[data-ignore-draft-error]").text()).toContain("已在忽略名单里");
-    await wrapper.find('[data-action="add-ignore"]').trigger("click");
-    await flush();
-    expect(api.setSettings).not.toHaveBeenCalled();
-
-    wrapper.unmount();
-  });
-
-  it("达到 40 条上限时禁用添加并说明原因", async () => {
-    const many = Array.from({ length: 40 }, (_, index) => `机器人 ${index + 1}`);
-    installApi(true, { status: vi.fn(async () => statusOf(true, { settings: settingsOf({ ignoreSources: many }) })) });
-    const wrapper = mount(WorkIntegrationPage);
-    await flush();
-    await openTab(wrapper, "settings");
-
-    expect(wrapper.findAll("[data-ignore-name]")).toHaveLength(40);
-    expect(wrapper.find("[data-ignore-draft-error]").text()).toContain("最多 40 个忽略项");
-    expect(wrapper.find('[data-action="add-ignore"]').attributes("disabled")).toBeDefined();
-    expect((wrapper.find('[data-ignore-field="draft"]').element as HTMLInputElement).disabled).toBe(true);
-
-    wrapper.unmount();
-  });
-
-  it("保存失败时就地显示原因，名单保持原样", async () => {
-    installApi(true, {
-      status: vi.fn(async () => statusOf(true, { settings: settingsOf({ ignoreSources: DEFAULTS }) })),
-      setSettings: vi.fn(async () => {
-        throw new Error("bridge closed");
-      }),
-    });
-    const wrapper = mount(WorkIntegrationPage);
-    await flush();
-    await openTab(wrapper, "settings");
-
-    await wrapper.find('[data-ignore-field="draft"]').setValue("新机器人");
-    await flush();
-    await wrapper.find('[data-action="add-ignore"]').trigger("click");
-    await flush();
-
-    expect(wrapper.find("[data-ignore-error]").text()).toContain("保存失败：bridge closed");
-    expect(wrapper.findAll("[data-ignore-name]")).toHaveLength(3);
-
-    wrapper.unmount();
-  });
-
-  it("忽略项区块不影响既有设置区块", async () => {
+describe("WorkIntegrationPage 设置页只保留有效控件", () => {
+  it("不再渲染已无效的控件：忽略项 / 文档扫描间隔 / 文档扫描状态 / 回溯窗口", async () => {
     installApi(true, {
       status: vi.fn(async () =>
         statusOf(true, {
           settings: settingsOf({
-            ignoreSources: DEFAULTS,
+            ignoreSources: ["Zen Cli"],
             docSources: [
-              { id: "l1", url: "https://a.feishu.cn/docx/1", label: "需求", intervalMinutes: 30, enabled: true, lastScannedAt: null },
+              { id: "l1", url: "https://a.feishu.cn/docx/1", label: "需求", intervalMinutes: 30, enabled: true, lastScannedAt: 100 },
             ],
           }),
         }),
@@ -1906,10 +1819,48 @@ describe("WorkIntegrationPage 忽略项", () => {
     await flush();
     await openTab(wrapper, "settings");
 
-    expect(wrapper.find('[data-settings="ignore"]').exists()).toBe(true);
+    // 忽略项只作用于聊天消息，聊天来源已停用 → 控件下掉
+    expect(wrapper.find('[data-settings="ignore"]').exists()).toBe(false);
+    expect(wrapper.find("[data-ignore-count]").exists()).toBe(false);
+    expect(wrapper.find('[data-action="add-ignore"]').exists()).toBe(false);
+    // 文档不再按间隔扫描 → 不显示间隔与扫描状态
+    expect(wrapper.find('[data-link-field="interval"]').exists()).toBe(false);
+    expect(wrapper.find("[data-link-status]").exists()).toBe(false);
+    // 回溯窗口没有入口
+    expect(wrapper.text()).not.toContain("单次回溯");
+    // 保留的区块还在：项目、文档材料、时段、整理模型
+    expect(wrapper.find('[data-settings="project"]').exists()).toBe(true);
     expect(wrapper.find('[data-settings="links"]').exists()).toBe(true);
-    expect(wrapper.findAll("[data-link-id]")).toHaveLength(1);
     expect(wrapper.find('[data-settings="schedule"]').exists()).toBe(true);
+    expect(wrapper.find('[data-settings="extract-model"]').exists()).toBe(true);
+
+    wrapper.unmount();
+  });
+
+  it("文档材料仍可删除：只移除命中的那一条", async () => {
+    const api = installApi(true, {
+      status: vi.fn(async () =>
+        statusOf(true, {
+          settings: settingsOf({
+            docSources: [
+              { id: "l1", url: "https://a.feishu.cn/docx/1", label: "需求", intervalMinutes: 30, enabled: true, lastScannedAt: null },
+              { id: "l2", url: "https://a.feishu.cn/docx/2", label: "设计", intervalMinutes: 30, enabled: true, lastScannedAt: null },
+            ],
+          }),
+        }),
+      ),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flush();
+    await openTab(wrapper, "settings");
+
+    expect(wrapper.findAll("[data-link-id]")).toHaveLength(2);
+    await wrapper.find('[data-link-id="l1"] [data-action="remove-link"]').trigger("click");
+    await flush();
+
+    const kept = api.setDocSources.mock.calls.at(-1)?.[0] as Array<{ id: string }>;
+    expect(kept.map((entry) => entry.id)).toEqual(["l2"]);
+    expect(wrapper.findAll("[data-link-id]")).toHaveLength(1);
 
     wrapper.unmount();
   });

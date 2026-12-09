@@ -337,42 +337,20 @@ describe("推进材料：任务来源摘录 + 命中的配置文档", () => {
   });
 });
 
-describe("收集记录：链接来源可被推进复用", () => {
-  it("文档来源读到的内容落成 kind=link 的来源（带 URL），推进时按该 URL 回读", async () => {
+describe("文档地址只作推进材料，不再产生任务", () => {
+  it("只配了文档地址：收集报未配置项目，不读文档、不调模型、不建任务", async () => {
     state.settings = baseSettings({ workspacePath: tmpdir(), docSources: [docSource()] });
     state.docs[docSource().url] = { title: "登录模块需求文档", content: "需求：补齐登录模块单测" };
-    const run = await collectNow({
-      trigger: "manual",
-      deps: {
-        extract: async () => ({
-          text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
-          finishReason: "stop",
-        }),
-      },
-    });
-    expect(run.ok).toBe(true);
+    const extract = vi.fn();
 
-    const item = listItems({ ownerOpenId: "ou_self" })[0]!;
-    expect(item.sources[0]).toMatchObject({
-      kind: "link",
-      url: docSource().url,
-      sourceName: "文档·登录模块需求文档",
-    });
+    const run = await collectNow({ trigger: "manual", deps: { extract } });
 
-    advanceState.runAgentRequest.mockClear();
-    const readDoc = vi.fn(async (_url: string) => ({
-      token: "t",
-      title: "登录模块需求文档",
-      content: "需求：补齐登录模块单测",
-    }));
-    const result = await advanceItem({
-      ownerOpenId: "ou_self",
-      itemId: item.id,
-      trigger: "manual",
-      readDoc,
-    });
-    expect(result.ok).toBe(true);
-    expect(readDoc.mock.calls[0]?.[0]).toBe(docSource().url);
+    expect(run.ok).toBe(false);
+    expect(run.error).toBe("project_not_configured");
+    // 文档不再被当成任务来源：既没读文档，也没调模型
+    expect(state.messages.filter((entry) => entry.startsWith("scan:"))).toEqual([]);
+    expect(extract).not.toHaveBeenCalled();
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 });
 
@@ -405,19 +383,31 @@ describe("飞书项目：未接通时如实记录，不假装成功 0 条", () =
     expect(run?.error).toBe("project_unsupported");
   });
 
-  it("没配置项目地址：保持原有门禁（能力未验证 → 跳过），不影响其它来源", async () => {
+  it("没配置项目空间：直接报 project_not_configured，不回落到群聊/私聊/纪要", async () => {
     state.settings = baseSettings();
 
     const result = await collectNow({ trigger: "manual" });
 
-    expect(result.ok).toBe(true);
+    // 直接、可辨认地失败：不退化成「成功 0 条」，也不去查已停用的来源
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("project_not_configured");
     const run = listRuns("ou_self")[0];
-    expect(run?.sources.find((source) => source.id === "feishu_project")).toEqual({
+    expect(run?.sources.find((source) => source.id === "feishu_project")).toMatchObject({
       id: "feishu_project",
-      status: "skipped",
+      status: "failed",
       count: 0,
-      reason: "scope_unverified",
+      reason: "project_not_configured",
     });
+    // 三个聊天来源以「已停用」出现
+    expect(
+      run?.sources
+        .filter((source) => source.id !== "feishu_project")
+        .map((source) => [source.id, source.status, source.reason]),
+    ).toEqual([
+      ["group_mention", "skipped", "source_disabled"],
+      ["dm", "skipped", "source_disabled"],
+      ["meeting_minutes", "skipped", "source_disabled"],
+    ]);
   });
 });
 

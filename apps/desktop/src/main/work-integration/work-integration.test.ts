@@ -77,12 +77,7 @@ vi.mock("./settings", () => ({
   },
 }));
 
-import {
-  collectNow,
-  extractRetryBudget,
-  extractTokenBudget,
-  scanLinkSources,
-} from "./collector";
+import { collectNow, extractRetryBudget, extractTokenBudget } from "./collector";
 import {
   buildExtractPrompt,
   dedupeKeyOf,
@@ -101,6 +96,7 @@ import {
   finishRun,
   getItem,
   listItems,
+  listAutoAdvanceCandidates,
   listItemsPage,
   listRuns,
   mergeDuplicateItems,
@@ -136,6 +132,41 @@ const draft: WorkItemDraft = {
   kind: "code",
   intentClear: true,
 };
+
+/** 一条项目需求材料：收集的唯一来源（群聊/私聊/纪要已停用） */
+function projectItem(patch: Partial<ProjectWorkItem> = {}): ProjectWorkItem {
+  return {
+    projectKey: "proj_a",
+    typeKey: "issue",
+    id: "1",
+    title: "登录页偶发白屏",
+    kind: "requirement",
+    status: "进行中",
+    relations: ["owner", "participant"],
+    ownerSummary: "张三",
+    updatedAt: Date.parse("2026-12-01T00:00:00"),
+    url: "https://project.feishu.cn/proj_a/issue/detail/1",
+    ...patch,
+  };
+}
+
+/** 项目读取注入：断言按选的空问读取，返回给定需求 */
+function readProject(items: ProjectWorkItem[], projectKey = "proj_a") {
+  return vi.fn(async (key: string) => {
+    expect(key).toBe(projectKey);
+    return items;
+  });
+}
+
+/** 项目工单来源键：projectKey|typeKey|id */
+function projectSourceId(id: string, typeKey = "issue"): string {
+  return `proj_a|${typeKey}|${id}`;
+}
+
+/** 一条草稿：回指第 index 条项目材料 */
+function projectDraft(index: number, patch: Partial<WorkItemDraft> = {}): WorkItemDraft {
+  return { ...draft, sourceIndexes: [index], ...patch };
+}
 
 beforeEach(() => {
   state.db = new Database(":memory:");
@@ -624,8 +655,8 @@ describe("历史重复清理：mergeDuplicateItems", () => {
   });
 });
 
-describe("collector：只调用已授权 scope 的来源", () => {
-  it("未登录：不发起任何 lark 调用，也不产生任务项", async () => {
+describe("collector：只读飞书项目需求，聊天来源零调用", () => {
+  it("未登录：不发起任何读取，也不产生任务项", async () => {
     const result = await collectNow({
       trigger: "manual",
       deps: {
@@ -651,223 +682,179 @@ describe("collector：只调用已授权 scope 的来源", () => {
     expect(listRuns("ou_self")).toHaveLength(0);
   });
 
-  it("三个来源都已授权：各查一次，飞书项目零调用", async () => {
-    const result = await collectNow({ trigger: "manual" });
+  it("三个聊天来源已停用：零调用，只读一次项目需求", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    const readItems = readProject([projectItem()]);
+
+    const result = await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: readItems,
+        extract: async () => ({ text: '{"items":[]}', finishReason: "stop" }),
+      },
+    });
 
     expect(result.ok).toBe(true);
-    expect(state.calls).toEqual(["searchGroupMentions", "searchDms", "searchMinutes"]);
+    // 群 @我 / 私聊 / 纪要：连接口都不查；文档也不读
+    expect(state.calls.filter((call) => !call.startsWith("scan:"))).toEqual([]);
+    expect(readItems).toHaveBeenCalledTimes(1);
 
     const run = listRuns("ou_self")[0];
     expect(run?.sources).toEqual([
-      { id: "group_mention", status: "ok", count: 0, reason: null },
-      { id: "dm", status: "ok", count: 0, reason: null },
-      { id: "meeting_minutes", status: "ok", count: 0, reason: null },
-      // 飞书项目 scope 未经验证：不发请求
-      { id: "feishu_project", status: "skipped", count: 0, reason: "scope_unverified" },
+      { id: "group_mention", status: "skipped", count: 0, reason: "source_disabled" },
+      { id: "dm", status: "skipped", count: 0, reason: "source_disabled" },
+      { id: "meeting_minutes", status: "skipped", count: 0, reason: "source_disabled" },
+      { id: "feishu_project", status: "ok", count: 1, reason: null },
     ]);
+    // 遗留统计字段恒为 0（不再扫描消息）
+    expect(run?.messagesScanned).toBe(0);
+    expect(run?.chatCount).toBe(0);
+    expect(run?.minutesCount).toBe(0);
   });
 
-  it("缺 search:message：群@与私聊都不发请求，妙记照常，reason 带上缺失 scope", async () => {
-    state.granted = ["minutes:minutes.search:read", "minutes:minutes.artifacts:read"];
-    const result = await collectNow({ trigger: "manual" });
-
-    expect(result.ok).toBe(true);
-    // 只查了妙记
-    expect(state.calls).toEqual(["searchMinutes"]);
-    const run = listRuns("ou_self")[0];
-    expect(run?.sources.slice(0, 2)).toEqual([
-      { id: "group_mention", status: "skipped", count: 0, reason: "scope_not_granted:search:message" },
-      {
-        id: "dm",
-        status: "skipped",
-        count: 0,
-        reason: "scope_not_granted:search:message,im:message.p2p_msg:get_as_user",
-      },
-    ]);
-    // 来源级跳过不再冒充「任务项跳过」
-    expect(run?.itemsSkipped).toBe(0);
-  });
-
-  it("一个 scope 都没有：明确失败、零调用、不调模型", async () => {
-    state.granted = [];
+  it("没配置项目空间：project_not_configured，不查任何来源、不调模型", async () => {
+    state.settings = baseSettings();
     const extract = vi.fn();
-    const result = await collectNow({ trigger: "manual", deps: { extract } });
+    const readItems = vi.fn();
+
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { readProjectWorkItems: readItems, extract },
+    });
 
     expect(result.ok).toBe(false);
-    expect(result.error).toBe("no_granted_source");
+    expect(result.error).toBe("project_not_configured");
+    expect(readItems).not.toHaveBeenCalled();
+    expect(extract).not.toHaveBeenCalled();
     expect(state.calls).toEqual([]);
-    expect(extract).not.toHaveBeenCalled();
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
-    expect(run?.error).toBe("no_granted_source");
+    expect(run?.error).toBe("project_not_configured");
   });
 
-  it("私聊只收别人发的：来源名标为「私聊·对方」", async () => {
-    const extract = vi
-      .fn()
-      .mockResolvedValue({ text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }), finishReason: "stop" });
-    await collectNow({
+  it("项目读取失败：整批失败，原因码与可执行提示一起落库", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    const extract = vi.fn();
+
+    const result = await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([]),
-        searchDms: vi.fn().mockResolvedValue([
-          { ...message, messageId: "om_dm", chatName: "李四", sourceKind: "dm" },
-        ]),
+        readProjectWorkItems: async () => {
+          throw new Error("meegle_not_logged_in");
+        },
         extract,
       },
     });
 
-    expect(extract).toHaveBeenCalledTimes(1);
-    const prompt = extract.mock.calls[0]?.[0] as string;
-    expect(prompt).toContain("私聊（对方：李四）");
-
-    const sources = listItems({ ownerOpenId: "ou_self" })[0]?.sources ?? [];
-    expect(sources).toHaveLength(1);
-    expect(sources[0]?.sourceName).toBe("私聊·李四");
-  });
-
-  it("只拿到一条消息：只进模型一次，来源一条", async () => {
-    const extract = vi
-      .fn()
-      .mockResolvedValue({ text: JSON.stringify({ items: [draft] }), finishReason: "stop" });
-    await collectNow({
-      trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue([{ ...message }]), extract },
-    });
-    expect(extract).toHaveBeenCalledTimes(1);
-    const prompt = extract.mock.calls[0]?.[0] as string;
-    expect(prompt.split("你来补登录模块单测")).toHaveLength(2);
-    expect(listItems({ ownerOpenId: "ou_self" })[0]?.sources).toHaveLength(1);
-  });
-
-  it("消息读取失败不影响妙记：失败记 failed（不是无权），另一来源继续", async () => {
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockRejectedValue(new Error("lark_cli_failed")),
-        searchMinutes: vi.fn().mockResolvedValue([{ minuteToken: "mt_1", title: "周会", startedAt: Date.now() }]),
-        fetchMinuteArtifacts: vi.fn().mockResolvedValue([
-          { minuteToken: "mt_1", title: "周会", ownerName: null, startedAt: Date.now(), summary: "登录单测", todos: [] },
-        ]),
-        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
-      },
-    });
-    expect(result.ok).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("meegle_not_logged_in");
+    expect(extract).not.toHaveBeenCalled();
     const run = listRuns("ou_self")[0];
-    expect(run?.minutesCount).toBe(1);
-    // CLI 失败不是权限问题：状态是 failed，界面不能显示「无权读取」
-    expect(run?.sources.find((s) => s.id === "group_mention")).toEqual({
-      id: "group_mention",
-      status: "failed",
+    const project = run?.sources.find((source) => source.id === "feishu_project");
+    expect(project).toMatchObject({
+      id: "feishu_project",
+      status: "denied",
       count: 0,
-      reason: "lark_cli_failed",
+      reason: "meegle_not_logged_in",
     });
-    // 部分失败只体现在 sources，不写成批级 error（否则成功的批次下面挂一行红色错误）
-    expect(run?.error).toBeNull();
-  });
-
-  it("超时同样记为 failed，权限拒绝才是 denied", async () => {
-    await collectNow({
-      trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockRejectedValue(new Error("lark_timeout")),
-        searchDms: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-      },
-    });
-    const run = listRuns("ou_self")[0];
-    expect(run?.sources.find((s) => s.id === "group_mention")?.status).toBe("failed");
-    expect(run?.sources.find((s) => s.id === "dm")?.status).toBe("denied");
-    // 只有妙记查成了 → 整批仍算成功，且不写 error
-    expect(run?.ok).toBe(true);
-    expect(run?.error).toBeNull();
-  });
-
-  it("两个来源都为空：本批成功且 0 条，不调模型", async () => {
-    const extract = vi.fn();
-    const result = await collectNow({ trigger: "manual", deps: { extract } });
-
-    expect(result.ok).toBe(true);
-    expect(result.itemsNew).toBe(0);
-    expect(extract).not.toHaveBeenCalled();
-    const run = listRuns("ou_self")[0];
-    expect(run?.ok).toBe(true);
-    expect(run?.error).toBeNull();
-  });
-
-  it("多个来源全部被拒：批记录 ok=false 但列出每个来源的 denied 原因", async () => {
-    const extract = vi.fn();
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-        searchDms: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-        searchMinutes: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-        extract,
-      },
-    });
-    expect(extract).not.toHaveBeenCalled();
-    expect(result.itemsNew).toBe(0);
-    const run = listRuns("ou_self")[0];
-    // 查了但都没成：这不是「成功 0 条」，整批失败且 error 里带第一个失败码
-    expect(run?.sources.filter((s) => s.status === "denied")).toHaveLength(3);
-    expect(run?.ok).toBe(false);
-    expect(run?.error).toBe("lark_permission_denied");
+    // 登录类失败给可执行提示（去登录），不是一句「失败」
+    expect(project?.hint).toContain("meegle auth login");
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 
-  it("一个来源被拒、另一个成功 0 条：整批成功，不写批级 error", async () => {
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-        searchDms: vi.fn().mockResolvedValue([]),
-        searchMinutes: vi.fn().mockResolvedValue([]),
-      },
-    });
-    expect(result.ok).toBe(true);
-    const run = listRuns("ou_self")[0];
-    expect(run?.ok).toBe(true);
-    // 部分失败只在 sources 里体现；批级 error 会渲染成成功批次下面的一行红字
-    expect(run?.error).toBeNull();
-    expect(run?.sources.find((s) => s.id === "group_mention")).toEqual({
-      id: "group_mention",
-      status: "denied",
-      count: 0,
-      reason: "lark_permission_denied",
-    });
-    // 来源维度的跳过/失败不再塞进「任务项跳过」
-    expect(run?.itemsSkipped).toBe(0);
-  });
+  it("两次收集同一条需求：仍只有一条任务，来源不重复", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    const extract = vi.fn(async () => ({
+      text: JSON.stringify({
+        items: [{ ...draft, title: "登录页偶发白屏", sourceIndexes: [0] }],
+      }),
+      finishReason: "stop",
+    }));
 
-  it("两次收集同一条行动项：仍只有一条任务项", async () => {
-    const deps = {
-      searchGroupMentions: vi.fn().mockResolvedValue([message]),
-      extract: vi.fn().mockResolvedValue({ text: JSON.stringify({ items: [draft] }), finishReason: "stop" }),
-    };
-    await collectNow({ trigger: "manual", deps });
-    await collectNow({ trigger: "manual", deps });
+    for (let round = 0; round < 2; round += 1) {
+      await collectNow({
+        trigger: "manual",
+        deps: { readProjectWorkItems: readProject([projectItem()]), extract },
+      });
+    }
 
     const items = listItems({ ownerOpenId: "ou_self" });
     expect(items).toHaveLength(1);
     expect(items[0]?.sources).toHaveLength(1);
-    const runs = listRuns("ou_self");
-    expect(runs).toHaveLength(2);
-    // 两次运行时间戳可能同毫秒，按总数断言，不依赖排序
-    expect(runs.reduce((sum, run) => sum + run.itemsNew, 0)).toBe(1);
-    expect(runs.reduce((sum, run) => sum + run.itemsMerged, 0)).toBe(1);
+    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId("1"));
   });
 
-  it("整理失败只记失败批次，已有任务项不受影响", async () => {
-    const deps = {
-      searchGroupMentions: vi.fn().mockResolvedValue([message]),
-      extract: vi.fn().mockRejectedValue(new Error("model down")),
-    };
-    const result = await collectNow({ trigger: "manual", deps });
-    expect(result.ok).toBe(false);
-    // 失败原因带分类码：普通 Error 无法判定来源 → unknown
-    expect(result.error).toBe("extract_failed:unknown");
-    expect(listRuns("ou_self")[0]?.ok).toBe(false);
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+  it("整理失败只记失败批次，已有任务项不被删除也不改状态", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    const first = await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: readProject([projectItem()]),
+        extract: async () => ({
+          text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+          finishReason: "stop",
+        }),
+      },
+    });
+    expect(first.itemsNew).toBe(1);
+    const [item] = listItems({ ownerOpenId: "ou_self" });
+
+    const second = await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: readProject([projectItem()]),
+        extract: async () => ({ text: "我整理不出来", finishReason: "stop" }),
+      },
+    });
+
+    expect(second.ok).toBe(false);
+    expect(second.error).toBe("extract_no_json");
+    const after = getItem("ou_self", item!.id)!;
+    // 任务还在、状态不变（上游标题快照的刷新与整理失败无关）
+    expect(after).not.toBeNull();
+    expect(after.status).toBe("todo");
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(1);
+  });
+
+  it("自动推进只挑项目需求来源：历史群聊任务保留但不推进", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a", autoAdvance: true, workspacePath: tmpdir() });
+    // 历史群聊任务（来源已停用）：手动仍可推进，但自动推进不该接手
+    const legacy = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: "旧的群聊任务" },
+      selfName: "张三",
+      sources: [
+        {
+          kind: "chat",
+          sourceId: "om_legacy",
+          sourceName: "项目群",
+          authorName: "李四",
+          sentAt: 1,
+          excerpt: "旧的群聊任务",
+          url: null,
+        },
+      ],
+    });
+    advanceState.setSessionMode.mockClear();
+    advanceState.runAgentRequest.mockClear();
+
+    await collectNow({
+      trigger: "manual",
+      deps: {
+        readProjectWorkItems: readProject([projectItem()]),
+        extract: async () => ({
+          text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+          finishReason: "stop",
+        }),
+      },
+    });
+
+    // 项目需求任务被自动推进，历史群聊任务保持原状
+    const items = listItems({ ownerOpenId: "ou_self" });
+    const project = items.find((entry) => entry.id !== legacy.itemId)!;
+    expect(project.status).toBe("advancing");
+    expect(getItem("ou_self", legacy.itemId)?.status).toBe("todo");
+    expect(advanceState.runAgentRequest).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1059,6 +1046,74 @@ describe("advance：自动推进必须只读计划模式", () => {
   });
 });
 
+describe("自动推进门禁：只推进飞书项目需求来源的任务", () => {
+  /** 历史群聊来源（来源已停用）的一条任务 */
+  function seedChatItem(): string {
+    const result = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: "旧的群聊任务" },
+      selfName: "张三",
+      sources: [
+        {
+          kind: "chat",
+          sourceId: "om_legacy",
+          sourceName: "项目群",
+          authorName: "李四",
+          sentAt: 1,
+          excerpt: "旧的群聊任务",
+          url: null,
+        },
+      ],
+    });
+    return result.itemId;
+  }
+
+  /** 项目需求来源的一条任务 */
+  function seedProjectItem(id = "1"): string {
+    const result = upsertItem({
+      ownerOpenId: "ou_self",
+      draft: { ...draft, title: "登录页偶发白屏" },
+      selfName: "张三",
+      sources: [
+        {
+          kind: "project",
+          sourceId: projectSourceId(id),
+          sourceName: "飞书项目·需求·登录页偶发白屏",
+          authorName: "张三",
+          sentAt: 1,
+          excerpt: "状态：进行中；类型：需求",
+          url: `https://project.feishu.cn/proj_a/issue/detail/${id}`,
+        },
+      ],
+    });
+    return result.itemId;
+  }
+
+  it("候选只含项目需求来源：群聊来源的历史任务不进候选", () => {
+    const chat = seedChatItem();
+    const project = seedProjectItem();
+
+    const ids = listAutoAdvanceCandidates("ou_self", 10).map((candidate) => candidate.id);
+
+    expect(ids).toContain(project);
+    expect(ids).not.toContain(chat);
+  });
+
+  it("群聊来源的历史任务：手动推进仍可用，且照样只出计划", async () => {
+    advanceState.setSessionMode.mockClear();
+    advanceState.runAgentRequest.mockClear();
+    state.settings = baseSettings({ workspacePath: tmpdir() });
+    const itemId = seedChatItem();
+
+    const result = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+
+    expect(result.ok).toBe(true);
+    expect(advanceState.setSessionMode).toHaveBeenCalledWith("s-advance", "plan");
+    // 手动推进也不删除来源、不改状态语义（进入 advancing 由用户批准完成）
+    expect(getItem("ou_self", itemId)?.sources[0]?.sourceName).toBe("项目群");
+  });
+});
+
 describe("advance：本机手动推进不受「负责人/意图不明确」限制，自动推进仍受限", () => {
   /** 负责人不明 → pending_confirm(owner_unknown)，ownerName 为 null */
   function seedOwnerUnknown(): string {
@@ -1224,49 +1279,6 @@ describe("extract：出境总量预算的硬上限", () => {
   });
 });
 
-describe("collector：妙记正文缺 scope 不能记成成功 0 条", () => {
-  it("检索通过但 artifacts 被拒 → meeting_minutes 记 denied，分钟数 0", async () => {
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchMinutes: vi.fn().mockResolvedValue([{ minuteToken: "mt_1", title: "周会", startedAt: Date.now() }]),
-        fetchMinuteArtifacts: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-      },
-    });
-
-    // 另外两个来源查成了：单来源不可用不阻断整批
-    expect(result.ok).toBe(true);
-    const run = listRuns("ou_self")[0];
-    expect(run?.sources.find((source) => source.id === "meeting_minutes")).toEqual({
-      id: "meeting_minutes",
-      status: "denied",
-      count: 0,
-      reason: "lark_permission_denied",
-    });
-    // 「成功 0 条」与「无权读取」在记录里必须分得开
-    expect(run?.sources.find((source) => source.id === "meeting_minutes")?.status).not.toBe("ok");
-    expect(run?.minutesCount).toBe(0);
-    expect(run?.error).toBeNull();
-  });
-
-  it("只有妙记可查且 artifacts 被拒 → 整批失败，error 为权限码", async () => {
-    state.granted = ["minutes:minutes.search:read", "minutes:minutes.artifacts:read"];
-    const extract = vi.fn();
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchMinutes: vi.fn().mockResolvedValue([{ minuteToken: "mt_1", title: "周会", startedAt: Date.now() }]),
-        fetchMinuteArtifacts: vi.fn().mockRejectedValue(new Error("lark_permission_denied")),
-        extract,
-      },
-    });
-
-    expect(result.ok).toBe(false);
-    expect(result.error).toBe("lark_permission_denied");
-    expect(extract).not.toHaveBeenCalled();
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
-  });
-});
 
 describe("store：老库升级", () => {
   /** 预建升级前的 wi_runs：没有 source_status 列 */
@@ -1537,50 +1549,6 @@ describe("extract：当前账号昵称按数据处理", () => {
   });
 });
 
-describe("collector：纪要形状不认识 → 来源落 failed，不记成成功 0 条", () => {
-  it("fetchMinuteArtifacts 抛 lark_unexpected_response：meeting_minutes 是 failed 且带原因码", async () => {
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchMinutes: vi
-          .fn()
-          .mockResolvedValue([{ minuteToken: "mt_1", title: "周会", startedAt: Date.now() }]),
-        fetchMinuteArtifacts: vi.fn().mockRejectedValue(new Error("lark_unexpected_response")),
-      },
-    });
-
-    // 另外两个来源查成了 0 条 → 整批仍成功；异常只体现在来源行
-    expect(result.ok).toBe(true);
-    const run = listRuns("ou_self")[0];
-    expect(run?.sources.find((source) => source.id === "meeting_minutes")).toEqual({
-      id: "meeting_minutes",
-      status: "failed",
-      count: 0,
-      reason: "lark_unexpected_response",
-    });
-    // 形状不认识 ≠ 「确实没内容」
-    expect(run?.sources.find((source) => source.id === "meeting_minutes")?.status).not.toBe("ok");
-    expect(run?.minutesCount).toBe(0);
-  });
-
-  it("只有妙记可查且形状不认识：整批失败，error 是该原因码", async () => {
-    state.granted = ["minutes:minutes.search:read", "minutes:minutes.artifacts:read"];
-    const result = await collectNow({
-      trigger: "manual",
-      deps: {
-        searchMinutes: vi
-          .fn()
-          .mockResolvedValue([{ minuteToken: "mt_1", title: "周会", startedAt: Date.now() }]),
-        fetchMinuteArtifacts: vi.fn().mockRejectedValue(new Error("lark_unexpected_response")),
-      },
-    });
-
-    expect(result.ok).toBe(false);
-    expect(result.error).toBe("lark_unexpected_response");
-    expect(listRuns("ou_self")[0]?.ok).toBe(false);
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
-  });
-});
 
 describe("extract：区分「合法空 items」与「解析失败」", () => {
   it("合法空 items → ok 且 0 条", () => {
@@ -1620,17 +1588,24 @@ describe("extract：区分「合法空 items」与「解析失败」", () => {
 });
 
 describe("collector：模型输出解析失败不能记成成功 0 条", () => {
+  /** 项目来源的收集依赖：本轮读到一条需求 */
+  const projectDeps = (extract: (...args: never[]) => Promise<unknown>) => {
+    // 只读项目需求：先把空间配上（默认配置里没有项目空间）
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    return {
+      readProjectWorkItems: readProject([projectItem()]),
+      extract: extract as never,
+    };
+  };
+
   it("模型返回非 JSON → 整批 ok=false / extract_no_json（不重试、不落半截）", async () => {
     const extract = vi.fn().mockResolvedValue({
-      text: "抱歉，这批材料我看不出行动项。",
+      text: "抱歉，这批需求我看不出要做的事。",
       finishReason: "stop",
     });
     const result = await collectNow({
       trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([message]),
-        extract,
-      },
+      deps: projectDeps(extract as never),
     });
 
     expect(result.ok).toBe(false);
@@ -1640,18 +1615,20 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
     expect(run?.error).toBe("extract_no_json");
-    // 查到的消息仍然如实记录，方便判断「查到了但整理失败」
-    expect(run?.messagesScanned).toBe(1);
+    // 读到的需求仍如实记录，方便判断「读到了但整理失败」
+    expect(run?.sources.find((source) => source.id === "feishu_project")).toMatchObject({
+      status: "ok",
+      count: 1,
+    });
     expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 
   it("模型返回缺 items 的 JSON → extract_missing_items，不写成成功", async () => {
     const result = await collectNow({
       trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([message]),
-        extract: vi.fn().mockResolvedValue({ text: '{"result":"nothing"}', finishReason: "stop" }),
-      },
+      deps: projectDeps(
+        vi.fn().mockResolvedValue({ text: '{"result":"nothing"}', finishReason: "stop" }) as never,
+      ),
     });
 
     expect(result.ok).toBe(false);
@@ -1663,10 +1640,9 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
   it("合法空 items 仍算成功 0 条", async () => {
     const result = await collectNow({
       trigger: "manual",
-      deps: {
-        searchGroupMentions: vi.fn().mockResolvedValue([message]),
-        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
-      },
+      deps: projectDeps(
+        vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }) as never,
+      ),
     });
 
     expect(result.ok).toBe(true);
@@ -1685,6 +1661,16 @@ describe("collector：输出预算、截断重试与抢救", () => {
     '"dueAt":null,"projectHint":null,"sourceIndexes":[0],"kind":"code","intentClear":true},' +
     '{"title":"第二件事写到一半';
 
+  /** 项目来源的收集依赖：本轮读到一条需求 */
+  const projectDeps = (extract: (...args: never[]) => Promise<unknown>) => {
+    // 只读项目需求：先把空间配上（默认配置里没有项目空间）
+    state.settings = baseSettings({ projectKey: "proj_a" });
+    return {
+      readProjectWorkItems: readProject([projectItem()]),
+      extract: extract as never,
+    };
+  };
+
   it("预算按任务数给足：1 条 → 1200，30 条 → 7400，超界 → 8000", () => {
     expect(extractTokenBudget(1)).toBe(1200);
     expect(extractTokenBudget(30)).toBe(7400);
@@ -1698,7 +1684,7 @@ describe("collector：输出预算、截断重试与抢救", () => {
     const extract = vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" });
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+      deps: projectDeps(extract as never),
     });
 
     expect(result.ok).toBe(true);
@@ -1715,7 +1701,7 @@ describe("collector：输出预算、截断重试与抢救", () => {
       .mockResolvedValueOnce({ text: truncatedText, finishReason: "length" });
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+      deps: projectDeps(extract as never),
     });
 
     expect(extract).toHaveBeenCalledTimes(2);
@@ -1739,7 +1725,7 @@ describe("collector：输出预算、截断重试与抢救", () => {
     const extract = vi.fn().mockResolvedValue({ text: '{"items":[', finishReason: "length" });
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+      deps: projectDeps(extract as never),
     });
 
     // 只重试一次，不循环
@@ -1755,7 +1741,7 @@ describe("collector：输出预算、截断重试与抢救", () => {
     const extract = vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "length" });
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockResolvedValue([message]), extract },
+      deps: projectDeps(extract as never),
     });
 
     expect(result.ok).toBe(true);
@@ -1764,75 +1750,52 @@ describe("collector：输出预算、截断重试与抢救", () => {
   });
 });
 
-describe("collector：chatCount 记本批真实会话数", () => {
-  it("群 @ 两个群 + 私聊 → chatCount = 3", async () => {
+describe("collector：遗留统计字段恒为 0", () => {
+  it("chatCount / minutesCount / messagesScanned 都是 0（不再扫描会话与纪要）", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
     await collectNow({
       trigger: "manual",
       deps: {
-        searchGroupMentions: vi
-          .fn()
-          .mockResolvedValue([
-            { ...message, messageId: "om_1", chatId: "oc_a" },
-            { ...message, messageId: "om_2", chatId: "oc_b" },
-          ]),
-        searchDms: vi
-          .fn()
-          .mockResolvedValue([
-            { ...message, messageId: "om_3", chatId: "oc_c", chatName: "李四", sourceKind: "dm" },
-          ]),
-        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
+        readProjectWorkItems: readProject([projectItem()]),
+        extract: async () => ({ text: '{"items":[]}', finishReason: "stop" }),
       },
     });
 
-    expect(listRuns("ou_self")[0]?.chatCount).toBe(3);
-  });
-
-  it("同一群多条消息只算一个会话", async () => {
-    await collectNow({
-      trigger: "manual",
-      deps: {
-        searchGroupMentions: vi
-          .fn()
-          .mockResolvedValue([
-            { ...message, messageId: "om_1", chatId: "oc_a" },
-            { ...message, messageId: "om_2", chatId: "oc_a" },
-          ]),
-        extract: vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" }),
-      },
-    });
-
-    expect(listRuns("ou_self")[0]?.chatCount).toBe(1);
-  });
-
-  it("成功 0 条时 chatCount 是 0（不是漏写）", async () => {
-    await collectNow({ trigger: "manual" });
-    expect(listRuns("ou_self")[0]?.chatCount).toBe(0);
+    const run = listRuns("ou_self")[0];
+    expect(run?.chatCount).toBe(0);
+    expect(run?.minutesCount).toBe(0);
+    expect(run?.messagesScanned).toBe(0);
+    // 读了多少条需求看项目来源那一行
+    expect(run?.sources.find((source) => source.id === "feishu_project")?.count).toBe(1);
   });
 });
 
-describe("collector：lark-cli 以 exit 0 报错（lark_cli_failed）不能记成成功 0 条", () => {
-  it("唯一来源 CLI 失败 → 整批 ok=false，来源落 failed 而不是 denied", async () => {
-    // 只授权群检索：私聊/妙记/飞书项目都会被 gate 跳过，剩下的只有失败的那一条
-    state.granted = ["search:message"];
+describe("collector：项目 CLI 失败不能记成成功 0 条", () => {
+  it("读取抛 meegle_cli_failed → 整批 ok=false，来源落 failed 而不是 denied", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
+
     const result = await collectNow({
       trigger: "manual",
-      deps: { searchGroupMentions: vi.fn().mockRejectedValue(new Error("lark_cli_failed")) },
+      deps: {
+        readProjectWorkItems: async () => {
+          throw new Error("meegle_cli_failed");
+        },
+      },
     });
 
     expect(result.ok).toBe(false);
-    expect(result.error).toBe("lark_cli_failed");
+    expect(result.error).toBe("meegle_cli_failed");
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
-    expect(run?.error).toBe("lark_cli_failed");
+    expect(run?.error).toBe("meegle_cli_failed");
     // 命令失败不是权限问题：引导用户去查授权会误导
-    expect(run?.sources.find((source) => source.id === "group_mention")).toEqual({
-      id: "group_mention",
+    expect(run?.sources.find((source) => source.id === "feishu_project")).toEqual({
+      id: "feishu_project",
       status: "failed",
       count: 0,
-      reason: "lark_cli_failed",
+      reason: "meegle_cli_failed",
     });
-    // 其余来源是 scope 不足被跳过，不是「查过 0 条」
-    expect(run?.sources.filter((source) => source.status === "ok")).toHaveLength(0);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
   });
 });
 
@@ -1914,7 +1877,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { saveMemory } from "./memory";
-import { isLinkSourceDue, selectDueLinkSources } from "./sources";
 import { deleteItem, setItemKind } from "./store";
 
 describe("状态机：待确认可直接完成，其它非法迁移仍被拒", () => {
@@ -2036,9 +1998,13 @@ describe("删除：软删除 + 去重墓碑", () => {
   });
 
   it("collector 命中墓碑时计入 itemsSkipped，不新建也不复活", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a" });
     const deps = {
-      searchGroupMentions: vi.fn().mockResolvedValue([message]),
-      extract: vi.fn().mockResolvedValue({ text: JSON.stringify({ items: [draft] }), finishReason: "stop" }),
+      readProjectWorkItems: readProject([projectItem()]),
+      extract: vi.fn().mockResolvedValue({
+        text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
+        finishReason: "stop",
+      }),
     };
     await collectNow({ trigger: "manual", deps });
     const created = listItems({ ownerOpenId: "ou_self" })[0]!;
@@ -2218,150 +2184,40 @@ describe("筛选：状态分组与分类", () => {
   });
 });
 
-describe("多链接来源：到期判定与收集记录", () => {
-  type LinkSource = import("@zen/shared").WorkLinkSource;
-  const link = (patch: Partial<LinkSource> = {}): LinkSource => ({
+describe("文档地址：只作推进材料，不再进入整理提示词", () => {
+  const doc = () => ({
     id: "l1",
     url: "https://example.feishu.cn/docx/abc",
     label: "需求文档",
     intervalMinutes: 15,
     enabled: true,
     lastScannedAt: null,
-    ...patch,
   });
 
-  it("到期判定：未扫过到期、超间隔到期、未到期与停用都不扫", () => {
-    const now = 1_000_000_000;
-    expect(isLinkSourceDue(link({ lastScannedAt: null }), now)).toBe(true);
-    expect(isLinkSourceDue(link({ lastScannedAt: 0 }), now)).toBe(true);
-    expect(isLinkSourceDue(link({ lastScannedAt: now - 14 * 60_000 }), now)).toBe(false);
-    expect(isLinkSourceDue(link({ lastScannedAt: now - 16 * 60_000 }), now)).toBe(true);
-    expect(isLinkSourceDue(link({ enabled: false, lastScannedAt: null }), now)).toBe(false);
-    // 手动强制：启用即扫，不看间隔
-    expect(
-      selectDueLinkSources([link({ lastScannedAt: now })], now, { force: true }).map((s) => s.id),
-    ).toEqual(["l1"]);
-  });
-
-  it("一条读到正文、一条类型不支持：各自记录，单条失败不拖垮整批", async () => {
+  it("收集不读到期的文档地址：既不发读取，也不产生任务", async () => {
+    state.settings = baseSettings({ projectKey: "proj_a", docSources: [doc()] });
     state.calls = [];
-    const doc = "文档里的待办：补齐登录模块单测";
-    state.docs = { [link().url]: { content: doc, title: "需求文档" } };
-    state.settings = baseSettings({
-      docSources: [link(), link({ id: "l2", url: "https://example.feishu.cn/base/xyz", label: "任务清单" })],
-    });
-    state.docs["https://example.feishu.cn/base/xyz"] = { error: "source_type_unsupported" };
-    const extract = vi.fn().mockResolvedValue({
-      text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
-      finishReason: "stop",
-    });
-
-    const result = await collectNow({ trigger: "manual", deps: { extract } });
-
-    expect(result.ok).toBe(true);
-    const run = listRuns("ou_self")[0];
-    expect(run?.sources.filter((source) => String(source.id).startsWith("link:"))).toEqual([
-      { id: "link:l1", status: "ok", count: 1, reason: null, label: "需求文档" },
-      {
-        id: "link:l2",
-        status: "failed",
-        count: 0,
-        reason: "source_type_unsupported",
-        label: "任务清单",
-      },
-    ]);
-    // 内置来源不受影响
-    expect(run?.sources.filter((source) => source.status === "ok")).toHaveLength(4);
-    // 单来源失败只是各自那一行，批级 error 仍为空
-    expect(run?.error).toBeNull();
-    // 正文作为「文档链接」材料进了模型输入
-    const prompt = extract.mock.calls[0]?.[0] as string;
-    expect(prompt).toContain("文档链接「需求文档」");
-    expect(prompt).toContain(doc);
-    // 两条都各自记录了扫描时间
-    expect(state.calls.filter((call) => call.startsWith("scan:")).sort()).toEqual(["scan:l1", "scan:l2"]);
-  });
-
-  it("同一 URL 配了两条来源：同一轮只读一次", async () => {
-    state.settings = baseSettings({ docSources: [link(), link({ id: "l2" })] });
-    state.docs = { [link().url]: { content: "正文" } };
-
-    await collectNow({ trigger: "manual" });
-
-    expect(state.calls.filter((call) => call === `doc:${link().url}`)).toHaveLength(1);
-    // 两条来源各自有结局，不会因为共享缓存少一行
-    expect(listRuns("ou_self")[0]?.sources.filter((s) => String(s.id).startsWith("link:"))).toHaveLength(2);
-  });
-
-  it("空文档算成功 0 条（不是失败），也不调模型", async () => {
-    state.settings = baseSettings({ docSources: [link()] });
-    state.docs = { [link().url]: { content: "   " } };
-    const extract = vi.fn();
-
-    const result = await collectNow({ trigger: "manual", deps: { extract } });
-
-    expect(result.ok).toBe(true);
-    expect(extract).not.toHaveBeenCalled();
-    expect(listRuns("ou_self")[0]?.sources.find((s) => s.id === "link:l1")).toEqual({
-      id: "link:l1",
-      status: "ok",
-      count: 0,
-      reason: null,
-      label: "需求文档",
-    });
-  });
-
-  it("读到正文但没提取出任务：ok 且 count 0（不是失败）", async () => {
-    state.settings = baseSettings({ docSources: [link()] });
-    state.docs = { [link().url]: { content: "纯背景介绍，没有待办" } };
+    state.docs[doc().url] = { content: "文档里的待办：补齐登录模块单测", title: "需求文档" };
     const extract = vi.fn().mockResolvedValue({ text: '{"items":[]}', finishReason: "stop" });
 
-    const result = await collectNow({ trigger: "manual", deps: { extract } });
-
-    expect(result.ok).toBe(true);
-    expect(extract).toHaveBeenCalledTimes(1);
-    expect(listRuns("ou_self")[0]?.sources.find((s) => s.id === "link:l1")).toEqual({
-      id: "link:l1",
-      status: "ok",
-      count: 0,
-      reason: null,
-      label: "需求文档",
-    });
-  });
-
-  it("只扫链接：读到正文也能产出任务（sourceIndexes 指到链接）", async () => {
-    state.settings = baseSettings({ docSources: [link()] });
-    state.docs = { [link().url]: { content: "需求：补齐登录模块单测", title: "需求文档" } };
-    const extract = vi.fn().mockResolvedValue({
-      text: JSON.stringify({ items: [{ ...draft, sourceIndexes: [0] }] }),
-      finishReason: "stop",
+    const result = await collectNow({
+      trigger: "manual",
+      deps: { readProjectWorkItems: readProject([projectItem()]), extract },
     });
 
-    const result = await scanLinkSources({ trigger: "manual", deps: { extract } });
-
     expect(result.ok).toBe(true);
-    expect(result.scanned).toBe(1);
-    expect(extract).toHaveBeenCalledTimes(1);
+    // 文档不参与收集：没有 doc: 读取，也没有扫描时间写入
+    expect(state.calls.filter((call) => call.startsWith("doc:"))).toEqual([]);
+    expect(state.calls.filter((call) => call.startsWith("scan:"))).toEqual([]);
+    // 来源结局里也没有 link: 行
+    expect(result.sources.some((source) => String(source.id).startsWith("link:"))).toBe(false);
+    // 提示词里没有文档块（文档只在推进时按相关性读取）
     const prompt = extract.mock.calls[0]?.[0] as string;
-    expect(prompt).toContain("文档链接「需求文档」");
-    expect(listItems({ ownerOpenId: "ou_self" }).map((item) => item.title)).toEqual([
-      "补齐登录模块的单测",
-    ]);
+    expect(prompt).not.toContain("文档链接「");
+    expect(prompt).toContain("飞书项目·需求");
   });
 
-  it("只扫链接：一条都没读成 → 整批失败，原因取第一条", async () => {
-    state.settings = baseSettings({
-      docSources: [link({ url: "https://project.feishu.cn/x/y", label: "项目" })],
-    });
-    state.docs["https://project.feishu.cn/x/y"] = { error: "source_type_unsupported" };
-
-    const result = await scanLinkSources({ trigger: "manual" });
-
-    expect(result.ok).toBe(false);
-    expect(listRuns("ou_self")[0]?.error).toBe("source_type_unsupported");
-  });
-
-  it("链接正文出境前脱敏：凭据与本机路径不出现，且按 4000 字符截断", () => {
+  it("文档正文出境前仍按同一套规则脱敏（推进材料复用）", () => {
     const long = "啊".repeat(5000);
     const prompt = buildExtractPrompt({
       selfName: "张三",
@@ -2509,20 +2365,7 @@ describe("extract：分类字段的枚举校验", () => {
   });
 });
 
-describe("collector：飞书项目（负责+参与、未关闭/未完成）", () => {
-  const projectItem = (patch: Partial<ProjectWorkItem> = {}): ProjectWorkItem => ({
-    projectKey: "proj_a",
-    typeKey: "issue",
-    id: "1",
-    title: "登录页偶发白屏",
-    kind: "defect",
-    status: "进行中",
-    relations: ["owner", "participant"],
-    ownerSummary: "张三",
-    updatedAt: Date.parse("2026-12-01T00:00:00"),
-    url: "https://project.feishu.cn/proj_a/issue/detail/1",
-    ...patch,
-  });
+describe("collector：飞书项目需求（负责+参与、开始/进行中）", () => {
 
   it("项目工单作为一条材料进入整理，并落成带出处的任务来源", async () => {
     state.settings = baseSettings({ projectKey: "proj_a", projectName: "A 空间" });
@@ -2561,7 +2404,7 @@ describe("collector：飞书项目（负责+参与、未关闭/未完成）", ()
 
     expect(result.ok).toBe(true);
     // 提示词里带出处、状态与关联关系
-    expect(prompts[0]).toContain("飞书项目·缺陷「登录页偶发白屏」");
+    expect(prompts[0]).toContain("飞书项目·需求「登录页偶发白屏」");
     expect(prompts[0]).toContain("状态：进行中");
     expect(prompts[0]).toContain("关联：负责+参与");
     expect(result.sources.find((source) => source.id === "feishu_project")).toMatchObject({
@@ -2571,7 +2414,7 @@ describe("collector：飞书项目（负责+参与、未关闭/未完成）", ()
 
     const [item] = listItems({ ownerOpenId: "ou_self" });
     const source = item?.sources.find((entry) => entry.kind === "project");
-    expect(source?.sourceName).toContain("飞书项目·缺陷·登录页偶发白屏");
+    expect(source?.sourceName).toContain("飞书项目·需求·登录页偶发白屏");
     expect(source?.excerpt).toContain("状态：进行中");
     expect(source?.excerpt).toContain("https://project.feishu.cn");
     expect(source?.url).toBe("https://project.feishu.cn/proj_a/issue/detail/1");

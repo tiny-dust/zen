@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { WorkCollectEvent, WorkDocSource, WorkIntegrationSettings } from "@zen/shared";
+import type { WorkCollectEvent, WorkIntegrationSettings } from "@zen/shared";
 import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
 
 import { runAutoTick } from "./auto-tick";
@@ -23,18 +23,6 @@ function settingsOf(patch: Partial<WorkIntegrationSettings> = {}): WorkIntegrati
   };
 }
 
-function docSource(patch: Partial<WorkDocSource> = {}): WorkDocSource {
-  return {
-    id: "l1",
-    url: "https://example.feishu.cn/docx/abc",
-    label: "需求文档",
-    intervalMinutes: 30,
-    enabled: true,
-    lastScannedAt: null,
-    ...patch,
-  };
-}
-
 /** 依赖全换成计数器：只关心「有没有真的发请求」 */
 function spyDeps(owner: string | null = "ou_self") {
   return {
@@ -43,12 +31,8 @@ function spyDeps(owner: string | null = "ou_self") {
       async (_input: {
         ownerOpenId: string;
         now: number;
-        lookbackMinutes: number;
         onEvent?: (event: WorkCollectEvent) => void;
       }) => undefined,
-    ),
-    scanDocs: vi.fn(
-      async (_input: { onEvent?: (event: WorkCollectEvent) => void }) => undefined,
     ),
   };
 }
@@ -67,7 +51,6 @@ describe("自动收集门禁：查询时段外什么都不做", () => {
 
     expect(outcome).toBe("out_of_window");
     expect(deps.collectAuto).not.toHaveBeenCalled();
-    expect(deps.scanDocs).not.toHaveBeenCalled();
     expect(deps.readOwner).not.toHaveBeenCalled();
     // 关键：不推进，否则时段一开还要再等一个 intervalMinutes
     expect(state.lastTickAt).toBe(0);
@@ -130,11 +113,8 @@ describe("自动收集门禁：时段内按 intervalMinutes 执行", () => {
 
     expect(outcome).toBe("collected");
     expect(deps.collectAuto).toHaveBeenCalledTimes(1);
-    expect(deps.collectAuto.mock.calls[0]?.[0]).toMatchObject({
-      ownerOpenId: "ou_self",
-      now,
-      lookbackMinutes: 60,
-    });
+    // 只同步一次项目现状：不再传时间窗口（分段补收随来源停用一并取消）
+    expect(deps.collectAuto.mock.calls[0]?.[0]).toEqual({ ownerOpenId: "ou_self", now });
     expect(state.lastTickAt).toBe(now);
   });
 
@@ -166,20 +146,20 @@ describe("自动收集门禁：时段内按 intervalMinutes 执行", () => {
     expect(state.lastTickAt).toBe(first + 60 * MINUTE);
   });
 
-  it("整批未到期但文档来源到期：只扫文档，不推进 lastTickAt", async () => {
+  it("文档来源到期也不再单独扫描：文档只作推进材料，不产生任务", async () => {
     const deps = spyDeps();
     const now = at("2026-12-04 09:30");
     const state = { lastTickAt: now - 10 * MINUTE };
 
     const outcome = await runAutoTick({
       now,
-      settings: settingsOf({ docSources: [docSource({ lastScannedAt: null })] }),
+      // 配置里还有文档地址（旧配置保留），但它不再触发任何读取
+      settings: settingsOf({ docSources: [] }),
       state,
       deps,
     });
 
-    expect(outcome).toBe("scanned_docs");
-    expect(deps.scanDocs).toHaveBeenCalledTimes(1);
+    expect(outcome).toBe("not_due");
     expect(deps.collectAuto).not.toHaveBeenCalled();
     expect(state.lastTickAt).toBe(now - 10 * MINUTE);
   });

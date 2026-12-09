@@ -127,6 +127,19 @@ function trackedState(patch: Partial<TrackedProjectState> = {}): TrackedProjectS
   };
 }
 
+/** 项目工单来源：自动推进只认这种来源（历史群聊/文档任务不再推进） */
+function projectSource(title: string) {
+  return {
+    kind: "project" as const,
+    sourceId: `proj_a|story|${title}`,
+    sourceName: `飞书项目·需求·${title}`,
+    authorName: "张三",
+    sentAt: 1,
+    excerpt: "状态：进行中；类型：需求",
+    url: "https://project.feishu.cn/proj_a/cpxq/detail/1",
+  };
+}
+
 /** 模型草稿：只给白名单字段，sourceIndexes[0] 指向本轮唯一一张工单 */
 function projectDraft(title: string, patch: Record<string, unknown> = {}) {
   return {
@@ -288,7 +301,7 @@ describe("自动推进：覆盖所有未完成任务", () => {
           kind: "code",
           intentClear: true,
         },
-        sources: [],
+        sources: [projectSource(`遗留 ${index}`)],
         selfName: "张三",
         now: 1_000 + index,
       });
@@ -331,12 +344,41 @@ describe("自动推进：覆盖所有未完成任务", () => {
       now: 2_100,
     });
     updateItem(OWNER, blocked.itemId, { blockedReason: "dir_missing" });
+    // 历史群聊来源的任务（来源已停用）：保留、可手动推进，但自动推进不接手
+    const legacyChat = upsertItem({
+      ownerOpenId: OWNER,
+      draft: {
+        title: "旧的群聊任务",
+        goal: "旧的群聊任务",
+        ownerSelf: true,
+        ownerName: null,
+        dueAt: null,
+        projectHint: null,
+        sourceIndexes: [],
+        kind: "code",
+        intentClear: true,
+      },
+      sources: [
+        {
+          kind: "chat",
+          sourceId: "om_old",
+          sourceName: "项目群",
+          authorName: "李四",
+          sentAt: 1,
+          excerpt: "旧消息",
+          url: null,
+        },
+      ],
+      selfName: "张三",
+      now: 2_200,
+    });
 
-    // 本轮有材料但模型没产出新任务：仍然要把遗留任务推进
+    // 本轮有材料但模型没产出新任务：仍然要把遗留的项目需求任务推进
     state.drafts = [];
     await collect({ projectItems: [projectItem()] });
 
     expect(state.advanced).toHaveLength(5);
+    expect(state.advanced).not.toContain(legacyChat.itemId);
     expect(new Set(state.advanced).size).toBe(5);
     // 最近更新的 5 条：index 1..5（index 0 最旧，被上限挤掉）
     expect(state.advanced).toEqual([

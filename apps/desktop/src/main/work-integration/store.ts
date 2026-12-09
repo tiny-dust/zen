@@ -1473,6 +1473,11 @@ export function listAutoAdvanceCandidates(
          AND session_id IS NULL
          AND blocked_reason IS NULL
          AND (upstream_active IS NULL OR upstream_active <> 0)
+         -- 只自动推进「飞书项目需求」来的任务：群聊/私聊/纪要/文档来源的历史任务
+         -- 保留原状（可手动推进），但不再被自动接手。
+         AND EXISTS (
+           SELECT 1 FROM wi_sources s WHERE s.item_id = wi_items.id AND s.kind = 'project'
+         )
        ORDER BY updated_at DESC, id ASC LIMIT ?`,
     )
     .all(ownerOpenId, bounded) as Array<{ id: string; title: string }>;

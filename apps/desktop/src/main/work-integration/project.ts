@@ -61,6 +61,12 @@ export interface ProjectWorkItem {
   url: string;
 }
 
+/**
+ * 收集流程默认只读需求：群消息/私聊/纪要/文档/缺陷都不再作为任务来源。
+ * 缺陷读取实现保留（kinds 可显式传 ["defect"]），但没有任何生产调用点。
+ */
+export const DEFAULT_READ_KINDS: readonly ProjectWorkItemKind[] = ["requirement"];
+
 /** 状态过滤口径认不出来：此时**不能**当成「全部未关闭」继续读 */
 export const STATE_FILTER_UNVERIFIED = "state_filter_unverified";
 /** 空间里没匹配到需求/缺陷类型：无类型可查，同样不是「成功 0 条」 */
@@ -125,14 +131,15 @@ const REQUIREMENT_TYPE_PRIORITY = ["需求", "产品需求", "功能需求"] as 
 const DEFECT_TYPE_PRIORITY = ["缺陷", "缺陷管理"] as const;
 
 /**
- * 从 meta-types 结果里挑出需求与缺陷两种类型。
+ * 从 meta-types 结果里挑出需要的类型（默认需求 + 缺陷，调用方按需收窄）。
  * 同类多候选时按规范名优先级取；仍不唯一就跳过该类（不猜）。
  */
 export function pickTypes(
   types: Array<{ name: string; typeKey: string }>,
+  kinds: readonly ProjectWorkItemKind[] = ["requirement", "defect"],
 ): ProjectWorkItemType[] {
   const picked: ProjectWorkItemType[] = [];
-  for (const kind of ["requirement", "defect"] as const) {
+  for (const kind of kinds) {
     const candidates = types.filter((entry) => kindOfTypeName(entry.name) === kind);
     if (!candidates.length) {
       continue;
@@ -762,9 +769,10 @@ export async function listProjects(
 }
 
 /**
- * 读取与本人相关、且符合口径的需求与缺陷：
+ * 读取与本人相关、且符合口径的工作项（默认只读**需求**，缺陷读取已停用）：
  * - 需求：状态为「开始」或「进行中」（不看流程节点）；
  * - 缺陷：已确认之后且未完成（排除待确认/挂起/关闭/完成/取消/归档）。
+ *   实现保留，但收集入口不再要求读缺陷（`kinds` 默认只有 requirement）。
  *
  * 失败语义：
  * - 类型匹配不到任何一类 → meegle_type_unresolved；
@@ -775,15 +783,18 @@ export async function listProjects(
  */
 export async function readProjectWorkItems(input: {
   projectKey: string;
+  /** 要读的类型；默认只有 requirement（缺陷不再收集） */
+  kinds?: readonly ProjectWorkItemKind[];
   deps?: ProjectReadDeps;
 }): Promise<ProjectWorkItem[]> {
   const exec = execOf(input.deps);
   const now = nowOf(input.deps);
   const projectKey = input.projectKey;
+  const kinds = input.kinds ?? DEFAULT_READ_KINDS;
   const metaTypes = await metaTypesOf(exec, projectKey, now);
-  const types = pickTypes(metaTypes);
+  const types = pickTypes(metaTypes, kinds);
   if (!types.length) {
-    throw new MeegleError(MEEGLE_TYPE_UNRESOLVED, "no_requirement_or_defect_type");
+    throw new MeegleError(MEEGLE_TYPE_UNRESOLVED, `no_${kinds.join("_or_")}_type`);
   }
   // 链接里的类型段优先用 api_name：真实链接是 /ips_project/cpxq/detail/...，
   // 十六进制 type_key 只在 api_name 缺失时兜底（url decode 对两种写法都能解析）
@@ -878,6 +889,8 @@ const TRACKED_STATE_CHUNK = 50;
 export async function readTrackedProjectStates(input: {
   projectKey: string;
   targets: Array<{ typeKey: string; id: string }>;
+  /** 只复查这些类型的工单；默认 requirement（历史缺陷任务不再收集，也不再复查） */
+  kinds?: readonly ProjectWorkItemKind[];
   deps?: ProjectReadDeps;
 }): Promise<TrackedProjectState[]> {
   if (!input.targets.length) {
@@ -886,10 +899,11 @@ export async function readTrackedProjectStates(input: {
   const exec = execOf(input.deps);
   const now = nowOf(input.deps);
   const projectKey = input.projectKey;
+  const kinds = input.kinds ?? DEFAULT_READ_KINDS;
   const metaTypes = await metaTypesOf(exec, projectKey, now);
-  const types = pickTypes(metaTypes);
+  const types = pickTypes(metaTypes, kinds);
   if (!types.length) {
-    throw new MeegleError(MEEGLE_TYPE_UNRESOLVED, "no_requirement_or_defect_type");
+    throw new MeegleError(MEEGLE_TYPE_UNRESOLVED, `no_${kinds.join("_or_")}_type`);
   }
   // 按类型分组：只有仍在读取范围内的类型才复查（停用/改名的类型不猜）
   const idsByType = new Map<string, string[]>();
