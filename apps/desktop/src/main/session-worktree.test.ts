@@ -106,3 +106,22 @@ describe("会话 Git worktree", () => {
     await expect(resolveSessionWorktreeRoot("session-one", projectPath)).rejects.toThrow("已丢失");
   });
 });
+
+
+describe("single and aggregate binding exclusion",()=>{
+  it("rejects a legacy checkout when an aggregate is already bound",async()=>{
+    const {createAggregateWorkcopy}=await import("./workspace-workcopies");
+    await createAggregateWorkcopy("project","session-one",[projectPath]);
+    await expect(createSessionWorktree("session-one")).rejects.toThrow("多仓");
+    expect(getSessionWorktree("session-one")).toBeNull();
+  });
+  it("does not create two physical execution bindings from concurrent requests",async()=>{
+    const {createAggregateWorkcopy}=await import("./workspace-workcopies");
+    const outcomes=await Promise.allSettled([
+      createSessionWorktree("session-one"),
+      createAggregateWorkcopy("project","session-one",[projectPath]),
+    ]);
+    expect(outcomes.filter((result)=>result.status==="fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((result)=>result.status==="rejected")).toHaveLength(1);
+  });
+});

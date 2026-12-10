@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { ipcMain } from "electron";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import type {
   ChatTurn,
   SideChatListResult,

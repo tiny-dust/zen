@@ -1,10 +1,13 @@
 <script setup lang="ts">
-  import { IconChevronDown as ChevronDown, IconCopy as Copy, IconExternalLink as ExternalLink, IconFolder as Folder, IconWorld as Globe, IconListCheck as ListChecks, IconLoader2 as LoaderCircle, IconPencil as Pencil, IconPin as Pin, IconPinnedOff as PinOff, IconPlus as Plus, IconTerminal2 as SquareTerminal, IconTrash as Trash2 } from "@tabler/icons-vue";
+import { Tag } from "@/components/ui/tag";
+  import { IconChevronDown as ChevronDown, IconCopy as Copy, IconExternalLink as ExternalLink, IconFolder as Folder, IconFolderCog as FolderCog, IconWorld as Globe, IconListCheck as ListChecks, IconPencil as Pencil, IconTerminal2 as SquareTerminal, IconTrash as Trash2 } from "@tabler/icons-vue";
   import { storeToRefs } from "pinia";
   import { computed, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import { useWorkbenchPageStore } from "@/stores/workbench-page";
   import SessionRow from "@/components/sidebar/SessionRow.vue";
+  import SidebarActionIcon from "@/components/sidebar/SidebarActionIcon.vue";
   import DangerIconButton from "@/components/base/DangerIconButton.vue";
   import { Button } from "@/components/ui/button";
   import {
@@ -56,6 +59,7 @@
     batch: [action: "pin" | "unpin" | "archive" | "delete", sessions: SessionRecord[]];
   }>();
 
+  const workbench = useWorkbenchPageStore();
   const workspaceStore = useWorkspaceStore();
 
   const { t } = useI18n();
@@ -159,8 +163,8 @@
     <ContextMenu>
       <ContextMenuTrigger as-child>
         <div
-          class="group/row flex h-8 items-center rounded-[var(--radius-sm)] pr-1 text-[var(--color-side-item)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt-strong)]"
-          :class="isZone ? 'gap-2' : ''">
+          class="group/row relative flex h-8 items-center rounded-[var(--radius-sm)] pr-1 text-[var(--color-side-item)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt-strong)]"
+          :class="[isZone ? 'gap-2' : '', isCommon ? 'hover:pr-[52px] focus-within:pr-[52px]' : 'hover:pr-[124px] focus-within:pr-[124px]']">
           <Button variant="ghost"
             class="h-full flex min-w-0 flex-1 items-center gap-1.5 px-1 text-left text-[12px] font-normal hover:bg-transparent dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit"
             :class="isZone ? 'gap-2 px-1.5' : ''" :aria-expanded="open" :aria-label="group.name"
@@ -184,61 +188,69 @@
               <span class="min-w-0 flex-1 truncate text-[12px] font-medium">{{ group.name }}</span>
             </template>
           </Button>
-          <!-- 折叠态运行汇总：组内会话在跑时组头补 spinner（展开时行内已有指示） -->
-          <span
-            v-if="runningCount"
-            class="flex flex-none items-center gap-1 rounded-full bg-[var(--color-side-chip)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--color-accent)]"
-            :title="t('sidebar.collapsedRunning', { n: runningCount })"
-            :aria-label="t('sidebar.collapsedRunning', { n: runningCount })"
-            role="status">
-            <LoaderCircle class="size-3 shrink-0 animate-spin" aria-hidden="true" />
-            <span v-if="runningCount > 1" class="font-[family-name:var(--font-mono)]">{{ runningCount }}</span>
-          </span>
-          <span v-if="collapsedServiceCount > 0"
-            class="flex flex-none items-center gap-1 rounded-full bg-[var(--color-side-chip)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--color-accent)]"
+          <Tag size="compact" variant="secondary" v-if="collapsedServiceCount > 0"
+            class="bg-[var(--color-side-chip)] text-[var(--color-accent)] group-hover/row:hidden group-focus-within/row:hidden"
             :title="t('sidebar.collapsedTerminalServices', { n: collapsedServiceCount })"
             :aria-label="t('sidebar.collapsedTerminalServices', { n: collapsedServiceCount })" role="status">
-            <SquareTerminal class="size-3 shrink-0" aria-hidden="true" />
+            <template #icon>
+              <SquareTerminal aria-hidden="true" />
+            </template>
             <span v-if="collapsedServiceCount > 1" class="font-[family-name:var(--font-mono)]">{{ collapsedServiceCount }}</span>
-          </span>
+          </Tag>
           <!-- 悬浮快捷操作：图标按钮 hover 只提亮图标不出底色，键盘聚焦时保持可见 -->
           <div
-            class="flex flex-none items-center gap-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] focus-within:opacity-100 group-hover/row:opacity-100">
+            data-group-actions class="invisible absolute inset-y-0 right-1 flex items-center group-hover/row:visible group-focus-within/row:visible">
             <Button variant="ghost" size="icon-sm"
-              class="size-5 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+              class="size-6 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
               :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click.stop="emit('new-session')">
-              <Plus class="size-3.5" aria-hidden="true" />
+              <SidebarActionIcon name="add" />
             </Button>
             <Button v-if="sessions.length" variant="ghost" size="icon-sm"
-              class="size-5 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+              class="size-6 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
               :aria-label="t('sidebar.batchManage')" :title="t('sidebar.batchManage')" @click.stop="enterBatch()">
-              <ListChecks class="size-3.5" aria-hidden="true" />
+              <ListChecks class="size-4" aria-hidden="true" />
             </Button>
             <template v-if="!isCommon">
+              <!-- 工作区管理常驻入口：不再只藏在右键菜单里 -->
+              <Button variant="ghost" size="icon-sm" data-testid="workspace-manage"
+                class="size-6 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+                :aria-label="t('workspaceManagement.manage')" :title="t('workspaceManagement.manage')"
+                @click.stop="workbench.openWorkspace(group.id)">
+                <FolderCog class="size-4" aria-hidden="true" />
+              </Button>
               <Button variant="ghost" size="icon-sm"
-                class="size-5 text-[var(--color-del)] hover:text-[var(--color-danger-fg)] dark:hover:text-[var(--color-danger-fg)]"
+                class="size-6 text-[var(--color-del)] hover:text-[var(--color-danger-fg)] dark:hover:text-[var(--color-danger-fg)]"
                 :aria-label="t('sidebar.deleteWorkspace')" :title="t('sidebar.deleteWorkspace')" @click.stop="emit('delete-workspace')">
-                <Trash2 class="size-3.5" aria-hidden="true" />
+                <Trash2 class="size-4" aria-hidden="true" />
               </Button>
             </template>
+            <button v-if="!isCommon" type="button"
+              class="flex size-6 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-dim)] hover:text-[var(--color-txt-strong)]"
+              :aria-label="group.pinned ? t('sidebar.unpin') : t('sidebar.pin')" :title="group.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
+              @click.stop="emit('pin-workspace')">
+              <SidebarActionIcon name="pin" :class="group.pinned ? '-rotate-45 text-[var(--color-accent)]' : ''" />
+            </button>
           </div>
-          <!-- 行尾置顶开关：置顶时常显（accent 斜钉），可直接点击取消；未置顶时 hover 才浮现 -->
-          <button v-if="!isCommon" type="button"
-            class="flex size-5 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-dim)] transition-opacity duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)] focus-visible:opacity-100 group-hover/row:opacity-100"
-            :class="group.pinned ? 'opacity-100' : 'opacity-0'"
-            :aria-label="group.pinned ? t('sidebar.unpin') : t('sidebar.pin')" :title="group.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
-            @click.stop="emit('pin-workspace')">
-            <Pin class="size-3.5" :class="group.pinned ? '-rotate-45 text-[var(--color-accent)]' : ''" aria-hidden="true" />
-          </button>
+          <span v-if="group.pinned" class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)] group-hover/row:hidden group-focus-within/row:hidden" :title="t('sidebar.unpin')" :aria-label="t('sidebar.unpin')" role="img">
+            <SidebarActionIcon name="pin" class="-rotate-45" />
+          </span>
           <!-- 区块头形态：尾部折叠箭头（可折叠的可见提示） -->
           <ChevronDown v-if="isZone"
             class="mr-1 size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
             :class="open ? '' : '-rotate-90'" aria-hidden="true" />
+          <!-- 运行汇总最后排列；悬浮和聚焦时与操作工具栏互斥。 -->
+          <span v-if="runningCount"
+            class="flex flex-none items-center gap-1 text-[var(--color-accent)] group-hover/row:hidden group-focus-within/row:hidden"
+            :title="t('sidebar.collapsedRunning', { n: runningCount })"
+            :aria-label="t('sidebar.collapsedRunning', { n: runningCount })" role="status">
+            <SidebarActionIcon name="loading" />
+            <Tag v-if="runningCount > 1" size="compact" variant="secondary">{{ runningCount }}</Tag>
+          </span>
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent class="text-[12px]">
         <ContextMenuItem @select="emit('new-session')">
-          <Plus class="size-3.5 text-[var(--color-mut)]" aria-hidden="true" />
+          <SidebarActionIcon name="add" class="text-[var(--color-mut)]" />
           {{ t("sidebar.newSession") }}
         </ContextMenuItem>
         <ContextMenuItem v-if="sessions.length" @select="enterBatch()">
@@ -248,8 +260,7 @@
         <template v-if="!isCommon">
           <ContextMenuSeparator />
           <ContextMenuItem @select="emit('pin-workspace')">
-            <PinOff v-if="group.pinned" class="size-3.5 text-[var(--color-mut)]" aria-hidden="true" />
-            <Pin v-else class="size-3.5 text-[var(--color-mut)]" aria-hidden="true" />
+            <SidebarActionIcon :name="group.pinned ? 'unpin' : 'pin'" class="text-[var(--color-mut)]" />
             {{ group.pinned ? t("sidebar.unpin") : t("sidebar.pin") }}
           </ContextMenuItem>
           <ContextMenuItem @select="emit('rename')">
@@ -266,6 +277,10 @@
             {{ showInFolderLabel }}
           </ContextMenuItem>
           <ContextMenuSeparator />
+          <ContextMenuItem @select="workbench.openWorkspace(group.id)">
+            <Folder class="size-3.5 text-[var(--color-mut)]" aria-hidden="true" />
+            {{ t("workspaceManagement.manage") }}
+          </ContextMenuItem>
           <ContextMenuItem variant="destructive" @select="emit('delete-workspace')">
             <Trash2 class="size-3.5" aria-hidden="true" />
             {{ t("sidebar.deleteWorkspace") }}

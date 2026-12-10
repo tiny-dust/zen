@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
 }));
 
+// Discovery never executes commands; avoid importing main's coordinator/DB dependency graph.
+vi.mock("./workspace-auto-isolation", () => ({ createAutomaticMutationBridge: vi.fn() }));
+vi.mock("./agent-process-cleanup", () => ({ terminateAgentCommands: vi.fn() }));
+
 vi.mock("node:fs", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:fs")>(),
   accessSync: mocks.accessSync,

@@ -180,17 +180,18 @@ async function onRefreshModels() {
     return;
   }
   const known = new Set(currentProvider.models.map((item) => item.id));
-  for (const item of result.models) {
-    if (!known.has(item.id)) {
-      await modelsStore.addModel({
-        providerId,
-        id: item.id,
-        name: item.name || undefined,
-        enabled: true,
-        custom: false,
-        capabilities: item.capabilities,
-      });
-    }
+  const pending = result.models
+    .filter((item) => !known.has(item.id))
+    .map((item) => ({
+      id: item.id,
+      name: item.name || undefined,
+      enabled: true,
+      custom: false,
+      capabilities: item.capabilities,
+    }));
+  // 中转网关一次拉回上百个模型：批量导入一次 IPC，逐条加会 O(n²) 重载
+  if (pending.length) {
+    await modelsStore.addModels({ providerId, models: pending });
   }
   await modelsStore.refresh();
 }

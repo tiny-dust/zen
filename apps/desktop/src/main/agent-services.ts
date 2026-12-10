@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 import type { ServicesAgentBridge } from "@zen/agent-core";
+import { parseGroupPids, terminateAgentCommands } from "@zen/tools-terminal";
 import type { AgentServiceInfo } from "@zen/shared";
 
 const execFileAsync = promisify(execFile);
@@ -40,23 +41,7 @@ export function serviceLabel(command: string): string {
   return label || command.trim().slice(0, 40);
 }
 
-/** 解析 `ps -axo pid=,pgid=,stat=` 输出，取指定进程组内存活（非僵尸）的 pid */
-export function parseGroupPids(stdout: string, pgid: number): number[] {
-  const pids: number[] = [];
-  for (const line of stdout.split("\n")) {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)$/);
-    if (!match) {
-      continue;
-    }
-    const pid = Number(match[1]);
-    const group = Number(match[2]);
-    const stat = match[3] ?? "";
-    if (group === pgid && !stat.startsWith("Z")) {
-      pids.push(pid);
-    }
-  }
-  return pids;
-}
+export { parseGroupPids } from "@zen/tools-terminal";
 
 /** Windows CIM 快照：从启动 shell 和已知存活后代沿 ParentProcessId 追踪。 */
 export function parseWindowsDescendantPids(
@@ -116,7 +101,7 @@ export class AgentServicesRegistry {
   bridge(): ServicesAgentBridge {
     return {
       track: (request) => this.track(request),
-      settle: (pid) => void this.settle(pid),
+      settle: (pid) => this.settle(pid),
     };
   }
 
@@ -202,17 +187,10 @@ export class AgentServicesRegistry {
   /** 应用退出：清掉所有登记的服务，避免 Zen 退出后继续运行。 */
   async shutdown(): Promise<void> {
     this.stopSweep();
-    for (const entry of this.entries.values()) {
-      if (process.platform === "win32") {
-        await this.killWindowsDescendants(entry);
-        continue;
-      }
-      try {
-        process.kill(-entry.pgid, "SIGKILL");
-      } catch {
-        // 组已不存在
-      }
-    }
+    const roots = [...this.entries.values()].flatMap((entry) =>
+      process.platform === "win32" ? [entry.pgid, ...entry.pids] : [entry.pgid]);
+    // 全部服务共享一次5秒预算与进程快照；只有确认停止后才丢弃登记信息。
+    await terminateAgentCommands(roots);
     this.entries.clear();
   }
 

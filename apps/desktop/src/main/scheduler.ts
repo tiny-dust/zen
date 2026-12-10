@@ -17,7 +17,7 @@ import {
   renameSession,
 } from "./workspace-db";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import type {
   ScheduledTask,
   ScheduledTaskInput,

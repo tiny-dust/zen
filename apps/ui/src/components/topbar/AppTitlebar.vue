@@ -139,6 +139,8 @@ function iconBtnClass(active = false) {
           :class="iconBtnClass()"
           :aria-label="t('shell.sessionInfo')"
           :title="t('shell.sessionInfo')"
+          data-session-info-trigger
+          :aria-expanded="isWide ? layoutStore.sessionOpen : layoutStore.infoOpen"
           @click="isWide ? layoutStore.toggleSession() : layoutStore.toggleInfo()"
         >
           <Info />

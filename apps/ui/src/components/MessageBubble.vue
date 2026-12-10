@@ -4,7 +4,6 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { showsReasoning, useTranscriptView } from "@/stores/transcript-view";
-import zenLogo from "@/assets/agent-logos/zen.png";
 
 import { Loader } from "@/components/ai-elements/loader";
 import {
@@ -17,7 +16,8 @@ import ContextCompactCard from "@/components/chat/ContextCompactCard.vue";
 import ToolCallCard from "@/components/chat/ToolCallCard.vue";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import { groupMessageParts } from "@/components/chat/message-groups";
-import FileLabel from "@/components/files/FileLabel.vue";
+import FileTag from "@/components/files/FileTag.vue";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { formatElementDetail } from "@/lib/browser-element";
 import { openSessionById } from "@/lib/open-session";
@@ -503,65 +503,57 @@ async function ocrAttachment(path: string) {
 </script>
 
 <template>
-  <!-- user：右对齐弱气泡；消息底部常显时间 / 复制 / 编辑 -->
-  <div v-if="message.role === 'user'" class="flex w-full flex-col items-end gap-1">
-    <div
-      class="max-w-[85%] rounded-[14px] border border-[var(--color-line)] bg-[var(--color-side-sel)] px-3.5 py-2.5 text-[14px] leading-[1.6] text-[var(--color-txt-strong)]"
-    >
+  <!-- A compact neutral surface distinguishes the user's request from the open answer. -->
+  <div v-if="message.role === 'user'" class="message-user flex w-full flex-col items-end gap-1">
+    <div class="message-user-body">
       <!-- 插入执行徽标：打断原任务、以最高权重先执行 -->
       <div v-if="insertedBadge" class="mb-1.5 flex justify-end">
-        <span
-          class="inline-flex items-center gap-1 rounded-lg border border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] px-1.5 py-0.5 text-[10px] text-[var(--color-accent)]"
+        <Tag
+          size="compact"
+          variant="outline"
+          class="border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] text-[var(--color-accent)]"
           :title="t('chat.bubble.insertedTitle')"
         >
-          <Zap class="size-3" aria-hidden="true" />
+          <template #icon><Zap aria-hidden="true" /></template>
           {{ t("chat.bubble.inserted") }}
-        </span>
+        </Tag>
       </div>
       <!-- 随消息发送的技能 / 页面元素 tag -->
       <div
         v-if="skillParts.length || elementParts.length"
         class="mb-1.5 flex flex-wrap justify-end gap-1.5"
       >
-        <span
+        <Tag
           v-for="skill in skillParts"
           :key="skill.name"
-          class="inline-flex max-w-[220px] items-center gap-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-composer-surface)] py-0.5 pl-1.5 pr-2 text-[11px] text-[var(--color-txt)]"
+          size="compact"
+          variant="outline"
+          class="max-w-[220px] bg-[var(--color-composer-surface)] text-[var(--color-txt)]"
           :title="skill.description"
         >
-          <Sparkles class="size-3 shrink-0 text-[var(--color-mut)]" />
-          <span class="truncate">{{ skill.name }}</span>
-        </span>
-        <template v-for="el in elementParts" :key="el.id">
-          <!-- 已定位到源码文件：chip 可点击，在右侧文件面板定位 -->
-          <button
-            v-if="el.ref.sourceFiles?.length"
-            type="button"
-            class="inline-flex max-w-[220px] cursor-pointer items-center gap-1 rounded-lg border border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] py-0.5 pl-1.5 pr-2 text-left text-[11px] text-[var(--color-txt)]"
-            :title="elementHoverTitle(el.ref)"
-            @click="revealElementSource(el)"
-          >
-            <Globe class="size-3 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
-            <span class="truncate">{{ el.label }}</span>
-          </button>
-          <span
-            v-else
-            class="inline-flex max-w-[220px] items-center gap-1 rounded-lg border border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] py-0.5 pl-1.5 pr-2 text-[11px] text-[var(--color-txt)]"
-            :title="elementHoverTitle(el.ref)"
-          >
-            <Globe class="size-3 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
-            <span class="truncate">{{ el.label }}</span>
-          </span>
-        </template>
+          <template #icon><Sparkles class="text-[var(--color-mut)]" aria-hidden="true" /></template>
+          {{ skill.name }}
+        </Tag>
+        <Tag
+          v-for="el in elementParts"
+          :key="el.id"
+          size="compact"
+          variant="outline"
+          :interactive="!!el.ref.sourceFiles?.length"
+          class="max-w-[220px] border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] text-[var(--color-txt)]"
+          :title="elementHoverTitle(el.ref)"
+          @activate="revealElementSource(el)"
+        >
+          <template #icon><Globe class="text-[var(--color-accent)]" aria-hidden="true" /></template>
+          {{ el.label }}
+        </Tag>
       </div>
-      <div class="m-0 whitespace-pre-wrap break-words"><template v-for="(seg, index) in userSegments" :key="index"><template v-if="seg.type === 'file'"><button
-            type="button"
-            class="mx-0.5 inline-flex max-w-full items-center gap-1 align-text-bottom rounded-md bg-[var(--color-chip-bg)] px-1.5 py-0.5 text-[12px] leading-tight text-[var(--color-link)] hover:underline"
-            :title="seg.path"
-            @click="openFileRef(seg.path ?? '')"
-          >
-            <FileLabel :path="seg.path ?? ''" class="max-w-[240px]" variant="link" />
-          </button></template><template v-else>{{ seg.text }}</template></template></div>
+      <div class="m-0 whitespace-pre-wrap break-words"><template v-for="(seg, index) in userSegments" :key="index"><template v-if="seg.type === 'file'"><FileTag
+            :path="seg.path ?? ''"
+            interactive
+            class="mx-0.5 max-w-[240px] bg-[var(--color-chip-bg)] text-[var(--color-link)] hover:underline"
+            @activate="openFileRef(seg.path ?? '')"
+          /></template><template v-else>{{ seg.text }}</template></template></div>
       <!-- 图片附件：真实缩略图（点击在右侧面板打开），悬浮出 OCR 识别入口 -->
       <div v-if="imageThumbList.length" class="mt-2 flex max-w-full flex-wrap justify-end gap-1.5">
         <div v-for="thumb in imageThumbList" :key="thumb.path" class="group/th relative">
@@ -590,21 +582,20 @@ async function ocrAttachment(path: string) {
       <!-- 文件附件 chip 行：非图片 + 缩略图没加载出来的（图片已进缩略图行） -->
       <div v-if="fileAttachments.length" class="mt-2 flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
         <template v-for="(att, index) in fileAttachments" :key="`${att.name}-${index}`">
-          <Button
-            v-if="att.path"
-            variant="link"
-            class="h-auto min-w-0 max-w-full shrink border-0 p-0 text-[12px] font-normal no-underline hover:no-underline"
-            @click="rightPanel.revealFile(att.path)"
-          >
-            <FileLabel :path="att.path" :name="att.name" variant="link" />
-          </Button>
-          <FileLabel v-else :path="att.name" class="text-[12px]" />
+          <FileTag
+            :path="att.path || att.name"
+            :name="att.name"
+            :interactive="!!att.path"
+            size="attachment"
+            class="max-w-full text-[var(--color-link)]"
+            @activate="att.path && rightPanel.revealFile(att.path)"
+          />
         </template>
       </div>
     </div>
 
-    <!-- 消息底部操作行：发送时间 / 复制 / 编辑（编辑后发送从该条插入分叉） -->
-    <div class="flex items-center gap-1 pr-1 text-[var(--color-dim)]">
+    <!-- Hover and keyboard focus reveal actions without moving the message content. -->
+    <div class="message-actions flex items-center gap-1 pr-1 text-[var(--color-dim)]">
       <time
         class="text-[11px]"
         :datetime="new Date(message.createdAt).toISOString()"
@@ -673,28 +664,6 @@ async function ocrAttachment(path: string) {
   </div>
 
   <div v-else class="message-assistant flex min-w-0 max-w-full flex-col items-start gap-2">
-    <!-- 头部行：头像 + 名称 + 模型 · 时间；模型只在该条消息确知时显示 -->
-    <div class="flex min-w-0 max-w-full items-center gap-2">
-      <img :src="zenLogo" alt="" class="size-[18px] flex-none rounded-full object-cover" aria-hidden="true">
-      <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("chat.bubble.assistantName") }}</span>
-      <span class="flex min-w-0 items-center gap-1 text-[12px] text-[var(--color-mut)]">
-        <span
-          v-if="headPhase"
-          class="flex-none rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] leading-4"
-          :title="headPhase === 'plan' ? t('chat.bubble.phasePlanHint') : t('chat.bubble.phaseActHint')"
-        >
-          {{ headPhase === "plan" ? t("chat.bubble.phasePlanTag") : t("chat.bubble.phaseActTag") }}
-        </span>
-        <template v-if="headModel"><span class="truncate">{{ headModel }}</span><span aria-hidden="true">·</span></template>
-        <time
-          class="flex-none"
-          :datetime="new Date(message.createdAt).toISOString()"
-          :title="formatTime(message.createdAt)"
-        >
-          {{ formatTime(message.createdAt) }}
-        </time>
-      </span>
-    </div>
     <template v-for="part in displayParts" :key="part.key">
       <Reasoning
         v-if="part.type === 'reasoning'"
@@ -753,7 +722,18 @@ async function ocrAttachment(path: string) {
     </div>
 
     <!-- 页脚：run 终态（图标+文字+用量）与操作行同一行，读完状态就能顺手复制/重试 -->
-    <div v-if="!streaming" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--color-dim)]">
+    <div v-if="!streaming" class="message-footer flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--color-dim)]"
+      :data-attention="!!runBanner && runSummary?.reason !== 'stop'"
+    >
+      <span v-if="headPhase || headModel" class="flex min-w-0 items-center gap-1.5 text-[11px]">
+        <span v-if="headPhase" :title="headPhase === 'plan' ? t('chat.bubble.phasePlanHint') : t('chat.bubble.phaseActHint')">
+          {{ headPhase === "plan" ? t("chat.bubble.phasePlanTag") : t("chat.bubble.phaseActTag") }}
+        </span>
+        <span v-if="headModel" class="truncate">{{ headModel }}</span>
+      </span>
+      <time class="text-[11px]" :datetime="new Date(message.createdAt).toISOString()" :title="formatTime(message.createdAt)">
+        {{ formatTime(message.createdAt) }}
+      </time>
       <span
         v-if="runBanner"
         class="flex min-w-0 items-center gap-x-1.5 text-[12px]"
@@ -858,3 +838,66 @@ async function ocrAttachment(path: string) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.message-user-body {
+  min-width: 0;
+  width: fit-content;
+  max-width: 70%;
+  padding: 8px 12px;
+  border-radius: var(--chat-bubble-radius);
+  background: var(--color-menu-hover);
+  color: var(--color-txt-strong);
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.message-assistant {
+  width: 100%;
+  gap: 12px;
+}
+
+.message-assistant :deep(.md-content) {
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.message-assistant :deep(pre) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.message-actions,
+.message-footer {
+  min-height: 24px;
+  opacity: 0;
+  transition: opacity var(--motion-fast);
+}
+
+.message-user:hover .message-actions,
+.message-user:focus-within .message-actions,
+.message-assistant:hover .message-footer,
+.message-assistant:focus-within .message-footer,
+.message-footer[data-attention="true"] {
+  opacity: 1;
+}
+
+/* Touch devices do not have a hover affordance. Keep their controls visible. */
+@media (hover: none) {
+  .message-actions,
+  .message-footer { opacity: 1; }
+}
+
+@media (max-width: 600px) {
+  .message-user-body { max-width: min(456px, 100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-actions,
+  .message-footer { transition: none; }
+}
+</style>

@@ -10,7 +10,12 @@ import type {
   CuaAgentBridge,
   ExpertProfile,
   ExpertTeam,
+  CreateSessionTeamInput,
+  SessionTeam,
   MemoryCategory,
+  ManagedServiceInstance,
+  ManagedServiceResult,
+  ManagedServiceValidation,
   PermissionMode,
   ProviderProtocol,
   ReasoningEffort,
@@ -49,23 +54,112 @@ export interface MemoryAgentBridge {
   ): Promise<Array<{ text: string; category?: MemoryCategory }>>;
 }
 
+/** 讨论结论（主进程 DiscussionService 产出后裁剪成 Agent 可读的最小形态） */
+export interface DiscussionAgentOutcome {
+  topic: string;
+  status: string;
+  rounds: number;
+  completedRounds: number;
+  /** 参与者显示名（按传入顺序） */
+  members: string[];
+  conclusion: {
+    consensus: string[];
+    disagreements: Array<{ topic: string; positions: Array<{ memberName: string; stance: string }> }>;
+    actions: string[];
+    openQuestions: string[];
+  } | null;
+  /** 没能发言的成员及原因 */
+  absent: Array<{ memberName: string; reason: string }>;
+  error?: string;
+}
+
+/**
+ * 专家讨论桥（main 侧接 DiscussionService）：成员只讨论、不执行工具，
+ * 结论回到当前任务继续用。缺省不注册 discuss 工具。
+ */
+export interface DiscussionAgentInput {
+    topic: string;
+    teamId?: string;
+    /** 已启用专家的 id 或名称，2–5 位 */
+    memberIds: string[];
+    /** 主持人（必须是成员之一），缺省取第一位 */
+    hostId?: string;
+    /** 轮次 1–3，缺省 2 */
+    rounds?: number;
+}
+
+export interface DiscussionAgentBridge {
+  /** 兼容同进程适配器；独立进程使用 start/status，避免单次长 RPC。 */
+  run?(input: DiscussionAgentInput): Promise<DiscussionAgentOutcome>;
+  start?(input: DiscussionAgentInput): Promise<{ id: string }>;
+  status?(id: string): Promise<{ done: boolean; status: string; outcome?: DiscussionAgentOutcome }>;
+  cancel?(id: string): Promise<void>;
+  /** 宿主生命周期钩子，不暴露给 worker。 */
+  endRun?(): Promise<void>;
+}
+
+export interface SessionTeamAgentBridge {
+  create(input: CreateSessionTeamInput): Promise<SessionTeam>;
+  list(): Promise<SessionTeam[]>;
+}
+
 /** 长驻服务桥（main 侧登记 runTerminal 进程组；settle 后收集存活服务） */
 export interface ServicesAgentBridge {
   /** runTerminal 已 spawn（detached，pid 即进程组 id）：登记命令与归属会话 */
   track(request: { sessionId: string; command: string; cwd: string; pid: number }): void;
-  /** runTerminal 结束（完成/超时/中断）：检测进程组存活者，有则收集为长驻服务 */
-  settle(pid: number): void;
+  /** 完成/超时收集存活服务；interrupted 时必须确认整组停止后才 resolve。 */
+  settle(pid: number, outcome?: { interrupted: boolean }): void | Promise<void>;
+}
+
+/** Host validates saved recipes and narrowly recognized development-server scripts. */
+export interface ManagedServicesAgentBridge {
+  list?(): Promise<unknown>;
+  instances?(): Promise<ManagedServiceResult<ManagedServiceInstance[]>>;
+  tryAcquireCommand?(request: { command: string; cwd: string }): Promise<ManagedServiceResult<ManagedServiceInstance> | null>;
+  acquire(definitionId: string): Promise<ManagedServiceResult<ManagedServiceInstance>>;
+  release(instanceId: string): Promise<ManagedServiceResult<void>>;
+  protect?(instanceId: string, reason?: string): Promise<ManagedServiceResult<ManagedServiceValidation>>;
+  renewValidation?(id: string): Promise<ManagedServiceResult<ManagedServiceValidation>>;
+  releaseValidation?(id: string): Promise<ManagedServiceResult<void>>;
+  stop?(instanceId: string): Promise<ManagedServiceResult<void>>;
+  restart?(instanceId: string): Promise<ManagedServiceResult<ManagedServiceInstance>>;
+  /** Host-only lifecycle: never serialize or expose these methods to workers/model tools. */
+  beginRun?(): void | Promise<void>;
+  endRun?(reason: "done" | "pause" | "cancel" | "failure" | "dispose"): void | Promise<void>;
+}
+
+/**
+ * 供应商纯凭据快照。run 开始时按专家快照解析（key=provider.id），随 config 经
+ * structured clone 进 worker，供子 Agent 派发时跨供应商覆盖——因此必须是纯数据，
+ * 不能带函数字段（modelFetch 等留在主会话 config）。
+ */
+export interface AgentProviderCredentials {
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  apiKey: string;
+  authHeaders?: Record<string, string>;
+  /** ChatGPT 方案授权：Responses 请求必须走公开 API，关闭服务端存储。 */
+  chatgptPlan?: boolean;
 }
 
 export interface AgentSessionConfig {
+  /** 等待模型响应的空闲上限（ms）；工具执行/用户等待不计时，不限制任务总时长。 */
+  modelIdleTimeoutMs?: number;
   sessionId: string;
   workspaceRoot: string;
+  /** Original workspace when this chat has moved to a worktree; historical absolute paths follow the chat. */
+  sourceWorkspaceRoot?: string;
   protocol: ProviderProtocol;
   baseUrl: string;
   apiKey: string;
   model: string;
-  /** 当前供应商 id（专家模型仅在同供应商时覆盖子会话模型） */
+  /** 当前供应商 id */
   providerId?: string;
+  /**
+   * 供应商凭据快照（key=provider.id）：run 开始时解析主供应商与专家引用的供应商。
+   * 专家指定模型跨供应商时，子 Agent 用对应条目覆盖凭据与模型，不再静默回落会话模型。
+   */
+  providerOverrides?: Record<string, AgentProviderCredentials>;
   reasoningEffort?: ReasoningEffort;
   /** 模型是否具备推理能力（用于 Anthropic adaptive 思考与推理档位映射） */
   reasoning?: boolean;
@@ -105,12 +199,31 @@ export interface AgentSessionConfig {
   skillExtraPaths?: string[];
   /** 已启用 MCP server 的工具（动态桥接为 mcp__<server>__<tool>） */
   mcpTools?: McpToolBridge[];
+  /** Configured services missing from this run; never advertise their old tools as available. */
+  mcpConnectionIssues?: Array<{ serverName: string; message: string; requiresAuth: boolean }>;
   /** 内嵌 WebContentsView + CDP 浏览器桥（desktop 注入；缺省时不注册 browser.* 工具） */
   browserBridge?: BrowserAgentBridge;
   /** CUA 桌面自动化桥（desktop 注入，受 agent settings cuaEnabled 总开关控制；缺省不注册 cua.* 工具） */
   cuaBridge?: CuaAgentBridge;
   /** 长驻服务桥（desktop 注入；runTerminal 进程组登记与收集，缺省不收集） */
   servicesBridge?: ServicesAgentBridge;
+  /** 专家讨论桥（desktop 注入；缺省不注册 discuss 工具） */
+  discussionBridge?: DiscussionAgentBridge;
+  teamBridge?: SessionTeamAgentBridge;
+  /** 每轮快照；false 时即使传入桥也不注册创建团队/讨论工具。 */
+  collaborationEnabled?: boolean;
+  managedServicesBridge?: ManagedServicesAgentBridge;
+  /** Host authorization is independent of optional checkpoint backups. */
+  mutationBridge?: {
+    begin(paths?: string[], kind?: "file" | "command", options?: { authorizedExternal?: boolean }): Promise<string>;
+    resolvePath?(path: string): Promise<string>;
+    mappings?(): Promise<Array<{ source: string; target: string }>>;
+    prepare?(paths?: string[], kind?: "file" | "command", options?: { authorizedExternal?: boolean }): Promise<{ token: string; paths?: string[]; cwd?: string }>;
+    complete?(): Promise<{ pending: string[]; conflicts: string[] }>;
+    finish(token: string, success: boolean, pendingPid?: number): Promise<void>;
+    /** Main lifecycle reconciles grants only after a worker hard exit. */
+    abortPending?(): Promise<void>;
+  };
   /**
    * 文件快照桥（main 注入）：writeFile/editFile 实际写入前备份原文件（返回检查点 id，
    * 新建/越界/失败返回 null），写入成功后备份改后副本（reapply 用）；失败不阻塞写入。
@@ -216,8 +329,43 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
         `（引用中的 server/tool 与工具名 mcp__<server>__<tool> 对应），优先按引用调用它完成对应步骤。`,
     );
   }
+  if (config.mcpConnectionIssues?.length) {
+    const lines = config.mcpConnectionIssues.map((issue) =>
+      `- ${issue.serverName}: ${issue.requiresAuth ? "需要重新授权" : "本轮暂不可用"}；${issue.message}`,
+    );
+    parts.push(
+      `已配置但本轮未连接的 MCP 服务：\n${lines.join("\n")}\n` +
+      "这些服务已有配置，不要要求用户重复添加，也不要凭历史记录调用本轮清单中不存在的工具。" +
+      "需要授权时引导用户到 MCP 服务的对应条目完成浏览器授权；登录和授权确认由用户操作，不索取令牌。",
+    );
+  }
+  parts.push(
+    "【工具错误与执行能力】工具返回的错误应按实际原因处理：审批、路径、文件格式、工作区协调和服务授权互不等同。" +
+    "没有超时或进程失去响应的证据，不得把即时返回的错误描述为终端卡死。" +
+    "遇到备份/隔离基线错误，保留用户文件并报告协调失败，不要求用户删除或移走备份来恢复普通探测。" +
+    "可加载的技能表示已安装；MCP 授权失效不等于未配置；以本轮工具清单和实际状态为准。" +
+    "runTerminal 使用非交互管道；安装向导若要求 TTY，应说明需要可交互终端，不反复在非交互管道中重试。" +
+    "验证写权限应在专用临时目录新建探针并清理，不得把真实配置或已有技能覆盖成 test 等探针内容；更新技能前先读取现状并保留自定义改动。" +
+    "不要读取、复制或展示认证文件中的令牌；用服务连接状态和正规授权流程判断是否需要重新登录。" +
+    "已获授权的普通操作应直接通过工具执行，需要确认时走工具审批流程，不反复要求用户代跑命令。",
+  );
   if (config.multiAgent !== false) {
-    parts.push(multiAgentInstructions(config.experts, config.expertMode, config.teams));
+    parts.push(multiAgentInstructions(config.experts, config.expertMode, config.collaborationEnabled === false ? undefined : config.teams));
+  }
+  // 讨论工具在场时补一段使用规则：只在真正需要多方判断时用，结论由主 Agent 整合
+  if (config.discussionBridge && config.collaborationEnabled !== false) {
+    parts.push(
+      "【专家讨论】需要多方判断（方案取舍、架构分歧、风险与验收口径）时，可用 discuss 工具让多位专家并行讨论并拿回结论：\n" +
+        "- 成员从「专家配置」里选 2–5 位（传 id 或名称），hostId 为其中一位主持人，rounds 默认 2、最多 3；\n" +
+        "- 成员只讨论、不执行工具、不改文件；结论（共识 / 分歧 / 建议动作 / 待定问题）要由你整合进当前任务，不要原样转述；\n" +
+        "- 简单或纯机械的任务不要发起讨论；同一会话同一时刻只能有一场讨论，等待期间不要重复发起。",
+    );
+    if (config.teamBridge) parts.push(
+      "【会话团队】团队讨论已开启。需要多方判断时，先用 listTeams 复用本会话团队，或 createTeam 自行选择专家/定义 2–5 个临时角色，再用 discuss({teamId, topic}) 发起讨论。" +
+      "临时团队只属于当前会话，不修改全局专家配置；不要要求用户手工创建团队。角色只讨论，不提升工具权限。",
+    );
+  } else if (config.collaborationEnabled === false) {
+    parts.push("【会话团队】团队讨论已关闭，本轮不可创建团队或发起讨论；普通子 Agent 任务仍可使用，不得改用命令或脚本绕过团队讨论开关。");
   }
   if (config.memoryContext?.trim()) {
     parts.push(config.memoryContext.trim());
@@ -233,7 +381,31 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
   }
   parts.push(
     `当前工作目录：${config.workspaceRoot}\n系统平台：${process.platform}\n今天的日期：${new Date().toISOString().slice(0, 10)}`,
+    ...(config.sourceWorkspaceRoot ? [`会话已移交至工作树。原工作区 ${config.sourceWorkspaceRoot} 中的历史文件路径由工具映射到当前目录；终端使用相对路径与 cwd，禁止在命令中引用原工作区绝对路径写回源目录。`] : []),
   );
+  const permissionRule = config.permissionMode === "full"
+    ? "完全访问：工具无需应用内审批；仍须遵守操作系统授权、服务验证保护与会话隔离。"
+    : config.permissionMode === "smart"
+      ? "智能审批：按工具风险和审批策略执行，需要确认时等待用户授权，不得绕过拒绝。"
+      : "默认审批：只读工具可直接使用，写入和执行等操作按审批规则确认。";
+  parts.push(
+    `当前权限模式：${config.permissionMode}。${permissionRule}\n` +
+    "应用权限不等于操作系统授权：只有明确的审批拒绝、EACCES/EPERM 或系统权限提示才按相应权限问题处理。" +
+    "ENOENT 表示路径不存在，二进制文件表示 readFile 不支持该格式，不能笼统归因于应用权限或反复要求用户开启完全访问。" +
+    "探测运行环境或可执行程序时使用 runTerminal 查询实际命令位置、运行已获用户授权的版本检查，不要用 readFile 读取可执行二进制，也不要猜测固定安装路径；不存在的外部路径先核对父目录。",
+  );
+  if (config.mutationBridge?.prepare) {
+    parts.push("工作区包含独立仓库时，runTerminal 必须通过 cwd 指定实际仓库目录。文件工具和终端会自动路由到该会话的隔离副本；不要手动清除占用锁、杀死别的会话服务或重置源仓库。常见 dev/start 命令会交给共享服务管理器，已启动服务会自动复用。修改完成后系统自动安全回迁；真正内容冲突会保留隔离副本并报告。");
+  }
+  if (config.managedServicesBridge) {
+    const services = config.managedServicesBridge;
+    parts.push("共享服务属于整个工作区，acquireManagedService 会复用已验证的服务及其依赖；releaseManagedService 只释放本会话的使用记录。文件编辑和普通命令不受服务验证保护影响。");
+    if (services.instances) parts.push("listManagedServiceInstances 返回工作区当前服务实例、状态、归属与验证保护；listManagedServices 返回可启动的保存配方，两者的实例 ID 与配方 ID 不可混用。");
+    if (services.protect) parts.push("验证已有服务前，先用 protectManagedService(instanceId, reason) 临时保护该服务及依赖，避免其它会话在验证中停止或重启。保护有到期时间，运行期间由宿主续期，结束、暂停、取消或失败时自动释放；不要把保护当作工作区锁或文件锁。");
+    if (services.renewValidation) parts.push("renewManagedServiceValidation(id) 可续期当前会话的验证保护，不能续期其它会话的保护。");
+    if (services.releaseValidation) parts.push("验证结束后及时用 releaseManagedServiceValidation(id) 释放保护，其余工作继续正常执行。");
+    if (services.stop || services.restart) parts.push("需要停止或重启服务时使用可用的 stopManagedService / restartManagedService，不要用终端 kill、端口清理或修改占用记录绕过服务管理器。返回 validation-protected 代表其它会话正在验证，仅本次服务控制被拒绝；保留服务并继续文件编辑、普通工具或其它服务，不要因此阻塞整个任务，也不要替别人释放保护。");
+  }
   if (config.browserBridge) {
     parts.push(
       `内置浏览器已接入（WebContentsView + CDP）。流程：browserOpen 打开 [页面元素] 里的 page= URL → browserClick/browserType 使用同一元素的 selector。` +
@@ -243,9 +415,11 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
   }
   if (config.cuaBridge) {
     parts.push(
-      `CUA 桌面自动化已启用：cuaStatus/cuaScreenSize/cuaMouseMove/cuaMouseClick/cuaKeyboardType/cuaKey 可直接控制桌面（鼠标/键盘）。` +
-        `操作目标坐标先用 cuaScreenSize 了解屏幕范围；组合键写法 "ctrl+c"/"cmd+shift+3"。` +
-        `桌面操作影响系统全局状态，非明确要求不要连续盲点；失败时读 error 原因再重试。`,
+      `CUA 桌面自动化已启用：cuaStatus/cuaScreenshot/cuaScreenSize/cuaMouseMove/cuaMouseClick/cuaKeyboardType/cuaKey 可控制桌面（鼠标/键盘）。` +
+        `先用 cuaStatus 确认权限与环境，再用 cuaScreenshot 看清目标后选择坐标；截图像素与鼠标工具均用主显示器 DIP 坐标。` +
+        `每次动作后重新截图确认效果；组合键写法 "ctrl+c"/"cmd+shift+3"。` +
+        `如果截图失败、模型不能看图或协议不支持工具图片，停止依赖视觉的操作并说明原因，不能凭路径声称已看过截图，也不能盲点。` +
+        `桌面操作影响系统全局状态，失败时读 error 原因，再按授权指引恢复。`,
     );
   }
   return parts.join("\n\n");

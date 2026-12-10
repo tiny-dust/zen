@@ -1,10 +1,9 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
   import {
     IconArchive as Archive,
     IconChevronDown as ChevronDown,
-    IconLoader2 as LoaderCircle,
     IconPlugConnected as Server,
-    IconSearch as Search,
     IconTrash as Trash2,
   } from "@tabler/icons-vue";
   import { storeToRefs } from "pinia";
@@ -16,6 +15,7 @@
   import ProjectSessionGroup from "@/components/sidebar/ProjectSessionGroup.vue";
   import SessionActionsMenu from "@/components/sidebar/SessionActionsMenu.vue";
   import SessionPeekCard from "@/components/sidebar/SessionPeekCard.vue";
+  import SidebarActionIcon from "@/components/sidebar/SidebarActionIcon.vue";
   import ExportSessionDialog from "@/components/session/ExportSessionDialog.vue";
   import { sortGroupsByActivity, sortSessionsByActivity } from "@/lib/workspace-order";
   import { Button } from "@/components/ui/button";
@@ -560,19 +560,19 @@
         class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :aria-label="t('sidebar.searchSessions')" :title="t('sidebar.searchSessions')" :aria-expanded="searchOpen"
         aria-controls="sidebar-session-search" @click="toggleSearch">
-        <Search class="size-3.5" aria-hidden="true" />
+        <SidebarActionIcon name="search" />
       </Button>
       <Button variant="ghost" size="icon-sm" data-section-action="filter"
         class="size-6 flex-none hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :class="filterActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-mut)]'"
         :aria-label="t('sidebar.filter')" :title="t('sidebar.filter')" :aria-expanded="filterOpen"
         aria-controls="sidebar-session-filter" @click="filterOpen = !filterOpen">
-        <FeatureIcon name="filter" class="size-3.5" :active="filterActive" />
+        <SidebarActionIcon name="filter" />
       </Button>
       <Button variant="ghost" size="icon-sm" data-section-action="new-session"
         class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click="onNewSessionHeader">
-        <FeatureIcon name="add" class="size-3.5" />
+        <SidebarActionIcon name="add" />
       </Button>
     </div>
 
@@ -592,9 +592,8 @@
     <!-- 搜索框：默认展开；收起后由分区头的搜索图标重新打开 -->
     <div v-if="searchOpen" class="flex flex-none items-center px-2 pb-1">
       <div class="relative min-w-0 flex-1">
-        <Search
-          class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-mut)]"
-          aria-hidden="true" />
+        <SidebarActionIcon name="search"
+          class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--color-mut)]" />
         <Input id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
           :aria-label="t('sidebar.searchSessions')" :placeholder="t('sidebar.searchSessions')"
           @keydown.esc="onSearchEsc" />
@@ -671,29 +670,31 @@
                 {{ workspaceGroups.length }}
               </span>
               <!-- 折叠态运行汇总：区块折叠时组内仍有会话在跑 -->
-              <span v-if="zoneRunningCount"
-                class="flex flex-none items-center gap-1 rounded-full bg-[var(--color-side-chip)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--color-accent)]"
-                :title="t('sidebar.collapsedRunning', { n: zoneRunningCount })"
-                :aria-label="t('sidebar.collapsedRunning', { n: zoneRunningCount })" role="status">
-                <LoaderCircle class="size-3 shrink-0 animate-spin" aria-hidden="true" />
-                <span v-if="zoneRunningCount > 1" class="font-[family-name:var(--font-mono)]">{{ zoneRunningCount }}</span>
-              </span>
-              <span v-if="zoneTerminalCount"
-                class="flex flex-none items-center gap-1 rounded-full bg-[var(--color-side-chip)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--color-ok)]"
+              <Tag size="compact" variant="secondary" v-if="zoneTerminalCount"
+                class="bg-[var(--color-side-chip)] text-[var(--color-ok)]"
                 :title="t('sidebar.collapsedTerminalServices', { n: zoneTerminalCount })"
                 :aria-label="t('sidebar.collapsedTerminalServices', { n: zoneTerminalCount })" role="status">
-                <Server class="size-3 shrink-0" aria-hidden="true" />
+                <template #icon>
+                  <Server aria-hidden="true" />
+                </template>
                 <span v-if="zoneTerminalCount > 1" class="font-[family-name:var(--font-mono)]">{{ zoneTerminalCount }}</span>
-              </span>
+              </Tag>
               <!-- 新建工作区：常显入口（不等悬停），与公共区区块头的新建会话同级 -->
               <Button variant="ghost" size="icon-sm" data-row-action="new-workspace"
-                class="size-5 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+                class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
                 :aria-label="t('sidebar.newWorkspace')" :title="t('sidebar.newWorkspace')" @click.stop="workspaceStore.create()">
-                <FeatureIcon name="add" class="size-3.5" />
+                <SidebarActionIcon name="add" />
               </Button>
               <ChevronDown
                 class="mr-1 size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
                 :class="workspacesZoneOpen ? '' : '-rotate-90'" aria-hidden="true" />
+              <span v-if="zoneRunningCount"
+                class="flex flex-none items-center gap-1 text-[var(--color-accent)] group-hover/zone:hidden group-focus-within/zone:hidden"
+                :title="t('sidebar.collapsedRunning', { n: zoneRunningCount })"
+                :aria-label="t('sidebar.collapsedRunning', { n: zoneRunningCount })" role="status">
+                <SidebarActionIcon name="loading" />
+                <Tag v-if="zoneRunningCount > 1" size="compact" variant="secondary">{{ zoneRunningCount }}</Tag>
+              </span>
             </div>
           </div>
 

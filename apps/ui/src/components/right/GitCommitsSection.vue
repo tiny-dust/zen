@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { IconChevronDown as ChevronDown, IconGitFork as GitGraphIcon, IconGitBranch as GitBranch, IconRefresh as RefreshCw, IconSearch as Search, IconTag as Tag } from "@tabler/icons-vue";
+import { Tag } from "@/components/ui/tag";
+import { IconChevronDown as ChevronDown, IconGitFork as GitGraphIcon, IconGitBranch as GitBranch, IconRefresh as RefreshCw, IconSearch as Search, IconTag as TagIcon } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -312,17 +313,21 @@ const branchFilter = computed({
           >
             {{ row.entry.subject }}
           </p>
-          <span
+          <Tag
+            size="compact"
+            variant="secondary"
             v-for="badge in refBadges(row.entry.refs).slice(0, MAX_BADGES)"
             :key="badge.label"
-            class="inline-flex max-w-[45%] flex-none items-center gap-0.5 truncate rounded-full border px-1.5 py-px text-[10px] leading-[1.4]"
+            class="max-w-[45%] border"
             :class="BADGE_CLS[badge.kind]"
             :title="badge.label"
           >
-            <Tag v-if="badge.kind === 'tag'" class="size-2.5 flex-none" aria-hidden="true" />
-            <GitBranch v-else class="size-2.5 flex-none" aria-hidden="true" />
+            <template #icon>
+              <TagIcon v-if="badge.kind === 'tag'" aria-hidden="true" />
+              <GitBranch v-else aria-hidden="true" />
+            </template>
             <span class="truncate">{{ badge.label }}</span>
-          </span>
+          </Tag>
           <span
             v-if="refBadges(row.entry.refs).length > MAX_BADGES"
             class="flex-none text-[10px] text-[var(--color-dim)]"

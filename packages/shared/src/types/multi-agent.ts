@@ -48,6 +48,31 @@ export interface ExpertProfile {
   enabled: boolean;
 }
 
+/** 专家 AI 配置：生成建议时使用的执行模型 */
+export interface ExpertAiTarget {
+  providerId: string;
+  modelId: string;
+}
+
+/** 专家 AI 自动配置产出的一条建议（不落盘，用户确认后才写回专家配置） */
+export interface ExpertAiSuggestion {
+  /** 对应专家 id（已与本地专家对齐） */
+  id: string;
+  /** 专家名（展示用） */
+  name: string;
+  /** 建议模型；null = 继承会话模型 */
+  model: { providerId: string; modelId: string } | null;
+  /** 改写后的角色指令 */
+  instructions: string;
+  /** 微调后的适用任务；缺省表示保持不变 */
+  scope?: string;
+}
+
+/** 单专家角色指令优化结果 */
+export interface ExpertAiOptimizedPrompt {
+  instructions: string;
+}
+
 /** 派发时快照下来的专家信息，用于轨迹展示（历史不随之后改名/停用而变） */
 export interface AgentExpertRef {
   id: string;

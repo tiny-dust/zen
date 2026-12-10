@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { IconChevronDown as ChevronDown, IconChevronRight as ChevronRight, IconTerminal2 as SquareTerminal, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
 import { Button } from "@/components/ui/button";
 import { PROCESS_STATUS_META, useAgentProcessesStore } from "@/stores/agent-processes";
 
-import type { AgentProcessStatus } from "@/stores/agent-processes";
+import type { AgentProcess, AgentProcessStatus } from "@/stores/agent-processes";
 
 /**
  * 会话信息悬浮窗「进程」节：Agent runTerminal 调起的**持续运行**终端服务
@@ -16,8 +16,11 @@ import type { AgentProcessStatus } from "@/stores/agent-processes";
  * 运行中置顶展示状态；下方罗列历史常驻进程，点击展开命令与输出。
  */
 const processes = useAgentProcessesStore();
+const props = defineProps<{ embedded?: boolean; entries?: AgentProcess[] }>();
 const { t } = useI18n();
-const { items, expandedId, runningCount } = storeToRefs(processes);
+const { expandedId } = storeToRefs(processes);
+const items = computed(() => props.entries ?? processes.items);
+const runningCount = computed(() => items.value.filter((item) => item.status === "running").length);
 const open = ref(true);
 
 function meta(status: AgentProcessStatus) {
@@ -40,6 +43,7 @@ function ordered() {
 <template>
   <section v-if="items.length" class="flex flex-col">
     <SessionSectionHead
+      v-if="!embedded"
       :icon="SquareTerminal"
       :title="t('shell.terminalServices')"
       :open="open"
@@ -47,7 +51,7 @@ function ordered() {
       @toggle="open = !open"
     />
 
-    <div v-if="open" class="mt-1 flex flex-col gap-1">
+    <div v-if="embedded || open" class="flex flex-col gap-1" :class="embedded ? '' : 'mt-1'">
       <div
         v-for="item in ordered()"
         :key="item.id"

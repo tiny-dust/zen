@@ -549,7 +549,7 @@ onUnmounted(() => {
 
     <div
       ref="listEl"
-      class="flex h-full flex-col overflow-auto pl-[var(--chat-gutter)] pr-4 pb-3 pt-4 [overflow-anchor:none]"
+      class="flex h-full flex-col overflow-auto pl-[var(--chat-gutter)] pr-4 pb-6 pt-6 [overflow-anchor:none]"
       @scroll.passive="onScroll"
     >
       <!-- 工具审批固定在对话区顶部，随时可见；Agent 提问卡在输入框上方（见 ChatComposer）。
@@ -565,7 +565,7 @@ onUnmounted(() => {
 
       <div
         ref="contentEl"
-        class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col gap-2.5"
+        class="chat-thread mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col"
       >
         <div v-if="timelineRows.length === 0 && !showThinkingHint" class="m-auto text-center text-[var(--color-mut)]">
           <p class="m-0">{{ t("chat.startConversation") }}</p>
@@ -602,7 +602,7 @@ onUnmounted(() => {
               v-else-if="row.type === 'item'"
               class="chat-item"
               :class="{
-                'mt-[18px]':
+                'chat-turn-start':
                   rowIndex > 0 && row.item.type === 'message' && row.item.message.role === 'user',
               }"
               :data-mid="row.item.key"
@@ -662,6 +662,9 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.chat-thread { gap: 16px; }
+.chat-turn-start { margin-top: 24px; }
+
 /* 时间线项：视口外跳过渲染与布局，长会话滚动/流式开销显著下降；
    contain-intrinsic-size 的 auto 关键字记住已渲染过的真实高度，滚动条保持稳定 */
 .chat-item {

@@ -2,6 +2,7 @@
 import { storeToRefs } from "pinia";
 import { computed, onMounted } from "vue";
 
+import { Tag } from "@/components/ui/tag";
 import { useExpertsStore } from "@/stores/experts";
 import { useModelsStore } from "@/stores/models";
 
@@ -56,12 +57,12 @@ const modelName = computed(() => {
 </script>
 
 <template>
-  <span
+  <Tag size="compact" variant="outline"
     v-if="expert"
-    class="inline-flex max-w-[160px] items-center truncate rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] text-[var(--color-mut)]"
+    class="max-w-[160px] bg-[var(--color-chip-bg)] text-[var(--color-mut)]"
     :title="modelName ? `${expert.name} · ${modelName}` : expert.name"
   >
     {{ expert.name }}
     <template v-if="modelName"> · {{ modelName }}</template>
-  </span>
+  </Tag>
 </template>

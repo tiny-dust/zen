@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { ChevronDownIcon } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -1305,8 +1306,9 @@ onBeforeUnmount(() => {
               <p class="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
                 {{ entry.projectName }}
               </p>
-              <span
-                class="shrink-0 rounded-full px-2 py-0.5 text-[11px]"
+              <Tag
+            size="compact"
+            variant="secondary"
                 :class="
                   entry.enabled
                     ? 'bg-[var(--color-side-hover)] text-[var(--color-ok)]'
@@ -1314,7 +1316,7 @@ onBeforeUnmount(() => {
                 "
               >
                 {{ entry.enabled ? t("workIntegration.memory.enabled") : t("workIntegration.memory.disabled") }}
-              </span>
+              </Tag>
               <Button size="sm" variant="ghost" data-action="memory-edit" @click="onEditMemory(entry)">
                 {{ t("workIntegration.actions.edit") }}
               </Button>

@@ -1,6 +1,8 @@
+import { runTeamDiscussion } from "./team-discussion";
 import { jsonSchema, tool } from "ai";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { relative, isAbsolute, sep } from "node:path";
 import { z } from "zod";
 
 import { readSkillById } from "@zen/skills";
@@ -11,13 +13,16 @@ import {
   formatSnapshotForPrompt,
 } from "@zen/tools-browser";
 import {
+  inspectImageFile,
+  readImageBase64,
   editWorkspaceFile,
   listWorkspaceDir,
   readWorkspaceFile,
+  resolveWorkspacePath,
   searchWorkspaceFiles,
   writeWorkspaceFile,
 } from "@zen/tools-fs";
-import { resolveDefaultShell } from "@zen/tools-terminal";
+import { resolveDefaultShell, terminateAgentCommands } from "@zen/tools-terminal";
 
 import type { ToolSet } from "ai";
 import type {
@@ -35,6 +40,7 @@ import { uuidLike } from "./agent-parts";
 import { runWebFetch } from "./agent-webfetch";
 import { searchWeb } from "./agent-websearch";
 import { truncateOutput } from "./agent-model";
+import { isInspectionCommand } from "./command-inspection";
 
 /** 工具文本结果统一输出上限：避免大输出每步重复挤占上下文 */
 export const MAX_TOOL_RESULT_CHARS = 30_000;
@@ -120,6 +126,43 @@ export function buildToolSet(
       });
     };
 
+  function sessionPath(path: string): string {
+    const absolute = resolveWorkspacePath(workspaceRoot, path || ".");
+    if (!config.sourceWorkspaceRoot) return absolute;
+    const source = resolveWorkspacePath(config.sourceWorkspaceRoot, ".");
+    const location = relative(source, absolute);
+    if (location === "" || (!isAbsolute(location) && location !== ".." && !location.startsWith(`..${sep}`)))
+      return resolveWorkspacePath(workspaceRoot, location || ".");
+    return absolute;
+  }
+
+  async function resolveReadPath(path: string): Promise<string> {
+    const absolute = sessionPath(path);
+    if (config.mutationBridge?.resolvePath) return config.mutationBridge.resolvePath(absolute);
+    return config.sourceWorkspaceRoot ? absolute : path;
+  }
+
+  async function mutateFile<T>(path: string, action: (target: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const absolute = sessionPath(path);
+    const location = relative(resolveWorkspacePath(workspaceRoot, "."), absolute);
+    const authorizedExternal = location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location);
+    // This execution is reached only after the tool approval boundary has authorized the path.
+    const prepared = await config.mutationBridge?.prepare?.([absolute], "file", authorizedExternal ? { authorizedExternal: true } : undefined);
+    const token = prepared?.token ?? await (authorizedExternal
+      ? config.mutationBridge?.begin([absolute], "file", { authorizedExternal: true })
+      : config.mutationBridge?.begin([absolute], "file"));
+    const target = prepared?.paths?.[0] ?? (config.sourceWorkspaceRoot ? absolute : path);
+    let success = false;
+    try {
+      if (signal?.aborted) throw new Error("已中断（暂停或取消）");
+      const result = await action(target);
+      success = true;
+      return result;
+    } finally {
+      if (token) await config.mutationBridge?.finish(token, success);
+    }
+  }
+
   const toolSet: ToolSet = {
     readFile: tool({
       description:
@@ -132,7 +175,7 @@ export function buildToolSet(
           .describe("Path relative to the workspace root, or an absolute path (~/... allowed)."),
       }),
       execute: async ({ path }) => {
-        const result = await readWorkspaceFile(workspaceRoot, path);
+        const result = await readWorkspaceFile(workspaceRoot, await resolveReadPath(path));
         if (result.content.length <= MAX_TOOL_RESULT_CHARS) {
           return result.content;
         }
@@ -157,23 +200,24 @@ export function buildToolSet(
         return exclusive(
           runtime,
           "write",
-          async () => {
+          async (signal) => mutateFile(path, async (target) => {
             // 检查点只是回退保障，备份失败不应让写入本身中断
             let checkpointId: string | null = null;
             try {
-              checkpointId = (await config.checkpointBridge?.backupFile(path)) ?? null;
+              checkpointId = (await config.checkpointBridge?.backupFile(target)) ?? null;
             } catch {
               // 忽略备份错误
             }
-            const result = await writeWorkspaceFile(workspaceRoot, path, content);
+            if ((signal ?? abortSignal)?.aborted) throw new Error("已中断（暂停或取消）");
+            const result = await writeWorkspaceFile(workspaceRoot, target, content);
             // 写入成功后补改后副本（撤销后可重新套用）；失败不影响写入结果
             try {
-              await config.checkpointBridge?.afterFile?.(path, checkpointId);
+              await config.checkpointBridge?.afterFile?.(target, checkpointId);
             } catch {
               // 忽略改后副本错误
             }
             return result;
-          },
+          }, signal ?? abortSignal),
           abortSignal,
           reportLockWait("write", toolCallId, "writeFile"),
         );
@@ -191,18 +235,18 @@ export function buildToolSet(
         replaceAll: z.boolean().optional().describe("Replace every occurrence (default false)."),
       }),
       execute: async ({ path, oldString, newString, replaceAll }, { toolCallId, abortSignal }) => {
-        return exclusive(runtime, "write", async (signal) => {
-          void signal;
+        return exclusive(runtime, "write", async (signal) => mutateFile(path, async (target) => {
           // 检查点只是回退保障，备份失败不应让写入本身中断
           let checkpointId: string | null = null;
           try {
-            checkpointId = (await config.checkpointBridge?.backupFile(path)) ?? null;
+            checkpointId = (await config.checkpointBridge?.backupFile(target)) ?? null;
           } catch {
             // 忽略备份错误
           }
+          if ((signal ?? abortSignal)?.aborted) throw new Error("已中断（暂停或取消）");
           const result = await editWorkspaceFile(
             workspaceRoot,
-            path,
+            target,
             oldString,
             newString,
             replaceAll ?? false,
@@ -214,12 +258,12 @@ export function buildToolSet(
           }
           // 写入成功后补改后副本（撤销后可重新套用）；失败不影响写入结果
           try {
-            await config.checkpointBridge?.afterFile?.(path, checkpointId);
+            await config.checkpointBridge?.afterFile?.(target, checkpointId);
           } catch {
             // 忽略改后副本错误
           }
           return result;
-        }, abortSignal, reportLockWait("write", toolCallId, "editFile"));
+        }, signal ?? abortSignal), abortSignal, reportLockWait("write", toolCallId, "editFile"));
       },
     }),
     listDir: tool({
@@ -233,7 +277,7 @@ export function buildToolSet(
           .describe("Directory path relative to the workspace root or absolute. Omit or '' for root."),
       }),
       execute: async ({ path }) => {
-        const result = await listWorkspaceDir(workspaceRoot, path ?? "");
+        const result = await listWorkspaceDir(workspaceRoot, await resolveReadPath(path ?? ""));
         const lines = result.entries.map((entry) => `${entry.isDir ? "d" : "-"} ${entry.name}`);
         if (result.truncated) {
           lines.push(`[条目过多：仅显示前 ${result.entries.length} 项]`);
@@ -249,7 +293,20 @@ export function buildToolSet(
         mode: z.enum(["name", "content"]).describe("name = file names, content = file contents."),
       }),
       execute: async ({ query, mode }) => {
-        const { hits, truncated } = await searchWorkspaceFiles(workspaceRoot, query, mode);
+        const sourceResult = await searchWorkspaceFiles(workspaceRoot, query, mode);
+        const allMappings = await config.mutationBridge?.mappings?.() ?? [];
+        const within = (root: string, path: string) => {
+          const rel = relative(root, path);
+          return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+        };
+        const mappings = allMappings.filter(mapping => !allMappings.some(parent => parent !== mapping && within(parent.source, mapping.source)));
+        const hits = sourceResult.hits.filter(hit => !mappings.some(mapping => within(mapping.source, resolveWorkspacePath(workspaceRoot, hit.path))));
+        let truncated = sourceResult.truncated;
+        for (const mapping of mappings) {
+          const result = await searchWorkspaceFiles(mapping.target, query, mode);
+          truncated ||= result.truncated;
+          hits.push(...result.hits.map(hit => ({ ...hit, path: relative(workspaceRoot, resolveWorkspacePath(mapping.source, hit.path)).split(sep).join("/") })));
+        }
         if (!hits.length) {
           return "no matches";
         }
@@ -264,15 +321,16 @@ export function buildToolSet(
     }),
     runTerminal: tool({
       description:
-        "Run a shell command with cwd locked to the workspace root. Non-interactive use only (pass --yes/-y style flags yourself). Output is truncated.",
+        "Run a shell command. Set cwd to the repository directory in multi-repository workspaces. Development servers are automatically shared when recognized. Non-interactive use only. Output is truncated.",
       inputSchema: z.object({
         command: z.string().describe("The shell command to run."),
+        cwd: z.string().optional().describe("Repository directory, relative to workspace root or absolute. Defaults to workspace root."),
         timeoutMs: z
           .number()
           .optional()
           .describe("Timeout in ms (default 120000, max 300000)."),
       }),
-      execute: async ({ command, timeoutMs }, { toolCallId, abortSignal }) => {
+      execute: async ({ command, timeoutMs, cwd }, { toolCallId, abortSignal }) => {
         // 上限保持 120s / 300s：问题不在数值，而是计时器原先要等 spawn 之后才装
         const limitMs = Math.min(Math.max(timeoutMs ?? 120_000, 1000), 300_000);
         return exclusive(
@@ -281,8 +339,40 @@ export function buildToolSet(
           async (lockSignal) => {
             // 锁转发的 signal 覆盖「等锁前就 abort」的情况；无锁时退回工具自带的
             const signal = lockSignal ?? abortSignal;
+            if (signal?.aborted) return { ok: false, exitCode: -1, output: "已中断（暂停或取消）" };
+            // Only a simple leading cd is normalized. Shell expressions remain untouched.
+            const leadingCd = !cwd ? /^\s*cd\s+(?:"([^"`$]+)"|'([^']+)'|([^\s;&|<>`$]+))\s*&&\s*([\s\S]+)$/.exec(command) : null;
+            const logicalCwd = sessionPath(cwd ?? leadingCd?.[1] ?? leadingCd?.[2] ?? leadingCd?.[3] ?? ".");
+            const actualCommand = leadingCd?.[4] ?? command;
+            if (config.sourceWorkspaceRoot) {
+              // Shell programs are opaque: do not rewrite their payloads or silently write the old checkout.
+              const normalize = (value: string) => {
+                const normalized = value.replaceAll("\\\\", "\\").replaceAll("\\", "/");
+                return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+              };
+              const source = normalize(resolveWorkspacePath(config.sourceWorkspaceRoot, "."));
+              if (normalize(actualCommand).includes(source))
+                throw new Error(`会话已移交至工作树 ${workspaceRoot}，请用相对路径或 cwd；命令不能引用原工作区绝对路径。`);
+            }
+            const serviceCwd = config.mutationBridge?.resolvePath ? await config.mutationBridge.resolvePath(logicalCwd) : logicalCwd;
+            const shared = await config.managedServicesBridge?.tryAcquireCommand?.({ command: actualCommand, cwd: serviceCwd });
+            if (shared) {
+              if (!shared.ok) return { ok: false, exitCode: -1, output: shared.error };
+              const instance = shared.value;
+              const consumers = instance.consumers.filter(id => !id.startsWith("keepalive:") && !id.startsWith("restart:"));
+              return { ok: true, exitCode: 0, output: `共享服务 ${instance.name} (${instance.id})：${instance.status}；${consumers.length} 个使用方\n${instance.output ?? ""}` };
+            }
+            const location = relative(resolveWorkspacePath(workspaceRoot, "."), logicalCwd);
+            const authorizedExternal = location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location);
+            // Version/diagnostic probes do not need a writable repository snapshot.
+            const inspection = isInspectionCommand(actualCommand);
+            const prepared = inspection ? undefined : await config.mutationBridge?.prepare?.([logicalCwd], "command", authorizedExternal ? { authorizedExternal: true } : undefined);
+            const commandCwd = prepared?.cwd ?? prepared?.paths?.[0] ?? serviceCwd;
+            const mutationToken = inspection ? undefined : prepared?.token ?? await (authorizedExternal
+              ? config.mutationBridge?.begin([logicalCwd], "command", { authorizedExternal: true })
+              : config.mutationBridge?.begin([logicalCwd], "command"));
             return await new Promise<{ ok: boolean; exitCode: number; output: string }>(
-              (resolve) => {
+              (resolve, reject) => {
                 // 持续运行的命令（dev server / watch）：边跑边收输出尾部，
                 // 节流推送 tool_progress.outputTail 供「进程」节实时刷新；仅保留尾部限量
                 const TAIL_LIMIT = 8000;
@@ -292,8 +382,9 @@ export function buildToolSet(
                 let stderrText = "";
                 let lastEmitAt = 0;
                 // settle 兜底：close 回调 / 超时 / abort 可能竞态，只取第一个结果；
-                // 暂停/取消必须立刻生效，否则 fullStream 等不到下一个 part，run 卡在工具里
+                // 暂停/取消先停止整组命令，再释放工具与资源锁，避免旧命令继续写盘
                 let settled = false;
+                let interrupted = false;
                 let child: ReturnType<typeof spawn> | null = null;
                 let childPid = 0;
                 let timedOut = false;
@@ -330,45 +421,69 @@ export function buildToolSet(
                 };
                 const combinedSoFar = () =>
                   `${stdoutText}${stderrText ? `\n[stderr]\n${stderrText}` : ""}`.trim();
-                const settle = (value: { ok: boolean; exitCode: number; output: string }) => {
-                  if (settled) {
-                    return;
-                  }
+                const settle = (value: { ok: boolean; exitCode: number; output: string }, stopShell = false) => {
+                  if (settled) return;
+                  // close / deadline 竞态只启动一次结算，真正 resolve 要等清理验收。
                   settled = true;
-                  if (deadlineTimer) {
-                    clearTimeout(deadlineTimer);
-                    deadlineTimer = null;
-                  }
-                  if (drainTimer) {
-                    clearTimeout(drainTimer);
-                    drainTimer = null;
-                  }
-                  signal?.removeEventListener("abort", onAbort);
-                  // 结束后检测进程组存活者：dev server 等孙进程在 shell 被 kill 后仍存活，
-                  // 交给 main 侧收集为长驻服务（右栏「服务」可管理/关闭）
-                  if (childPid > 0) {
-                    config.servicesBridge?.settle(childPid);
-                  }
-                  resolve(value);
-                };
-                // 只杀 shell 本身、不杀进程组：孙进程（dev server）留在进程组里，
-                // 由 servicesBridge 收集为长驻服务（有意设计，勿改成整组 kill）。
-                // SIGTERM 被忽略的 shell 2s 后升级 SIGKILL；exitCode 非 null 表示已退出，
-                // 不会再误杀（避免 pid 复用风险）
-                const killShell = () => {
-                  const proc = child;
-                  if (!proc) {
-                    return;
-                  }
-                  proc.kill();
-                  setTimeout(() => {
-                    if (proc.exitCode === null && proc.signalCode === null) {
-                      proc.kill("SIGKILL");
+                  if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+                  if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
+                  void (async () => {
+                    try {
+                      if (stopShell) await killShell();
+                      if (childPid > 0) {
+                        const finalize = async (aborted: boolean) => {
+                          if (config.servicesBridge) {
+                            await config.servicesBridge.settle(childPid, aborted ? { interrupted: true } : undefined);
+                          } else if (aborted) {
+                            // 无 Electron host 的调用同样必须确认整组停止，不能只发TERM就释放锁。
+                            await terminateAgentCommands([childPid]);
+                          }
+                        };
+                        const wasInterrupted = interrupted;
+                        try {
+                          await finalize(wasInterrupted);
+                        } catch (error) {
+                          // 普通交接失败不能跳过已经请求的中断清理；中断清理本身失败则直接上报。
+                          if (wasInterrupted || !interrupted) throw error;
+                        }
+                        // 交接期间收到取消，无论普通交接成功或失败，都要确认整组停止。
+                        if (!wasInterrupted && interrupted) await finalize(true);
+                      }
+                      if (mutationToken) {
+                        await config.mutationBridge?.finish(mutationToken, value.ok && !interrupted,
+                          !interrupted && childPid > 0 ? childPid : undefined);
+                      }
+                      resolve(interrupted ? { ok: false, exitCode: -1, output: "已中断（暂停或取消）" } : value);
+                    } catch (error) {
+                      reject(error);
+                    } finally {
+                      signal?.removeEventListener("abort", onAbort);
                     }
-                  }, 2000).unref?.();
+                  })();
+                };
+                // 正常超时仅停止shell，孙进程保留为服务；必须等shell真实exit才允许交接。
+                const killShell = async (): Promise<void> => {
+                  const proc = child;
+                  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+                  await new Promise<void>((resolveStopped, rejectStopped) => {
+                    let escalation: ReturnType<typeof setTimeout> | undefined;
+                    let deadline: ReturnType<typeof setTimeout> | undefined;
+                    const finish = (error?: unknown) => {
+                      clearTimeout(escalation); clearTimeout(deadline);
+                      proc.removeListener("exit", onExit);
+                      if (error) rejectStopped(error); else resolveStopped();
+                    };
+                    const onExit = () => finish();
+                    proc.once("exit", onExit);
+                    escalation = setTimeout(() => {
+                      try { proc.kill("SIGKILL"); } catch (error) { finish(error); }
+                    }, 2000);
+                    deadline = setTimeout(() => finish(new Error("命令shell尚未确认停止，不能继续执行终端操作")), 3500);
+                    try { proc.kill(); } catch (error) { finish(error); }
+                  });
                 };
                 const onAbort = () => {
-                  killShell();
+                  interrupted = true;
                   settle({ ok: false, exitCode: -1, output: "已中断（暂停或取消）" });
                 };
                 // 进入 execute 就装 deadline（含下面的 shell 环境快照）。
@@ -383,15 +498,12 @@ export function buildToolSet(
                     return;
                   }
                   timedOut = true;
-                  killShell();
-                  // 超时即结算：孙进程（dev server 等）会继续持有 stdio 管道令 close 永不
-                  // 触发，干等只会把 exclusive 锁一起挂死；存活进程组交给 settle 里的
-                  // servicesBridge 收集为长驻服务
+                  // 孙进程可能一直持有stdio；仅等待shell退出，再把孙进程交给服务登记表。
                   settle({
                     ok: false,
                     exitCode: exitCode ?? -1,
                     output: truncateOutput(combinedSoFar() || "(no output)"),
-                  });
+                  }, true);
                 }, limitMs);
                 if (signal?.aborted) {
                   onAbort();
@@ -412,17 +524,16 @@ export function buildToolSet(
                   }
                   phase = "command";
                   // spawn（而非 exec）：detached 让 shell 真正成为进程组长（pgid = pid，
-                  // exec 不转发 detached），超时/中断只杀 shell，存活的孙进程仍留在同一
-                  // 进程组，settle 后可整组跟踪与关闭。
+                  // exec 不转发 detached），正常超时保留服务，明确中断则整组终止并验收。
                   // stdin = ignore：等待输入的命令立刻 EOF 退出，而不是挂到超时
-                  const proc = spawnAgentCommand(workspaceRoot, command, shellEnv);
+                  const proc = spawnAgentCommand(commandCwd, actualCommand, shellEnv);
                   child = proc;
                   childPid = proc.pid ?? 0;
                   if (childPid > 0) {
                     config.servicesBridge?.track({
                       sessionId,
-                      command,
-                      cwd: workspaceRoot,
+                      command: actualCommand,
+                      cwd: commandCwd,
                       pid: childPid,
                     });
                   }
@@ -437,6 +548,7 @@ export function buildToolSet(
                   });
                   proc.on("exit", (code) => {
                     exitCode = code;
+                    if (settled) return;
                     // shell 退出 ≠ close：孙进程可能仍持有管道。给一个短暂收尾窗口把已产出
                     // 的输出收完，窗口过后仍未 close 则按已收输出结算——否则 close 永不触发，
                     // 工具与 exclusive 锁一起挂死（「运行中」无下文的根因）
@@ -545,6 +657,79 @@ export function buildToolSet(
         return found;
       },
     }),
+    ...(config.teamBridge && config.collaborationEnabled !== false
+      ? {
+          createTeam: tool({
+            description: "Create a session-local team for a real judgement call. Choose 2–5 enabled expert ids, or define 2–5 temporary roles. Does not edit global experts, expand permissions or start work. Reuse listTeams first; use the returned teamId with discuss.",
+            inputSchema: z.object({
+              name: z.string().min(1).max(40),
+              memberIds: z.array(z.string()).min(2).max(5).optional(),
+              roles: z.array(z.object({ name: z.string().min(1).max(40), role: z.string().min(1).max(2000) })).min(2).max(5).optional(),
+            }),
+            execute: async (input) => config.teamBridge!.create(input),
+          }),
+          listTeams: tool({
+            description: "List teams created for this session. Reuse an appropriate team instead of creating duplicates.",
+            inputSchema: z.object({}),
+            execute: async () => config.teamBridge!.list(),
+          }),
+        }
+      : {}),
+    ...(config.discussionBridge && config.collaborationEnabled !== false
+      ? {
+          discuss: tool({
+            description:
+              "Convene a short panel of experts when the task hinges on a judgement call (architecture trade-off, " +
+              "risk review, competing approaches). Members only discuss — they cannot run tools or touch files — and " +
+              "you get back a structured conclusion (consensus / disagreements / actions / open questions) that you " +
+              "must integrate into the current task. Members must be enabled experts from the 【专家配置】 list " +
+              "(ids or names), 2–5 members, 1–3 rounds (default 2). Do not use it for simple or mechanical work; one " +
+              "discussion can run per session at a time, and it can take minutes.",
+            inputSchema: z.object({
+              topic: z
+                .string()
+                .describe("The concrete question or trade-off the panel should settle."),
+              teamId: z.string().optional().describe("A team id returned by createTeam/listTeams in this session; use instead of memberIds."),
+              memberIds: z
+                .array(z.string())
+                .optional()
+                .describe("2–5 enabled expert ids or names (from 【专家配置】)."),
+              hostId: z
+                .string()
+                .optional()
+                .describe("The host, must be one of memberIds; defaults to the first member."),
+              rounds: z
+                .number()
+                .int()
+                .min(1)
+                .max(3)
+                .optional()
+                .describe("Discussion rounds, 1–3 (default 2)."),
+            }),
+            execute: async ({ topic, memberIds, teamId, hostId, rounds }, { toolCallId, abortSignal }) => {
+              const bridge = config.discussionBridge;
+              if (!bridge) {
+                throw new Error("discussion is not available in this session");
+              }
+              const members = (memberIds ?? []).map((item) => item.trim()).filter(Boolean);
+              const question = topic.trim();
+              if (!question) {
+                throw new Error("discuss 需要明确的议题");
+              }
+              if (!teamId?.trim() && (members.length < 2 || members.length > 5)) {
+                throw new Error("discuss 需要 2–5 位成员");
+              }
+              return await runTeamDiscussion(bridge, {
+                topic: question,
+                memberIds: members,
+                ...(teamId?.trim() ? { teamId: teamId.trim() } : {}),
+                ...(hostId?.trim() ? { hostId: hostId.trim() } : {}),
+                ...(rounds ? { rounds } : {}),
+              }, abortSignal, (text) => emit({ type: "tool_progress", sessionId, event: { toolCallId, toolName: "discuss", message: text } }));
+            },
+          }),
+        }
+      : {}),
     ...(config.memoryBridge
       ? {
           updateMemory: tool({
@@ -709,6 +894,76 @@ export function buildToolSet(
     Object.assign(toolSet, runtime.multiAgentTools);
   }
 
+  const managedServices = config.managedServicesBridge;
+  if (managedServices?.list) {
+    const list = managedServices.list.bind(managedServices);
+    toolSet.listManagedServices = tool({
+      description: "List saved managed service definitions for this session's workspace. Use definition IDs from this catalog when acquiring a service.",
+      inputSchema: z.object({}),
+      execute: async () => list(),
+    });
+  }
+  if (managedServices?.instances) {
+    const instances = managedServices.instances.bind(managedServices);
+    toolSet.listManagedServiceInstances = tool({
+      description: "List current running and historical service instances across this workspace, including health and validation protection. Instance IDs are used for control/protection; definition IDs are used for acquireManagedService.",
+      inputSchema: z.object({}),
+      execute: async () => instances(),
+    });
+  }
+  if (managedServices?.protect) {
+    const protect = managedServices.protect.bind(managedServices);
+    toolSet.protectManagedService = tool({
+      description: "Temporarily protect a running service and its dependencies while this session validates them. Host renews run protection while active and releases it on completion, pause, cancellation or failure. A validation-protected refusal is recoverable data; continue other work.",
+      inputSchema: z.object({ instanceId: z.string().min(1), reason: z.string().max(500).optional() }),
+      execute: async ({ instanceId, reason }) => protect(instanceId, reason),
+    });
+  }
+  if (managedServices?.renewValidation) {
+    const renewValidation = managedServices.renewValidation.bind(managedServices);
+    toolSet.renewManagedServiceValidation = tool({
+      description: "Renew this session's expiring service-validation protection using its protection ID. This does not lock files or ordinary commands.",
+      inputSchema: z.object({ id: z.string().min(1) }),
+      execute: async ({ id }) => renewValidation(id),
+    });
+  }
+  if (managedServices?.releaseValidation) {
+    const releaseValidation = managedServices.releaseValidation.bind(managedServices);
+    toolSet.releaseManagedServiceValidation = tool({
+      description: "Release this session's service-validation protection as soon as verification is finished. Releasing an already ended protection succeeds; another session's protection cannot be released.",
+      inputSchema: z.object({ id: z.string().min(1) }),
+      execute: async ({ id }) => releaseValidation(id),
+    });
+  }
+  if (managedServices?.stop) {
+    const stop = managedServices.stop.bind(managedServices);
+    toolSet.stopManagedService = tool({
+      description: "Explicitly stop a workspace service instance. Other sessions may be using it. If another session is validating it or a dependency, returns validation-protected without stopping anything; continue ordinary tools and other services.",
+      inputSchema: z.object({ instanceId: z.string().min(1) }),
+      execute: async ({ instanceId }) => stop(instanceId),
+    });
+  }
+  if (managedServices?.restart) {
+    const restart = managedServices.restart.bind(managedServices);
+    toolSet.restartManagedService = tool({
+      description: "Explicitly restart a workspace service instance, preserving consumers. Another session's validation protection refuses this control with validation-protected; do not bypass it with terminal kill or port cleanup, and continue other work.",
+      inputSchema: z.object({ instanceId: z.string().min(1) }),
+      execute: async ({ instanceId }) => restart(instanceId),
+    });
+  }
+  if (managedServices) {
+    toolSet.acquireManagedService = tool({
+      description: "Acquire a saved managed service definition and dependencies for this session. Only existing user-configured definitions are accepted; this cannot create or trust scripts.",
+      inputSchema: z.object({ definitionId: z.string().min(1) }),
+      execute: async ({ definitionId }) => managedServices.acquire(definitionId),
+    });
+    toolSet.releaseManagedService = tool({
+      description: "Release this session's managed service lease. Other consumers keep their service running.",
+      inputSchema: z.object({ instanceId: z.string().min(1) }),
+      execute: async ({ instanceId }) => managedServices.release(instanceId),
+    });
+  }
+
   // 内嵌 WebContentsView + CDP：AI 浏览器工具（UI 对照 / 交互验证 / console / 性能）
   const browserBridge = config.browserBridge;
   if (browserBridge) {
@@ -790,6 +1045,32 @@ export function buildToolSet(
         "Check desktop automation availability (backend: macOS CGEvent tool / Windows PowerShell / Linux xdotool).",
       inputSchema: z.object({}),
       execute: async () => cuaBridge.status(),
+    });
+    toolSet.cuaScreenshot = tool({
+      description:
+        "Capture the primary display before choosing mouse coordinates and after an action to verify its effect. " +
+        "Screenshot pixels match the DIP coordinates used by CUA tools. " +
+        (protocolCarriesToolImages(config.protocol)
+          ? "The screenshot is attached as an image to this tool result."
+          : "This model protocol cannot receive images in tool results; the returned path alone does not let you see the desktop."),
+      inputSchema: z.object({}),
+      execute: async () => cuaBridge.screenshot(),
+      toModelOutput: async ({ output }) => {
+        if (!output.ok || !output.path) return { type: "json", value: { ok: false, error: output.error ?? "Screenshot unavailable" } };
+        if (!protocolCarriesToolImages(config.protocol)) {
+          return { type: "json", value: { ...output, note: "当前模型协议无法接收工具截图图片；仅有路径不能看到桌面，请切换支持工具图片的模型协议后重试。" } };
+        }
+        try {
+          const image = await inspectImageFile(workspaceRoot, output.path);
+          const base64 = await readImageBase64(image.absolutePath);
+          return { type: "content", value: [
+            { type: "text", text: `Primary display: ${output.width} × ${output.height} DIP pixels. Use these coordinates for CUA actions.` },
+            { type: "file", mediaType: image.mediaType, data: { type: "data", data: base64 } },
+          ] };
+        } catch {
+          return { type: "json", value: { ok: false, error: "无法读取桌面截图，请重新截图后重试" } };
+        }
+      },
     });
     toolSet.cuaScreenSize = tool({
       description:

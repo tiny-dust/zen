@@ -19,6 +19,8 @@ describe("matchCatalogModel 新旧相近 ID 不串档", () => {
     // 带日期后缀或网关前缀的写法也要落到同一条
     ["claude-haiku-5-5-20261001", "claude-haiku-5-5"],
     ["vendor/claude-opus-5-5", "claude-opus-5-5"],
+    // 中转网关常见「随机前缀/真实模型 ID」写法（如 TarsRouter）
+    ["VW2TTQCH/deepseek-v4-flash", "deepseek-v4-flash"],
   ])("%s → %s", (input, expected) => {
     expect(matchCatalogModel(input).model?.modelKey).toBe(expected);
   });

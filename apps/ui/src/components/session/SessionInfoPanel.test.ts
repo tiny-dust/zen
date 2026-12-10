@@ -1,0 +1,39 @@
+import { mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+
+import SessionInfoPanel from "./SessionInfoPanel.vue";
+import { useChatStore } from "@/stores/chat";
+import { useRightPanelStore } from "@/stores/right-panel";
+
+const render = () => mount(SessionInfoPanel, {
+  global: {
+    stubs: {
+      SessionChangesSection: { template: '<section data-environment-section="changes">更改</section>' },
+      EnvInfoSection: { template: '<section data-environment-section="actions">工作区管理 导出会话</section>' },
+      TaskListSection: { template: '<section data-environment-section="tasks">任务清单</section>' },
+      ReferencesSection: { template: '<section data-environment-section="references">参考</section>' },
+      ServicesSection: { template: '<section data-environment-section="background">后台进程</section>' },
+      AgentsSection: { template: '<section data-environment-section="agents">子 Agent</section>' },
+      TeamDiscussionSection: { template: '<section data-environment-section="team">团队讨论</section>' },
+    },
+  },
+});
+
+describe("session environment card", () => {
+  it("keeps the requested sections without a work-status block", () => {
+    useChatStore().messages = [];
+    const wrapper = render();
+    expect(wrapper.findAll('[data-environment-section]').map((section) => section.attributes("data-environment-section"))).toEqual([
+      "changes", "trace", "tasks", "references", "background", "agents", "team", "actions",
+    ]);
+    expect(wrapper.text()).toContain("0 轮 · 0 工具");
+    wrapper.unmount();
+  });
+  it("opens the trace beside the chat and supports the embedded card", async () => {
+    const wrapper = render();
+    await wrapper.setProps({ embedded: true });
+    await wrapper.get('[data-environment-section="trace"] button').trigger("click");
+    expect(useRightPanelStore().activeTab?.kind).toBe("trace");
+    wrapper.unmount();
+  });
+});

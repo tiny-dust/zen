@@ -24,6 +24,8 @@ const props = defineProps<{
   root?: string;
   /** 消息流行号锚点：渲染后滚动定位到该行 */
   line?: number;
+  /** Parent checks the live execution scope before any write, including editor shortcuts. */
+  canWrite?: (root: string) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -227,6 +229,10 @@ function applyLine() {
 async function save(): Promise<boolean> {
   const zen = window.zen;
   if (!zen || !view || !props.path || !props.root || saving.value) {
+    return false;
+  }
+  if (props.canWrite && !props.canWrite(props.root)) {
+    saveError.value = t("workspaceManagement.rootUnavailable");
     return false;
   }
   if (!dirty.value) {

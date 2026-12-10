@@ -74,6 +74,19 @@ beforeEach(() => {
 });
 
 describe("SideChatPanel", () => {
+  it("发送后清掉待保存草稿的计时器，不会把已发送正文写回草稿",async()=>{
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+    stubZen(makeRecord());
+    const wrapper=await mountPanel();
+    try {
+      await flushPromises();
+      await wrapper.get('[data-testid="side-chat-composer"]').setValue("已经发送");
+      await wrapper.get('[data-testid="side-chat-send"]').trigger("click");
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(401);
+      expect(useSideChatStore().draftOf("c1")).toBe("");
+    } finally {wrapper.unmount();vi.useRealTimers();}
+  });
   it("空态 → 发送后画本地气泡，done 后换成落库消息", async () => {
     const bridge = stubZen(makeRecord());
     const wrapper = await mountPanel();

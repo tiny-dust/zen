@@ -129,6 +129,7 @@ export const useGitStore = defineStore("git", () => {
   const scopeKey = computed(() => directoryScope().key);
 
   function cwd(): string | undefined {
+    if (!directoryScope().root) return undefined;
     return selectedScopeKey.value === scopeKey.value
       && repositories.value.some((repo) => repo.path === selectedRepositoryPath.value)
       ? selectedRepositoryPath.value
@@ -218,6 +219,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function selectRepository(path: string): Promise<void> {
+    if (!directoryScope().root) return;
     if (mutationBusy.value) return;
     if (!repositories.value.some((repo) => repo.path === path)) {
       // 外部/Agent 创建的工作树不在扫描结果里：补一条临时条目，让它也能在 Git 面板里操作
@@ -921,6 +923,23 @@ export const useGitStore = defineStore("git", () => {
     return result;
   }
 
+  /** 清理已合并的本地分支（先 fetch + prune 远端引用，再只删已合并到当前分支的本地分支）；
+   *  结果清单交给调用方展示，失败原因在这里统一提示 */
+  async function cleanupBranches() {
+    const zen = window.zen;
+    const root = await resolvedCwd();
+    if (!zen?.git || !root) {
+      return { ok: false, deleted: [], skipped: [], error: i18n.global.t("app.git.noWorkDir") };
+    }
+    const result = await runMutation(() => zen.git.cleanupBranches(root, true));
+    if (cwd() !== root) return result;
+    if (!result.ok) {
+      toast.err(result.error ?? i18n.global.t("shell.cleanupFailed"));
+    }
+    await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
+    return result;
+  }
+
   /** 撤回工作区改动：单文件（传 paths）或全部（不传）；不可恢复，调用方需先二次确认 */
   async function discard(paths?: string[]) {
     const zen = window.zen;
@@ -1075,7 +1094,10 @@ export const useGitStore = defineStore("git", () => {
     status,
     repositories,
     repositoriesLoading,
-    repositoryError,
+    repositoryError: computed({
+      get: () => useSessionWorktreeStore().rootError(useChatStore().sessionId) || repositoryError.value,
+      set: (value: string) => { repositoryError.value = value; },
+    }),
     repositoryBranches,
     selectedRepositoryPath,
     mutationBusy,
@@ -1135,6 +1157,7 @@ export const useGitStore = defineStore("git", () => {
     pull,
     merge,
     mergeAbort,
+    cleanupBranches,
     discard,
     refreshStashes,
     stashPush,

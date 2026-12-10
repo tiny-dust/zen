@@ -28,6 +28,19 @@ async function workspaceFixture() {
  */
 
 describe("riskForTool", () => {
+  it("allows bounded service-validation bookkeeping without approval and keeps stop/restart under execution approval", () => {
+    expect(riskForTool("listManagedServiceInstances")).toBe("read");
+    expect(evaluateApproval("listManagedServiceInstances", "default", { remembered: false })).toBe("allow");
+    for (const name of ["protectManagedService", "renewManagedServiceValidation", "releaseManagedServiceValidation"]) {
+      expect(riskForTool(name)).toBe("write");
+      expect(evaluateApproval(name, "default", { remembered: false })).toBe("allow");
+    }
+    for (const name of ["stopManagedService", "restartManagedService"]) {
+      expect(riskForTool(name)).toBe("exec");
+      expect(evaluateApproval(name, "default", { remembered: false })).toBe("confirm");
+      expect(evaluateApproval(name, "smart", { remembered: false })).toBe("confirm");
+    }
+  });
   it("只读工具归 read", () => {
     for (const name of [
       "readFile",
@@ -39,6 +52,7 @@ describe("riskForTool", () => {
       "askUser",
       "spawnAgent",
       "listAgents",
+      "listManagedServices",
       "waitForAgents",
       "collectAgentResults",
       "browserSnapshot",
@@ -73,6 +87,12 @@ describe("riskForTool", () => {
 });
 
 describe("evaluateApproval", () => {
+  it("桌面截图只读放行，鼠标键盘仍按执行风险确认", () => {
+    expect(evaluateApproval("cuaScreenshot", "default", { remembered: false })).toBe("allow");
+    expect(evaluateApproval("cuaMouseClick", "default", { remembered: false })).toBe("confirm");
+    expect(evaluateApproval("cuaKeyboardType", "default", { remembered: false })).toBe("confirm");
+  });
+
   it("full 模式全部放行", () => {
     expect(evaluateApproval("runTerminal", "full", { remembered: false })).toBe("allow");
     expect(evaluateApproval("unknown", "full", { remembered: false })).toBe("allow");

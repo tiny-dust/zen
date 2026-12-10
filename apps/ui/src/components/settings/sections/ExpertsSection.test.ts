@@ -22,25 +22,49 @@ function profile(patch: Partial<ExpertProfile> = {}): ExpertProfile {
   };
 }
 
-/** window.zen 桩：专家列表 / 模板 / 保存；models 只需够 ExpertsSection 的 refresh 走通 */
+/** window.zen 桩：专家列表 / 模板 / 保存 / AI 配置；models 只需够 ExpertsSection 的 refresh 走通 */
 function stubZen(
   options: {
     experts?: ExpertProfile[];
     templates?: ExpertProfile[];
     save?: (rows: ExpertProfile[]) => Promise<ExpertProfile[]>;
+    providers?: unknown[];
+    aiAutoConfig?: () => Promise<unknown[]>;
+    aiOptimize?: () => Promise<{ instructions: string }>;
   } = {},
 ) {
   const list = vi.fn().mockResolvedValue(options.experts ?? []);
   const templates = vi.fn().mockResolvedValue(options.templates ?? []);
   const save = vi.fn(options.save ?? (async (rows: ExpertProfile[]) => rows));
+  const aiAutoConfig = vi.fn(options.aiAutoConfig ?? (async () => []));
+  const aiOptimize = vi.fn(options.aiOptimize ?? (async () => ({ instructions: "" })));
+  const providers = options.providers ?? [];
   vi.stubGlobal("zen", {
-    experts: { list, save, templates },
+    experts: { list, save, templates, aiAutoConfig, aiOptimize },
     models: {
-      list: vi.fn().mockResolvedValue([]),
-      selection: vi.fn().mockResolvedValue({ providerId: null, modelId: null }),
+      list: vi.fn().mockResolvedValue(providers),
+      selection: vi.fn().mockResolvedValue(
+        providers.length ? { providerId: "p1", modelId: "m1" } : { providerId: null, modelId: null },
+      ),
     },
   });
-  return { list, save, templates };
+  return { list, save, templates, aiAutoConfig, aiOptimize };
+}
+
+/** 一个已启用供应商 + 一个已启用模型，给 AI 配置流程选执行模型用 */
+function providerSummary() {
+  return {
+    id: "p1",
+    name: "供应商一",
+    protocol: "openai-chat",
+    baseUrl: "https://api.example.com",
+    enabled: true,
+    hasApiKey: true,
+    apiKeyMask: "••••",
+    models: [{ id: "m1", name: "模型一", enabled: true }],
+    createdAt: 0,
+    updatedAt: 0,
+  };
 }
 
 async function mountSection(): Promise<VueWrapper> {
@@ -205,6 +229,104 @@ describe("ExpertsSection", () => {
       model: null,
       enabled: false,
     });
+    expect(document.body.textContent ?? "").not.toContain("保存失败");
+  });
+
+  it("AI 自动配置：选执行模型 → 生成建议清单 → 应用写回", async () => {
+    const { save, aiAutoConfig } = stubZen({
+      experts: [
+        profile(),
+        profile({ id: "expert-2", name: "运维专家", scope: "部署与排障", model: null }),
+      ],
+      providers: [providerSummary()],
+      aiAutoConfig: async () => [
+        {
+          id: "expert-1",
+          name: "前端专家",
+          model: { providerId: "p1", modelId: "m1" },
+          instructions: "改写后的前端指令：复用既有组件，只改前端文件。",
+        },
+        {
+          id: "expert-2",
+          name: "运维专家",
+          model: null,
+          instructions: "改写后的运维指令：先只读排查再动手。",
+          scope: "构建、部署与排障",
+        },
+      ],
+      save: async (rows) => saveThroughStructuredClone(rows),
+    });
+    await mountSection();
+
+    buttonByText("AI 自动配置").click();
+    await flushPromises();
+    buttonByText("生成建议").click();
+    await flushPromises();
+
+    expect(aiAutoConfig).toHaveBeenCalledTimes(1);
+    const target = (aiAutoConfig.mock.calls[0] as unknown[])[0] as {
+      providerId: string;
+      modelId: string;
+    };
+    expect(target).toEqual({ providerId: "p1", modelId: "m1" });
+
+    const resultText = document.body.textContent ?? "";
+    expect(resultText).toContain("配置建议");
+    expect(resultText).toContain("改写后的前端指令");
+    expect(resultText).toContain("改写后的运维指令");
+
+    buttonByText("应用建议").click();
+    await flushPromises();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const rows = saveThroughStructuredClone(save.mock.calls[0]![0] as ExpertProfile[]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.instructions).toBe("改写后的前端指令：复用既有组件，只改前端文件。");
+    expect(rows[0]!.model).toEqual({ providerId: "p1", modelId: "m1" });
+    expect(rows[1]!.instructions).toBe("改写后的运维指令：先只读排查再动手。");
+    expect(rows[1]!.model).toBe(null);
+    expect(rows[1]!.scope).toBe("构建、部署与排障");
+    expect(document.body.textContent ?? "").not.toContain("应用失败");
+  });
+
+  it("单专家优化：选模型 → 生成进可编辑区 → 保存只写回该专家", async () => {
+    const other = profile({ id: "expert-2", name: "运维专家", scope: "部署与排障" });
+    const { save, aiOptimize } = stubZen({
+      experts: [profile(), other],
+      providers: [providerSummary()],
+      aiOptimize: async () => ({ instructions: "优化后的角色指令：先读项目约定再动手。" }),
+      save: async (rows) => saveThroughStructuredClone(rows),
+    });
+    await mountSection();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label^="优化"]')?.click();
+    await flushPromises();
+    buttonByText("优化").click();
+    await flushPromises();
+
+    expect(aiOptimize).toHaveBeenCalledTimes(1);
+    const [expertId, target] = aiOptimize.mock.calls[0]! as unknown[];
+    expect(expertId).toBe("expert-1");
+    expect(target).toEqual({ providerId: "p1", modelId: "m1" });
+
+    const textarea = document.querySelector<HTMLTextAreaElement>("#ai-optimized-instructions");
+    expect(textarea?.value).toBe("优化后的角色指令：先读项目约定再动手。");
+    // 原文摘要与优化结果同屏可对照
+    expect(document.body.textContent ?? "").toContain("原角色指令");
+    expect(document.body.textContent ?? "").toContain("你是一名资深前端工程师。");
+
+    // 结果可编辑后再保存
+    setInputValue("#ai-optimized-instructions", "人工改过的优化指令");
+    await flushPromises();
+    buttonByText("保存").click();
+    await flushPromises();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const rows = saveThroughStructuredClone(save.mock.calls[0]![0] as ExpertProfile[]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.instructions).toBe("人工改过的优化指令");
+    // 另一位专家不受影响
+    expect(rows[1]).toEqual(other);
     expect(document.body.textContent ?? "").not.toContain("保存失败");
   });
 });

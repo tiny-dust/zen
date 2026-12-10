@@ -35,6 +35,16 @@ const state = vi.hoisted(() => ({
   stopCalls: 0,
 }));
 
+// CLI binding persistence uses synthetic paths; checkout coordination is exercised separately.
+vi.mock("./session-worktree", () => ({ resolveSessionWorktreeRoot: async () => null }));
+vi.mock("./workspace-auto-isolation", () => ({ createAutomaticMutationBridge: () => ({
+  activate: async () => undefined,
+  prepare: async (paths?: string[]) => ({ token: "fixture-grant", cwd: paths?.[0] }),
+  begin: async () => "fixture-grant", finish: async () => undefined,
+  complete: async () => ({ pending: [], conflicts: [] }),
+}) }));
+vi.mock("./workspace-control", () => ({ createMutationBridge: () => ({ begin: async () => "fixture-grant", finish: async () => undefined }) }));
+
 vi.mock("./model-db-connection", () => ({ getDb: () => state.db }));
 
 // 只替换「探测 + 起进程」这一层：参数配方与解析仍由真实 cli-runtime 在下面的
@@ -111,7 +121,7 @@ vi.mock("./browser/service", () => ({
   createScopeBrowserBridge: vi.fn(() => ({})),
 }));
 vi.mock("./lark/ipc", () => ({ notifyLarkEvent: vi.fn() }));
-vi.mock("./mcp-ipc", () => ({ enabledMcpTools: vi.fn(async () => []) }));
+vi.mock("./mcp-ipc", () => ({ enabledMcpTools: vi.fn(async () => []), collectMcpReadiness: vi.fn(async () => ({ tools: [], issues: [] })) }));
 vi.mock("./abilities/cua", () => ({ getCuaService: vi.fn(() => ({ bridge: () => ({}) })) }));
 vi.mock("./pet-service", () => ({ recordPetRunEvent: vi.fn(), registerPetRun: vi.fn() }));
 vi.mock("./workflow-ipc", () => ({ isWorkflowSessionActive: vi.fn(() => false) }));

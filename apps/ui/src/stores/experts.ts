@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertAiOptimizedPrompt, ExpertAiSuggestion, ExpertAiTarget, ExpertProfile } from "@zen/shared";
 
 import { toPlain } from "@/lib/utils";
 import { i18n } from "@/locales";
@@ -69,5 +69,39 @@ export const useExpertsStore = defineStore("experts", () => {
     return rows;
   }
 
-  return { experts, templates, loading, loaded, error, enabled, byId, load, loadTemplates, save };
+  /** AI 自动配置：只产建议不落盘；入参过 toPlain，避免响应式 Proxy 过桥克隆失败 */
+  async function aiAutoConfig(target: ExpertAiTarget): Promise<ExpertAiSuggestion[]> {
+    const zen = window.zen;
+    if (!zen?.experts) {
+      throw new Error(i18n.global.t("settings.agent.experts.unavailable"));
+    }
+    return zen.experts.aiAutoConfig(toPlain(target));
+  }
+
+  /** 单专家角色指令优化：只产建议不落盘 */
+  async function aiOptimize(
+    expertId: string,
+    target: ExpertAiTarget,
+  ): Promise<ExpertAiOptimizedPrompt> {
+    const zen = window.zen;
+    if (!zen?.experts) {
+      throw new Error(i18n.global.t("settings.agent.experts.unavailable"));
+    }
+    return zen.experts.aiOptimize(expertId, toPlain(target));
+  }
+
+  return {
+    experts,
+    templates,
+    loading,
+    loaded,
+    error,
+    enabled,
+    byId,
+    load,
+    loadTemplates,
+    save,
+    aiAutoConfig,
+    aiOptimize,
+  };
 });

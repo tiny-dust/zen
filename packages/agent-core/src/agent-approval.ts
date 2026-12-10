@@ -44,12 +44,15 @@ export function riskForTool(toolName: string): ToolRisk {
     toolName === "askUser" ||
     toolName === "spawnAgent" ||
     toolName === "listAgents" ||
+    toolName === "listTeams" ||
+    toolName === "listManagedServices" ||
+    toolName === "listManagedServiceInstances" ||
     toolName === "waitForAgents" ||
     toolName === "collectAgentResults"
   ) {
     return "read";
   }
-  if (toolName === "writeFile" || toolName === "editFile") {
+  if (toolName === "writeFile" || toolName === "editFile" || isServiceValidationTool(toolName) || isSessionCollaborationTool(toolName)) {
     return "write";
   }
   if (toolName === "runTerminal") {
@@ -70,6 +73,7 @@ export function riskForTool(toolName: string): ToolRisk {
     toolName === "browserPerformance" ||
     toolName === "browserScreenshot" ||
     toolName === "browserStatus" ||
+    toolName === "cuaScreenshot" ||
     toolName === "cuaStatus" ||
     toolName === "cuaScreenSize"
   ) {
@@ -79,6 +83,16 @@ export function riskForTool(toolName: string): ToolRisk {
     return "network";
   }
   return "exec";
+}
+
+/** These host-owned, bounded leases are ordered mutations but need no user approval. */
+function isServiceValidationTool(toolName: string): boolean {
+  return ["protectManagedService", "renewManagedServiceValidation", "releaseManagedServiceValidation"].includes(toolName);
+}
+
+/** 只写宿主管理的会话元数据/无工具讨论；工具是否存在由会话开关决定。 */
+function isSessionCollaborationTool(toolName: string): boolean {
+  return toolName === "createTeam" || toolName === "discuss";
 }
 
 function isReadonlySegment(segment: string): boolean {
@@ -166,6 +180,7 @@ export function requiresManualFileWriteApproval(
   toolName: string,
   workspaceRoot?: string,
   path?: string,
+  sourceWorkspaceRoot?: string,
 ): boolean {
   if (toolName !== "writeFile" && toolName !== "editFile") {
     return false;
@@ -175,7 +190,12 @@ export function requiresManualFileWriteApproval(
   }
   try {
     const root = realpathSync(workspaceRoot);
-    const target = resolveWorkspacePath(workspaceRoot, path);
+    let target = resolveWorkspacePath(workspaceRoot, path);
+    if (sourceWorkspaceRoot) {
+      const location = relative(resolveWorkspacePath(sourceWorkspaceRoot, "."), target);
+      if (location === "" || (!isAbsolute(location) && location !== ".." && !location.startsWith(`..${sep}`)))
+        target = resolveWorkspacePath(workspaceRoot, location || ".");
+    }
     let ancestor = target;
     for (;;) {
       try {
@@ -211,16 +231,17 @@ export function requiresManualFileWriteApproval(
 export function evaluateApproval(
   toolName: string,
   mode: PermissionMode,
-  options: { remembered: boolean; command?: string; workspaceRoot?: string; path?: string },
+  options: { remembered: boolean; command?: string; workspaceRoot?: string; sourceWorkspaceRoot?: string; path?: string },
 ): ApprovalVerdict {
   if (mode === "full") {
     return "allow";
   }
   const risk = riskForTool(toolName);
+  if (isServiceValidationTool(toolName) || isSessionCollaborationTool(toolName)) return "allow";
   if (risk === "read") {
     return "allow";
   }
-  if (mode === "smart" && requiresManualFileWriteApproval(toolName, options.workspaceRoot, options.path)) {
+  if (mode === "smart" && requiresManualFileWriteApproval(toolName, options.workspaceRoot, options.path, options.sourceWorkspaceRoot)) {
     return "confirm";
   }
   // 本会话内用户已放行过的工具（「全部允许」/ 网络类确认过）不再逐次确认

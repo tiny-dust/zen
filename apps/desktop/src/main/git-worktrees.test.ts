@@ -19,6 +19,16 @@ vi.mock("electron", () => ({
   },
   app: { getPath: () => "" },
 }));
+vi.mock("./workspace-control", async () => {
+  const actual = await vi.importActual<typeof import("./workspace-control")>("./workspace-control");
+  const coordinator = new actual.WorkspaceCoordinator();
+  return { ...actual, getWorkspaceCoordinator: () => coordinator, withWorkspaceMutation: async (request: import("./workspace-control").MutationRequest, action: () => Promise<unknown>) => {
+    const token = await coordinator.begin(request);
+    let success = false;
+    try { const result = await action(); success = true; return result; }
+    finally { await coordinator.finish(token, success); }
+  } };
+});
 vi.mock("./git-commit-ai", () => ({
   fallbackCommitMessage: vi.fn(async () => ""),
   generateAiMessage: vi.fn(async () => ""),

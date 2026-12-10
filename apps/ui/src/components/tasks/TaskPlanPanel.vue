@@ -3,7 +3,7 @@ import { IconFileText as FileText } from "@tabler/icons-vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { planApprovable, planVisible } from "@/lib/tasks";
 
@@ -49,14 +49,14 @@ const badgeKey = computed(() => BADGE_KEYS[status.value] ?? "");
     <div class="flex min-w-0 items-center gap-1.5">
       <FileText class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
       <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("tasks.plan.title") }}</span>
-      <Badge
+      <Tag
+                size="compact"
         v-if="badgeKey"
         variant="outline"
-        class="text-[10px]"
         :data-testid="`task-plan-${status}`"
       >
         {{ t(badgeKey) }}
-      </Badge>
+      </Tag>
     </div>
 
     <p

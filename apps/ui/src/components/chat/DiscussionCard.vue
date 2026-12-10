@@ -131,13 +131,13 @@ function onToTask() {
       <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]" :title="summary.topic">
         {{ summary.topic }}
       </span>
-      <span
-        class="flex-none rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px]"
+      <Tag size="compact" variant="outline"
+        class="flex-none bg-[var(--color-chip-bg)]"
         :class="discussionToneClass(meta.tone)"
         data-testid="discussion-card-status"
       >
         {{ t(`shell.discussion.status.${meta.key}`) }}
-      </span>
+      </Tag>
     </button>
 
     <p class="m-0 text-[10px] text-[var(--color-dim)]" data-testid="discussion-card-meta">

@@ -4,6 +4,7 @@ import { IconCircleCheck as CheckCircle2, IconPencil as Pencil, IconPlus as Plus
 import { useI18n } from "vue-i18n";
 import { classes } from "rattail";
 
+import { Tag } from "@/components/ui/tag";
 import VendorLogo from "@/components/brand/VendorLogo.vue";
 import CapabilityLine from "@/components/settings/CapabilityLine.vue";
 import { Button } from "@/components/ui/button";
@@ -122,12 +123,12 @@ function onSelect(model: ProviderModel) {
             <span class="truncate text-[var(--font-size-sm)] font-medium text-[var(--color-txt-strong)]">
               {{ model.name }}
             </span>
-            <span
+            <Tag size="compact" variant="outline"
               v-if="model.custom"
-              class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[11px] text-[var(--color-mut)]"
+              class="border-[var(--color-line-strong)] text-[var(--color-mut)]"
             >
               {{ t("settings.models.customTag") }}
-            </span>
+            </Tag>
             <CapabilityLine :capabilities="model.capabilities" class="shrink-0" />
           </span>
           <span

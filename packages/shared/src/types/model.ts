@@ -217,6 +217,12 @@ export interface AddModelInput {
   capabilities?: ModelCapabilities;
 }
 
+/** 批量新增模型（中转网关拉取后一键导入）：单事务写入，避免逐条 IPC 往返 */
+export interface AddModelsInput {
+  providerId: string;
+  models: Array<Omit<AddModelInput, "providerId">>;
+}
+
 export interface UpdateModelInput {
   providerId: string;
   id: string;

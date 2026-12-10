@@ -3,6 +3,7 @@ import { IconWorld as Globe, IconX as X } from "@tabler/icons-vue";
 import { onMounted, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { Tag } from "@/components/ui/tag";
 import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -126,12 +127,12 @@ onMounted(() => {
               @blur="saveWebSearchKey(provider)"
               @keydown.enter.prevent="saveWebSearchKey(provider)"
             />
-            <span
+            <Tag size="compact" variant="outline"
               v-if="webSearchStatus?.[provider]?.configured"
-              class="inline-flex h-5 flex-none items-center rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] text-[var(--color-mut)]"
+              class="bg-[var(--color-chip-bg)] text-[var(--color-mut)]"
             >
               {{ t("settings.agent.webSearchConfigured") }}
-            </span>
+            </Tag>
             <Button
               v-if="webSearchStatus?.[provider]?.configured"
               variant="ghost"

@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { IconArrowsLeftRight as ArrowRightLeft, IconCheck as Check, IconGitBranch as GitBranch, IconGitMerge as GitMerge, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { IconArrowsLeftRight as ArrowRightLeft, IconCheck as Check, IconGitBranch as GitBranch, IconGitMerge as GitMerge, IconRefresh as RefreshCw, IconTrash as Trash2 } from "@tabler/icons-vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import CollapsibleSection from "@/components/right/CollapsibleSection.vue";
 import { Button } from "@/components/ui/button";
 import { useGitStore } from "@/stores/git";
 
-import type { GitBranchInfo } from "@zen/shared";
+import type { GitBranchCleanupResult, GitBranchInfo } from "@zen/shared";
 
-/** Git 面板「分支」分区：本地/远端分支列表，行内切换与合并（替代原合并分支弹窗） */
+/** Git 面板「分支」分区：本地/远端分支列表，行内切换与合并；
+ *  头部提供「清理已合并分支」（原会话信息里的 RepoPanel 入口，随左栏 Git 面板一并收到这里） */
 
 const props = defineProps<{ open: boolean; collapsible?: boolean }>();
 defineEmits<{ toggle: [] }>();
@@ -58,6 +60,30 @@ async function mergeBranch(branch: GitBranchInfo) {
 function mergeable(branch: GitBranchInfo): boolean {
   return !branch.current;
 }
+
+/** 确认弹窗里的仓库名：取当前选中仓库的目录名 */
+const repoName = computed(() => {
+  const path = gitStore.selectedRepositoryPath.replace(/[\\/]+$/, "");
+  return path.split(/[\\/]/).pop() ?? path;
+});
+
+/** 清理已合并分支：先确认再执行；结果（删除了哪些、跳过了哪些）贴在列表上方 */
+const cleanupOpen = ref(false);
+const cleanupBusy = ref(false);
+const cleanupResult = ref<GitBranchCleanupResult | null>(null);
+
+async function runCleanup() {
+  if (cleanupBusy.value) {
+    return;
+  }
+  cleanupBusy.value = true;
+  try {
+    cleanupResult.value = await gitStore.cleanupBranches();
+    cleanupOpen.value = false;
+  } finally {
+    cleanupBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -69,6 +95,16 @@ function mergeable(branch: GitBranchInfo): boolean {
     @toggle="$emit('toggle')"
   >
     <template #actions>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        :aria-label="t('shell.cleanupBranches')"
+        :title="t('shell.cleanupBranches')"
+        :disabled="!gitStore.cwd() || gitStore.mutationBusy"
+        @click="cleanupOpen = true"
+      >
+        <Trash2 />
+      </Button>
       <Button
         variant="ghost"
         size="icon-xs"
@@ -87,6 +123,25 @@ function mergeable(branch: GitBranchInfo): boolean {
       >
         {{ gitStore.branchesLoading ? t("panels.loading") : t("panels.noBranches") }}
       </p>
+
+      <!-- 清理结果：只占一行摘要 + 被跳过分支的原因，避免窄面板里堆一大段文字 -->
+      <div
+        v-if="cleanupResult"
+        class="m-0 flex flex-col gap-0.5 px-1 pb-1 text-[10px] leading-snug text-[var(--color-mut)]"
+        role="status"
+      >
+        <p v-if="cleanupResult.ok" class="m-0">
+          {{
+            t("shell.cleanupResult", {
+              deleted: cleanupResult.deleted.length,
+              skipped: cleanupResult.skipped.length,
+            })
+          }}
+        </p>
+        <p v-else class="m-0 text-[var(--color-err)]">
+          {{ cleanupResult.error ?? t("shell.cleanupFailed") }}
+        </p>
+      </div>
 
       <template v-if="localBranches.length">
         <p class="m-0 px-1 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-dim)]">
@@ -192,5 +247,15 @@ function mergeable(branch: GitBranchInfo): boolean {
         </div>
       </template>
     </div>
+
+    <ConfirmDialog
+      :open="cleanupOpen"
+      :title="t('shell.cleanupConfirmTitle', { name: repoName })"
+      :description="t('shell.cleanupConfirmDesc')"
+      :confirm-label="t('shell.cleanupBranches')"
+      :pending="cleanupBusy"
+      @update:open="(value: boolean) => { if (!value) cleanupOpen = false; }"
+      @confirm="runCleanup"
+    />
   </CollapsibleSection>
 </template>

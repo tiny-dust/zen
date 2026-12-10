@@ -3,9 +3,11 @@
 // （已挂载的 Vue 子视图容器、悬浮明细 tooltip），随实例销毁。
 
 import { h, render as renderVue } from "vue";
+import type { AppContext, VNode } from "vue";
 import { IconWorld as Globe, IconSparkles as Sparkles, IconTool as Wrench } from "@tabler/icons-vue";
 
-import FileLabel from "@/components/files/FileLabel.vue";
+import FileTag from "@/components/files/FileTag.vue";
+import { Tag } from "@/components/ui/tag";
 import { formatElementDetail } from "@/lib/browser-element";
 import { openAppLink } from "@/lib/open-link";
 import { shortcutKeyLabel } from "@/lib/shortcut-display";
@@ -17,6 +19,7 @@ import type { Segment } from "@/lib/composer-segments";
 
 /** 工厂依赖：token 悬浮时回报引用 id（attachmentId 或元素 id），离开回报 null；getter 供渲染时反查 */
 export interface TokenViewHost {
+  appContext?: AppContext;
   onTokenHover: (id: string | null) => void;
   attachments: () => ComposerAttachment[];
   elements: () => ComposerElementMark[] | undefined;
@@ -34,6 +37,13 @@ export interface TokenView {
 export function createTokenView(host: TokenViewHost): TokenView {
   const vueContainers: HTMLElement[] = [];
 
+  function mountTokenView(node: VNode, container: HTMLElement): void {
+    // 子视图沿用编辑器插件上下文，文件菜单等延迟子组件仍可使用 i18n。
+    node.appContext = host.appContext ?? null;
+    renderVue(node, container);
+    vueContainers.push(container);
+  }
+
   function unmountTokenViews(): void {
     for (const container of vueContainers) {
       renderVue(null, container);
@@ -50,6 +60,19 @@ export function createTokenView(host: TokenViewHost): TokenView {
       node.textContent = text;
     }
     return node;
+  }
+
+  /** 仅替换显示层；隐藏前缀及原子节点继续由编辑器维护。 */
+  function renderTag(icon: VNode, name: string, displayLabel?: string): HTMLElement {
+    const container = el("span", "composer-token-view");
+    mountTokenView(h(Tag, { size: "compact", variant: "outline", class: "composer-token-tag" }, {
+      icon: () => icon,
+      default: () => h("span", {
+        class: "composer-token-name",
+        ...(displayLabel ? { "data-display-label": displayLabel } : {}),
+      }, name),
+    }), container);
+    return container;
   }
 
   function renderBold(text: string): HTMLElement {
@@ -86,14 +109,11 @@ export function createTokenView(host: TokenViewHost): TokenView {
     token.setAttribute("aria-label", i18n.global.t("app.composer.elementTokenAria", { label: mark.label }));
     token.setAttribute("role", "button");
     token.tabIndex = -1;
-    const icon = el("span", "composer-token-icon");
-    renderVue(h(Globe, { size: 12, "aria-hidden": "true" }), icon);
-    vueContainers.push(icon);
-    // prefix 仅存在于 textContent（display:none），视觉上只有 icon + 名称
+    // 标签可能与引用 ID 不同，DOM 必须保留原始 token，避免显示名称污染发送文本。
+    const labelIsSource = mark.token.endsWith(mark.label);
     token.append(
-      el("span", "composer-token-prefix", "$el:"),
-      icon,
-      el("span", "composer-token-name", mark.label),
+      el("span", "composer-token-prefix", labelIsSource ? mark.token.slice(0, -mark.label.length) : mark.token),
+      renderTag(h(Globe, { "aria-hidden": "true" }), labelIsSource ? mark.label : "", labelIsSource ? undefined : mark.label),
     );
     token.addEventListener("mouseenter", (event) => {
       host.onTokenHover(mark.id);
@@ -191,20 +211,18 @@ export function createTokenView(host: TokenViewHost): TokenView {
     const prefixText = segment.text.slice(0, segment.text.length - name.length);
     const token = el("span", "composer-token composer-token-file");
     token.contentEditable = "false";
+    token.title = att?.path ?? segment.text;
     if (segment.attachmentId) {
       token.dataset.attachmentId = segment.attachmentId;
     }
-    const label = el("span", "composer-token-name");
-    renderVue(
-      h(FileLabel, {
-        path: att?.path ?? body,
-        name,
-        kind: body.endsWith("/") ? "directory" : "file",
-        variant: "link",
-      }),
-      label,
-    );
-    vueContainers.push(label);
+    const label = el("span", "composer-token-view");
+    mountTokenView(h(FileTag, {
+      path: att?.path ?? body,
+      name,
+      kind: body.endsWith("/") ? "directory" : "file",
+      size: "compact",
+      class: "composer-token-tag",
+    }, { default: () => h("span", { class: "composer-token-name" }, name) }), label);
     token.append(el("span", "composer-token-prefix", prefixText), label);
     token.addEventListener("mouseenter", () => host.onTokenHover(segment.attachmentId ?? null));
     token.addEventListener("mouseleave", () => host.onTokenHover(null));
@@ -217,13 +235,9 @@ export function createTokenView(host: TokenViewHost): TokenView {
     const token = el("span", "composer-token composer-token-skill");
     token.contentEditable = "false";
     token.title = i18n.global.t("app.composer.skillTokenTitle", { name });
-    const icon = el("span", "composer-token-icon");
-    renderVue(h(Sparkles, { size: 12, "aria-hidden": "true" }), icon);
-    vueContainers.push(icon);
     token.append(
       el("span", "composer-token-prefix", "/skill:"),
-      icon,
-      el("span", "composer-token-name", name),
+      renderTag(h(Sparkles, { "aria-hidden": "true" }), name),
     );
     return token;
   }
@@ -234,13 +248,9 @@ export function createTokenView(host: TokenViewHost): TokenView {
     const token = el("span", "composer-token composer-token-mcp");
     token.contentEditable = "false";
     token.title = i18n.global.t("app.composer.mcpTokenTitle", { name });
-    const icon = el("span", "composer-token-icon");
-    renderVue(h(Wrench, { size: 12, "aria-hidden": "true" }), icon);
-    vueContainers.push(icon);
     token.append(
       el("span", "composer-token-prefix", "#mcp:"),
-      icon,
-      el("span", "composer-token-name", name),
+      renderTag(h(Wrench, { "aria-hidden": "true" }), name),
     );
     return token;
   }

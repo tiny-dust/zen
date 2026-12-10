@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
+import { Tag } from "@/components/ui/tag";
+
 const props = defineProps<{
   label: string;
   tone?: "default" | "accent";
@@ -8,11 +10,11 @@ const props = defineProps<{
 
 const rootClass = computed(() =>
   props.tone === "accent"
-    ? "inline-flex h-[18px] items-center rounded-[5px] border border-[color-mix(in_srgb,var(--color-accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)] px-1.5 text-[10px] leading-none text-[var(--color-accent)] whitespace-nowrap"
-    : "inline-flex h-[18px] items-center rounded-[5px] border border-[var(--color-line)] bg-[var(--color-menu-active)] px-1.5 text-[10px] leading-none text-[var(--color-txt)] whitespace-nowrap",
+    ? "border-[color-mix(in_srgb,var(--color-accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)] text-[var(--color-accent)]"
+    : "border-[var(--color-line)] bg-[var(--color-menu-active)] text-[var(--color-txt)]",
 );
 </script>
 
 <template>
-  <span :class="rootClass">{{ label }}</span>
+  <Tag size="compact" variant="outline" :class="rootClass">{{ label }}</Tag>
 </template>

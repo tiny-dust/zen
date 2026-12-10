@@ -1,11 +1,16 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
+import { i18n } from "@/locales";
+
 import type { SessionWorktree } from "@zen/shared";
 
 /** Worktree 绑定属于会话，不随当前工作区或右栏标签切换而共享。 */
 export const useSessionWorktreeStore = defineStore("session-worktree", () => {
   const bySessionId = ref<Record<string, SessionWorktree | null>>({});
+  const executionRootBySession = ref<Record<string, string | null>>({});
+  const rootStateBySession = ref<Record<string, "loading" | "ready" | "error">>({});
+  const rootErrorBySession = ref<Record<string, string>>({});
   const busyId = ref("");
   const revisionById = new Map<string, number>();
 
@@ -14,7 +19,17 @@ export const useSessionWorktreeStore = defineStore("session-worktree", () => {
   }
 
   function cwd(id: string, localPath: string | undefined): string | undefined {
-    return current(id)?.path ?? localPath;
+    if (rootBlocked(id)) return undefined;
+    return executionRootBySession.value[id] ?? current(id)?.path ?? localPath;
+  }
+
+  function rootBlocked(id: string): boolean {
+    return !!window.zen?.session?.root && rootStateBySession.value[id] !== "ready";
+  }
+
+  function rootError(id: string): string {
+    if (!rootBlocked(id)) return "";
+    return rootErrorBySession.value[id] || i18n.global.t("workspaceManagement.resolvingRoot");
   }
 
   function nextRevision(id: string): number {
@@ -24,11 +39,28 @@ export const useSessionWorktreeStore = defineStore("session-worktree", () => {
   }
 
   async function load(id: string): Promise<void> {
-    if (!id || !window.zen?.session?.worktree) return;
+    if (!id || !window.zen?.session) return;
     const revision = nextRevision(id);
-    const worktree = await window.zen.session.worktree(id);
-    if (revisionById.get(id) === revision) {
+    const hasRootApi = !!window.zen.session.root;
+    if (hasRootApi) {
+      rootStateBySession.value = { ...rootStateBySession.value, [id]: "loading" };
+      rootErrorBySession.value = { ...rootErrorBySession.value, [id]: "" };
+    }
+    try {
+      const [worktree, root] = await Promise.all([
+        window.zen.session.worktree?.(id) ?? Promise.resolve(null),
+        window.zen.session.root?.(id) ?? Promise.resolve(undefined),
+      ]);
+      if (revisionById.get(id) !== revision) return;
+      if (hasRootApi && !root) throw new Error(i18n.global.t("workspaceManagement.rootUnavailable"));
       bySessionId.value = { ...bySessionId.value, [id]: worktree };
+      if (root !== undefined) executionRootBySession.value = { ...executionRootBySession.value, [id]: root };
+      if (hasRootApi) rootStateBySession.value = { ...rootStateBySession.value, [id]: "ready" };
+    } catch (cause) {
+      if (revisionById.get(id) !== revision) return;
+      rootStateBySession.value = { ...rootStateBySession.value, [id]: "error" };
+      rootErrorBySession.value = { ...rootErrorBySession.value, [id]: cause instanceof Error ? cause.message : String(cause) };
+      throw cause;
     }
   }
 
@@ -42,6 +74,9 @@ export const useSessionWorktreeStore = defineStore("session-worktree", () => {
       const result = await window.zen.session.createWorktree(id);
       if (result.ok && result.worktree && revisionById.get(id) === revision) {
         bySessionId.value = { ...bySessionId.value, [id]: result.worktree };
+        executionRootBySession.value = { ...executionRootBySession.value, [id]: result.worktree.path };
+        rootStateBySession.value = { ...rootStateBySession.value, [id]: "ready" };
+        rootErrorBySession.value = { ...rootErrorBySession.value, [id]: "" };
       }
       return result;
     } finally {
@@ -59,6 +94,8 @@ export const useSessionWorktreeStore = defineStore("session-worktree", () => {
       const result = await window.zen.session.removeWorktree(id);
       if (result.ok && revisionById.get(id) === revision) {
         bySessionId.value = { ...bySessionId.value, [id]: null };
+        executionRootBySession.value = { ...executionRootBySession.value, [id]: null };
+        if (typeof window.zen.session.root === "function") await load(id);
       }
       return result;
     } finally {
@@ -66,5 +103,5 @@ export const useSessionWorktreeStore = defineStore("session-worktree", () => {
     }
   }
 
-  return { bySessionId, busyId, current, cwd, load, create, remove };
+  return { bySessionId, executionRootBySession, rootStateBySession, rootErrorBySession, rootBlocked, rootError, busyId, current, cwd, load, create, remove };
 });

@@ -3,7 +3,7 @@ import { IconArrowBackUp as SubArrow } from "@tabler/icons-vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/lib/trace/format";
 import type { TraceGroup } from "@/lib/trace/groups";
@@ -109,14 +109,14 @@ const summary = computed(() => {
         <SubArrow v-if="group.depth > 0" :size="11" class="group-nest" aria-hidden="true" />
         <span class="group-dot" aria-hidden="true" />
         <span class="group-name">{{ labelOf(group) }}</span>
-        <span class="group-count">{{ group.nodeCount }}</span>
+        <Tag size="compact" variant="secondary" class="font-[family-name:var(--font-mono)]">{{ group.nodeCount }}</Tag>
       </Button>
     </nav>
 
     <section v-if="summary" class="group-summary" :aria-label="t('trace.groupSummary')">
       <div class="summary-head">
         <span class="summary-name">{{ labelOf(summary.group) }}</span>
-        <Badge
+        <Tag size="compact"
           :variant="
             summary.group.status === 'error'
               ? 'destructive'
@@ -126,7 +126,7 @@ const summary = computed(() => {
           "
         >
           {{ statusLabel(summary.group) }}
-        </Badge>
+        </Tag>
         <span class="summary-meta">
           <span v-if="summary.group.toolCount !== undefined">
             {{ t("trace.toolCalls") }} {{ summary.group.toolCount }}
@@ -227,15 +227,6 @@ const summary = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.group-count {
-  padding: 0 5px;
-  border-radius: var(--radius-shell);
-  background: var(--color-raise);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 16px;
 }
 
 .group-summary {

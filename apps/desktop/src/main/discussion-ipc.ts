@@ -1,9 +1,10 @@
 import { ipcMain } from "electron";
 
 import type { CreateDiscussionInput } from "@zen/shared";
-import { DISCUSSION_UPDATED_CHANNEL } from "@zen/shared";
+import { DISCUSSION_UPDATED_CHANNEL, SESSION_TEAM_UPDATED_CHANNEL } from "@zen/shared";
 
 import { discussions } from "./discussion-service";
+import { loadSessionTeams, setSessionTeamEmitter } from "./session-team-store";
 
 /**
  * 群聊讨论 IPC：发起 / 列出 / 读取 / 取消 / 提前结束 / 重试总结。
@@ -13,6 +14,10 @@ import { discussions } from "./discussion-service";
 export function registerDiscussionIpc(
   broadcast: (channel: string, payload: unknown) => void,
 ): void {
+  setSessionTeamEmitter((team) => broadcast(SESSION_TEAM_UPDATED_CHANNEL, team));
+  ipcMain.handle("discussions:list-teams", (_event, sessionId: unknown) =>
+    loadSessionTeams(typeof sessionId === "string" ? sessionId : ""),
+  );
   discussions.setEmitter((summary) => broadcast(DISCUSSION_UPDATED_CHANNEL, summary));
   ipcMain.handle("discussions:create", (_event, input: unknown) =>
     discussions.createDiscussion(input as CreateDiscussionInput),

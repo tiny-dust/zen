@@ -58,13 +58,13 @@ function bottomMax(): number {
 }
 
 /** 右侧面板打开时的默认宽度：窗口的 50% 且不超过 480px，并给中央区留足空间 */
-function defaultSideWidth(withSession: boolean): number {
+function defaultSideWidth(withSession: boolean, left = LEFT_DEFAULT): number {
   const floor = CENTER_MIN + (withSession ? SESSION_COL_W : 0);
   const absoluteMax = Math.max(
     RIGHT_MIN,
     Math.min(
       Math.floor(viewportWidth() * RIGHT_MAX_RATIO),
-      viewportWidth() - LEFT_DEFAULT - floor - HANDLE_BUDGET,
+      viewportWidth() - left - floor - HANDLE_BUDGET,
     ),
   );
   const preferred = Math.min(Math.floor(viewportWidth() / 2), RIGHT_DEFAULT_MAX);
@@ -72,6 +72,7 @@ function defaultSideWidth(withSession: boolean): number {
 }
 
 export const useLayoutStore = defineStore("layout", () => {
+  const viewportRevision = ref(0);
   const leftWidth = ref(LEFT_DEFAULT);
   // 初始宽度按「窗口是否到信息列断点」算，别无条件按有信息列保底，否则窄窗开局聊天列只剩 246
   const rightWidth = ref(defaultSideWidth(viewportWidth() >= WIDE_BREAKPOINT));
@@ -90,6 +91,7 @@ export const useLayoutStore = defineStore("layout", () => {
 
   /** 中央区保底：聊天列 + 会话信息卡列（宽窗且开启时） */
   function centerFloor(): number {
+    viewportRevision.value;
     const withSession = sessionOpen.value && viewportWidth() >= WIDE_BREAKPOINT;
     return CENTER_MIN + (withSession ? SESSION_COL_W : 0);
   }
@@ -133,9 +135,13 @@ export const useLayoutStore = defineStore("layout", () => {
   let lastViewportW = typeof window === "undefined" ? 0 : window.innerWidth;
 
   function syncViewport() {
+    // Window dimensions are not reactive; invalidate bounds even if widths stay unchanged.
+    viewportRevision.value++;
     const w = viewportWidth();
     const prev = lastViewportW;
     lastViewportW = w;
+    if (!rightCollapsed.value && w < (leftCollapsed.value ? NAV_RAIL_W : LEFT_MIN) + centerFloor() + RIGHT_MIN + HANDLE_BUDGET)
+      rightCollapsed.value = true;
     // 明显的窗口缩放（含双击最大化）：左右面板宽度按同一比例变化
     if (prev >= 400 && w >= 400 && Math.abs(w - prev) >= 20) {
       const scale = w / prev;
@@ -157,15 +163,28 @@ export const useLayoutStore = defineStore("layout", () => {
 
   function toggleLeft() {
     leftCollapsed.value = !leftCollapsed.value;
+    if (!leftCollapsed.value && !rightCollapsed.value && viewportWidth() < LEFT_MIN + centerFloor() + RIGHT_MIN + HANDLE_BUDGET)
+      rightCollapsed.value = true;
+    setLeftWidth(leftWidth.value);
+    setRightWidth(rightWidth.value);
+  }
+
+  function ensureRightOpen() {
+    const wasCollapsed = rightCollapsed.value;
+    rightCollapsed.value = false;
+    if (viewportWidth() < LEFT_MIN + centerFloor() + RIGHT_MIN + HANDLE_BUDGET)
+      leftCollapsed.value = true;
+    if (wasCollapsed) {
+      const withSession = sessionOpen.value && viewportWidth() >= WIDE_BREAKPOINT;
+      rightWidth.value = defaultSideWidth(withSession, leftCollapsed.value ? NAV_RAIL_W : leftWidth.value);
+    }
+    setLeftWidth(leftWidth.value);
+    setRightWidth(rightWidth.value);
   }
 
   function toggleRight() {
-    rightCollapsed.value = !rightCollapsed.value;
-    // 展开右面板时回到默认宽度（窗口 50%）
-    if (!rightCollapsed.value) {
-      const withSession = sessionOpen.value && viewportWidth() >= WIDE_BREAKPOINT;
-      rightWidth.value = defaultSideWidth(withSession);
-    }
+    if (rightCollapsed.value) ensureRightOpen();
+    else rightCollapsed.value = true;
   }
 
   function toggleBottom() {
@@ -174,6 +193,7 @@ export const useLayoutStore = defineStore("layout", () => {
 
   function toggleSession() {
     sessionOpen.value = !sessionOpen.value;
+    syncViewport();
   }
 
   function toggleInfo() {
@@ -189,7 +209,10 @@ export const useLayoutStore = defineStore("layout", () => {
       : clamp(leftWidth.value - NAV_RAIL_W, PANEL_MIN, Math.max(PANEL_MIN, leftMax() - NAV_RAIL_W)),
   );
   const rightBounds = computed(() => ({ min: RIGHT_MIN, max: rightMax() }));
-  const bottomBounds = computed(() => ({ min: Math.min(BOTTOM_MIN, bottomMax()), max: bottomMax() }));
+  const bottomBounds = computed(() => {
+    viewportRevision.value;
+    return { min: Math.min(BOTTOM_MIN, bottomMax()), max: bottomMax() };
+  });
 
   return {
     leftWidth,
@@ -213,6 +236,7 @@ export const useLayoutStore = defineStore("layout", () => {
     syncViewport,
     toggleLeft,
     toggleRight,
+    ensureRightOpen,
     toggleBottom,
     toggleSession,
     toggleInfo,

@@ -12,6 +12,7 @@ export type RightPanelKind =
   | "agents"
   | "terminals"
   | "services"
+  | "workspace"
   | "skill"
   | "workflow"
   | "errors"
@@ -55,6 +56,9 @@ export const PANEL_TITLES: Record<RightPanelKind, string> = {
   get terminals() {
     return i18n.global.t("app.panel.terminals");
   },
+  get workspace() {
+    return i18n.global.t("workspaceManagement.title");
+  },
   get services() {
     return i18n.global.t("app.panel.services");
   },
@@ -86,6 +90,7 @@ export const PANEL_TITLES: Record<RightPanelKind, string> = {
 export const useRightPanelStore = defineStore("rightPanel", () => {
   const tabs = ref<RightPanelTab[]>([{ id: "files", kind: "files", title: PANEL_TITLES.files }]);
   const activeId = ref("files");
+  const workspaceTargetId = ref("");
   /** 待定位文件路径：消息流点击文件名时设置，FilePanel 消费后清空 */
   const pendingReveal = ref("");
   /** 技能文档面板目标：输入框技能 tag 点击时设置（name 展示、dir 取文件） */
@@ -95,15 +100,17 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
   interface PanelBucketState {
     tabs: RightPanelTab[];
     activeId: string;
+    workspaceTargetId: string;
   }
 
   const buckets = createSessionBuckets<PanelBucketState>({
-    initial: () => ({ tabs: [{ id: "files", kind: "files", title: PANEL_TITLES.files }], activeId: "files" }),
+    initial: () => ({ tabs: [{ id: "files", kind: "files", title: PANEL_TITLES.files }], activeId: "files", workspaceTargetId: "" }),
     // 侧边对话 tab 属于某个主会话（见 bindSideChatScope），不进工作区快照
     capture: () => {
       const own = tabs.value.filter((item) => item.kind !== "side-chat");
       return {
         tabs: own,
+        workspaceTargetId: workspaceTargetId.value,
         activeId: own.some((item) => item.id === activeId.value)
           ? activeId.value
           : (own[own.length - 1]?.id ?? "files"),
@@ -111,6 +118,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     },
     restore: (state) => {
       tabs.value = state.tabs;
+      workspaceTargetId.value = state.workspaceTargetId;
       activeId.value = state.activeId;
     },
   });
@@ -174,9 +182,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
   /** 打开（或创建）某类面板并切到它；已存在则只激活 */
   function ensureTab(kind: ManagedPanelKind) {
     const layout = useLayoutStore();
-    if (layout.rightCollapsed) {
-      layout.rightCollapsed = false;
-    }
+    layout.ensureRightOpen();
     const existing = tabs.value.find((item) => item.kind === kind);
     if (existing) {
       activeId.value = existing.id;
@@ -186,6 +192,11 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     tabs.value.push(tab);
     activeId.value = tab.id;
     return tab;
+  }
+
+  function openWorkspace(id = "") {
+    workspaceTargetId.value = id;
+    return ensureTab("workspace");
   }
 
   function closeTab(id: string) {
@@ -227,9 +238,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
    */
   function ensureSideChat(record: { id: string; title: string }) {
     const layout = useLayoutStore();
-    if (layout.rightCollapsed) {
-      layout.rightCollapsed = false;
-    }
+    layout.ensureRightOpen();
     const id = sideChatTabId(record.id);
     const existing = tabs.value.find((item) => item.id === id);
     if (existing) {
@@ -255,6 +264,8 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
   return {
     tabs,
     activeId,
+    workspaceTargetId,
+    openWorkspace,
     pendingReveal,
     skillPreview,
     activeTab,

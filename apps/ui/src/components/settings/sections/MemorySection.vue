@@ -17,7 +17,7 @@ import { useI18n } from "vue-i18n";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
 import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -1143,15 +1143,15 @@ onUnmounted(() => {
       <TabsList class="flex flex-wrap">
         <TabsTrigger value="episodes" data-testid="mem-tab-episodes" class="text-[12px]">
           {{ t("memory.tabs.episodes") }}
-          <span class="rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-mut)]">
+          <Tag size="compact" variant="outline" class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-mut)]">
             {{ convStats.episodes }}
-          </span>
+          </Tag>
         </TabsTrigger>
         <TabsTrigger value="facts" data-testid="mem-tab-facts" class="text-[12px]">
           {{ t("memory.tabs.facts") }}
-          <span class="rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-mut)]">
+          <Tag size="compact" variant="outline" class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-mut)]">
             {{ convStats.facts }}
-          </span>
+          </Tag>
         </TabsTrigger>
         <TabsTrigger value="persona" data-testid="mem-tab-persona" class="text-[12px]">
           {{ t("memory.tabs.persona") }}
@@ -1244,12 +1244,12 @@ onUnmounted(() => {
                 <span class="min-w-0 flex-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
                   {{ episode.title }}
                 </span>
-                <Badge v-if="episode.pinned" variant="outline" class="h-4 px-1.5 text-[10px]">
+                <Tag size="compact" v-if="episode.pinned" variant="outline">
                   {{ t("memory.episodes.pinned") }}
-                </Badge>
-                <Badge v-if="episode.edited" variant="outline" class="h-4 px-1.5 text-[10px]">
+                </Tag>
+                <Tag size="compact" v-if="episode.edited" variant="outline">
                   {{ t("memory.episodes.edited") }}
-                </Badge>
+                </Tag>
                 <span class="flex-none text-[10px] tabular-nums text-[var(--color-dim)]">
                   {{ t("memory.episodes.updatedAt", { time: formatShortTime(episode.updatedAt) }) }}
                 </span>
@@ -1258,13 +1258,13 @@ onUnmounted(() => {
                 {{ episode.summary }}
               </p>
               <div v-if="episode.keywords?.length" class="flex flex-wrap gap-1">
-                <span
+                <Tag size="compact" variant="outline"
                   v-for="keyword in episode.keywords"
                   :key="keyword"
-                  class="rounded-full bg-[var(--color-chip-bg)] px-1.5 py-0.5 text-[10px] text-[var(--color-dim)]"
+                  class="bg-[var(--color-chip-bg)] text-[var(--color-dim)]"
                 >
                   {{ keyword }}
-                </span>
+                </Tag>
               </div>
               <div class="flex flex-wrap items-center gap-1">
                 <span class="mr-auto text-[10px] tabular-nums text-[var(--color-dim)]">
@@ -1370,16 +1370,16 @@ onUnmounted(() => {
             </div>
 
             <div v-else class="flex flex-wrap items-start gap-1.5">
-              <Badge variant="outline" class="h-4 px-1.5 text-[10px]">
+              <Tag size="compact" variant="outline">
                 {{ FACT_KIND_LABELS[fact.kind] }}
-              </Badge>
-              <Badge
+              </Tag>
+              <Tag size="compact"
                 variant="outline"
-                class="h-4 px-1.5 text-[10px]"
+
                 :class="fact.source === 'auto' ? 'text-[var(--color-dim)]' : 'text-[var(--color-mut)]'"
               >
                 {{ fact.source === "auto" ? t("memory.facts.sourceAuto") : t("memory.facts.sourceUser") }}
-              </Badge>
+              </Tag>
               <span class="min-w-0 flex-1 break-words text-[11px] leading-snug text-[var(--color-txt)]">
                 {{ fact.text }}
               </span>
@@ -1859,9 +1859,9 @@ onUnmounted(() => {
                 :data-diff-status="row.status"
               >
                 <span class="flex flex-wrap items-center gap-1">
-                  <Badge variant="outline" class="h-4 px-1.5 text-[10px]">
+                  <Tag size="compact" variant="outline">
                     {{ t(`memory.consolidate.status.${row.status}`) }}
-                  </Badge>
+                  </Tag>
                   <span class="font-medium">{{ row.title }}</span>
                 </span>
                 <span>{{ row.summary }}</span>

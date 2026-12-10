@@ -266,6 +266,15 @@ describe("自动两阶段（shouldAutoPlan / 计划注入）", () => {
     expect(prompt).toContain("不要写代码");
   });
 
+  it("自动预规划只读限制不伪装成等待用户批准，也不据此误报执行能力缺失", () => {
+    const directive = appendSessionModeDirective("基础提示", "plan", "full", "plan");
+    expect(directive).toContain("自动预规划");
+    expect(directive).toContain("自动进入执行阶段");
+    expect(directive).toContain("不能据此断言");
+    expect(directive).not.toContain("等待用户批准");
+    expect(appendSessionModeDirective("基础提示", "plan", "full")).toContain("等待用户批准");
+  });
+
   it("计划注入排在原系统提示之后；空计划不改变提示", () => {
     const merged = appendPlanDirective("基础提示", "1. 读文件\n2. 改组件");
     expect(merged.startsWith("基础提示\n\n")).toBe(true);

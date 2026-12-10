@@ -40,6 +40,11 @@ const statusTone = computed(() => {
   return "idle" as const;
 });
 const statusText = computed(() => toolStatusLine({ ...props.part, state: state.value }));
+const failureText = computed(() =>
+  ["error", "denied", "cancelled", "interrupted"].includes(state.value)
+    ? statusText.value.slice(0, 300)
+    : "",
+);
 const readRange = computed(() => {
   if (props.part.toolName !== "readFile" || result.value?.kind !== "code") return "";
   const count = codeLines(result.value.text).length;
@@ -99,21 +104,26 @@ function revealFile() {
       </span>
 
       <span v-if="readRange" class="tool-range">{{ readRange }}</span>
+      <span v-if="(preparing || running || awaitingApproval) && part.message" class="tool-progress" :title="part.message">
+        {{ part.message }}
+      </span>
       <StatusBadge
         :status="statusTone"
         :label="statusLabel"
         :title="statusText"
-        class="flex-none"
-        :class="statusTone === 'danger' ? 'border-transparent bg-transparent px-0 text-[var(--color-err)]' : ''"
+        class="flex-none border-transparent bg-transparent"
+        :class="statusTone === 'danger' ? 'text-[var(--color-err)]' : state === 'ok' ? 'text-[var(--color-dim)]' : ''"
       >
-        <Loader2 v-if="preparing || running" class="size-3 animate-spin" aria-hidden="true" />
-        <Hourglass v-else-if="awaitingApproval" class="size-3" aria-hidden="true" />
-        <Check v-else-if="state === 'ok'" class="size-3" aria-hidden="true" />
-        <Ban v-else-if="state === 'denied'" class="size-3" aria-hidden="true" />
-        <Pause v-else-if="state === 'cancelled' || state === 'interrupted'" class="size-3" aria-hidden="true" />
-        <X v-else class="size-3" aria-hidden="true" />
+        <Loader2 v-if="preparing || running" class="animate-spin" aria-hidden="true" />
+        <Hourglass v-else-if="awaitingApproval" aria-hidden="true" />
+        <Check v-else-if="state === 'ok'" aria-hidden="true" />
+        <Ban v-else-if="state === 'denied'" aria-hidden="true" />
+        <Pause v-else-if="state === 'cancelled' || state === 'interrupted'" aria-hidden="true" />
+        <X v-else aria-hidden="true" />
       </StatusBadge>
     </div>
+
+    <p v-if="failureText" class="tool-failure" :data-state="state" :title="failureText">{{ failureText }}</p>
 
     <CollapsibleContent v-if="result">
       <ToolResultView :result="result" />
@@ -138,14 +148,14 @@ function revealFile() {
   flex-wrap: nowrap;
   align-items: center;
   gap: 4px 6px;
-  padding: 2px 0;
+  padding: 3px 0;
   font-size: 12px;
   line-height: 1.5;
 }
 
 .tool-action {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   min-width: 0;
   max-width: 100%;
@@ -206,5 +216,27 @@ function revealFile() {
   color: var(--color-dim);
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+.tool-progress {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-dim);
+}
+
+.tool-failure {
+  margin: 0 0 4px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--color-mut);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.tool-failure[data-state="error"],
+.tool-failure[data-state="denied"] {
+  color: var(--color-err);
 }
 </style>

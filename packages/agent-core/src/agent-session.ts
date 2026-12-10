@@ -3,10 +3,12 @@ import { isStepCount, ToolLoopAgent } from "ai";
 import type { ModelMessage, Tool, ToolSet } from "ai";
 import type {
   AgentDoneReason,
+  AgentNodeState,
   AgentStreamEvent,
   AgentTranscriptEntry,
   ChatTurn,
   ExpertProfile,
+  PermissionMode,
   TaskItem,
   ToolApprovalDecision,
   ToolCallState,
@@ -18,12 +20,12 @@ import {
   createLanguageModel,
   supportsAdaptiveThinking,
 } from "./agent-model";
-import { buildToolSet } from "./agent-tools";
+import { buildToolSet, MAX_TOOL_RESULT_CHARS } from "./agent-tools";
 import type { ToolHooks } from "./agent-tools";
 import { evaluateApproval, requiresManualFileWriteApproval, riskForTool } from "./agent-approval";
 import { buildInstructions } from "./agent-config";
-import type { AgentSessionConfig } from "./agent-config";
-import { errorMessage } from "./agent-parts";
+import type { AgentProviderCredentials, AgentSessionConfig } from "./agent-config";
+import { errorMessage, outputFromPart, toolNameFromPart } from "./agent-parts";
 import type { PendingApproval, PendingAsk } from "./agent-parts";
 import {
   AUTO_COMPACT_RATIO,
@@ -46,6 +48,7 @@ import { EXPERT_DELEGATION_NUDGE, shouldForceExpertDelegation } from "./expert-e
 import type { AgentCancelResult } from "./multi-agent";
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 import { SubAgentTranscript } from "./sub-agent-transcript";
+import { ModelIdleError, ModelWait } from "./model-wait";
 
 /** 附件图片（data-url），支持视觉的模型按原生多模态 part 随用户消息发出 */
 export interface AgentImageAttachment {
@@ -121,7 +124,7 @@ export function rewriteSubAgentPanelEvent(
 
 /** Plan 阶段只暴露可确认无副作用的本地探查工具；未知、MCP、shell、浏览器交互与子 Agent 均不暴露。 */
 const PLAN_READ_TOOLS = new Set([
-  "readFile", "listDir", "searchFiles", "viewImage", "loadSkill", "readMemory", "askUser",
+  "readFile", "listDir", "searchFiles", "viewImage", "loadSkill", "readMemory", "askUser", "listManagedServices", "listManagedServiceInstances", "listTeams",
   "browserStatus", "browserSnapshot", "browserExtract", "browserConsole", "browserPerformance",
   // 派发/汇总本身不写盘：子 Agent 继承 planReadOnly，读写工具在子会话里同样被拦
   "spawnAgent", "waitForAgents", "collectAgentResults",
@@ -139,7 +142,12 @@ class StepToolOrder {
   private lastMutation: Promise<void> = Promise.resolve();
   private reads: Promise<void>[] = [];
   private blockedByApproval = false;
-  private readonly slots = new Map<string, { wait: Promise<void>; finish: () => void }>();
+  private readonly slots = new Map<string, { wait: Promise<void>; finish: () => void; permissionGeneration?: number }>();
+
+  constructor(private readonly permission: {
+    generation: () => number;
+    allows: (name: string, input: unknown) => boolean;
+  }) {}
 
   register(id: string, name: string, resumedApproval = false): boolean {
     if (this.blockedByApproval && !resumedApproval && name !== "askUser") {
@@ -155,7 +163,11 @@ class StepToolOrder {
     const wait = readonly
       ? this.lastMutation
       : Promise.all([this.lastMutation, ...this.reads]).then(() => undefined);
-    this.slots.set(id, { wait, finish });
+    this.slots.set(id, {
+      wait, finish,
+      // Explicit user approvals resumed by the SDK retain their one-call grant.
+      permissionGeneration: resumedApproval ? undefined : this.permission.generation(),
+    });
     if (readonly) {
       this.reads.push(completed);
     } else {
@@ -177,7 +189,7 @@ class StepToolOrder {
     }
   }
 
-  async execute(id: string, name: string, run: () => Promise<unknown>): Promise<unknown> {
+  async execute(id: string, name: string, run: () => Promise<unknown>, input: unknown): Promise<unknown> {
     if (name === "askUser") {
       return run();
     }
@@ -192,6 +204,11 @@ class StepToolOrder {
     }
     try {
       await slot.wait;
+      if (slot.permissionGeneration !== undefined
+        && slot.permissionGeneration !== this.permission.generation()
+        && !this.permission.allows(name, input)) {
+        throw new Error("权限已变更，此排队工具的自动授权已失效；请重新调用工具并按当前权限审批。");
+      }
       return await run();
     } finally {
       slot.finish();
@@ -200,7 +217,7 @@ class StepToolOrder {
   }
 }
 
-function orderedTools(tools: ToolSet, order: StepToolOrder): ToolSet {
+function orderedTools(tools: ToolSet, order: StepToolOrder, modelWait: ModelWait | null): ToolSet {
   return Object.fromEntries(Object.entries(tools).map(([name, definition]) => {
     if (!definition.execute) {
       return [name, definition];
@@ -208,8 +225,14 @@ function orderedTools(tools: ToolSet, order: StepToolOrder): ToolSet {
     const execute = definition.execute as (input: unknown, options: { toolCallId: string }) => Promise<unknown>;
     return [name, {
       ...definition,
-      execute: (input: unknown, options: { toolCallId: string }) =>
-        order.execute(options.toolCallId, name, () => execute(input, options)),
+      execute: async (input: unknown, options: { toolCallId: string }) => {
+        const resume = modelWait?.suspend();
+        try {
+          return await order.execute(options.toolCallId, name, () => execute(input, options), input);
+        } finally {
+          resume?.();
+        }
+      },
     }];
   }));
 }
@@ -254,6 +277,12 @@ function withToolCacheBreakpoint(tools: ToolSet, enabled: boolean): ToolSet {
  */
 export class AgentSession {
   private readonly config: AgentSessionConfig;
+  /** Live approval policy; settings updates must reach the current run and its children. */
+  private permissionMode: PermissionMode;
+  private permissionGeneration = 0;
+  /** Rebuilt only when permission settings change, keeping ordinary step prefixes stable. */
+  private baseInstructions: string | undefined;
+  private readonly permissionListeners = new Set<() => void>();
   private readonly agent: ToolLoopAgent;
   private messages: ModelMessage[] = [];
   /**
@@ -263,6 +292,7 @@ export class AgentSession {
    */
   private historyInstructions: string | null = null;
   private controller: AbortController | null = null;
+  private modelWait: ModelWait | null = null;
   private paused = false;
   /**
    * runStep 是否已走到 paused 落点（status:paused 已确认发出）。
@@ -296,6 +326,8 @@ export class AgentSession {
   /** 尚未 tool_end 的工具，run 终态时补 cancelled/interrupted */
   private openTools = new Map<string, string>();
   private pending: PendingApproval | null = null;
+  /** Approval may be emitted before the SDK's complete step is safe to resume. */
+  private approvalCheckpointReady = false;
   /** 会话内任务清单版本号（updateTasks 的 startNew 递增） */
   private taskVersion = 0;
   /** askUser 挂起等待（askId → resolver）；支持同会话多问询并发 */
@@ -307,6 +339,8 @@ export class AgentSession {
   private readonly orchestrator: MultiAgentOrchestrator | null;
   /** 活跃子会话（agentId → session），resolveAsk 按 askId 路由到子会话 */
   private readonly childSessions = new Map<string, AgentSession>();
+  /** Terminal attempts already returned through explicit collection or automatic final review. */
+  private readonly collectedSubAgentAttempts = new Map<string, string>();
   /** tasks_updated 版本归一化的 emit：子会话侧信道事件复用「更新当前版」语义 */
   private readonly emitNormalized: (event: AgentStreamEvent) => void;
   /** 已写入 modelHistoryStore 的消息数（append 增量切分基线） */
@@ -330,6 +364,8 @@ export class AgentSession {
         ? { ...config, protocol: "anthropic-messages" }
         : config;
     const sessionConfig = this.config;
+    this.permissionMode = sessionConfig.permissionMode;
+    this.baseInstructions = buildInstructions(sessionConfig);
     this.resourceLock = sessionConfig.resourceLock ?? new ResourceLock();
     // 任务清单跨 run 续用：每次 run 都是新会话实例，从 0 计数会让「开新版」退化成
     // 覆盖 v1（历史版本互相冲掉）。这里接着会话已落库的最大版本往下数，
@@ -392,7 +428,6 @@ export class AgentSession {
             getParentSignal: () => this.controller?.signal ?? null,
             // 专家配置按派发时快照读取：run 开始后改配置只影响之后的 run
             experts: () => config.experts ?? [],
-            sessionProviderId: config.providerId,
             runChild: (spec) => this.runSubAgent(spec),
           });
 
@@ -425,7 +460,7 @@ export class AgentSession {
         })).filter(([name]) => !config.planReadOnly || PLAN_READ_TOOLS.has(name))),
         sessionConfig.protocol === "anthropic-messages",
       ),
-      instructions: buildInstructions(config),
+      instructions: this.baseInstructions,
       // 每流一步：工具循环由 runStep 的外循环（continueLoop）逐步驱动，
       // 步间边界（真实 usage 可见、消息基线可改写）归 agent-session 掌控——
       // 步间主动压缩与溢出恢复都在这里落钩子，而不是埋进 SDK 内部循环
@@ -437,15 +472,18 @@ export class AgentSession {
         // 每步更新）都会击穿整条 prompt 缓存前缀。动态内容一律走 append-only 的
         // 尾部消息（appendTaskListSnapshot），instructions 只在压缩重写时变化（此时缓存
         // 本来就因历史改写而失效，属可接受的一次性代价）。
-        const base = typeof options.instructions === "string" ? options.instructions : undefined;
+        const base = this.baseInstructions;
         const merged = [base, this.historyInstructions ?? undefined]
           .filter((part): part is string => !!part)
           .join("\n\n");
-        const order = new StepToolOrder();
+        const order = new StepToolOrder({
+          generation: () => this.permissionGeneration,
+          allows: (name, input) => this.currentPolicyAllows(name, input),
+        });
         let approvalOrder = Promise.resolve();
         return {
           ...options,
-          tools: orderedTools(options.tools ?? {}, order),
+          tools: orderedTools(options.tools ?? {}, order, this.modelWait),
           toolApproval: (context) => {
             // 审批闸可能异步调用助手模型；按调用生成次序决定是否执行，
             // 但工具真正 execute 仍可并发（只读与 askUser 不被闸串行影响）。
@@ -486,7 +524,7 @@ export class AgentSession {
           typeof args === "object" && args !== null && "path" in args && typeof args.path === "string"
             ? args.path
             : undefined;
-        const verdict = evaluateApproval(toolName, config.permissionMode, {
+        const verdict = evaluateApproval(toolName, this.permissionMode, {
           remembered: this.rememberedTools.has(toolName),
           command,
           workspaceRoot: config.workspaceRoot,
@@ -495,14 +533,15 @@ export class AgentSession {
         if (verdict === "allow") {
           return undefined;
         }
-        if (config.permissionMode === "smart" && requiresManualFileWriteApproval(toolName, config.workspaceRoot, path)) {
+        if (this.permissionMode === "smart" && requiresManualFileWriteApproval(toolName, config.workspaceRoot, path)) {
           return "user-approval";
         }
         // 自动审批闸（命令前缀规则 / 助手模型核准）：放行则本步直接执行，
         // 不产生 approval_request（UI 审批卡不出现）；异常/未放行回落人工
-        if (sessionConfig.approvalGate) {
+        const approvalGate = sessionConfig.approvalGate;
+        if (approvalGate) {
           try {
-            const gate = await sessionConfig.approvalGate({ toolName, command, input: args });
+            const gate = await this.waitForApprovalGate(() => approvalGate({ toolName, command, input: args }));
             if (gate?.approved) {
               const toolCallId = (toolCall as { toolCallId?: string }).toolCallId ?? "";
               if (gate.note) {
@@ -520,13 +559,73 @@ export class AgentSession {
             // 闸内异常（模型调用失败/超时等）回落人工审批
           }
         }
-        return "user-approval";
+        // Settings can change while an asynchronous review is in flight.
+        return this.permissionMode === "full" ? undefined : "user-approval";
       },
     });
   }
 
   get sessionId(): string {
     return this.config.sessionId;
+  }
+
+  /** Apply settings immediately; approving a paused tool continues in the background. */
+  async updatePermissionMode(mode: PermissionMode): Promise<void> {
+    if (this.permissionMode !== mode) {
+      this.permissionMode = mode;
+      this.permissionGeneration += 1;
+      this.baseInstructions = buildInstructions({ ...this.config, permissionMode: mode });
+      // Explicit policy changes revoke grants remembered under the previous policy.
+      this.rememberedTools.clear();
+      for (const notify of this.permissionListeners) notify();
+    }
+    const children = [...this.childSessions.values()].map(child => child.updatePermissionMode(mode));
+    if (mode === "full" && !this.config.planReadOnly && this.pending && this.approvalCheckpointReady) {
+      const approvalId = this.pending.approvalId;
+      // The settings RPC acknowledges policy application, not completion of the model turn.
+      void this.approve({ approvalId, approved: true }).catch(error => {
+        this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
+        this.finishRun("error");
+      });
+    }
+    await Promise.all(children);
+  }
+
+  private currentPolicyAllows(toolName: string, input: unknown): boolean {
+    if (this.config.planReadOnly && !PLAN_READ_TOOLS.has(toolName)) return false;
+    const command = typeof input === "object" && input !== null && "command" in input
+      ? String(input.command) : undefined;
+    const path = typeof input === "object" && input !== null && "path" in input && typeof input.path === "string"
+      ? input.path : undefined;
+    return evaluateApproval(toolName, this.permissionMode, {
+      remembered: this.rememberedTools.has(toolName), command, path, workspaceRoot: this.config.workspaceRoot,
+      sourceWorkspaceRoot: this.config.sourceWorkspaceRoot,
+    }) === "allow";
+  }
+
+  private async waitForApprovalGate(
+    review: () => Promise<{ approved: boolean; note?: string } | null>,
+  ): Promise<{ approved: boolean; note?: string } | null> {
+    let onPermissionChange: () => void = () => undefined;
+    let onAbort: () => void = () => undefined;
+    const signal = this.controller?.signal;
+    const permissionChange = new Promise<null>((resolve, reject) => {
+      onPermissionChange = () => { if (this.permissionMode === "full") resolve(null); };
+      onAbort = () => reject(new Error("审批审阅已取消"));
+      this.permissionListeners.add(onPermissionChange);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+      onPermissionChange();
+    });
+    // Race installs a rejection handler on the abandoned reviewer as well; a late
+    // provider/RPC failure must not become an unhandled rejection or block tools.
+    const reviewed = Promise.resolve().then(review);
+    try {
+      return await Promise.race([reviewed, permissionChange]);
+    } finally {
+      this.permissionListeners.delete(onPermissionChange);
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   get agentTree() {
@@ -572,6 +671,7 @@ export class AgentSession {
       if (!this.runActive || this.controller !== controller || controller.signal.aborted) {
         return;
       }
+      if (node) this.rememberSubAgentResult(node);
       const outcome = node?.status === "done"
         ? `结果：${node.result ?? "无输出"}`
         : `状态：${node?.status ?? "未知"}；错误：${node?.error ?? "无详细信息"}`;
@@ -621,11 +721,12 @@ export class AgentSession {
     waitingAskCount: number;
     inserting: boolean;
   } {
+    const childStates = [...this.childSessions.values()].map((child) => child.getRunState());
     return {
       runActive: this.runActive,
       paused: this.paused,
-      waitingApproval: this.pending !== null,
-      waitingAskCount: this.pendingAsks.size,
+      waitingApproval: this.pending !== null || childStates.some((child) => child.waitingApproval),
+      waitingAskCount: this.pendingAsks.size + childStates.reduce((count, child) => count + child.waitingAskCount, 0),
       inserting: this.inserting,
     };
   }
@@ -640,6 +741,7 @@ export class AgentSession {
     onProgress: () => void;
     onToolRunning: (running: boolean) => void;
     onWaitingUser: (waiting: boolean) => void;
+    onWaitingApproval?: (waiting: boolean) => void;
     onTranscript?: (entries: AgentTranscriptEntry[]) => void;
     /** 派发时选中的专家（角色指令追加到子 Agent 系统提示） */
     expert?: ExpertProfile;
@@ -647,18 +749,30 @@ export class AgentSession {
     if (spec.signal.aborted) {
       return { ok: false, text: "", error: "cancelled" };
     }
-    // 专家模型只在同供应商时覆盖子会话模型；跨供应商保持会话模型并留一行日志
-    const expertModelId =
-      spec.expert?.model && spec.expert.model.providerId === this.config.providerId
-        ? spec.expert.model.modelId
-        : undefined;
-    if (spec.expert?.model && !expertModelId) {
-      spec.onLog("专家模型与当前供应商不同，已使用会话模型");
+    // 专家模型解析：同供应商只覆盖模型；跨供应商用 run 开始时解析的凭据快照整体切换供应商。
+    // 快照缺失（解析失败/未配置）时回落会话模型并留一行日志。
+    const expertModel = spec.expert?.model;
+    let expertModelId: string | undefined;
+    let expertProviderOverride: AgentProviderCredentials | undefined;
+    if (expertModel) {
+      if (expertModel.providerId === this.config.providerId) {
+        expertModelId = expertModel.modelId;
+      } else {
+        expertProviderOverride = this.config.providerOverrides?.[expertModel.providerId];
+        if (expertProviderOverride) {
+          expertModelId = expertModel.modelId;
+          spec.onLog(`使用专家模型：${expertModel.modelId}`);
+        } else {
+          spec.onLog("专家模型与当前供应商不同，已使用会话模型");
+        }
+      }
     }
     let collected = "";
     let childError = "";
     let openTools = 0;
     let waitingAsks = 0;
+    let resolveCompleted!: () => void;
+    const completed = new Promise<void>((resolve) => { resolveCompleted = resolve; });
     // 消息流时间线：子会话流事件 → 结构化 transcript（面板展示完整执行记录）
     const transcript = new SubAgentTranscript();
     let lastTranscriptFlush = 0;
@@ -679,7 +793,7 @@ export class AgentSession {
       sessionId: `${this.config.sessionId}::${spec.agentId}`,
       multiAgent: false,
       // 子 Agent 继承父会话权限：专家能力对齐主 Agent，但不能绕过主 Agent 需要的审批
-      permissionMode: this.config.permissionMode,
+      permissionMode: this.permissionMode,
       // 子会话历史一次性（随父 run 结束即弃），不回放也不持久化
       modelHistoryStore: undefined,
       // 子 Agent 清单经侧信道以 version=0 合并进父会话当前版，不继承父的版本种子
@@ -688,6 +802,11 @@ export class AgentSession {
       resourceLock: this.resourceLock,
       ownerLabel: spec.agentId,
       ...(expertModelId ? { model: expertModelId } : {}),
+      // 跨供应商：凭据整体切到专家供应商。modelFetch 绑定主供应商端点（worker 侧还会按
+      // 主 baseUrl 校验目标），切供应商后必须清掉，否则请求会被桥接层拒掉。
+      ...(expertProviderOverride && expertModel
+        ? { ...expertProviderOverride, providerId: expertModel.providerId, modelFetch: undefined }
+        : {}),
       // 顺序：子 Agent 职责前缀 → 专家角色段 → 父系统提示
       systemPrompt: [
         subAgentInstructions({
@@ -701,6 +820,13 @@ export class AgentSession {
         .join("\n\n"),
       browserBridge: this.config.browserBridge,
       emit: (event) => {
+        if (event.type === "done") resolveCompleted();
+        if (event.type === "approval_request" || event.type === "approval_resolved") {
+          spec.onProgress();
+          spec.onWaitingApproval?.(event.type === "approval_request");
+          this.config.emit({ ...event, sessionId: this.config.sessionId });
+          return;
+        }
         // 消息流时间线：先喂收集器，再做既有控制流（collected / waitingUser / ask 上抛）
         if (transcript.push(event)) {
           const throttled =
@@ -812,6 +938,8 @@ export class AgentSession {
     spec.signal.addEventListener("abort", onAbort, { once: true });
     try {
       await child.start(spec.task);
+      // start 在人工审批处返回；子任务只能在 done 后汇总，不能丢掉待审批的子会话。
+      await completed;
       // 收尾强制 flush：节流窗口内未发出的尾部 delta / 工具终态也要进时间线
       flushTranscript(true);
       if (spec.signal.aborted) {
@@ -905,6 +1033,7 @@ export class AgentSession {
     this.lastUsageStep = -1;
     this.lastCompactStep = -1;
     this.pending = null;
+    this.approvalCheckpointReady = false;
     this.openTools.clear();
     // 新任务重新计一次：上一轮的纠正不继承
     this.expertNudged = false;
@@ -916,6 +1045,12 @@ export class AgentSession {
 
   async approve(decision: ToolApprovalDecision): Promise<void> {
     if (!this.pending || this.pending.approvalId !== decision.approvalId) {
+      for (const child of this.childSessions.values()) {
+        if (child.pending?.approvalId === decision.approvalId) {
+          await child.approve(decision);
+          return;
+        }
+      }
       return;
     }
     const pending = this.pending;
@@ -939,6 +1074,7 @@ export class AgentSession {
     });
     this.persistAppend();
     this.pending = null;
+    this.approvalCheckpointReady = false;
     // 批准只解阻，不伪造 tool_end；拒绝才有 denied 终态
     this.config.emit({
       type: "approval_resolved",
@@ -1011,6 +1147,7 @@ export class AgentSession {
         !this.inserting &&
         this.controller === controller
       ) {
+        this.pausedAcked = true;
         this.config.emit({ type: "status", sessionId: this.sessionId, status: "paused" });
       }
     }, PAUSE_ACK_GRACE_MS);
@@ -1171,23 +1308,16 @@ export class AgentSession {
    * 会因 runActive=false 在 aborted 分支静默退出，不会重复发 done。
    */
   private forceFinishIfNoDone(): void {
-    const emit = this.config.emit;
-    let doneSeen = false;
-    this.config.emit = (event) => {
-      if (event.type === "done") {
-        doneSeen = true;
-      }
-      emit(event);
-    };
+    const controller = this.controller;
     setTimeout(() => {
-      this.config.emit = emit;
-      if (!doneSeen && this.runActive) {
+      if (this.runActive && this.controller === controller) {
         this.finishRun("cancelled");
       }
     }, CANCEL_SETTLE_GRACE_MS);
   }
 
   private finishRun(reason: AgentDoneReason): void {
+    if (!this.runActive) return;
     // 插入 run 的终态：只收尾插入 run 自己（补工具终态 + insert 阶段 done），
     // runActive 保持 true——原 run 仍待 finishInsertPhase 恢复
     if (this.inserting) {
@@ -1199,6 +1329,84 @@ export class AgentSession {
     this.pending = null;
     this.emitUnfinishedTools(reason);
     this.config.emit({ type: "done", sessionId: this.sessionId, reason });
+  }
+
+  private subAgentAttemptKey(node: AgentNodeState): string {
+    return `${node.attempts}:${node.status}:${node.endedAt ?? ""}`;
+  }
+
+  private isTerminalSubAgent(node: AgentNodeState): boolean {
+    return node.status === "done" || node.status === "error" || node.status === "cancelled";
+  }
+
+  private rememberSubAgentResult(node: AgentNodeState): void {
+    if (this.isTerminalSubAgent(node)) {
+      this.collectedSubAgentAttempts.set(node.id, this.subAgentAttemptKey(node));
+    }
+  }
+
+  private rememberCollectedSubAgentResults(part: unknown): void {
+    const name = toolNameFromPart(part);
+    if (name !== "waitForAgents" && name !== "collectAgentResults") return;
+    const output = outputFromPart(part);
+    if (!Array.isArray(output)) return;
+    for (const item of output) {
+      if (!item || typeof item !== "object" || !("id" in item) || typeof item.id !== "string") continue;
+      const node = this.orchestrator?.list().find(candidate => candidate.id === item.id);
+      if (node) this.rememberSubAgentResult(node);
+    }
+  }
+
+  /** A model stop is not completion while delegated work still needs review. */
+  private collectSubAgentsBeforeFinish(controller: AbortController): boolean {
+    const nodes = this.orchestrator?.list().filter(node =>
+      this.collectedSubAgentAttempts.get(node.id) !== this.subAgentAttemptKey(node),
+    ) ?? [];
+    if (!nodes.length) return false;
+    // Return control just as for an approval pause, keeping runActive and asks usable.
+    // The orchestrator retains its existing idle deadline, child tool deadlines and cancellation.
+    void this.resumeAfterSubAgentCollection(nodes.map(node => node.id), controller);
+    return true;
+  }
+
+  private async resumeAfterSubAgentCollection(ids: string[], controller: AbortController): Promise<void> {
+    try {
+      const nodes = await this.orchestrator!.waitForAgents(ids, controller.signal);
+      if (!this.runActive || this.controller !== controller || controller.signal.aborted || this.paused) {
+        this.finishInterruptedStep(controller);
+        return;
+      }
+      const results = nodes.filter(node => this.isTerminalSubAgent(node));
+      if (!results.length) return;
+      for (const node of results) this.rememberSubAgentResult(node);
+      const summaries = results.map(node => {
+        const detail = node.result || node.error || "无输出";
+        const bounded = detail.length > 12_000 ? `${detail.slice(0, 12_000)}\n[结果已截断；完整内容见子任务面板]` : detail;
+        return `${node.name} (${node.id}) · ${node.status}\n${bounded}`;
+      });
+      const summary = `[子任务完成汇总 · 系统自动收集]\n${summaries.join("\n\n")}`;
+      const footer = "\n请核实这些结果并完成原任务交付；未确认成功不要声称完成，不要重复执行已完成的操作。";
+      const truncatedNote = "\n[子任务汇总已截断；完整结果保留在子任务面板，可调用 collectAgentResults 并指定 ids 分批读取]";
+      // Cap the whole history injection, including instructions and the truncation note.
+      // Per-node limits alone still grow without bound across many completed agents.
+      const content = summary.length + footer.length <= MAX_TOOL_RESULT_CHARS
+        ? summary + footer
+        : summary.slice(0, MAX_TOOL_RESULT_CHARS - footer.length - truncatedNote.length) + truncatedNote + footer;
+      this.messages.push({
+        role: "user",
+        content,
+      });
+      this.persistAppend();
+      await this.continueLoop();
+    } catch (error) {
+      if (!this.runActive || this.controller !== controller) return;
+      if (controller.signal.aborted) {
+        this.finishInterruptedStep(controller);
+        return;
+      }
+      this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
+      this.finishRun("error");
+    }
   }
 
   private emitUnfinishedTools(reason: AgentDoneReason): void {
@@ -1326,12 +1534,27 @@ export class AgentSession {
     }
 
     const controller = this.controller;
+    const modelWait = new ModelWait(controller.signal, this.config.modelIdleTimeoutMs);
+    this.modelWait = modelWait;
+    try {
+      await this.runModelStep(controller, modelWait);
+    } finally {
+      modelWait.dispose();
+      if (this.modelWait === modelWait) this.modelWait = null;
+    }
+  }
+
+  private async runModelStep(controller: AbortController, modelWait: ModelWait): Promise<void> {
     const signal = controller.signal;
 
     let stream: Awaited<ReturnType<ToolLoopAgent["stream"]>>;
     try {
-      stream = await this.agent.stream({ messages: this.messages, abortSignal: signal });
+      stream = await modelWait.wait(this.agent.stream({ messages: this.messages, abortSignal: signal }));
     } catch (error) {
+      if (signal.aborted) {
+        this.finishInterruptedStep(controller);
+        return;
+      }
       if (await this.recoverFromOverflow(error)) {
         return;
       }
@@ -1341,10 +1564,12 @@ export class AgentSession {
         message: errorMessage(error),
       });
       this.finishRun("error");
+      controller.abort();
       return;
     }
 
     let aborted = false;
+    let modelTimedOut = false;
     const state: StreamPartState = {
       step: this.step,
       finishReason: null,
@@ -1358,7 +1583,12 @@ export class AgentSession {
     };
 
     try {
-      for await (const part of stream.fullStream) {
+      const iterator = stream.fullStream[Symbol.asyncIterator]();
+      for (;;) {
+        const next = await modelWait.wait(iterator.next());
+        if (next.done) break;
+        const part = next.value;
+        modelWait.touch();
         if (signal.aborted || !this.runActive || this.controller !== controller) {
           aborted = true;
           break;
@@ -1370,8 +1600,10 @@ export class AgentSession {
           state,
           setPendingApproval: (pending) => {
             this.pending = pending;
+            this.approvalCheckpointReady = false;
           },
         });
+        if (part.type === "tool-result") this.rememberCollectedSubAgentResults(part);
       }
     } catch (error) {
       // 暂停/取消触发的 abort 可能让流在 part 之间抛 AbortError：
@@ -1382,6 +1614,7 @@ export class AgentSession {
         // 只记录不发事件：error 事件统一在流结束后的终态判定处发，
         // 避免「先报错又继续跑」的假报错（良性错误会被下面的 rescue 清掉）
         state.streamError = errorMessage(error);
+        modelTimedOut = error instanceof ModelIdleError;
       }
     }
 
@@ -1394,23 +1627,15 @@ export class AgentSession {
     // signal.aborted 兜底：abort 发生在工具执行中时，fullStream 可能直接结束
     // 而不再来 part（循环顶检查不到），这里仍按中断处理
     if (aborted || signal.aborted) {
-      // 被 resume/新一轮 continueLoop 接管（旧流卡死后醒来）：静默退出，不污染新 run
-      if (this.controller !== controller) {
-        return;
-      }
-      // cancel() 已同步补发终态 done（runActive 已复位）：本次 runStep 静默退出
-      if (!this.runActive) {
-        this.resolvePauseWaiters();
-        return;
-      }
-      if (this.paused) {
-        this.pausedAcked = true;
-        this.config.emit({ type: "status", sessionId: this.sessionId, status: "paused" });
-        // insert 的 suspendForInsert 在等这个落点
-        this.resolvePauseWaiters();
-        return;
-      }
-      this.finishRun("cancelled");
+      this.finishInterruptedStep(controller);
+      return;
+    }
+
+    // 错误终态：不得再发 done(stop) 覆盖。
+    if (modelTimedOut) {
+      this.config.emit({ type: "error", sessionId: this.sessionId, message: state.streamError ?? "模型响应超时" });
+      this.finishRun("error");
+      controller.abort();
       return;
     }
 
@@ -1474,7 +1699,20 @@ export class AgentSession {
     }
 
     // 完整 step 才落 checkpoint，避免把半截 step 写入后续上下文。
-    const responseMessages = await stream.responseMessages;
+    let responseMessages: ModelMessage[];
+    try {
+      responseMessages = await modelWait.wait(stream.responseMessages);
+    } catch (error) {
+      if (signal.aborted) {
+        this.finishInterruptedStep(controller);
+      } else {
+        this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
+        this.finishRun("error");
+        controller.abort();
+      }
+      return;
+    }
+    modelWait.dispose();
     if (responseMessages.length) {
       this.messages.push(...responseMessages);
       // 任务清单快照追加在本步产出之后（因果顺序正确），且 append-only 保前缀稳定
@@ -1484,6 +1722,10 @@ export class AgentSession {
     }
 
     if (state.approvalRequested) {
+      this.approvalCheckpointReady = true;
+      if (this.permissionMode === "full" && !this.config.planReadOnly && this.pending) {
+        await this.approve({ approvalId: this.pending.approvalId, approved: true });
+      }
       return;
     }
 
@@ -1525,7 +1767,25 @@ export class AgentSession {
       return;
     }
 
-    this.finishRun("stop");
+    // Insert completion first resumes the original run, which owns delegated work.
+    if (this.inserting || !this.collectSubAgentsBeforeFinish(controller)) this.finishRun("stop");
+  }
+
+  private finishInterruptedStep(controller: AbortController): void {
+    if (this.controller !== controller) return;
+    if (!this.runActive) {
+      this.resolvePauseWaiters();
+      return;
+    }
+    if (this.paused) {
+      if (!this.pausedAcked) {
+        this.pausedAcked = true;
+        this.config.emit({ type: "status", sessionId: this.sessionId, status: "paused" });
+      }
+      this.resolvePauseWaiters();
+      return;
+    }
+    this.finishRun("cancelled");
   }
 
   /** 专家模式是否要求本轮必须派发（插入 run 属补充指令，不重复派发） */
@@ -1606,20 +1866,22 @@ export class AgentSession {
       return false;
     }
     let summary: string | null = null;
-    let onAbort = () => {};
-    const cancelled = new Promise<null>((resolve) => {
-      onAbort = () => resolve(null);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
+    const summaryController = new AbortController();
+    const onAbort = () => summaryController.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    const summaryWait = new ModelWait(summaryController.signal, this.config.modelIdleTimeoutMs);
     try {
-      // 自定义摘要器可能忽略 signal；中止时解除等待，迟到结果不再参与写回。
+      // 摘要失败/超时可回退裁剪；独立信号仅终止摘要请求，不取消整个任务。
       const request = this.config.summarizeHistory
-        ? this.config.summarizeHistory(head, this.historyInstructions, signal)
-        : summarizeWithModel(this.config, head, this.historyInstructions, signal);
-      summary = await Promise.race([request, cancelled]);
+        ? this.config.summarizeHistory(head, this.historyInstructions, summaryController.signal)
+        : summarizeWithModel(this.config, head, this.historyInstructions, summaryController.signal);
+      summary = await summaryWait.wait(request);
     } catch {
+      summaryController.abort();
       summary = null;
     } finally {
+      summaryWait.dispose();
       signal.removeEventListener("abort", onAbort);
     }
     if (!isCurrent()) {

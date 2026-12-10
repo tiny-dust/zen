@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { IconMessages as Messages, IconPlus as Plus } from "@tabler/icons-vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Tag } from "@/components/ui/tag";
+import { IconMessages as Messages } from "@tabler/icons-vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 
-import DiscussionCreateDialog from "@/components/session/DiscussionCreateDialog.vue";
 import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
 import {
   DISCUSSION_STATUS_META,
@@ -27,8 +27,11 @@ import type { TaskPrefill } from "@/lib/tasks";
 const props = defineProps<{
   /** 当前会话：讨论按会话隔离，切会话即换列表 */
   sessionId: string;
+  embedded?: boolean;
+  hideEmpty?: boolean;
 }>();
 
+const emit = defineEmits<{ visibility: [visible: boolean] }>();
 const { t } = useI18n();
 
 const open = ref(true);
@@ -42,7 +45,6 @@ const detailError = ref("");
 const pending = ref<"" | "cancel" | "finish" | "retry">("");
 const actionError = ref("");
 
-const createOpen = ref(false);
 const taskFormOpen = ref(false);
 const taskPrefill = ref<TaskPrefill | null>(null);
 
@@ -174,15 +176,6 @@ async function act(kind: "cancel" | "finish" | "retry") {
   }
 }
 
-function onCreated(discussion: Discussion) {
-  const summary = toDiscussionSummary(discussion);
-  upsert(summary);
-  expandedId.value = summary.id;
-  detail.value = discussion;
-  detailError.value = "";
-  actionError.value = "";
-}
-
 /** 结论 → 任务表单预填（来源=当前会话，触发方式仍是 manual，不自动启动） */
 function openTaskForm() {
   const current = detail.value;
@@ -229,12 +222,15 @@ watch(
   },
 );
 
+watchEffect(() => emit("visibility", !!rows.value.length || !!loadError.value));
+
 defineExpose({ reload: load });
 </script>
 
 <template>
-  <section class="flex flex-col">
+  <section v-show="!hideEmpty || rows.length || loadError" class="flex flex-col">
     <SessionSectionHead
+      v-if="!embedded"
       :icon="Messages"
       :title="t('shell.discussion.title')"
       :open="open"
@@ -249,7 +245,7 @@ defineExpose({ reload: load });
       </p>
 
       <p
-        v-if="!rows.length && !loading && !loadError"
+        v-if="!hideEmpty && !rows.length && !loading && !loadError"
         class="m-0 px-1 text-[12px] text-[var(--color-mut)]"
       >
         {{ t("shell.discussion.empty") }}
@@ -270,13 +266,15 @@ defineExpose({ reload: load });
           <span class="flex-none text-[10px] text-[var(--color-dim)]">
             {{ listMeta(row) }}
           </span>
-          <span
-            class="flex-none rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px]"
+          <Tag
+            size="compact"
+            variant="secondary"
+            class="bg-[var(--color-chip-bg)]"
             :class="discussionToneClass(DISCUSSION_STATUS_META[row.status].tone)"
             data-testid="discussion-status"
           >
             {{ t(`shell.discussion.status.${DISCUSSION_STATUS_META[row.status].key}`) }}
-          </span>
+          </Tag>
         </Button>
 
         <div v-if="expandedId === row.id" class="flex flex-col gap-1 px-1">
@@ -296,24 +294,7 @@ defineExpose({ reload: load });
         </div>
       </template>
 
-      <Button
-        variant="ghost"
-        size="sm"
-        class="h-7 justify-start gap-1.5 self-start px-1 text-[12px] font-normal text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]"
-        data-testid="discussion-create"
-        @click="createOpen = true"
-      >
-        <Plus class="size-3.5" aria-hidden="true" />
-        {{ t("shell.discussion.create") }}
-      </Button>
     </div>
-
-    <DiscussionCreateDialog
-      :open="createOpen"
-      :session-id="sessionId"
-      @update:open="createOpen = $event"
-      @created="onCreated"
-    />
 
     <TaskForm v-model:open="taskFormOpen" :prefill="taskPrefill" />
   </section>

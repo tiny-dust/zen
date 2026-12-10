@@ -125,6 +125,17 @@ describe("AppSidebar 会话分区头与层级", () => {
     wrapper.unmount();
   });
 
+  it("会话与工作区的新建按钮复用相同的线条加号和 24px 命中区", async () => {
+    const wrapper = await mountSidebar(pinia);
+    const buttons = wrapper.findAll(`button[aria-label="${t("sidebar.newSession")}"], button[aria-label="${t("sidebar.newWorkspace")}"]`);
+    expect(buttons.length).toBeGreaterThan(2);
+    for (const button of buttons) {
+      expect(button.find('[data-sidebar-icon="add"]').exists()).toBe(true);
+      expect(button.classes()).toContain("size-6");
+    }
+    wrapper.unmount();
+  });
+
   it("沿用上版分组：会话仍按分组渲染，且不是两行式", async () => {
     const wrapper = await mountSidebar(pinia);
     const rows = wrapper.findAllComponents({ name: "SessionRow" });
@@ -195,8 +206,29 @@ describe("SessionRow 两行式与会话选中态", () => {
       props: { session, active: false },
       global: { plugins: [pinia] },
     });
-    expect(inactive.find(`button[aria-label="${t("sidebar.moreActions")}"]`).classes()).toContain("opacity-0");
+    expect(inactive.get('[data-session-actions]').classes()).toContain("invisible");
     active.unmount();
     inactive.unmount();
+  });
+
+  it("运行状态在行尾，与悬浮/聚焦操作共用尾部位置而不常驻占用标题宽度", () => {
+    useSessionStatusStore(pinia).set("s-run", "running");
+    const wrapper = mount(SessionRow, { props: { session: runningSession, active: false }, global: { plugins: [pinia] } });
+    const title = wrapper.get("[data-session-title]").element;
+    const tail = wrapper.get("[data-session-default-tail]");
+    const loading = tail.get('[data-sidebar-icon="loading"]');
+    expect(title.compareDocumentPosition(loading.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tail.classes()).toContain("group-hover/session:hidden");
+    expect(tail.classes()).toContain("group-focus-within/session:hidden");
+    const actions = wrapper.get("[data-session-actions]");
+    expect(actions.classes()).toContain("absolute");
+    expect(actions.classes()).toContain("group-focus-within/session:visible");
+    expect(actions.findAll("button").map(button => button.attributes("aria-label"))).toEqual([t("sidebar.pin"), t("sidebar.moreActions")]);
+    for (const button of actions.findAll("button")) {
+      expect(button.classes()).toContain("size-6");
+      expect(button.get("svg").classes()).toContain("size-4");
+    }
+    expect(wrapper.get('[role="status"]').text()).toContain(t("sidebar.running"));
+    wrapper.unmount();
   });
 });

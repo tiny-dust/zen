@@ -1,3 +1,4 @@
+import { withWorkspaceMutation } from "./workspace-control";
 import { cp, readdir, readFile, rename as renameFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -111,7 +112,8 @@ export function registerWorkspaceIpc(): void {
         if (info?.isDirectory()) {
           return { ok: false, error: "target is a directory" };
         }
-        await writeFile(target, content, "utf8");
+        await withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths: [target], kind: "file" },
+          () => writeFile(target, content, "utf8"));
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "write failed" };
@@ -196,7 +198,8 @@ export function registerWorkspaceIpc(): void {
         if (await stat(dest).catch(() => null)) {
           return { ok: false, error: "target already exists" };
         }
-        await renameFile(src, dest);
+        await withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths: [src, dest], kind: "file" },
+          () => renameFile(src, dest));
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "rename failed" };
@@ -217,7 +220,8 @@ export function registerWorkspaceIpc(): void {
         return { ok: false, error: "path escapes workspace" };
       }
       try {
-        await shell.trashItem(target);
+        await withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths: [target], kind: "file" },
+          () => shell.trashItem(target));
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "trash failed" };
@@ -274,7 +278,8 @@ export function registerWorkspaceIpc(): void {
             return { ok: false, error: "too many duplicates" };
           }
         }
-        await cp(src, join(destDir, destName), { recursive: true });
+        await withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths: [join(destDir, destName)], kind: "file" },
+          () => cp(src, join(destDir, destName), { recursive: true }));
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "copy failed" };

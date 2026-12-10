@@ -3,7 +3,7 @@ import { storeToRefs } from "pinia";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useAgentStore } from "@/stores/agent";
@@ -164,7 +164,7 @@ watch(
     <section id="set-prompts-presets" class="flex flex-col gap-2.5 scroll-mt-2">
       <div class="flex items-center gap-2">
         <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.prompts.title") }}</h3>
-        <Badge variant="secondary">{{ t("settings.prompts.currentBadge", { name: activePresetName }) }}</Badge>
+        <Tag size="compact" variant="secondary">{{ t("settings.prompts.currentBadge", { name: activePresetName }) }}</Tag>
       </div>
       <p class="m-0 text-[12px] text-[var(--color-mut)]">
         {{ t("settings.prompts.descA") }}<code class="rounded bg-[var(--color-chip-bg)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px]">docs/research/agent-system-prompts.md</code>{{ t("settings.prompts.descB") }}<code class="rounded bg-[var(--color-chip-bg)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px]">apps/desktop/src/main/prompt-texts/</code>{{ t("settings.prompts.descC") }}
@@ -187,13 +187,13 @@ watch(
             <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
               {{ preset.name }}
             </span>
-            <Badge
+            <Tag size="compact"
               v-if="preset.kind === 'full'"
               class="bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]! text-[var(--color-accent)]!"
               variant="secondary"
             >
               {{ t("settings.prompts.fullOriginalBadge") }}
-            </Badge>
+            </Tag>
           </div>
           <p class="m-0 mt-1 text-[11px] leading-snug text-[var(--color-mut)]">
             {{ preset.description }}

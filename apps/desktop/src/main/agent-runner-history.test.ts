@@ -1,5 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("./managed-services-ipc", () => ({ createManagedServiceBridge: () => ({ acquire: vi.fn(), release: vi.fn() }) }));
+vi.mock("./workspace-auto-isolation", () => ({ createAutomaticMutationBridge: () => ({
+  activate: async () => undefined,
+  prepare: async (paths?: string[]) => ({ token: "fixture-grant", cwd: paths?.[0] }),
+  begin: async () => "fixture-grant", finish: async () => undefined,
+  complete: async () => ({ pending: [], conflicts: [] }),
+}) }));
+vi.mock("./workspace-control", () => ({
+  createMutationBridge: () => ({ begin: async () => "token", finish: async () => undefined }),
+  withWorkspaceMutation: async (_request: unknown, action: () => Promise<unknown>) => action(),
+}));
+vi.mock("./agent-process", async () => ({ ProcessAgentSession: (await import("@zen/agent-core")).AgentSession }));
+
 const state = vi.hoisted(() => ({
   configs: [] as unknown[],
   starts: [] as unknown[][],
@@ -48,7 +61,7 @@ vi.mock("./memory", () => ({
   readMemorySnapshot: vi.fn(async () => null),
   renderMemoryContext: vi.fn(),
 }));
-vi.mock("./mcp-ipc", () => ({ enabledMcpTools: vi.fn(async () => state.mcpTools) }));
+vi.mock("./mcp-ipc", () => ({ collectMcpReadiness: vi.fn(async () => ({ tools: state.mcpTools, issues: [] })) }));
 vi.mock("./model-capabilities", () => ({ inspectModelCapabilities: vi.fn(() => ({})) }));
 vi.mock("./model-db", () => ({
   getSelection: vi.fn(async () => ({ providerId: "p-anthropic", modelId: "claude-sonnet-4-6" })),
@@ -83,10 +96,17 @@ vi.mock("./workspace-db", () => ({
 }));
 
 import { runAgentRequest } from "./agent-runner";
-import { enabledMcpTools } from "./mcp-ipc";
+import { collectMcpReadiness } from "./mcp-ipc";
 import { loadSessionModelHistory } from "./workspace-db";
 
 describe("runAgentRequest 跨模型历史回放", () => {
+  it("passes unavailable MCP reasons alongside healthy tools instead of hiding configured services", async () => {
+    const tools = [{ serverId: "healthy-id", serverName: "healthy", name: "list", inputSchema: { type: "object" } }];
+    const issues = [{ serverName: "x-doc", message: "请重新授权", requiresAuth: true }];
+    vi.mocked(collectMcpReadiness).mockResolvedValueOnce({ tools, issues });
+    await runAgentRequest({ sessionId: "s1", workspaceId: "w1", workspaceRoot: "", userMessage: "继续", autoPlan: false }, { sessions: new Map() });
+    expect(state.configs[0]).toEqual(expect.objectContaining({ mcpTools: tools, mcpConnectionIssues: issues }));
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     state.configs.length = 0;
@@ -140,7 +160,7 @@ describe("runAgentRequest 跨模型历史回放", () => {
   // 这两个用例需要单独修（不是产品缺陷：真实环境定时器正常）。
   it.skip("MCP 工具准备一直挂起时，有界等待后仍启动模型且不注册未就绪工具", async () => {
     vi.useFakeTimers();
-    vi.mocked(enabledMcpTools).mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(collectMcpReadiness).mockImplementationOnce(() => new Promise(() => {}));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const sessions = new Map();
@@ -156,7 +176,7 @@ describe("runAgentRequest 跨模型历史回放", () => {
         { sessions },
       );
       await vi.advanceTimersByTimeAsync(0);
-      expect(enabledMcpTools).toHaveBeenCalledOnce();
+      expect(collectMcpReadiness).toHaveBeenCalledOnce();
       expect(state.starts).toHaveLength(0);
 
       // 超时定时器在前置 await 之后才创建：推进到 10s 再多跑一轮微任务，确保 MCP 超时回调已执行

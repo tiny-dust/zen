@@ -12,9 +12,10 @@ import { zenRoot } from "./zen-dir";
  * 写时任一非法条目直接报错，宁可保存失败也不落半套配置。
  */
 
-const MAX_NAME = 40;
-const MAX_SCOPE = 200;
-const MAX_INSTRUCTIONS = 6000;
+/** 字段长度上限：AI 配置层也按同一口径校验生成结果，避免保存时才报错 */
+export const MAX_NAME = 40;
+export const MAX_SCOPE = 200;
+export const MAX_INSTRUCTIONS = 6000;
 
 function expertsFile(): string {
   return join(zenRoot(), "experts.json");

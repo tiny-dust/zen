@@ -148,6 +148,23 @@ describe("ACP 权限", () => {
 });
 
 describe("ACP 异常", () => {
+  it.skipIf(process.platform === "win32")("done waits for actual exit after a prompt result, so old permissions cannot outlive completion", async () => {
+    const path = fakeServer("acp-delayed-exit", [
+      ...handshake,
+      "if (frame.method === 'initialize') process.on('SIGTERM', () => setTimeout(() => process.exit(0), 180));",
+      "if (frame.method === 'session/prompt') send({ id: frame.id, result: {} });",
+    ]);
+    const { run } = collect(path);
+    try {
+      await run.done;
+      let alive = false;
+      if (run.pid) { try { process.kill(run.pid, 0); alive = true; } catch { /* confirmed exit */ } }
+      expect(alive).toBe(false);
+    } finally {
+      if (run.pid) { try { process.kill(-run.pid, "SIGKILL"); } catch { /* fixture already stopped */ } }
+    }
+  });
+
   it("进程非零退出时透出 stderr", async () => {
     const path = fakeServer("acp-fail", ["process.stderr.write('not logged in'); process.exit(1);"]);
     const { run } = collect(path);

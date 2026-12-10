@@ -2,6 +2,7 @@ import { ipcRenderer } from "electron";
 
 import type {
   AddModelInput,
+  AddModelsInput,
   CatalogMatch,
   CatalogModel,
   CatalogRefreshResult,
@@ -47,6 +48,9 @@ export const modelsApi = {
     },
     addModel(input: AddModelInput): Promise<ProviderSummary> {
       return ipcRenderer.invoke("models:add-model", input);
+    },
+    addModels(input: AddModelsInput): Promise<ProviderSummary> {
+      return ipcRenderer.invoke("models:add-models", input);
     },
     updateModel(input: UpdateModelInput): Promise<ProviderSummary> {
       return ipcRenderer.invoke("models:update-model", input);

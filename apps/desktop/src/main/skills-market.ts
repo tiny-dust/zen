@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { ipcMain } from "electron";
 
+import { cliExecutionEnv, cliSearchPath } from "./cli-env";
 import { currentLocale, mainT } from "./i18n";
 import type { MainLocale } from "./i18n";
-import { zenSkillsRoot } from "./zen-dir";
+import { loadAgentSettings, zenSkillsRoot } from "./zen-dir";
 
 import type {
   SkillMarketHit,
@@ -29,6 +30,17 @@ function expandHome(path: string): string {
     return join(homedir(), path.slice(1).replace(/^\//, "") || "");
   }
   return path;
+}
+
+/** 更新只能作用于系统技能子目录或用户明确配置的额外根（额外根本身可为单技能）。 */
+function isSkillUpdateDir(dir: string, extraPaths: string[]): boolean {
+  const normalized = resolve(expandHome(dir));
+  const managed = [zenSkillsRoot(), join(homedir(), ".claude", "skills"), join(homedir(), ".agents", "skills")];
+  return managed.some((root) => normalized.startsWith(resolve(root) + sep))
+    || extraPaths.some((path) => {
+      const root = resolve(expandHome(path));
+      return normalized === root || normalized.startsWith(root + sep);
+    });
 }
 
 /** skills.sh 搜索结果短 TTL 缓存：刷新/批量检测重复查询直接复用，减少上游请求 */
@@ -105,7 +117,7 @@ async function resolveNpxInvocation(): Promise<{
 } | null> {
   const isWin = process.platform === "win32";
   const npxName = isWin ? "npx.cmd" : "npx";
-  const pathDirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  const pathDirs = cliSearchPath().split(delimiter).filter(Boolean);
 
   // 跨平台常见 Node 安装目录（探测到即并入搜索与 PATH）
   const extraDirs = isWin
@@ -146,8 +158,8 @@ async function resolveNpxInvocation(): Promise<{
     try {
       await stat(candidate);
       return {
-        cmd: candidate,
-        env: { ...process.env, PATH: [dir, ...pathDirs].join(delimiter) },
+        cmd: isWin ? `"${candidate}"` : candidate,
+        env: cliExecutionEnv(candidate),
         shell: isWin, // Windows 上 .cmd 需要 shell 才能被 spawn
       };
     } catch {
@@ -174,56 +186,86 @@ function installErrorMessage(error: unknown, locale: MainLocale): string {
   return tail || err?.message || mainT(locale, "skills.installFailed");
 }
 
-/**
- * 安装：npx skills CLI（--global 装到 ~/.claude/skills，--copy 落实体文件便于卸载）。
- * 注意 CLI 的包参数是 owner/repo，技能名用 --skill 指定；缺 --yes 会在非 TTY 下挂起等待输入。
- */
+/** 在隔离的临时项目安装，再把实体文件发布到 Zen；不改变其它客户端的全局技能。 */
 async function installMarketSkill(
   hit: SkillMarketHit,
+  targetDir = join(zenSkillsRoot(), hit.skillId),
 ): Promise<{ ok: boolean; dir?: string; error?: string }> {
   const locale = await currentLocale();
+  if (!isRepoSource(hit.source) || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(hit.skillId)) {
+    return { ok: false, error: mainT(locale, "skills.invalidHit") };
+  }
   const npx = await resolveNpxInvocation();
   if (!npx) {
-    return {
-      ok: false,
-      error: mainT(locale, "skills.npxNotFound"),
-    };
+    return { ok: false, error: mainT(locale, "skills.npxNotFound") };
   }
+  let temp: string | undefined;
+  let staging: string | undefined;
+  let backup: string | undefined;
   try {
-    await mkdir(zenSkillsRoot(), { recursive: true });
-    await execFileAsync(
-      npx.cmd,
-      [
-        "-y",
-        "skills",
-        "add",
-        hit.source,
-        "--skill",
-        hit.skillId,
-        "--agent",
-        "claude-code",
-        "--global",
-        "--copy",
-        "--yes",
-      ],
-      {
-        timeout: 180_000,
-        env: npx.env,
-        windowsHide: true,
-        shell: npx.shell,
+    temp = await mkdtemp(join(tmpdir(), "zen-skill-install-"));
+    await execFileAsync(npx.cmd, [
+      "-y", "skills", "add", hit.source.replace(/^github\//, ""), "--skill", hit.skillId,
+      "--agent", "claude-code", "--copy", "--yes",
+    ], {
+      cwd: temp, timeout: 180_000, env: npx.env, windowsHide: true, shell: npx.shell,
+    });
+    // 新版 CLI 用 .agents 作为 canonical 目录，旧版用 .claude；均局限临时项目。
+    const candidates = [".agents", ".claude"].map((name) => join(temp ?? "", name, "skills", hit.skillId));
+    let installed: string | undefined;
+    for (const candidate of candidates) {
+      try {
+        if ((await stat(join(candidate, "SKILL.md"))).isFile()) {
+          installed = candidate;
+          break;
+        }
+      } catch {
+        // CLI 版本的其它合法落点继续尝试。
+      }
+    }
+    if (!installed) return { ok: false, error: mainT(locale, "skills.installNoSkillMd") };
+    await mkdir(join(targetDir, ".."), { recursive: true });
+    staging = await mkdtemp(`${targetDir}.zen-install-`);
+    // 解引用 CLI 链接，临时目录清理后技能仍是完整实体文件。
+    const sourceRoot = await realpath(installed);
+    const tempRoot = await realpath(temp);
+    if (!sourceRoot.startsWith(tempRoot + sep)) throw new Error("技能链接指向安装目录外部，安装已取消");
+    await cp(installed, staging, {
+      recursive: true, force: true, dereference: true,
+      filter: async (source) => {
+        const path = await realpath(source);
+        if (path !== sourceRoot && !path.startsWith(sourceRoot + sep)) {
+          throw new Error("技能包含指向目录外部的链接，安装已取消");
+        }
+        return true;
       },
-    );
+    });
+    await writeSkillOrigin(staging, hit);
+    try {
+      await stat(targetDir);
+      backup = `${staging}.backup`;
+      await rename(targetDir, backup);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    try {
+      await rename(staging, targetDir);
+      staging = undefined;
+    } catch (error) {
+      if (backup) {
+        await rename(backup, targetDir);
+        backup = undefined;
+      }
+      throw error;
+    }
+    return { ok: true, dir: targetDir };
   } catch (error) {
     return { ok: false, error: installErrorMessage(error, locale) };
-  }
-  // skills CLI --global 固定安装到 ~/.claude/skills（与 listSkills 的兼容目录一致）
-  const installedDir = join(homedir(), ".claude", "skills", hit.skillId);
-  try {
-    await stat(join(installedDir, "SKILL.md"));
-    await writeSkillOrigin(installedDir, hit);
-    return { ok: true, dir: installedDir };
-  } catch {
-    return { ok: false, error: mainT(locale, "skills.installNoSkillMd") };
+  } finally {
+    if (temp) await rm(temp, { recursive: true, force: true }).catch(() => undefined);
+    if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    // 仅成功发布后清理旧版本；失败保留 backup，不能丢失用户原技能。
+    if (backup && !staging) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -449,10 +491,10 @@ interface UpstreamRef {
  * 非 GitHub 来源（如 open.feishu.cn），CLI add 与 raw.githubusercontent 都无法解析。
  */
 function isRepoSource(source: string): boolean {
-  const parts = source.replace(/^github\//, "").split("/").filter(Boolean);
+  const parts = source.replace(/^github\//, "").split("/");
   return (
     parts.length === 2 &&
-    parts.every((part) => /^[A-Za-z0-9_.-]+$/.test(part) && part !== ".git")
+    parts.every((part) => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(part))
   );
 }
 
@@ -549,8 +591,9 @@ async function checkMarketUpdate(
 async function checkOneSkillUpdate(
   skill: SkillSummary,
   lock: Map<string, SkillLockEntry>,
+  extraPaths: string[],
 ): Promise<SkillUpdateInfo> {
-  if (!skill.removable) {
+  if (!isSkillUpdateDir(skill.dir, extraPaths)) {
     return {
       id: skill.id,
       name: skill.name,
@@ -573,6 +616,7 @@ async function marketCheckUpdates(skills: SkillSummary[]): Promise<SkillUpdateCh
     return { ok: true, items: [] };
   }
   const lock = await readSkillLockMap();
+  const settings = await loadAgentSettings();
   // 有限并发检测（每个技能含 git fetch / 上游请求，串行在技能多时可达数分钟）
   const CONCURRENCY = 6;
   const items: SkillUpdateInfo[] = new Array(list.length);
@@ -586,7 +630,7 @@ async function marketCheckUpdates(skills: SkillSummary[]): Promise<SkillUpdateCh
         continue;
       }
       try {
-        items[index] = await checkOneSkillUpdate(skill, lock);
+        items[index] = await checkOneSkillUpdate(skill, lock, settings.skillExtraPaths);
       } catch (error) {
         // 单技能检测失败不阻断整体，IPC 仍需 resolve
         items[index] = {
@@ -613,47 +657,6 @@ async function marketCheckUpdates(skills: SkillSummary[]): Promise<SkillUpdateCh
 }
 
 /**
- * 覆盖安装到技能实际所在目录。
- * skills CLI `add --global` 固定装到 ~/.claude/skills，但技能可能位于 ~/.agents/skills
- * 或用户自定义路径——直接覆盖原目录才能真正生效（否则更新只落到别处，界面上毫无变化）。
- */
-async function installToSkillDir(
-  hit: SkillMarketHit,
-  skillDir: string,
-): Promise<{ ok: boolean; dir?: string; error?: string }> {
-  const result = await installMarketSkill(hit);
-  if (!result.ok || !result.dir) {
-    return result;
-  }
-  const installedDir = result.dir;
-  if (resolve(installedDir) === resolve(skillDir)) {
-    return result;
-  }
-  // 安装落点与技能实际目录不同：整体替换原目录（cp 是合并语义，上游已删的残留文件不会清掉）
-  const staging = `${skillDir}.zen-update`;
-  try {
-    await rm(staging, { recursive: true, force: true });
-    await cp(installedDir, staging, { recursive: true, force: true });
-    await writeSkillOrigin(staging, hit);
-    await rm(skillDir, { recursive: true, force: true });
-    await rename(staging, skillDir);
-    await rm(installedDir, { recursive: true, force: true });
-    return { ok: true, dir: skillDir };
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => {});
-    return {
-      ok: true,
-      dir: installedDir,
-      error: mainT(await currentLocale(), "skills.syncBackFailed", {
-        installed: installedDir,
-        target: skillDir,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    };
-  }
-}
-
-/**
  * 更新：git 仓库走 pull --ff-only；市场技能走覆盖安装。
  * 上游定位与检测同源（锁文件/origin），安装后同步回技能实际目录。
  */
@@ -661,7 +664,11 @@ async function marketUpdateSkill(
   skill: SkillSummary,
 ): Promise<{ ok: boolean; dir?: string; error?: string }> {
   const locale = await currentLocale();
-  const dir = expandHome(skill.dir);
+  const dir = resolve(expandHome(skill.dir));
+  const settings = await loadAgentSettings();
+  if (!isSkillUpdateDir(dir, settings.skillExtraPaths)) {
+    return { ok: false, error: mainT(locale, "skills.notUninstallable") };
+  }
   if (await isGitWorkTree(dir)) {
     try {
       await execFileAsync("git", ["-C", dir, "pull", "--ff-only"], {
@@ -685,11 +692,11 @@ async function marketUpdateSkill(
     source: upstream.source,
     installs: 0,
   };
-  return installToSkillDir(hit, dir);
+  return installMarketSkill(hit, dir);
 }
 
 async function uninstallSkill(skill: SkillSummary): Promise<{ ok: boolean; error?: string }> {
-  const dir = expandHome(skill.dir);
+  const dir = resolve(expandHome(skill.dir));
   const zenRoot = zenSkillsRoot();
   // 仅允许卸载用户技能根的严格子目录，系统内置不动；
   // 根目录本身（兼容目录根混入的 SKILL.md）绝不删，否则会清空整个技能目录
@@ -699,6 +706,23 @@ async function uninstallSkill(skill: SkillSummary): Promise<{ ok: boolean; error
     return { ok: false, error: mainT(await currentLocale(), "skills.notUninstallable") };
   }
   try {
+    const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!info) return { ok: true };
+    if (info.isSymbolicLink()) {
+      const target = await realpath(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      // CLI 常把 .claude/skills 链接到 .agents/skills。只删受管根内的 canonical
+      // 内容；外部插件缓存不属于 Zen，卸载只移除链接。
+      const realRoots = await Promise.all(allowed.map((root) => realpath(root).catch(() => resolve(root))));
+      if (target && realRoots.some((root) => target.startsWith(root + sep))) {
+        await rm(target, { recursive: true, force: true });
+      }
+    }
     await rm(dir, { recursive: true, force: true });
     return { ok: true };
   } catch (error) {
@@ -721,7 +745,7 @@ export function registerSkillsMarketIpc(): void {
   });
 
   ipcMain.handle("skills:market-install", async (_e, hit: SkillMarketHit) => {
-    if (!hit?.id || !hit?.skillId || !hit?.source) {
+    if (typeof hit?.id !== "string" || !hit.id || typeof hit.skillId !== "string" || !hit.skillId || typeof hit.source !== "string" || !hit.source) {
       return { ok: false, error: mainT(await currentLocale(), "skills.invalidHit") };
     }
     return installMarketSkill(hit);
@@ -732,14 +756,14 @@ export function registerSkillsMarketIpc(): void {
   });
 
   ipcMain.handle("skills:market-update", async (_e, skill: SkillSummary) => {
-    if (!skill?.dir) {
+    if (typeof skill?.dir !== "string" || !skill.dir) {
       return { ok: false, error: mainT(await currentLocale(), "skills.invalidSkill") };
     }
     return marketUpdateSkill(skill);
   });
 
   ipcMain.handle("skills:uninstall", async (_e, skill: SkillSummary) => {
-    if (!skill?.dir) {
+    if (typeof skill?.dir !== "string" || !skill.dir) {
       return { ok: false, error: mainT(await currentLocale(), "skills.invalidSkill") };
     }
     return uninstallSkill(skill);

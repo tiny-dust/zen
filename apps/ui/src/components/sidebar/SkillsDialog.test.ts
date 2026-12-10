@@ -559,6 +559,7 @@ describe("SkillsDialog 市场与卸载", () => {
     await buttonByText(wrapper, "添加目录").trigger("click");
     await flushPromises();
     expect(zen.setSettings).toHaveBeenCalledTimes(1);
+    expect(zen.pickDirectory).toHaveBeenCalledTimes(1);
 
     // 重复路径不再写入
     await input!.setValue("~/dup");
@@ -567,6 +568,7 @@ describe("SkillsDialog 市场与卸载", () => {
     expect(zen.setSettings).toHaveBeenCalledTimes(1);
 
     // 选择目录返回的路径也走同一保存链路
+    await input!.setValue("");
     zen.pickDirectory.mockResolvedValue("~/picked");
     await buttonByText(wrapper, "添加目录").trigger("click");
     await flushPromises();

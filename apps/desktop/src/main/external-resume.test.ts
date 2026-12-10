@@ -2,7 +2,16 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mutationState = vi.hoisted(() => ({ denied: false, wait: undefined as Promise<void> | undefined }));
+const settingsState = vi.hoisted(() => ({ permissionMode: "full" as "default" | "smart" | "full" }));
+vi.mock("./zen-dir", () => ({ loadAgentSettings: async () => ({ permissionMode: settingsState.permissionMode }) }));
+vi.mock("./workspace-auto-isolation", () => ({ createAutomaticMutationBridge: () => ({
+  prepare: async (paths?: string[]) => { await mutationState.wait; if (mutationState.denied) throw new Error("repository occupied"); return { token: "token", cwd: paths?.[0] }; },
+  complete: async () => ({ pending: [], conflicts: [] }),
+  finish: async () => undefined,
+}) }));
 
 import type {
   ExternalAgentClient,
@@ -16,9 +25,15 @@ import {
   detectExternalCapabilities,
   sendExternalMessage,
   stopExternalRun,
+  stopExternalRunsForPermissionChange,
   type ExternalSendResult,
 } from "./external-resume";
 import { attachResumability } from "./external-sessions";
+
+beforeEach(() => {
+  settingsState.permissionMode = "full";
+  mutationState.wait = undefined;
+});
 
 /**
  * 续聊能力与运行生命周期：全部用临时目录里的假 CLI，不碰真实厂商会话文件。
@@ -188,9 +203,8 @@ describe("续聊配方", () => {
   });
 
   it.each([
-    ["claude", "c-1", ["--resume", "c-1", "-p", 'hi there "quoted" ; rm -rf /', "--output-format", "text"]],
-    ["codex", "x-1", ["exec", "resume", "--", "x-1", 'hi there "quoted" ; rm -rf /']],
-    ["gemini", "g-1", ["--resume", "g-1", "-p", 'hi there "quoted" ; rm -rf /']],
+    ["claude", "c-1", ["--permission-mode", "bypassPermissions", "--resume", "c-1", "-p", 'hi there "quoted" ; rm -rf /', "--output-format", "text"]],
+    ["codex", "x-1", ["--ask-for-approval", "never", "--sandbox", "danger-full-access", "exec", "resume", "--", "x-1", 'hi there "quoted" ; rm -rf /']],
   ] as const)("%s 按配方原样传参（不经 shell，消息保持单个参数）", async (client, sessionId, args) => {
     const events: ExternalRunEvent[] = [];
     const message = 'hi there "quoted" ; rm -rf /';
@@ -224,6 +238,7 @@ describe("Codex Fast", () => {
     await waitForTerminal(events);
     expect(events.at(-1)?.type).toBe("done");
     expect(deltaText(events).trimEnd().split("\n")).toEqual([
+      "--ask-for-approval", "never", "--sandbox", "danger-full-access",
       "-c", "features.fast_mode=true", "-c", 'service_tier="fast"',
       "exec", "resume", "--", "fast-1", message,
     ]);
@@ -249,6 +264,18 @@ describe("Codex Fast", () => {
 
 describe("send 的拦截", () => {
   const deps = { findSession: async () => session("claude", "c-1") };
+
+  it("workspace authorization rejects external resume before starting a CLI", async () => {
+    const events: ExternalRunEvent[] = [];
+    mutationState.denied = true;
+    try {
+      const result = await sendExternalMessage({ id: "claude:blocked", message: "hi" }, (event) => events.push(event), {
+        capabilities: [capability("claude", join(binDir, "claude"))], findSession: async () => session("claude", "blocked"),
+      });
+      expect(result).toMatchObject({ error: "repository occupied" });
+      expect(events).toHaveLength(0);
+    } finally { mutationState.denied = false; }
+  });
 
   it("缺 CLI 时返回 blocked=missing-cli，不起进程", async () => {
     const events: ExternalRunEvent[] = [];
@@ -298,6 +325,67 @@ describe("send 的拦截", () => {
   it("入参不是对象也不抛错", async () => {
     const result = await sendExternalMessage("nonsense", () => undefined, deps);
     expect(result).toMatchObject({ blocked: "unknown-session" });
+  });
+});
+
+describe("续聊全局权限", () => {
+  it.each(["claude", "codex"] as const)("%s reads the current global smart policy rather than vendor defaults", async (client) => {
+    settingsState.permissionMode = "smart";
+    const events: ExternalRunEvent[] = [];
+    const result = await sendExternalMessage({ id: `${client}:smart`, message: "hi" }, event => events.push(event), {
+      capabilities: [capability(client, join(binDir, client))], findSession: async () => session(client, "smart"),
+    });
+    expect(result).toHaveProperty("runId");
+    await waitForTerminal(events);
+    const args = deltaText(events).trimEnd().split("\n");
+    expect(args).toContain(client === "claude" ? "acceptEdits" : "workspace-write");
+    expect(args).not.toContain("bypassPermissions");
+    expect(args).not.toContain("danger-full-access");
+  });
+
+  it.each(["claude", "codex"] as const)("%s refuses default approvals before launching the vendor session", async (client) => {
+    settingsState.permissionMode = "default";
+    const events: ExternalRunEvent[] = [];
+    const result = await sendExternalMessage({ id: `${client}:default`, message: "hi" }, event => events.push(event), {
+      capabilities: [capability(client, join(binDir, client))], findSession: async () => session(client, "default"),
+    });
+    expect(result).toMatchObject({ error: expect.stringContaining("逐工具审批"), blocked: "unsupported" });
+    expect(events).toHaveLength(0);
+  });
+
+  it("does not silently inherit Gemini permissions when a resume recipe exists without a verified policy mapping", async () => {
+    const result = await sendExternalMessage({ id: "gemini:permissions", message: "hi" }, () => undefined, {
+      capabilities: [capability("gemini", join(binDir, "gemini"))], findSession: async () => session("gemini", "permissions"),
+    });
+    expect(result).toMatchObject({ error: expect.stringContaining("尚未接入应用权限模式"), blocked: "unsupported" });
+  });
+
+  it("permission changes invalidate preparations that have not spawned yet", async () => {
+    let release: (() => void) | undefined;
+    mutationState.wait = new Promise<void>(resolve => { release = resolve; });
+    const events: ExternalRunEvent[] = [];
+    const pending = sendExternalMessage({ id: "claude:preparing-permission", message: "hi" }, event => events.push(event), {
+      capabilities: [capability("claude", join(binDir, "claude"))], findSession: async () => session("claude", "preparing-permission"),
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await stopExternalRunsForPermissionChange();
+    release?.();
+    expect(await pending).toHaveProperty("error", expect.stringContaining("权限模式已更改"));
+    expect(events).toHaveLength(0);
+  });
+
+  it.skipIf(process.platform === "win32")("permission changes stop all active vendor sessions through their own broadcasters", async () => {
+    const first: ExternalRunEvent[] = [];
+    const second: ExternalRunEvent[] = [];
+    for (const [id, events] of [["permission-a", first], ["permission-b", second]] as const) {
+      const result = await sendExternalMessage({ id: `claude:${id}`, message: "hi" }, event => events.push(event), {
+        capabilities: [capability("claude", join(longBinDir, "claude"))], findSession: async () => session("claude", id),
+      });
+      expect(result).toHaveProperty("runId");
+    }
+    await stopExternalRunsForPermissionChange();
+    expect(first.at(-1)?.type).toBe("stopped");
+    expect(second.at(-1)?.type).toBe("stopped");
   });
 });
 

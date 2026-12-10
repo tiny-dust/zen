@@ -570,8 +570,9 @@ describe("AgentSession 状态链路", () => {
       browserBridge: hangingBridge,
       emit: (event) => events.push(event),
     });
-    // 工具永不返回：start 的 promise 永远 pending，不能 await
-    void session.start("snapshot the page");
+    // 工具忽略 abort 时，取消/暂停仍必须解除 start 的等待。
+    let settled = false;
+    const run = session.start("snapshot the page").then(() => { settled = true; });
     await waitFor(
       () => events.some((e) => e.type === "tool_start" && e.toolName === "browserSnapshot"),
       5000,
@@ -586,6 +587,8 @@ describe("AgentSession 状态链路", () => {
     await waitFor(() => events.some((e) => e.type === "status" && e.status === "paused"), 6000);
     expect(events.some((e) => e.type === "status" && e.status === "paused")).toBe(true);
     expect(Date.now() - pauseAt).toBeLessThan(5500);
+    await waitFor(() => settled, 1000);
+    await run;
 
     // 取消：必须补 done(cancelled)，否则会话永远停在「运行中」且无法停止
     const cancelAt = Date.now();

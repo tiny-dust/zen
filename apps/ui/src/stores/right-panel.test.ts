@@ -1,12 +1,14 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useLayoutStore } from "@/stores/layout";
+import { NAV_RAIL_W, useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
 
 const setBounds = vi.fn(async () => undefined);
 
 beforeEach(() => {
+  vi.stubGlobal("innerWidth", 1440);
+  vi.stubGlobal("innerHeight", 900);
   setActivePinia(createPinia());
   setBounds.mockClear();
   vi.stubGlobal("zen", { browser: { setBounds } });
@@ -54,6 +56,29 @@ describe("useRightPanelStore", () => {
     const store = useRightPanelStore();
     store.ensureTab("browser");
     expect(layout.rightCollapsed).toBe(false);
+  });
+
+  it.each(["trace", "workspace", "files", "skill"] as const)("opens %s from a narrow-window entry without squeezing the chat", (kind) => {
+    vi.stubGlobal("innerWidth", 880);
+    const layout = useLayoutStore();
+    layout.syncViewport();
+    expect(layout.rightCollapsed).toBe(true);
+    useRightPanelStore().ensureTab(kind);
+    expect(layout.rightCollapsed).toBe(false);
+    expect(layout.leftCollapsed).toBe(true);
+    expect(880 - NAV_RAIL_W - layout.rightWidth - 18).toBeGreaterThanOrEqual(420);
+  });
+
+  it("opens a side chat through the same narrow-window layout policy", () => {
+    vi.stubGlobal("innerWidth", 880);
+    const layout = useLayoutStore();
+    layout.syncViewport();
+    const panel = useRightPanelStore();
+    panel.ensureSideChat({ id: "side-chat", title: "Side chat" });
+    expect(panel.activeTab?.kind).toBe("side-chat");
+    expect(layout.rightCollapsed).toBe(false);
+    expect(layout.leftCollapsed).toBe(true);
+    expect(880 - NAV_RAIL_W - layout.rightWidth - 18).toBeGreaterThanOrEqual(420);
   });
 
   it("closeTab 最后一个 tab 不可关闭", () => {
@@ -171,5 +196,30 @@ describe("useRightPanelStore 工作区分桶", () => {
   it("未绑定时行为不变（默认 files）", () => {
     const store = useRightPanelStore();
     expect(store.tabs.map((item) => item.kind)).toEqual(["files"]);
+  });
+});
+
+describe("workspace management in the right panel", () => {
+  it("opens one management tab without taking the central chat away", async () => {
+    const { useWorkbenchPageStore } = await import("@/stores/workbench-page");
+    const page = useWorkbenchPageStore(); const panel = useRightPanelStore();
+    useLayoutStore().rightCollapsed = true;
+    page.openWorkspace("workspace-A"); page.openWorkspace("workspace-A");
+    expect(page.page).toBe("chat");
+    expect(panel.activeTab?.kind).toBe("workspace");
+    expect(panel.tabs.filter(tab => tab.kind === "workspace")).toHaveLength(1);
+    expect(panel.workspaceTargetId).toBe("workspace-A");
+    expect(useLayoutStore().rightCollapsed).toBe(false);
+  });
+  it("restores the management target with its workspace tab bucket", () => {
+    const panel = useRightPanelStore();
+    panel.bindWorkspaceScope("workspace-A"); panel.openWorkspace("workspace-A");
+    panel.bindWorkspaceScope("workspace-B");
+    expect(panel.workspaceTargetId).toBe("");
+    expect(panel.hasKind("workspace")).toBe(false);
+    panel.openWorkspace("workspace-B");
+    panel.bindWorkspaceScope("workspace-A");
+    expect(panel.workspaceTargetId).toBe("workspace-A");
+    expect(panel.activeTab?.kind).toBe("workspace");
   });
 });

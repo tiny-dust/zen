@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { app, BrowserWindow, dialog, ipcMain, nativeImage } from "electron";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import type { AgentStreamEvent, PetActivity, PetCollectionState, PetGenerateInput, PetState } from "@zen/shared";
 import { generatePetSprite } from "./pet-image";
 import { createPetWindow, isPetWindow, type PetWindow } from "./pet-window";
@@ -185,7 +185,7 @@ async function performTrayAction(action: PetTrayAction): Promise<{ ok: boolean; 
       updateTrays();
     } else if (action.type === "approval") {
       await control.session.approve({ approvalId: action.approvalId, approved: action.approved, always: action.always });
-    } else if (!control.session.resolveAsk(action.askId, action.answer.trim())) {
+    } else if (!await control.session.resolveAsk(action.askId, action.answer.trim())) {
       return { ok: false, error: "操作已过期" };
     }
     return { ok: true };

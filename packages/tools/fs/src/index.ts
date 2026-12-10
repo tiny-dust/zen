@@ -118,6 +118,13 @@ const MAX_READ_BYTES = 2 * 1024 * 1024;
 /** 二进制嗅探窗口：开头含 NUL 字节即视为非文本 */
 const BINARY_SNIFF_BYTES = 8192;
 
+/** Native executable headers: ELF (Linux), PE (Windows), Mach-O (macOS). */
+function isExecutableBinary(data: Buffer): boolean {
+  const header = data.subarray(0, 4).toString("hex");
+  return header === "7f454c46" || header.startsWith("4d5a")
+    || ["feedface", "cefaedfe", "feedfacf", "cffaedfe"].includes(header);
+}
+
 /** viewImage 支持的图片格式（扩展名 → MIME） */
 const IMAGE_MEDIA_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -214,6 +221,9 @@ export async function readWorkspaceFile(
 ): Promise<ReadFileResult> {
   const fullPath = resolveWorkspacePath(workspaceRoot, relativePath);
   const display = toDisplayPath(workspaceRoot, fullPath, relativePath);
+  const missingHint = isAbsolute(display)
+    ? `use listDir on parent directory ${JSON.stringify(toSlash(dirname(fullPath)))} and verify the absolute path`
+    : "use listDir to explore the workspace";
   let size = 0;
   try {
     const info = await stat(fullPath);
@@ -229,7 +239,7 @@ export async function readWorkspaceFile(
       throw error;
     }
     if (errorCode(error) === "ENOENT") {
-      throw new Error(`file not found: ${display} (use listDir to explore the workspace)`);
+      throw new Error(`file not found: ${display} (${missingHint})`);
     }
     throw new Error(`failed to read ${display}: ${toErrorMessage(error)}`);
   }
@@ -242,6 +252,9 @@ export async function readWorkspaceFile(
       const { bytesRead } = await handle.read(buffer, 0, limit, 0);
       const data = buffer.subarray(0, bytesRead);
       if (data.subarray(0, Math.min(bytesRead, BINARY_SNIFF_BYTES)).includes(0)) {
+        if (isExecutableBinary(data)) {
+          throw new Error(`${display} 是二进制文件，文本工具无法读取；若要查询可执行程序的位置或版本，请用 runTerminal 的命令查找或版本检查（仅运行用户已授权的程序），不要把程序当文本读取。`);
+        }
         // 图片与一般二进制的出路不同：终端只会吐出乱码，看图得走附件/视觉通道
         throw new Error(
           imageMediaTypeOf(fullPath)
@@ -261,7 +274,7 @@ export async function readWorkspaceFile(
       throw error;
     }
     if (errorCode(error) === "ENOENT") {
-      throw new Error(`file not found: ${display} (use listDir to explore the workspace)`);
+      throw new Error(`file not found: ${display} (${missingHint})`);
     }
     throw new Error(`failed to read ${display}: ${toErrorMessage(error)}`);
   }
@@ -403,7 +416,7 @@ export async function editWorkspaceFile(
 
 const LIST_MAX_ENTRIES = 500;
 
-/** 单层目录列表（不递归），路径越界直接拒绝；空路径表示工作区根目录 */
+/** 单层目录列表（不递归），支持工作区外的绝对路径；空路径表示工作区根目录。 */
 export async function listWorkspaceDir(
   workspaceRoot: string,
   relativePath: string,
@@ -419,7 +432,10 @@ export async function listWorkspaceDir(
   } catch (error) {
     const code = errorCode(error);
     if (code === "ENOENT") {
-      throw new Error(`directory not found: ${display} (list "." to see the workspace root)`);
+      const hint = isAbsolute(display)
+        ? `use listDir on parent directory ${JSON.stringify(toSlash(dirname(fullPath)))} and verify the absolute path`
+        : 'list "." to see the workspace root';
+      throw new Error(`directory not found: ${display} (${hint})`);
     }
     if (code === "ENOTDIR") {
       throw new Error(`not a directory: ${display} (use readFile to read files)`);

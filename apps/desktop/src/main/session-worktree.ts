@@ -8,6 +8,9 @@ import { git } from "./git-exec";
 import { getDb } from "./model-db-connection";
 import { getSession, getWorkspace, hasSession } from "./workspace-db";
 import { zenWorktreesRoot } from "./zen-dir";
+import { resolveAggregateWorkcopyRoot, hasAggregateSessionWorkcopy } from "./workspace-workcopies";
+import { withSessionBindingChange,waitForSessionBindingChange } from "./session-binding-lock";
+import { withWorkspaceMutation } from "./workspace-control";
 
 interface WorktreeRow {
   session_id: string;
@@ -100,6 +103,9 @@ export async function resolveSessionWorktreeRoot(
   sessionId: string,
   projectPath: string,
 ): Promise<string | null> {
+  await waitForSessionBindingChange(sessionId);
+  const aggregate=await resolveAggregateWorkcopyRoot(sessionId,projectPath);
+  if (aggregate) return aggregate;
   const row = findRow(sessionId);
   if (!row) {
     return null;
@@ -117,6 +123,7 @@ export async function resolveSessionWorktreeRoot(
 }
 
 async function createWorktree(sessionId: string): Promise<SessionWorktree> {
+  if (hasAggregateSessionWorkcopy(sessionId)) throw new Error("会话已有多仓工作副本，不能再绑定单仓工作树");
   const record = getSession(sessionId);
   if (!record) {
     throw new Error("会话不存在");
@@ -131,7 +138,8 @@ async function createWorktree(sessionId: string): Promise<SessionWorktree> {
     if (existing.project_path !== projectRealPath) {
       throw new Error("会话工作树属于另一个项目");
     }
-    await resolveSessionWorktreeRoot(sessionId, projectPath);
+    assertManagedWorktree(existing);
+    if (!(await stat(projectPathInWorktree(existing)).catch(()=>null))?.isDirectory()) throw new Error("会话工作树已丢失");
     return toWorktree(existing);
   }
 
@@ -179,7 +187,7 @@ export function createSessionWorktree(sessionId: string): Promise<SessionWorktre
   if (running) {
     return running;
   }
-  const operation = createWorktree(sessionId).finally(() => pendingCreates.delete(sessionId));
+  const operation = withSessionBindingChange(sessionId,()=>createWorktree(sessionId)).finally(() => pendingCreates.delete(sessionId));
   pendingCreates.set(sessionId, operation);
   return operation;
 }
@@ -187,6 +195,9 @@ export function createSessionWorktree(sessionId: string): Promise<SessionWorktre
 /** Git 自己验证目录是否干净；绝不使用 --force，保留分支与提交。 */
 export async function removeSessionWorktree(sessionId: string): Promise<void> {
   await pendingCreates.get(sessionId);
+  return withSessionBindingChange(sessionId,()=>removeBoundWorktree(sessionId));
+}
+async function removeBoundWorktree(sessionId:string):Promise<void> {
   if (!hasSession(sessionId)) {
     throw new Error("会话不存在");
   }
@@ -199,6 +210,8 @@ export async function removeSessionWorktree(sessionId: string): Promise<void> {
   if (changes.trim()) {
     throw new Error("工作树内仍有修改、未跟踪或忽略的文件，请先处理后再移除");
   }
-  await git(row.repo_path, ["worktree", "remove", row.worktree_path]);
-  getDb().prepare("DELETE FROM session_worktrees WHERE session_id = ?").run(sessionId);
+  await withWorkspaceMutation({ownerId:sessionId,workspaceRoot:row.worktree_path,kind:"branch"},async()=>{
+    await git(row.repo_path, ["worktree", "remove", row.worktree_path]);
+    getDb().prepare("DELETE FROM session_worktrees WHERE session_id = ?").run(sessionId);
+  });
 }

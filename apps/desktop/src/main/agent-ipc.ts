@@ -10,7 +10,9 @@ import type {
   SkillSummary,
   WebSearchApiProviderId,
   WebSearchStatus,
+  PermissionMode,
 } from "@zen/shared";
+import { PERMISSION_MODES } from "@zen/shared";
 import { detectCliRuntimes, type CliRuntimeInfo } from "./cli-runtime";
 import { showOpenDialogSafe } from "./dialog-safe";
 import { currentLocale } from "./i18n";
@@ -29,22 +31,39 @@ import { loadAgentSettings, saveAgentSettings, zenSandboxRoot } from "./zen-dir"
  * 网络搜索供应商 Key。MCP 配置在 mcp-ipc.ts，云同步在 config-sync.ts。
  */
 
-export function registerAgentIpc(broadcast: (channel: string, payload: unknown) => void): void {
+export function registerAgentIpc(
+  broadcast: (channel: string, payload: unknown) => void,
+  applyPermissionMode: (mode: PermissionMode) => Promise<void>,
+): void {
+  let settingsWrites = Promise.resolve();
   ipcMain.handle("agent:get-settings", async (): Promise<AgentSettings> => {
     return loadAgentSettings();
   });
 
   ipcMain.handle(
     "agent:set-settings",
-    async (_event, partial: Partial<AgentSettings>): Promise<AgentSettings> => {
+    (_event, partial: Partial<AgentSettings>): Promise<AgentSettings> => {
       if (!partial || typeof partial !== "object") {
         return loadAgentSettings();
       }
-      const next = await saveAgentSettings(partial);
-      broadcast("agent:settings-changed", next);
-      // 飞书桥接随设置启停（异步：内部含 auth 探测，不阻塞设置返回）
-      void syncLarkGatewayWithSettings(next);
-      return next;
+      if (partial.permissionMode !== undefined && !PERMISSION_MODES.some((item) => item.id === partial.permissionMode)) {
+        return Promise.reject(new Error("无效的权限模式"));
+      }
+      // Preserve settings order when several windows change policy at once.
+      const operation = settingsWrites.then(async () => {
+        const previous = await loadAgentSettings();
+        const next = await saveAgentSettings(partial);
+        try {
+          if (previous.permissionMode !== next.permissionMode) await applyPermissionMode(next.permissionMode);
+        } finally {
+          // Disk is already saved; even a failed worker update must not leave other windows stale.
+          broadcast("agent:settings-changed", next);
+        }
+        void syncLarkGatewayWithSettings(next);
+        return next;
+      });
+      settingsWrites = operation.then(() => undefined, () => undefined);
+      return operation;
     },
   );
 

@@ -18,6 +18,7 @@ const clients = new Map<string, McpClient>();
 const toolsCache = new Map<string, McpToolInfo[]>();
 /** 每个 client 建立时的配置签名；同 id 配置变化后据此重启旧进程并作废缓存 */
 const configSignatures = new Map<string, string>();
+const preparingClients = new WeakMap<McpClient, Promise<void>>();
 
 function configSignature(config: McpServerConfig): string {
   return JSON.stringify([
@@ -55,18 +56,56 @@ function clientFor(config: McpServerConfig): McpClient {
 }
 
 /** 远程服务注入已存 OAuth token；本地 stdio 或无凭据时原样返回。token 变化会体现在签名里，从而触发重连 */
-async function configWithAuth(config: McpServerConfig): Promise<McpServerConfig> {
+async function configWithAuth(config: McpServerConfig, forceRefresh = false): Promise<McpServerConfig> {
   if (config.transport !== "http" && config.transport !== "sse") {
     return config;
   }
-  const token = await getValidAccessToken(config.id);
+  const token = await getValidAccessToken(config.id, { forceRefresh });
   if (!token) {
     return config;
   }
   return {
     ...config,
-    headers: { ...(config.headers ?? {}), Authorization: `Bearer ${token}` },
+    headers: {
+      ...Object.fromEntries(Object.entries(config.headers ?? {}).filter(([key]) => key.toLowerCase() !== "authorization")),
+      Authorization: `Bearer ${token}`,
+    },
   };
+}
+
+function prepareClient(client: McpClient, id: string): Promise<void> {
+  const existing = preparingClients.get(client);
+  if (existing) return existing;
+  const operation = (async () => {
+    if (client.requiresAuth) toolsCache.delete(id);
+    if (!client.isConnected || client.requiresAuth) await client.connect();
+    if (!toolsCache.has(id)) {
+      const tools = await client.listTools();
+      // A settings edit may have replaced the client while the request was pending.
+      if (clients.get(id) !== client) throw new Error("MCP configuration changed while connecting");
+      toolsCache.set(id, tools);
+    }
+  })().finally(() => preparingClients.delete(client));
+  preparingClients.set(client, operation);
+  return operation;
+}
+
+/** Only handshake/list requests may be retried after renewal; never replay tools/call. */
+async function readyClient(config: McpServerConfig): Promise<McpClient> {
+  const wasUnauthorized = clients.get(config.id)?.requiresAuth === true;
+  const authenticated = await configWithAuth(config, wasUnauthorized);
+  let client = clientFor(authenticated);
+  try {
+    await prepareClient(client, config.id);
+  } catch (error) {
+    if (clients.get(config.id) === client) toolsCache.delete(config.id);
+    if (!client.requiresAuth || wasUnauthorized) throw error;
+    const refreshed = await configWithAuth(config, true);
+    if (configSignature(refreshed) === configSignature(authenticated)) throw error;
+    client = clientFor(refreshed);
+    await prepareClient(client, config.id);
+  }
+  return client;
 }
 
 async function collectStatuses(servers: McpServerConfig[]): Promise<McpServerStatus[]> {
@@ -76,23 +115,19 @@ async function collectStatuses(servers: McpServerConfig[]): Promise<McpServerSta
       if (!config.enabled) {
         return { config, state: "stopped" as const, tools: [] };
       }
-      const client = clientFor(await configWithAuth(config));
-      if (!client.isConnected) {
-        try {
-          await client.connect();
-          toolsCache.set(config.id, await client.listTools());
-        } catch (error) {
-          // 401 挑战单独标 needs-auth，UI 据此展示「去授权」入口而不是普通报错
-          if (client.requiresAuth) {
-            return { config, state: "needs-auth" as const, error: mainT(locale, "mcp.needsAuth"), tools: [] };
-          }
-          return {
-            config,
-            state: "error" as const,
-            error: error instanceof Error ? error.message : String(error),
-            tools: [],
-          };
+      try {
+        await readyClient(config);
+      } catch (error) {
+        // 401 挑战单独标 needs-auth，UI 据此展示「去授权」入口而不是普通报错
+        if (clients.get(config.id)?.requiresAuth) {
+          return { config, state: "needs-auth" as const, error: mainT(locale, "mcp.needsAuth"), tools: [] };
         }
+        return {
+          config,
+          state: "error" as const,
+          error: error instanceof Error ? error.message : String(error),
+          tools: [],
+        };
       }
       return { config, state: "running" as const, tools: toolsCache.get(config.id) ?? [] };
     }),
@@ -179,45 +214,54 @@ export function registerMcpIpc(): void {
 }
 
 /** 已启用 server 的工具桥接描述（agent:run 组装 ToolSet 用，带 serverName） */
-export async function enabledMcpTools(): Promise<
-  Array<{
-    serverId: string;
-    serverName: string;
-    name: string;
-    description?: string;
-    inputSchema: Record<string, unknown>;
-  }>
-> {
+export interface McpToolSpec {
+  serverId: string;
+  serverName: string;
+  name: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+}
+export interface McpConnectionIssue {
+  serverName: string;
+  message: string;
+  requiresAuth: boolean;
+}
+
+export async function collectMcpReadiness(): Promise<{ tools: McpToolSpec[]; issues: McpConnectionIssue[] }> {
   const { servers } = await readMcpConfig();
-  const tools: Array<{
-    serverId: string;
-    serverName: string;
-    name: string;
-    description?: string;
-    inputSchema: Record<string, unknown>;
-  }> = [];
-  for (const config of servers) {
-    if (!config.enabled) {
-      continue;
-    }
-    const client = clientFor(await configWithAuth(config));
+  const readiness = await Promise.all(servers.filter(config => config.enabled).map(async config => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
-      if (!client.isConnected) {
-        await client.connect();
-      }
-      const cached = toolsCache.get(config.id);
-      if (cached) {
-        tools.push(...cached.map((tool) => ({ ...tool, serverName: config.name })));
-      } else {
-        const fresh = await client.listTools();
-        toolsCache.set(config.id, fresh);
-        tools.push(...fresh.map((tool) => ({ ...tool, serverName: config.name })));
-      }
+      await Promise.race([
+        readyClient(config),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => { timedOut = true; reject(new Error("MCP readiness timeout")); }, 5000);
+        }),
+      ]);
+      return { tools: (toolsCache.get(config.id) ?? []).map((tool) => ({ ...tool, serverName: config.name })), issues: [] };
     } catch {
-      // 单个 server 失败不阻塞其他 server
+      const requiresAuth = clients.get(config.id)?.requiresAuth === true;
+      // Do not copy provider bodies/headers into model instructions; they can contain credentials.
+      const issue: McpConnectionIssue = {
+        serverName: config.name,
+        requiresAuth,
+        message: requiresAuth
+          ? "需要在 MCP 设置中重新授权；服务已配置，不需要重复添加。"
+          : timedOut
+            ? "连接超时，本轮暂不提供该服务工具；请检查 MCP 设置中的状态后重试。"
+            : "连接或工具列表读取失败；请检查 MCP 设置中的服务状态，不要调用旧的工具名。",
+      };
+      return { tools: [], issues: [issue] };
+    } finally {
+      clearTimeout(timer);
     }
-  }
-  return tools;
+  }));
+  return { tools: readiness.flatMap(item => item.tools), issues: readiness.flatMap(item => item.issues) };
+}
+
+export async function enabledMcpTools(): Promise<McpToolSpec[]> {
+  return (await collectMcpReadiness()).tools;
 }
 
 /** 按 "mcp.<serverName>.<toolName>" 调用（serverName 是配置里的 name 字段） */
@@ -241,15 +285,24 @@ export async function callMcpTool(
       error: mainT(await currentLocale(), "mcp.toolServerMissing", { name: serverName }),
     };
   }
-  const client = clientFor(await configWithAuth(config));
-  if (!client.isConnected) {
-    await client.connect();
+  const authFailure = { ok: false, text: "", error: `MCP 服务「${serverName}」授权已失效；请在 MCP 设置中刷新或重新授权。服务已配置，无需重复安装；本次工具不会自动重试。` };
+  let client: McpClient;
+  try {
+    client = await readyClient(config);
+  } catch (error) {
+    if (clients.get(config.id)?.requiresAuth) return authFailure;
+    throw error;
   }
   // 握手本身不打断；握手期间被取消就不再发 tools/call
   if (signal?.aborted) {
     return cancelled;
   }
-  return client.callTool(toolName, args, signal);
+  const result = await client.callTool(toolName, args, signal);
+  if (client.requiresAuth) {
+    toolsCache.delete(config.id);
+    return authFailure;
+  }
+  return result;
 }
 
 export function shutdownMcp(): void {

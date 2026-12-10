@@ -10,6 +10,7 @@ import { useChatStore } from "@/stores/chat";
 import { LEGACY_HISTORY_KEY } from "@/stores/browser-history";
 import { emptyStatus } from "@/stores/browser-utils";
 import { useRightPanelStore } from "@/stores/right-panel";
+import { NAV_RAIL_W, useLayoutStore } from "@/stores/layout";
 
 beforeEach(() => {
   localStorage.clear();
@@ -17,6 +18,19 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("Agent browser tools open their panel through the narrow-window layout policy", async () => {
+  vi.stubGlobal("innerWidth", 880);
+  vi.stubGlobal("innerHeight", 600);
+  const layout = useLayoutStore();
+  layout.syncViewport();
+  expect(layout.rightCollapsed).toBe(true);
+  await useBrowserStore().onAgentBrowserTool("browserSnapshot", {});
+  expect(useRightPanelStore().activeTab?.kind).toBe("browser");
+  expect(layout.rightCollapsed).toBe(false);
+  expect(layout.leftCollapsed).toBe(true);
+  expect(880 - NAV_RAIL_W - layout.rightWidth - 18).toBeGreaterThanOrEqual(420);
+});
 
 describe("browser bindWorkspaceScope 按工作区分桶", () => {
   it("切走再切回恢复地址栏 / 新标签页 / 提示", () => {

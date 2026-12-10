@@ -24,7 +24,7 @@ import {
   updateTask,
 } from "./tasks/service";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import type { Task, TaskJournalEntry, TaskListResult, TaskQueueInfo, TaskAttempt } from "@zen/shared";
 
 export { shutdownTasks };

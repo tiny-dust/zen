@@ -12,7 +12,7 @@ import { storeToRefs } from "pinia";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -282,7 +282,7 @@ function onSearchKeydown(event: KeyboardEvent) {
 <template>
   <section v-show="props.active" class="trace-wb" aria-label="trace">
     <div class="kpi-strip">
-      <Badge variant="outline" class="scope-badge">{{ t("trace.scopeSession") }}</Badge>
+      <Tag size="compact" variant="outline" class="scope-badge">{{ t("trace.scopeSession") }}</Tag>
       <span v-if="startLabel" class="kpi-item">
         <span class="kpi-label">{{ t("trace.start") }}</span>
         <span class="kpi-value">{{ startLabel }}</span>
@@ -416,7 +416,7 @@ function onSearchKeydown(event: KeyboardEvent) {
           @click="updateKind(chip.value)"
         >
           <span>{{ chip.label }}</span>
-          <span v-if="chip.count !== undefined" class="chip-badge">{{ chip.count }}</span>
+          <Tag v-if="chip.count !== undefined" size="compact" variant="secondary" class="font-[family-name:var(--font-mono)]">{{ chip.count }}</Tag>
         </Button>
       </div>
     </div>
@@ -612,15 +612,6 @@ function onSearchKeydown(event: KeyboardEvent) {
   border-color: var(--agent-danger);
   background: color-mix(in srgb, var(--agent-danger) 14%, transparent);
   color: var(--agent-danger);
-}
-
-.chip-badge {
-  padding: 0 5px;
-  border-radius: var(--radius-shell);
-  background: var(--color-raise);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 16px;
 }
 
 .workspace {

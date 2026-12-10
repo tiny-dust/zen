@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 
+import { Tag } from "@/components/ui/tag";
 import CapabilityLine from "@/components/settings/CapabilityLine.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
 
@@ -32,12 +33,12 @@ const emit = defineEmits<{
       >
         <div class="flex min-h-[var(--control-h)] min-w-0 flex-1 items-center gap-2 px-2">
           <span class="max-w-[40%] shrink-0 truncate text-[12px] text-[var(--color-txt-strong)]">{{ model.name }}</span>
-          <span
+          <Tag size="compact" variant="outline"
             v-if="model.custom"
-            class="shrink-0 rounded-full border border-[color-mix(in_srgb,var(--color-accent)_45%,transparent)] px-1.5 text-[10px] text-[var(--color-accent)]"
+            class="border-[color-mix(in_srgb,var(--color-accent)_45%,transparent)] text-[var(--color-accent)]"
           >
             {{ t("settings.models.customTag") }}
-          </span>
+          </Tag>
           <span class="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-mut)]">{{ model.id }}</span>
           <CapabilityLine :capabilities="model.capabilities" />
         </div>

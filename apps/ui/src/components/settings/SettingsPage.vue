@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { IconRobot as Bot, IconBoxMultiple as Boxes, IconCat as Cat, IconChartBar as ChartColumnIncreasing, IconKeyboard as Keyboard, IconMessage as MessageSquare, IconDevices as MonitorSmartphone, IconPalette as Palette, IconSearch as Search, IconAdjustments as Settings2, IconShieldCheck as ShieldCheck, IconSparkles as Sparkles, IconUserCircle as UserRound, IconX as X } from "@tabler/icons-vue";
+import { IconRobot as Bot, IconBoxMultiple as Boxes, IconCat as Cat, IconChartBar as ChartColumnIncreasing, IconKeyboard as Keyboard, IconMessage as MessageSquare, IconDevices as MonitorSmartphone, IconPalette as Palette, IconSearch as Search, IconAdjustments as Settings2, IconShieldCheck as ShieldCheck, IconSparkles as Sparkles, IconUserCircle as UserRound, IconUserCog as UserCog, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import SettingsAgent from "@/components/settings/SettingsAgent.vue";
 import SettingsAppearance from "@/components/settings/SettingsAppearance.vue";
+import SettingsExperts from "@/components/settings/SettingsExperts.vue";
 import SettingsGeneral from "@/components/settings/SettingsGeneral.vue";
 import SettingsLark from "@/components/settings/SettingsLark.vue";
 import SettingsModels from "@/components/settings/SettingsModels.vue";
@@ -45,6 +46,7 @@ const navGroups = computed(() => [
     title: t("settings.nav.groupAgent"),
     items: [
       { id: "agent" as const, label: t("settings.nav.agent"), icon: Bot },
+      { id: "experts" as const, label: t("settings.nav.experts"), icon: UserCog },
       { id: "permissions" as const, label: t("settings.nav.permissions"), icon: ShieldCheck },
       { id: "lark" as const, label: t("settings.nav.lark"), icon: MessageSquare },
       { id: "remote" as const, label: t("settings.nav.remote"), icon: MonitorSmartphone },
@@ -75,6 +77,7 @@ function tabLabel(tab: SettingsTab): string {
     appearance: t("settings.nav.appearance"),
     shortcuts: t("settings.nav.shortcuts"),
     agent: t("settings.nav.agent"),
+    experts: t("settings.nav.experts"),
     permissions: t("settings.nav.permissions"),
     lark: t("settings.nav.lark"),
     remote: t("settings.nav.remote"),
@@ -106,6 +109,8 @@ const paneDesc = computed(() => {
       return t("settings.nav.descAppearance");
     case "agent":
       return t("settings.nav.descAgent");
+    case "experts":
+      return t("settings.nav.descExperts");
     case "permissions":
       return t("settings.nav.descPermissions");
     case "lark":
@@ -264,6 +269,7 @@ onUnmounted(() => {
             <SettingsUsage v-else-if="activeTab === 'usage'" />
             <SettingsPet v-else-if="activeTab === 'pet'" />
             <SettingsAgent v-else-if="activeTab === 'agent'" />
+            <SettingsExperts v-else-if="activeTab === 'experts'" />
             <SettingsPermissions v-else-if="activeTab === 'permissions'" />
             <SettingsLark v-else-if="activeTab === 'lark'" />
             <SettingsRemote v-else-if="activeTab === 'remote'" />

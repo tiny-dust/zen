@@ -4,10 +4,10 @@ import { delimiter, join } from "node:path";
 
 /**
  * 外部 CLI 运行时：把本机已安装的 Claude Code / Codex 当作会话底座。
- * 只探测已安装的可执行文件，不安装、不读取登录凭据、不传跳过审批的参数。
+ * 只探测已安装的可执行文件，不安装、不读取登录凭据；执行权限显式映射用户选择。
  */
 
-import { isResumableCliRuntime, type CliRuntimeId } from "@zen/shared";
+import { isResumableCliRuntime, type CliRuntimeId, type ExternalAgentClient, type PermissionMode } from "@zen/shared";
 
 import { startAcpRun, type AcpPermissionRequest } from "./cli-acp";
 import { cliExecutionEnv, cliSearchPath, stripAnsi } from "./cli-env";
@@ -276,6 +276,8 @@ export interface CliRunOptions {
   id: CliRuntimeId;
   prompt: string;
   cwd: string;
+  /** 应用权限选择；未传仅供兼容旧调用，正式会话必须显式传入。 */
+  permissionMode?: PermissionMode;
   /** 增量正文回调；已去掉 ANSI 控制序列 */
   onDelta: (text: string) => void;
   /** ACP 适配器：工具权限请求交上层决定；缺省一律拒绝 */
@@ -290,6 +292,8 @@ export interface CliRunOptions {
 }
 
 export interface CliRun {
+  /** Actual process-group root; host retains mutation authority through descendant cleanup. */
+  pid?: number;
   /** 进程退出（正常结束或被杀）后 resolve；close 只发生一次 */
   done: Promise<{ ok: boolean; exitCode: number | null; error?: string }>;
   /** 停止：先 SIGTERM，3s 未退再强杀；Windows 用 taskkill 结束进程树 */
@@ -450,7 +454,23 @@ export function spawnCliProcess(options: CliProcessOptions): CliRun {
     }, 3000);
   }
 
-  return { done, stop };
+  return { done, stop, pid: child.pid };
+}
+
+/** 单向 CLI 没有审批回传通道，只有已核实的参数映射才能启动。 */
+export function cliPermissionArgs(id: CliRuntimeId | ExternalAgentClient, mode: PermissionMode | undefined): string[] {
+  if (mode === undefined) return [];
+  if (mode === "default") {
+    throw new Error("该外部 CLI 尚不支持应用内逐工具审批，无法使用默认审批模式；请改用内置 Agent 或该 CLI 支持的权限模式。");
+  }
+  if (id === "claude") {
+    return ["--permission-mode", mode === "full" ? "bypassPermissions" : "acceptEdits"];
+  }
+  if (id === "codex") {
+    // 使用全局参数前缀，使 exec 与 exec resume 均显式覆盖 CLI 配置中的默认值。
+    return ["--ask-for-approval", "never", "--sandbox", mode === "full" ? "danger-full-access" : "workspace-write"];
+  }
+  throw new Error(`外部 CLI ${id} 尚未接入应用权限模式，无法保证 ${mode} 生效；请改用内置 Agent 或支持权限映射的 CLI。`);
 }
 
 /** 单轮执行（新建对话或续聊）：参数由候选表决定；ACP 系忽略 resumeSessionId */
@@ -477,7 +497,7 @@ export function startCliRun(options: CliRunOptions): CliRun {
   }
   return spawnCliProcess({
     path: options.path,
-    args: candidate.args(options.prompt, resumeSessionId),
+    args: [...cliPermissionArgs(options.id, options.permissionMode), ...candidate.args(options.prompt, resumeSessionId)],
     cwd: options.cwd,
     onDelta: options.onDelta,
     ...(candidate.extract ? { extract: candidate.extract } : {}),

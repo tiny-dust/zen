@@ -104,7 +104,13 @@ export class ResourceLock {
     this.pending += 1;
     const waitStartedAt = Date.now();
     if (queued) {
-      options?.onWait?.(true, { holder: queueHolder, waitedMs: 0 });
+      try {
+        options?.onWait?.(true, { holder: queueHolder, waitedMs: 0 });
+      } catch (error) {
+        // 通知失败也要保留队位；前序尚未结束时不能让后继越过它。
+        void predecessor.then(release, release);
+        throw error;
+      }
     }
 
     const limitMs = options?.acquireTimeoutMs ?? DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS;
@@ -122,14 +128,18 @@ export class ResourceLock {
       throw new Error(LOCK_ABORT_MESSAGE);
     }
     if (queued) {
-      options?.onWait?.(false, { holder: null, waitedMs: Date.now() - waitStartedAt });
+      try {
+        options?.onWait?.(false, { holder: null, waitedMs: Date.now() - waitStartedAt });
+      } catch (error) {
+        release();
+        throw error;
+      }
     }
 
     const token = ++this.tokenSeq;
     this.holder = ownerId;
     this.holderToken = token;
     this.lastLabel = label;
-    this.onHold?.(ownerId, label);
 
     // fn 拿到的是本锁转发的中止信号：abort 只通知执行方，锁的释放仍由 fn settle 决定
     const exec = new AbortController();
@@ -140,15 +150,19 @@ export class ResourceLock {
       signal?.addEventListener("abort", forwardAbort, { once: true });
     }
     try {
+      this.onHold?.(ownerId, label);
       return await fn(exec.signal);
     } finally {
       signal?.removeEventListener("abort", forwardAbort);
-      if (this.holderToken === token) {
-        this.holder = null;
-        this.lastLabel = null;
-        this.onHold?.(null, null);
+      try {
+        if (this.holderToken === token) {
+          this.holder = null;
+          this.lastLabel = null;
+          this.onHold?.(null, null);
+        }
+      } finally {
+        release();
       }
-      release();
     }
   }
 

@@ -21,3 +21,21 @@ export type ExpertTeamStatus = "idle" | "running" | "partial_failed" | "complete
 /** 成员人数约束：与 team-store 校验、提示词注入保持一致 */
 export const TEAM_MIN_MEMBERS = 2;
 export const TEAM_MAX_MEMBERS = 6;
+
+/** Agent 为当前会话创建的临时团队；不写入用户的全局专家与团队配置。 */
+export interface SessionTeam {
+  id: string;
+  sessionId: string;
+  name: string;
+  members: Array<{ id: string; name: string; role: string }>;
+  createdAt: number;
+}
+
+export const SESSION_TEAM_UPDATED_CHANNEL = "session_team_updated";
+
+export interface CreateSessionTeamInput {
+  name: string;
+  /** 选用已有专家，或自行定义临时角色。两者只选一种。 */
+  memberIds?: string[];
+  roles?: Array<{ name: string; role: string }>;
+}

@@ -23,6 +23,7 @@ import {
 } from "./model-catalog";
 import {
   addModel,
+  addModels,
   addProvider,
   getSelection,
   listProviders,
@@ -39,6 +40,7 @@ import {
 
 import type {
   AddModelInput,
+  AddModelsInput,
   PreviewModelsInput,
   ProviderInput,
   SetModelsEnabledInput,
@@ -73,6 +75,10 @@ export function registerModelIpc(): void {
 
   ipcMain.handle("models:add-model", async (_event, input: AddModelInput) => {
     return addModel(input);
+  });
+
+  ipcMain.handle("models:add-models", async (_event, input: AddModelsInput) => {
+    return addModels(input);
   });
 
   ipcMain.handle("models:update-model", async (_event, input: UpdateModelInput) => {

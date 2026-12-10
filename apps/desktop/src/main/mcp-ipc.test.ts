@@ -39,6 +39,9 @@ const state = vi.hoisted(() => {
     callToolCalls: [] as unknown[][],
     /** 握手期间触发的钩子：用来模拟「连接过程中用户取消」 */
     onConnect: null as (() => void) | null,
+    onTokenLookup: null as ((id: string, forced: boolean) => string | null) | null,
+    connectionDelays: new Map<string, Promise<void>>(),
+    onCallTool: null as ((fake: FakeClient) => { ok: boolean; text: string; error?: string }) | null,
   };
 });
 
@@ -81,9 +84,9 @@ vi.mock("./mcp-auth-store", () => ({
       }
     }
   },
-  getValidAccessToken: async (serverId: string) => {
+  getValidAccessToken: async (serverId: string, options?: { forceRefresh?: boolean }) => {
     state.tokenLookups.add(serverId);
-    return state.tokensForServer.get(serverId) ?? null;
+    return state.onTokenLookup?.(serverId, options?.forceRefresh === true) ?? state.tokensForServer.get(serverId) ?? null;
   },
 }));
 
@@ -128,6 +131,7 @@ vi.mock("@zen/mcp-client", () => ({
           fake.authChallenge = challenge;
           throw new Error("Unauthorized (401)");
         }
+        await state.connectionDelays.get(fake.config.id);
         state.onConnect?.();
         fake.connected = true;
       },
@@ -137,7 +141,7 @@ vi.mock("@zen/mcp-client", () => ({
       },
       callTool: async (...args: unknown[]) => {
         state.callToolCalls.push(args);
-        return { ok: true, text: "ok" };
+        return state.onCallTool?.(fake) ?? { ok: true, text: "ok" };
       },
       shutdown: () => {
         fake.shutdownCalls += 1;
@@ -148,7 +152,7 @@ vi.mock("@zen/mcp-client", () => ({
   runBrowserAuthorization: state.runBrowserAuthorization,
 }));
 
-import { callMcpTool, enabledMcpTools, registerMcpIpc, shutdownMcp } from "./mcp-ipc";
+import { callMcpTool, collectMcpReadiness, enabledMcpTools, registerMcpIpc, shutdownMcp } from "./mcp-ipc";
 
 const baseConfig: McpServerConfig = {
   id: "srv-1",
@@ -185,6 +189,9 @@ beforeEach(() => {
   state.clearExceptCalls.length = 0;
   state.callToolCalls.length = 0;
   state.onConnect = null;
+  state.onTokenLookup = null;
+  state.connectionDelays.clear();
+  state.onCallTool = null;
   state.runBrowserAuthorization.mockReset();
   state.openExternal.mockReset();
   registerMcpIpc();
@@ -473,4 +480,72 @@ describe("mcp-ipc OAuth 授权接线", () => {
     );
     expect(state.runBrowserAuthorization).not.toHaveBeenCalled();
   });
+});
+
+describe("MCP runtime authentication recovery", () => {
+  it("returns an actionable auth result if authorization expires before a call connects", async () => {
+    state.stored.servers = [httpConfig];
+    state.authFailures.set("r1", "do-not-leak-this-challenge");
+    const result = await callMcpTool("remote", "write_document", {});
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("重新授权") });
+    expect(result.error).not.toContain("do-not-leak-this-challenge");
+    expect(state.callToolCalls).toEqual([]);
+  });
+  it("does not report a runtime 401 connection as running or replay its tool", async () => {
+    state.stored.servers = [httpConfig];
+    await handler("mcp:list")(null);
+    state.onCallTool = (fake) => { fake.requiresAuth = true; fake.connected = true; return { ok: false, text: "", error: "MCP HTTP 401" }; };
+    await callMcpTool("remote", "write_document", {});
+    expect(state.callToolCalls).toHaveLength(1);
+    state.authFailures.set("r1", "runtime-auth");
+    const statuses = await handler("mcp:list")(null) as Array<{ state: string; tools: unknown[] }>;
+    expect(statuses[0]?.state).toBe("needs-auth");
+    expect(statuses[0]?.tools).toEqual([]);
+  });
+
+  it("includes an actionable configured-server issue when its tools cannot be loaded", async () => {
+    state.stored.servers = [httpConfig];
+    state.authFailures.set("r1", "challenge");
+    const readiness = await collectMcpReadiness();
+    expect(readiness.tools).toEqual([]);
+    expect(readiness.issues).toEqual([{ serverName: "remote", requiresAuth: true, message: expect.any(String) }]);
+    expect(readiness.issues[0]?.message).not.toContain("challenge");
+  });
+  it("keeps a healthy server available while another server misses its readiness deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      state.stored.servers = [{ ...baseConfig, id: "slow" }, httpConfig];
+      state.connectionDelays.set("slow", new Promise(() => undefined));
+      const pending = collectMcpReadiness();
+      await vi.advanceTimersByTimeAsync(5001);
+      const readiness = await pending;
+      expect(readiness.tools.map(tool => tool.serverName)).toEqual(["remote"]);
+      expect(readiness.issues).toEqual([{ serverName: "demo", requiresAuth: false, message: expect.stringContaining("超时") }]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("renews on a rejected handshake at most once and only retries handshake/list", async () => {
+    state.stored.servers = [httpConfig];
+    state.authFailures.set("r1", "expired");
+    let renewals = 0;
+    state.onTokenLookup = (id, forced) => {
+      if (forced) { renewals++; state.authFailures.delete(id); return "renewed"; }
+      return "old";
+    };
+    const readiness = await collectMcpReadiness();
+    expect(renewals).toBe(1);
+    expect(readiness.issues).toEqual([]);
+    expect(readiness.tools).toHaveLength(1);
+    expect(state.callToolCalls).toEqual([]);
+    expect(state.clients.at(-1)?.config.headers?.Authorization).toBe("Bearer renewed");
+  });
+
+  it("shares initialization and tool enumeration across concurrent status/run requests", async () => {
+    state.stored.servers = [httpConfig];
+    await Promise.all([handler("mcp:list")(null), collectMcpReadiness(), enabledMcpTools()]);
+    expect(state.clients).toHaveLength(1);
+    expect(state.clients[0]?.connectCalls).toBe(1);
+    expect(state.clients[0]?.listToolsCalls).toBe(1);
+  });
+
 });

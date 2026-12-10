@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { screen } from "electron";
+import { desktopCapturer, screen, systemPreferences } from "electron";
 
 import type {
   AbilityProbe,
@@ -11,6 +12,7 @@ import type {
   CuaAgentBridge,
   CuaMouseButton,
   CuaScreenSize,
+  CuaScreenshotResult,
 } from "@zen/shared";
 
 import {
@@ -25,7 +27,7 @@ import {
   type ToolAvailability,
 } from "./commands";
 import { checkTools, ps1ScriptPath } from "./tool-probe";
-import { ensureSwiftTool } from "./swift-tools";
+import { defaultSwiftCacheRoot, ensureSwiftTool } from "./swift-tools";
 
 const execFileAsync = promisify(execFile);
 
@@ -76,6 +78,8 @@ func post(_ type: CGEventType, button: CGMouseButton, click: Int64 = 1) -> Void 
 }
 
 switch command {
+case "probe":
+    break
 case "move":
     post(.mouseMoved, button: .left)
 case "click":
@@ -103,10 +107,10 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 if ($Action -in @("move", "click", "dblclick", "rightclick", "middleclick")) {
-  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  Add-Type -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SetPhysicalCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);' -Name Native -Namespace ZenCua
   if ($X -ge 0 -and $Y -ge 0) {
-    [ZenCua.Native]::SetCursorPos($X, $Y) | Out-Null
+    if (-not [ZenCua.Native]::SetPhysicalCursorPos($X, $Y)) { throw "无法移动鼠标，请确认当前桌面可交互后重试" }
   }
   if ($Action -ne "move") {
     $down = 2; $up = 4
@@ -143,9 +147,54 @@ async function ensureCuaPs1(): Promise<string> {
 
 export class CuaService implements CuaAgentBridge {
   async status(): Promise<AbilityProbe> {
-    const tools = await checkTools(["swiftc", "powershell", "xdotool"]);
+    if (process.platform === "darwin" && !systemPreferences.isTrustedAccessibilityClient(false)) {
+      return { supported: false, reason: "请在系统设置 → 隐私与安全性 → 辅助功能中允许 Vela，然后重试" };
+    }
+    // Linux 的 xdotool 仅能控制 X11；XWayland 不能代表整个 Wayland 桌面可控。
+    if (process.platform === "linux") {
+      if (process.env.XDG_SESSION_TYPE === "wayland" || process.env.WAYLAND_DISPLAY) {
+        return { supported: false, reason: "Wayland 不支持当前 xdotool 桌面控制，请切换到 X11 会话后重试" };
+      }
+      if (!process.env.DISPLAY) {
+        return { supported: false, reason: "未连接 X11 显示会话（DISPLAY），请在桌面会话内启动 Vela" };
+      }
+    }
+    const names = process.platform === "darwin" ? ["swiftc", "osascript"]
+      : process.platform === "win32" ? ["powershell"] : ["xdotool"];
+    const tools = await checkTools(names);
     const availability: ToolAvailability = { ...tools, swift: tools["swiftc"] === true };
-    return resolveCuaBackend(process.platform, availability);
+    const probe = resolveCuaBackend(process.platform, availability);
+    if (!probe.supported) return probe;
+    if (process.platform === "darwin") {
+      if (!tools["osascript"]) return { supported: false, reason: "未找到 macOS osascript 键盘控制工具" };
+      const bin = await ensureSwiftTool("zen-cua", CUA_SWIFT_SOURCE);
+      if (!bin) return { supported: false, reason: "鼠标控制组件编译失败，请检查 Xcode 命令行工具后重启 Vela 重试" };
+      // 只检查辅助工具自身的 TCC 权限，不发送鼠标或键盘事件。
+      const result = await run(bin, ["probe"]);
+      if (!result.ok) return { supported: false, reason: result.error };
+    }
+    return probe;
+  }
+
+  async screenshot(): Promise<CuaScreenshotResult> {
+    try {
+      if (process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") !== "granted") {
+        return { ok: false, error: "请在系统设置 → 隐私与安全性 → 屏幕录制中允许 Vela，再重启应用后重试截图" };
+      }
+      const display = screen.getPrimaryDisplay();
+      const { width, height } = display.size;
+      const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width, height } });
+      const source = sources.find((item) => item.display_id === String(display.id)) ?? (sources.length === 1 ? sources[0] : undefined);
+      if (!source || source.thumbnail.isEmpty()) return { ok: false, error: "无法捕获主显示器，请检查屏幕共享权限和桌面会话后重试" };
+      const image = source.thumbnail.resize({ width, height });
+      const dir = join(defaultSwiftCacheRoot(), "screenshots");
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, `cua-${randomUUID()}.png`);
+      await writeFile(path, image.toPNG());
+      return { ok: true, path, width, height };
+    } catch {
+      return { ok: false, error: "桌面截图失败，请检查屏幕录制/共享授权及显示会话后重试" };
+    }
   }
 
   async screenSize(): Promise<CuaScreenSize> {
@@ -161,6 +210,8 @@ export class CuaService implements CuaAgentBridge {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return { ok: false, error: "坐标不合法" };
     }
+    const probe = await this.status();
+    if (!probe.supported) return { ok: false, error: probe.reason };
     if (process.platform === "darwin") {
       const bin = await ensureSwiftTool("zen-cua", CUA_SWIFT_SOURCE);
       if (!bin) {
@@ -170,13 +221,21 @@ export class CuaService implements CuaAgentBridge {
     }
     if (process.platform === "win32") {
       const script = await ensureCuaPs1();
-      return run("powershell.exe", ps1MouseArgs(script, "move", x, y));
+      const point = physicalPoint(x, y);
+      return run("powershell.exe", ps1MouseArgs(script, "move", point.x, point.y));
     }
-    return run("xdotool", buildXdotoolMouseArgs("move", x, y));
+    const point = physicalPoint(x, y);
+    return run("xdotool", buildXdotoolMouseArgs("move", point.x, point.y));
   }
 
   async mouseClick(button?: CuaMouseButton, x?: number, y?: number): Promise<CuaActionResult> {
+    if ((x == null) !== (y == null) || (x != null && (!Number.isFinite(x) || !Number.isFinite(y)))) {
+      return { ok: false, error: "点击坐标需同时提供有效的 x 和 y" };
+    }
     const action = CUA_MOUSE_ACTIONS[button ?? "left"];
+    if (!action) return { ok: false, error: "鼠标按键不合法" };
+    const probe = await this.status();
+    if (!probe.supported) return { ok: false, error: probe.reason };
     if (process.platform === "darwin") {
       const bin = await ensureSwiftTool("zen-cua", CUA_SWIFT_SOURCE);
       if (!bin) {
@@ -191,13 +250,12 @@ export class CuaService implements CuaAgentBridge {
     if (process.platform === "win32") {
       const script = await ensureCuaPs1();
       // x/y 缺省用 -1 哨兵：ps1 内跳过 SetCursorPos，在当前位置点击
-      return run(
-        "powershell.exe",
-        ps1MouseArgs(script, action, x ?? -1, y ?? -1),
-      );
+      const point = x != null && y != null ? physicalPoint(x, y) : { x: -1, y: -1 };
+      return run("powershell.exe", ps1MouseArgs(script, action, point.x, point.y));
     }
     if (x != null && y != null) {
-      return run("xdotool", buildXdotoolMouseArgs("click", x, y, button ?? "left"));
+      const point = physicalPoint(x, y);
+      return run("xdotool", buildXdotoolMouseArgs("click", point.x, point.y, button ?? "left"));
     }
     const buttonNumber = button === "right" ? 3 : button === "middle" ? 2 : 1;
     return run("xdotool", ["click", String(buttonNumber)]);
@@ -208,6 +266,8 @@ export class CuaService implements CuaAgentBridge {
     if (!input) {
       return { ok: false, error: "没有可输入的文本" };
     }
+    const probe = await this.status();
+    if (!probe.supported) return { ok: false, error: probe.reason };
     if (process.platform === "darwin") {
       return run("osascript", ["-e", buildAppleScriptTypeScript(input)]);
     }
@@ -230,6 +290,8 @@ export class CuaService implements CuaAgentBridge {
   }
 
   async keyboardKey(key: string): Promise<CuaActionResult> {
+    const probe = await this.status();
+    if (!probe.supported) return { ok: false, error: probe.reason };
     if (process.platform === "darwin") {
       const built = buildAppleScriptKeyScript(key);
       if ("error" in built) {
@@ -265,8 +327,22 @@ export class CuaService implements CuaAgentBridge {
 
   /** agent-core 桥接入口（runAgentRequest 注入；cuaEnabled 总开关控制） */
   bridge(): CuaAgentBridge {
-    return this;
+    // IPC broker 仅传递显式可枚举的方法名；包装器同时保留服务实例的 this。
+    return {
+      status: () => this.status(),
+      screenSize: () => this.screenSize(),
+      screenshot: () => this.screenshot(),
+      mouseMove: (x, y) => this.mouseMove(x, y),
+      mouseClick: (button, x, y) => this.mouseClick(button, x, y),
+      keyboardType: (text) => this.keyboardType(text),
+      keyboardKey: (key) => this.keyboardKey(key),
+    };
   }
+}
+
+/** Windows / Linux 原生后端使用物理像素；截图与公开工具统一使用 DIP。 */
+function physicalPoint(x: number, y: number): { x: number; y: number } {
+  return screen.dipToScreenPoint({ x: Math.round(x), y: Math.round(y) });
 }
 
 function ps1MouseArgs(script: string, action: string, x: number, y: number): string[] {
@@ -293,7 +369,9 @@ async function run(command: string, args: string[]): Promise<CuaActionResult> {
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : "桌面操作执行失败",
+      error: error instanceof Error && "stderr" in error && typeof error.stderr === "string" && error.stderr.trim()
+        ? error.stderr.trim()
+        : "桌面操作执行失败，请检查系统权限和桌面会话后重试",
     };
   }
 }

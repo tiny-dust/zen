@@ -1,0 +1,135 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useManagedServicesStore } from "./managed-services";
+
+beforeEach(() => setActivePinia(createPinia()));
+afterEach(() => vi.unstubAllGlobals());
+const instance = (workspaceId: string, consumers = ["one", "two"]) => ({ id: workspaceId, workspaceId, definitionId: "auth", name: "Auth", command: "node auth.js", repositoryPath: "/auth", cwd: "/auth", status: "ready" as const, ports: [3000], pids: [42], creatorSessionId: "one", consumers, output: "Listening", startedAt: 1, configurationKey: "v1" });
+const ok = <T>(value: T) => ({ ok: true as const, value });
+
+it("refreshes a restarted instance while preserving all shared consumers", async () => {
+  let restarted = false;
+  vi.stubGlobal("zen", { managedServices: {
+    definitions: async () => ok([]),
+    list: async () => ok([{ ...instance("workspace"), pids: restarted ? [99] : [42] }]),
+    restart: async ({ instanceId }: { instanceId: string }) => {
+      if (instanceId !== "workspace") throw new Error("Wrong instance");
+      restarted = true;
+      return ok({ ...instance("workspace"), pids: [99] });
+    },
+  } });
+  const store = useManagedServicesStore();
+  await store.load("workspace");
+  expect(await store.restart("workspace")).toBe(true);
+  expect(store.instances[0]?.pids).toEqual([99]);
+  expect(store.instances[0]?.consumers).toEqual(["one", "two"]);
+});
+
+it("keeps another workspace and late snapshots out of the selected service list", async () => {
+  let resolve!: (value: ReturnType<typeof ok<ReturnType<typeof instance>[]>>) => void;
+  const late = new Promise<ReturnType<typeof ok<ReturnType<typeof instance>[]>>>((done) => { resolve = done; });
+  vi.stubGlobal("zen", { managedServices: { definitions: async () => ok([]), list: ({ workspaceId }: { workspaceId: string }) => workspaceId === "old" ? late : Promise.resolve(ok([instance("new"), instance("foreign")])) } });
+  const store = useManagedServicesStore();
+  const first = store.load("old");
+  await store.load("new");
+  resolve(ok([instance("old")]));
+  await first;
+  expect(store.instances.map((item) => item.workspaceId)).toEqual(["new"]);
+});
+
+it("shows shared consumers and keeps the other consumer after releasing the current one", async () => {
+  let consumers = ["one", "two"];
+  vi.stubGlobal("zen", { managedServices: {
+    definitions: async () => ok([]), list: async () => ok([instance("workspace", consumers)]),
+    release: async ({ consumerId }: { consumerId: string }) => { consumers = consumers.filter((id) => id !== consumerId); return ok(undefined); },
+  } });
+  const store = useManagedServicesStore();
+  await store.load("workspace");
+  expect(store.instances[0]?.consumers).toEqual(["one", "two"]);
+  await store.release("workspace", "one");
+  expect(store.instances[0]?.consumers).toEqual(["two"]);
+  expect(store.instances[0]?.output).toBe("Listening");
+});
+
+it("surfaces startup/cleanup failures without hiding the instance", async () => {
+  vi.stubGlobal("zen", { managedServices: {
+    definitions: async () => ok([]), list: async () => ok([instance("workspace")]),
+    acquire: async () => ({ ok: false, code: "cleanup-unconfirmed", error: "Process cleanup unconfirmed" }),
+  } });
+  const store = useManagedServicesStore();
+  await store.load("workspace");
+  expect(await store.acquire("auth", "one")).toBe(false);
+  expect(store.error).toBe("Process cleanup unconfirmed");
+  expect(store.instances).toHaveLength(1);
+});
+
+it("does not publish an old action failure after its refresh crosses workspace scopes", async () => {
+  let resolve!: (value: ReturnType<typeof ok<ReturnType<typeof instance>[]>>) => void;
+  const refresh = new Promise<ReturnType<typeof ok<ReturnType<typeof instance>[]>>>((done) => { resolve = done; });
+  let oldLoads = 0;
+  vi.stubGlobal("zen", { managedServices: {
+    definitions: async () => ok([]),
+    list: ({ workspaceId }: { workspaceId: string }) => workspaceId === "old" && ++oldLoads > 1 ? refresh : Promise.resolve(ok([instance(workspaceId)])),
+    acquire: async () => ({ ok: false, code: "startup-failed", error: "Old startup error" }),
+  } });
+  const store = useManagedServicesStore();
+  await store.load("old");
+  const action = store.acquire("auth", "one");
+  await Promise.resolve();
+  await store.load("new");
+  resolve(ok([instance("old")]));
+  await action;
+  expect(store.workspaceId).toBe("new");
+  expect(store.error).toBe("");
+  expect(store.instances.map((item) => item.workspaceId)).toEqual(["new"]);
+});
+
+it("keeps a validation refusal inline and allows a successful retry without failing the workspace", async () => {
+  const restart = vi.fn().mockResolvedValueOnce({ ok: false, code: "validation-protected", error: "Second chat is validating until 12:15" }).mockResolvedValueOnce(ok(instance("workspace")));
+  vi.stubGlobal("zen", { managedServices: { definitions: async () => ok([]), list: async () => ok([instance("workspace")]), restart } });
+  const store = useManagedServicesStore(); await store.load("workspace");
+  expect(await store.restart("workspace", "one")).toBe(false);
+  expect(store.error).toBe(""); expect(store.actionErrors.workspace).toContain("Second chat");
+  expect(await store.restart("workspace", "one")).toBe(true);
+  expect(store.actionErrors.workspace).toBe("");
+  expect(restart).toHaveBeenLastCalledWith({ instanceId: "workspace", sessionId: "one" });
+});
+
+it("retains independent workspace snapshots and replaces every cached workspace on a global event", async () => {
+  let publish!: (items: ReturnType<typeof instance>[]) => void;
+  vi.stubGlobal("zen", { managedServices: {
+    definitions: async () => ok([]), list: async ({ workspaceId }: { workspaceId: string }) => ok([instance(workspaceId)]),
+    onChange: (callback: typeof publish) => { publish = callback; return () => {}; },
+  } });
+  const store = useManagedServicesStore(); store.bindEvents();
+  await store.load("chat-workspace"); await store.load("board-workspace");
+  expect(store.instancesForWorkspace("chat-workspace").map((item) => item.id)).toEqual(["chat-workspace"]);
+  expect(store.instancesForWorkspace("board-workspace").map((item) => item.id)).toEqual(["board-workspace"]);
+  publish([{ ...instance("chat-workspace"), output: "Updated chat service" }, instance("board-workspace")]);
+  expect(store.instancesForWorkspace("chat-workspace")[0]?.output).toBe("Updated chat service");
+  publish([instance("board-workspace")]);
+  expect(store.instancesForWorkspace("chat-workspace")).toEqual([]);
+  store.dispose();
+});
+
+it("refreshes the acted-on workspace without changing the board target", async () => {
+  const list = vi.fn(async ({ workspaceId }: { workspaceId: string }) => ok([instance(workspaceId)]));
+  vi.stubGlobal("zen", { managedServices: { definitions: async () => ok([]), list, restart: async () => ok(instance("chat")) } });
+  const store = useManagedServicesStore(); await store.load("chat"); await store.load("board");
+  expect(await store.restart("chat", "one")).toBe(true);
+  expect(store.workspaceId).toBe("board");
+  expect(store.instances.map((item) => item.id)).toEqual(["board"]);
+  expect(list).toHaveBeenLastCalledWith({ workspaceId: "chat" });
+  expect(store.instancesForWorkspace("chat")).toHaveLength(1);
+});
+
+it("caches a late chat snapshot without replacing the board's selected workspace", async () => {
+  let resolve!: (value: ReturnType<typeof ok<ReturnType<typeof instance>[]>>) => void;
+  const chatSnapshot = new Promise<ReturnType<typeof ok<ReturnType<typeof instance>[]>>>((done) => { resolve = done; });
+  vi.stubGlobal("zen", { managedServices: { definitions: async () => ok([]), list: ({ workspaceId }: { workspaceId: string }) => workspaceId === "chat" ? chatSnapshot : Promise.resolve(ok([instance("board")])) } });
+  const store = useManagedServicesStore(); const chat = store.load("chat"); await store.load("board");
+  resolve(ok([instance("chat")])); await chat;
+  expect(store.instancesForWorkspace("chat")).toHaveLength(1);
+  expect(store.instances.map((item) => item.id)).toEqual(["board"]);
+  expect(store.workspaceId).toBe("board");
+});

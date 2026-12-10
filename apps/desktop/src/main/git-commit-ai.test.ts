@@ -24,7 +24,7 @@ vi.mock("./git-exec", () => ({
 
 import { completeOnce } from "./model-api";
 import { git } from "./git-exec";
-import { planBatches } from "./git-commit-ai";
+import { fallbackCommitMessage, planBatches } from "./git-commit-ai";
 
 const completeOnceMock = vi.mocked(completeOnce);
 const gitMock = vi.mocked(git);
@@ -37,6 +37,15 @@ function reset() {
 }
 
 beforeEach(reset);
+
+describe("fallback commit message", () => {
+  it("preserves the first filename character and spaces in porcelain paths", async () => {
+    gitMock.mockResolvedValueOnce(" M feature.txt\n");
+    expect(await fallbackCommitMessage("/repo", ["feature.txt"])).toBe("chore: update feature.txt");
+    gitMock.mockResolvedValueOnce(" M leading space.txt\n");
+    expect(await fallbackCommitMessage("/repo", ["leading space.txt"])).toBe("chore: update leading space.txt");
+  });
+});
 
 describe("planBatches", () => {
   it("AI 规划成功：返回模型批次，遗留文件补收尾批次", async () => {

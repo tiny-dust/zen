@@ -1132,8 +1132,9 @@ describe("WorkIntegrationPage", () => {
     expect(badges[0]?.find("[data-project-item-status]").text()).toContain("进行中");
     expect(badges[1]?.text()).toContain("缺陷");
     expect(badges[1]?.find("[data-project-item-status]").text()).toContain("待修复");
-    // 与分类徽标同一套视觉：圆角描边 + 现有颜色令牌
-    expect(badges[0]?.classes()).toContain("rounded-full");
+    // 与分类徽标复用统一 Tag，并保留现有颜色令牌
+    expect(badges[0]?.attributes("data-slot")).toBe("tag");
+    expect(badges[0]?.attributes("data-size")).toBe("compact");
     expect(badges[0]?.classes().join(" ")).toContain("border-[var(--color-line)]");
 
     wrapper.unmount();

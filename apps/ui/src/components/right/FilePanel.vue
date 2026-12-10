@@ -78,26 +78,15 @@ function onSplitResize(size: number) {
  * 公共区会话没有工作区，Agent 把文件写在会话缓存目录；文件面板必须用同一个根，
  * 否则引用是相对路径、FileViewer 拿不到 root 就会显示空白。
  */
-const sessionRoot = ref("");
 watch(
   () => chatStore.sessionId,
-  async (id) => {
-    if (!id) {
-      sessionRoot.value = "";
-      return;
-    }
-    const root = await window.zen?.session.root?.(id).catch(() => null);
-    sessionRoot.value = root ?? "";
-  },
+  (id) => { if (id) void worktreeStore.load(id).catch(() => undefined); },
   { immediate: true },
 );
-
-const treeRoot = computed(() =>
-  pickPanelRoot(
-    worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)),
-    sessionRoot.value,
-  ),
-);
+const treeRoot = computed(() => pickPanelRoot(
+  worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)),
+  "",
+));
 const fileCount = computed(() => files.value.filter((item) => !item.isDir).length);
 
 const tree = computed<FileNode[]>(() => {
@@ -141,6 +130,11 @@ function sortNodes(nodes: FileNode[]) {
   }
 }
 
+async function reload() {
+  await worktreeStore.load(chatStore.sessionId).catch(() => undefined);
+  await load();
+}
+
 async function load() {
   const zen = window.zen;
   const root = treeRoot.value;
@@ -150,9 +144,10 @@ async function load() {
   }
   loading.value = true;
   try {
-    files.value = await zen.workspace.listFiles(root);
+    const found = await zen.workspace.listFiles(root);
+    if (treeRoot.value === root) files.value = found;
   } finally {
-    loading.value = false;
+    if (treeRoot.value === root) loading.value = false;
   }
 }
 
@@ -209,10 +204,11 @@ watch(
   () => {
     selected.value = "";
     selectedLine.value = undefined;
+    files.value = [];
     expanded.value = new Set([""]);
     void load();
   },
-  { immediate: true },
+  { immediate: true, flush: "sync" },
 );
 
 /** Agent 写文件后自动刷新树与当前预览（本地有未保存修改时不覆盖） */
@@ -234,6 +230,7 @@ function onViewerDirty(dirty: boolean) {
 }
 
 async function saveViewer() {
+  if (!treeRoot.value) return;
   viewerSaving.value = true;
   const ok = await viewerRef.value?.save();
   viewerSaving.value = false;
@@ -475,7 +472,7 @@ async function confirmDelete() {
           size="icon-xs"
           :aria-label="t('panels.refreshFileList')"
           :title="t('panels.refresh')"
-          @click="load"
+          @click="reload"
         >
           <RefreshCw :class="loading ? 'animate-spin' : ''" />
         </Button>
@@ -490,7 +487,8 @@ async function confirmDelete() {
         <!-- 树空白处右键 = 粘贴到工作区根（无缓冲时禁用）；行内右键由 FileTreeNode 自带菜单处理 -->
         <ContextMenuTrigger as-child>
           <div class="flex min-h-0 flex-1 flex-col">
-            <p v-if="!treeRoot" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
+            <p v-if="worktreeStore.rootError(chatStore.sessionId)" class="m-0 px-1 text-[12px] text-[var(--color-err)]" role="alert">{{ worktreeStore.rootError(chatStore.sessionId) }}</p>
+            <p v-else-if="!treeRoot" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
               {{ t("panels.workspaceUnbound") }}
             </p>
             <p
@@ -576,6 +574,7 @@ async function confirmDelete() {
           v-else
           :key="`viewer-${treeRoot}-${selected}`"
           ref="viewerRef"
+          :can-write="(root) => root === treeRoot && !worktreeStore.rootBlocked(chatStore.sessionId)"
           :path="selected"
           :root="treeRoot"
           :line="selectedLine"

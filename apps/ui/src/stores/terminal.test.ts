@@ -235,3 +235,65 @@ describe("关闭终端不被主进程拖住", () => {
     expect(kill).toHaveBeenCalledWith("1");
   });
 });
+
+it("isolates aggregate workcopy terminals from source PTYs even for the same session", async () => {
+  const { useWorkspaceStore } = await import("@/stores/workspace");
+  const { useSessionWorktreeStore } = await import("@/stores/session-worktree");
+  let root = "/source";
+  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async () => root }, terminal: { write: vi.fn() } });
+  const chat = useChatStore(); chat.sessionId = "a"; chat.sessionWorkspaceId = "workspace";
+  useWorkspaceStore().groups = [{ id: "workspace", name: "Source", path: "/source", kind: "workspace", pinned: false, archived: false, createdAt: 1, sessions: [] }];
+  const worktrees = useSessionWorktreeStore();
+  await worktrees.load("a");
+  const terminal = useTerminalStore();
+  terminal.bindWorkspaceScope("workspace");
+  terminal.sessions = [termOf("source-pty")]; terminal.activeId = "source-pty";
+  root = "/copies/a";
+  await worktrees.load("a");
+  await terminal.write("echo wrong", "source-pty");
+  expect(window.zen!.terminal.write).not.toHaveBeenCalled();
+  terminal.bindWorkspaceScope("workspace");
+  expect(terminal.sessions).toEqual([]);
+  terminal.sessions = [termOf("copy-pty")]; terminal.activeId = "copy-pty";
+  root = "/source";
+  await worktrees.load("a");
+  terminal.bindWorkspaceScope("workspace");
+  expect(terminal.sessions.map((item) => item.id)).toEqual(["source-pty"]);
+});
+
+it("does not create, attach or open an external terminal after host root resolution fails", async () => {
+  const { useSessionWorktreeStore } = await import("@/stores/session-worktree");
+  const create = vi.fn(); const external = vi.fn();
+  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async () => { throw new Error("Missing aggregate checkout"); } }, terminal: { shell: async () => ({ path: "sh", args: [], label: "sh" }), create, openExternal: external } });
+  const chat = useChatStore(); chat.sessionId = "a";
+  const roots = useSessionWorktreeStore();
+  await expect(roots.load("a")).rejects.toThrow("Missing aggregate checkout");
+  const terminal = useTerminalStore();
+  await terminal.start();
+  await terminal.openExternal();
+  expect(create).not.toHaveBeenCalled();
+  expect(external).not.toHaveBeenCalled();
+  expect(terminal.error).toContain("Missing aggregate checkout");
+});
+
+it("a newly started aggregate terminal attaches to its actual root bucket before App rebinding", async () => {
+  const { useWorkspaceStore } = await import("@/stores/workspace");
+  const { useSessionWorktreeStore } = await import("@/stores/session-worktree");
+  let root = "/source";
+  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async () => root }, terminal: {
+    shell: async () => ({ path: "sh", args: [], label: "sh" }),
+    create: async ({ cwd }: { cwd: string }) => { if (cwd !== "/copies/a") throw new Error("Wrong root"); return { ok: true, session: termOf("copy-pty") }; },
+  } });
+  const chat = useChatStore(); chat.sessionId = "a"; chat.sessionWorkspaceId = "workspace";
+  useWorkspaceStore().groups = [{ id: "workspace", name: "Source", path: "/source", kind: "workspace", pinned: false, archived: false, createdAt: 1, sessions: [] }];
+  const roots = useSessionWorktreeStore();
+  await roots.load("a");
+  const terminal = useTerminalStore(); terminal.bindWorkspaceScope("workspace");
+  terminal.sessions = [termOf("source-pty")]; terminal.activeId = "source-pty";
+  root = "/copies/a";
+  await roots.load("a");
+  await terminal.start();
+  expect(terminal.sessions.map((item) => item.id)).toEqual(["copy-pty"]);
+  terminal.bindWorkspaceScope("workspace");
+  expect(terminal.sessions.map((item) => item.id)).toEqual(["copy-pty"]);
+});

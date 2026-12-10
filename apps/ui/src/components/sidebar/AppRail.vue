@@ -3,6 +3,7 @@ import {
   IconBell as Bell,
   IconBoxMultiple as Blocks,
   IconChecklist as Checklist,
+  IconFolderCog as FolderCog,
   IconMessage as Messages,
   IconPlug as McpConnector,
   IconRobot as Robot,
@@ -19,9 +20,12 @@ import ExternalEndpointRail from "@/components/sidebar/ExternalEndpointRail.vue"
 import UserBlock from "@/components/sidebar/UserBlock.vue";
 import { Button } from "@/components/ui/button";
 import { useActivityInboxStore } from "@/stores/activity-inbox";
+import { useChatStore } from "@/stores/chat";
 import { NAV_RAIL_W, useLayoutStore } from "@/stores/layout";
 import { useSettingsStore } from "@/stores/settings";
 import { useWorkbenchPageStore, type WorkbenchPage } from "@/stores/workbench-page";
+import { useRightPanelStore } from "@/stores/right-panel";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 /**
  * 70px 常驻分类轨道（对齐 nomi 的 .rail）：分类入口在内容区切页，不弹窗；
@@ -39,11 +43,23 @@ interface RailEntry {
 
 const { t } = useI18n();
 const pageStore = useWorkbenchPageStore();
+const rightPanel = useRightPanelStore();
 const settingsStore = useSettingsStore();
 const activityInbox = useActivityInboxStore();
 const { page } = storeToRefs(pageStore);
-const { leftCollapsed } = storeToRefs(useLayoutStore());
+const { leftCollapsed, rightCollapsed } = storeToRefs(useLayoutStore());
 const { pendingCount } = storeToRefs(activityInbox);
+
+const chatStore = useChatStore();
+const workspaceStore = useWorkspaceStore();
+
+/** 工作区管理目标：当前会话所属工作区 → 上次打开 → 当前激活；公共区没有目录，不算目标 */
+const workspaceTarget = computed(() => {
+  const known = workspaceStore.groups.filter((group) => group.kind !== "common" && !group.archived);
+  const preferred = [chatStore.sessionWorkspaceId, pageStore.workspaceId, workspaceStore.activeId];
+  const hit = preferred.find((id) => !!id && known.some((group) => group.id === id));
+  return hit ?? known[0]?.id ?? "";
+});
 
 const entries = computed<RailEntry[]>(() => [
   { page: "fleet", icon: Robot, label: t("shell.fleetBoard") },
@@ -87,6 +103,28 @@ function isActive(target: WorkbenchPage) {
     <span class="my-1 h-px w-8 flex-none bg-[var(--color-line-soft)]" aria-hidden="true" />
 
     <div class="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden">
+      <!-- 工作区管理与环境信息共用右栏入口，中央对话保持可用。 -->
+      <Button
+        variant="ghost"
+        size="icon"
+        class="relative size-9 flex-none"
+        :class="
+          rightPanel.activeTab?.kind === 'workspace' && !rightCollapsed
+            ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+            : 'text-[var(--color-mut)]'
+        "
+        :aria-label="t('workspaceManagement.title')"
+        :title="t('workspaceManagement.manage')"
+        :aria-pressed="rightPanel.activeTab?.kind === 'workspace' && !rightCollapsed"
+        :disabled="!workspaceTarget"
+        data-testid="rail-workspace"
+        @click="pageStore.openWorkspace(workspaceTarget)"
+      >
+        <FolderCog :size="22" class="size-[22px]" aria-hidden="true" />
+      </Button>
+
+      <span class="my-1 h-px w-8 flex-none bg-[var(--color-line-soft)]" aria-hidden="true" />
+
       <!-- 会话面板收起时：悬停「最近会话」浮出可点列表 -->
       <CollapsedSessionPeek v-if="leftCollapsed" />
 

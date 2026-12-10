@@ -280,7 +280,7 @@ describe("MessageBubble 文件引用", () => {
       },
     };
     const wrapper = mountUserWithAttachment();
-    await wrapper.get(".file-label").trigger("contextmenu");
+    await wrapper.get("[data-slot=tag]").trigger("contextmenu");
     await flushPromises();
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim());
     expect(items).toEqual(["打开文件", "在 Finder 中显示"]);
@@ -342,7 +342,7 @@ describe("MessageBubble 文件引用", () => {
     expect(img.attributes("src")).toBe("data:image/png;base64,QUJD");
     // 图片走缩略图后正文里不再出现 $shot.png；非图片附件保持 chip
     expect(wrapper.text()).not.toContain("$shot.png");
-    expect(wrapper.find(".file-label").exists()).toBe(true);
+    expect(wrapper.find("[data-slot=tag]").exists()).toBe(true);
     // 点击缩略图在右侧面板打开
     await img.trigger("click");
     expect(revealFile).toHaveBeenCalledWith("/tmp/upload/shot.png");
@@ -361,7 +361,7 @@ describe("MessageBubble 文件引用", () => {
     });
     await flushPromises();
     expect(wrapper.find("img.max-h-40").exists()).toBe(false);
-    expect(wrapper.find(".file-label").exists()).toBe(true);
+    expect(wrapper.find("[data-slot=tag]").exists()).toBe(true);
     wrapper.unmount();
   });
 });
@@ -401,6 +401,17 @@ describe("会话详细程度对思考块的影响", () => {
 });
 
 describe("MessageBubble 阶段归属标注", () => {
+  it("助手正文连续展示，不重复头像与角色标题，模型仍可检查", () => {
+    const wrapper = mountMessage({
+      id: "plain-assistant", role: "assistant", content: "检查完成", createdAt: 1,
+      meta: { model: "Reasoner" }, parts: [{ type: "text", text: "检查完成" }],
+    });
+    expect(wrapper.find("img").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Vela");
+    expect(wrapper.text()).toContain("Reasoner");
+    wrapper.unmount();
+  });
+
   it("meta 带 phase/model 时显示 P · 计划 与实际模型名", () => {
     const wrapper = mountMessage({
       id: "phase-plan",

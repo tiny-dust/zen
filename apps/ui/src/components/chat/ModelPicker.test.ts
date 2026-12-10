@@ -101,7 +101,7 @@ describe("ModelPicker 小屏头像组", () => {
     wrapper.unmount();
   });
 
-  it("P/A 双模型开启时叠放两个品牌图标，关闭时仍是一个", async () => {
+  it("P/A 使用同一供应商和模型时只展示一次，阶段配置保持可用", async () => {
     const chat = useChatStore();
     // 显式关闭 P/A：只有一个图标（新会话现在默认开启）
     await chat.setPairMode(false);
@@ -109,11 +109,29 @@ describe("ModelPicker 小屏头像组", () => {
     expect(single.findAllComponents(VendorLogo).length).toBe(1);
     single.unmount();
 
-    // 本会话开启 P/A → 双模型头像组
+    // P/A 开启且两段模型相同，保持单个图标。
     await chat.setPairMode(true);
     const dual = mount(ModelPicker, { props: { compact: true } });
-    expect(dual.findAllComponents(VendorLogo).length).toBe(2);
+    expect(dual.findAllComponents(VendorLogo).length).toBe(1);
     dual.unmount();
+    const full = mount(ModelPicker);
+    expect(full.get("button").text()).toBe("Reasoner");
+    expect(chat.pairMode).toBe(true);
+    await full.get("button").trigger("click");
+    await buttonByText(full, "P/A").trigger("click");
+    expect(full.find("button[aria-label='编辑计划模型']").exists()).toBe(true);
+    expect(full.find("button[aria-label='编辑执行模型']").exists()).toBe(true);
+    full.unmount();
+  });
+
+  it("同名模型来自不同供应商时仍展示两个阶段", async () => {
+    useModelsStore().providers = [provider, { ...provider, id: "p2", name: "Other" }];
+    const chat = useChatStore();
+    chat.planModel = { providerId: "p1", modelId: "m1" };
+    chat.actModel = { providerId: "p2", modelId: "m1" };
+    const wrapper = mount(ModelPicker, { props: { compact: true } });
+    expect(wrapper.findAllComponents(VendorLogo)).toHaveLength(2);
+    wrapper.unmount();
   });
 });
 
@@ -221,10 +239,9 @@ describe("ModelPicker P/A 二级 tab", () => {
     await flushPromises();
     expect(chat.pairMode).toBe(true);
     expect(switchRow().text()).toContain("已开启");
-    // 触发器标出两段：P · / A ·，只显示生效模型，不再标「默认」来源
-    const trigger = wrapper.get("button[aria-label^='计划 ']");
-    expect(trigger.text()).toContain("P ·");
-    expect(trigger.text()).toContain("A ·");
+    // 两段相同，触发器只显示一次；开关与阶段数据保持开启。
+    const trigger = wrapper.get("button[aria-label='模型：Reasoner']");
+    expect(trigger.text()).toBe("Reasoner");
     expect(trigger.text()).not.toContain("默认");
     wrapper.unmount();
   });

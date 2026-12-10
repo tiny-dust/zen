@@ -4,6 +4,10 @@ const { execFileMock } = vi.hoisted(() => ({
   execFileMock: vi.fn(),
 }));
 
+vi.mock("../workspace-control", () => ({
+  createMutationBridge: () => ({ begin: async () => "token", finish: async () => undefined }),
+  withWorkspaceMutation: async (_request: unknown, action: () => Promise<unknown>) => action(),
+}));
 vi.mock("node:child_process", () => ({ execFile: execFileMock }));
 
 import { checkoutBranch, commitAll, isSafeBranchName, listBranches } from "./git-ops";

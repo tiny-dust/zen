@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { parseNpxCommand } from "@/lib/mcp-npx-command";
@@ -371,20 +371,21 @@ function endpointText(config: McpServerConfig): string {
         {{ t("settings.mcp.presetsDesc") }}
       </p>
       <div class="flex flex-wrap gap-1.5">
-        <Button
+        <Tag
+          as="button"
+          type="button"
+          size="default"
           v-for="preset in MCP_SERVER_PRESETS"
           :key="preset.id"
-          variant="ghost"
-          class="group h-auto flex items-center gap-1.5 rounded-full border border-[var(--color-line)] px-2.5 py-1 text-left text-[11px] font-normal text-[var(--color-mut)] transition-colors hover:border-[var(--color-txt-dim)] hover:text-[var(--color-txt)] hover:bg-transparent dark:hover:bg-transparent"
+          variant="outline"
+          class="group text-[var(--color-mut)] hover:border-[var(--color-txt-dim)] hover:text-[var(--color-txt)]"
           :title="`${preset.description}${preset.requires?.length ? `（${preset.requires.join('；')}）` : ''}`"
           @click="applyPreset(preset)"
         >
-          <Wand2 :size="11" class="flex-none opacity-60 group-hover:opacity-100" />
-          <span class="font-medium">{{ preset.name }}</span>
-          <span class="text-[10px] text-[var(--color-dim)]">
-            {{ transportLabel(preset.transport) }}
-          </span>
-        </Button>
+          <template #icon><Wand2 class="opacity-60 group-hover:opacity-100" /></template>
+          {{ preset.name }}
+          <template #meta>{{ transportLabel(preset.transport) }}</template>
+        </Tag>
       </div>
     </section>
 
@@ -412,7 +413,7 @@ function endpointText(config: McpServerConfig): string {
           class="flex items-center gap-2 rounded-lg border border-[var(--color-line-soft)] px-2.5 py-1.5"
         >
           <span class="text-[12px] font-medium text-[var(--color-txt)]">{{ item.config.name }}</span>
-          <Badge variant="outline" class="flex-none text-[10px]">{{ item.source }}</Badge>
+          <Tag size="compact" variant="outline" class="flex-none">{{ item.source }}</Tag>
           <span
             class="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]"
             :title="item.sourcePath"
@@ -428,7 +429,7 @@ function endpointText(config: McpServerConfig): string {
           >
             <Download :size="12" data-icon="inline-start" />{{ t("settings.mcp.import") }}
           </Button>
-          <Badge v-else variant="secondary" class="flex-none text-[10px]">{{ t("settings.mcp.importedTag") }}</Badge>
+          <Tag size="compact" v-else variant="secondary" class="flex-none">{{ t("settings.mcp.importedTag") }}</Tag>
         </div>
       </div>
     </section>
@@ -461,9 +462,9 @@ function endpointText(config: McpServerConfig): string {
         <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">
           {{ editingId ? t("settings.mcp.editService") : t("settings.mcp.addService") }}
         </h3>
-        <Badge v-if="appliedPreset" variant="secondary" class="text-[10px]">
+        <Tag size="compact" v-if="appliedPreset" variant="secondary">
           {{ t("settings.mcp.presetBadge", { name: appliedPreset.name }) }}
-        </Badge>
+        </Tag>
       </div>
       <p v-if="appliedPreset" class="m-0 text-[11px] text-[var(--color-mut)]">
         {{ appliedPreset.description }}
@@ -546,12 +547,12 @@ function endpointText(config: McpServerConfig): string {
           <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
             {{ item.config.name }}
           </span>
-          <Badge variant="outline" class="text-[10px]">
+          <Tag size="compact" variant="outline">
             {{ transportLabel(item.config.transport) }}
-          </Badge>
-          <Badge :variant="stateBadge(item.state)" class="text-[10px]">
+          </Tag>
+          <Tag size="compact" :variant="stateBadge(item.state)">
             {{ stateLabel(item.state) }}
-          </Badge>
+          </Tag>
           <span class="min-w-0 flex-1" />
           <Button
             variant="ghost"

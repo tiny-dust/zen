@@ -5,11 +5,15 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const state = { root: "" };
+const state = vi.hoisted(() => ({ root: "", denied: false, begin: vi.fn(), active: undefined as (() => boolean) | undefined }));
+vi.mock("./managed-services-ipc", () => ({ createManagedServiceBridge: (_consumerId: string, _sessionId: string, options: { isRunActive: () => boolean }) => { state.active = options.isRunActive; return { acquire: vi.fn(), release: vi.fn(), beginRun: state.begin }; } }));
+vi.mock("./workspace-control", () => ({ createMutationBridge: () => ({
+  begin: async () => { if (state.denied) throw new Error("repository occupied"); return "token"; }, finish: async () => undefined,
+}) }));
 
 vi.mock("./workspace-db", () => ({ getSession: () => undefined, getWorkspace: () => undefined }));
 vi.mock("./session-worktree", () => ({ resolveSessionWorktreeRoot: async () => null }));
-vi.mock("./mcp-ipc", () => ({ enabledMcpTools: async () => [] }));
+vi.mock("./mcp-ipc", () => ({ enabledMcpTools: async () => [], collectMcpReadiness: async () => ({ tools: [], issues: [] }) }));
 vi.mock("./zen-dir", () => ({
   sessionCacheDir: () => state.root,
   loadAgentSettings: async () => ({ sandboxMode: "off" }),
@@ -29,9 +33,31 @@ afterAll(async () => {
 const noOutput = () => undefined;
 
 describe("workflow effects", () => {
+  it("starts its run bridge with a caller-owned renewal lifetime", async () => {
+    let active = true;
+    const runner = await createWorkflowEffectRunner("session-effects", "run:workflow-1", { isRunActive: () => active });
+    const previousBegins = state.begin.mock.calls.length;
+    await runner.listTools();
+    expect(state.begin).toHaveBeenCalledTimes(previousBegins + 1);
+    expect(state.active?.()).toBe(true);
+    active = false;
+    expect(state.active?.()).toBe(false);
+    const listed = await createWorkflowEffectRunner("session-effects");
+    await listed.listTools();
+    expect(state.active?.()).toBe(false);
+  });
+
   it("substitutes known $nodeId outputs and leaves unknown tokens untouched", () => {
     const resolve = (id: string) => (id === "plan" ? "PLAN" : undefined);
     expect(interpolateOutputs('{"task": "$plan", "keep": "$missing"}', resolve)).toBe('{"task": "PLAN", "keep": "$missing"}');
+  });
+
+  it("refuses arbitrary scripts before they can change another session's files", async () => {
+    const runner = await createWorkflowEffectRunner("session-effects");
+    state.denied = true;
+    try {
+      await expect(runner.run({ type: "script", setting: { script: 'throw new Error("script executed")', runtime: "node" }, resolve: noOutput, signal: new AbortController().signal, timeoutMs: 10_000 })).rejects.toThrow("repository occupied");
+    } finally { state.denied = false; }
   });
 
   it("runs a shell script in the chat workspace and caps failure to an error", async () => {

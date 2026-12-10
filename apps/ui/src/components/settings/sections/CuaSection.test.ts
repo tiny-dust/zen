@@ -7,12 +7,14 @@ import { useAgentStore } from "@/stores/agent";
 
 let pinia: ReturnType<typeof createPinia>;
 const openExternal = vi.fn();
+const probe = vi.fn();
 
 beforeEach(() => {
   pinia = createPinia();
   setActivePinia(pinia);
   useAgentStore().settings.cuaEnabled = true;
-  vi.stubGlobal("zen", { app: { openExternal } });
+  probe.mockResolvedValue({ supported: true });
+  vi.stubGlobal("zen", { app: { openExternal }, cua: { probe } });
   vi.stubGlobal("navigator", { userAgent: "Macintosh" });
 });
 
@@ -23,6 +25,19 @@ afterEach(() => {
 });
 
 describe("CuaSection Accessibility settings", () => {
+  it("displays backend availability errors and allows rechecking", async () => {
+    probe.mockResolvedValue({ supported: false, reason: "请开启辅助功能后重试" });
+    const wrapper = mount(CuaSection, { global: { plugins: [pinia] } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("请开启辅助功能后重试");
+    probe.mockResolvedValue({ supported: true });
+    const retry = wrapper.findAll("button").find((button) => button.text().includes("重新扫描"));
+    expect(retry).toBeDefined();
+    await retry?.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("请开启辅助功能后重试");
+    wrapper.unmount();
+  });
   it("opens the macOS Accessibility pane", async () => {
     openExternal.mockResolvedValue({ ok: true });
     const wrapper = mount(CuaSection, { global: { plugins: [pinia] } });

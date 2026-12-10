@@ -117,6 +117,15 @@ describe("useLayoutStore 底部终端高度", () => {
 });
 
 describe("useLayoutStore 开关", () => {
+  it("reclaims tools width after reopening the sidebar beside a maximized tools panel", () => {
+    const store = useLayoutStore();
+    store.toggleLeft();
+    store.setRightWidth(1000);
+    expect(store.rightWidth).toBe(932);
+    store.toggleLeft();
+    expect(1440 - store.leftWidth - store.rightWidth - 18).toBeGreaterThanOrEqual(420);
+  });
+
   it("toggle 翻转各面板状态", () => {
     const store = useLayoutStore();
     expect(store.bottomCollapsed).toBe(true);
@@ -145,6 +154,31 @@ describe("useLayoutStore 开关", () => {
 });
 
 describe("useLayoutStore syncViewport", () => {
+  it("refreshes computed bounds even when a small resize does not change panel sizes", () => {
+    const store = useLayoutStore();
+    expect(store.rightBounds.max).toBe(672);
+    setViewport(1450);
+    store.syncViewport();
+    expect(store.leftWidth).toBe(330);
+    expect(store.rightWidth).toBe(480);
+    expect(store.rightBounds.max).toBe(682);
+  });
+
+  it("keeps the chat readable at the native minimum width and can open tools by yielding the sidebar", () => {
+    const store = useLayoutStore();
+    setViewport(880, 600);
+    store.syncViewport();
+    expect(store.rightCollapsed).toBe(true);
+    expect(880 - store.leftWidth).toBeGreaterThanOrEqual(420);
+    store.toggleRight();
+    expect(store.rightCollapsed).toBe(false);
+    expect(store.leftCollapsed).toBe(true);
+    expect(880 - NAV_RAIL_W - store.rightWidth - 18).toBeGreaterThanOrEqual(420);
+    store.toggleLeft();
+    expect(store.leftCollapsed).toBe(false);
+    expect(store.rightCollapsed).toBe(true);
+  });
+
   it("明显缩放（≥20px）按比例同步缩放并钳制", () => {
     const store = useLayoutStore();
     setViewport(1640);

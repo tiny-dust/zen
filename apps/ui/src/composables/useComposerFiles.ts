@@ -4,14 +4,12 @@ import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import type { ComposerAttachment } from "@/stores/chat-types";
 
-/** useComposerFiles 的注入回调：编辑器插入能力由宿主组件提供 */
+/** File channels own attachment metadata and previews; the editor restores its own focus. */
 interface ComposerFilesOptions {
   /** chat store 附件列表：新增后回读末项判断是否图像 */
   attachments: Ref<ComposerAttachment[]>;
-  /** 插入到编辑器光标处 */
-  insertAtCaret: (text: string) => void;
-  /** 按坐标插入（拖放落点），返回是否落点成功 */
-  insertAtPoint: (x: number, y: number, refs: string) => boolean;
+  /** Attachments live in their tray; restore editing focus without adding duplicate text tokens. */
+  onFilesAdded?: (source: "picker" | "paste" | "drop") => void;
 }
 
 /**
@@ -49,7 +47,7 @@ export function dedupeFileNames(files: File[]): File[] {
  */
 export function useComposerFiles(options: ComposerFilesOptions) {
   const chatStore = useChatStore();
-  const { attachments, insertAtCaret, insertAtPoint } = options;
+  const { attachments, onFilesAdded } = options;
 
   const dragging = ref(false);
   const fileInputEl = ref<HTMLInputElement | null>(null);
@@ -59,6 +57,15 @@ export function useComposerFiles(options: ComposerFilesOptions) {
   const pathPreviews = new Map<string, string>();
   const pendingPreviews = new Map<string, { path: string }>();
   let disposed = false;
+  let contextVersion = 0;
+  watch(() => [chatStore.sessionId, chatStore.sessionWorkspaceId], () => { contextVersion++; }, { flush: "sync" });
+  function captureContext() {
+    return { version: contextVersion, sessionId: chatStore.sessionId, workspaceId: chatStore.sessionWorkspaceId };
+  }
+  function isCurrent(owner: ReturnType<typeof captureContext>) {
+    return !disposed && owner.version === contextVersion && owner.sessionId === chatStore.sessionId && owner.workspaceId === chatStore.sessionWorkspaceId;
+  }
+  let fileDialogContext: ReturnType<typeof captureContext> | null = null;
 
   async function loadPathPreview(att: { id: string; path: string }) {
     const zen = window.zen;
@@ -143,10 +150,13 @@ export function useComposerFiles(options: ComposerFilesOptions) {
   }
 
   function openFilePicker() {
+    const owner = captureContext();
+    fileDialogContext = owner;
     // 系统文件弹窗会被内嵌浏览器视图盖住：打开前隐藏原生视图，弹窗关闭后恢复
     void useBrowserStore()
       .beginFileDialog()
       .then((restore) => {
+        if (!isCurrent(owner)) { void restore(); return; }
         dialogRestore = restore;
         window.addEventListener("focus", onFileDialogClosed);
         fileInputEl.value?.click();
@@ -191,14 +201,18 @@ export function useComposerFiles(options: ComposerFilesOptions) {
   }
 
   async function onPickFiles(event: Event) {
+    const owner = fileDialogContext ?? captureContext();
     endFileDialog();
     const target = event.target as HTMLInputElement;
-    for (const file of dedupeFileNames(Array.from(target.files ?? []))) {
-      const path = await resolveFilePath(file);
-      addAttachment(file, path);
-      insertAtCaret(`$${file.name} `);
-    }
+    const files = dedupeFileNames(Array.from(target.files ?? []));
     target.value = "";
+    if (!isCurrent(owner)) return;
+    for (const file of files) {
+      const path = await resolveFilePath(file);
+      if (!isCurrent(owner)) return;
+      addAttachment(file, path);
+    }
+    if (files.length && isCurrent(owner)) onFilesAdded?.("picker");
   }
 
   /** 粘贴板：文本交给编辑器默认行为；文件/图像作为附件（无路径时落到 ~/.zen/cache） */
@@ -225,11 +239,13 @@ export function useComposerFiles(options: ComposerFilesOptions) {
       return;
     }
     event.preventDefault();
+    const owner = captureContext();
     for (const file of dedupeFileNames(files)) {
       const path = await resolveFilePath(file);
+      if (!isCurrent(owner)) return;
       addAttachment(file, path);
-      insertAtCaret(`$${file.name} `);
     }
+    if (isCurrent(owner)) onFilesAdded?.("paste");
   }
 
   // ---------- 拖放：只接管文件；纯文本拖放不拦截，交给编辑器 beforeinput ----------
@@ -257,7 +273,7 @@ export function useComposerFiles(options: ComposerFilesOptions) {
     }
   }
 
-  /** 文件落点：编辑器内按坐标插到光标处，壳内其他区域追加到末尾 */
+  /** External files become attachments. Internal text/path drags remain editor-owned. */
   async function onDrop(event: DragEvent) {
     dragDepth = 0;
     dragging.value = false;
@@ -266,16 +282,13 @@ export function useComposerFiles(options: ComposerFilesOptions) {
       return;
     }
     event.preventDefault();
-    let refs = "";
+    const owner = captureContext();
     for (const file of dedupeFileNames(files)) {
       const path = await resolveFilePath(file);
+      if (!isCurrent(owner)) return;
       addAttachment(file, path);
-      refs += `$${file.name} `;
     }
-    const dropped = insertAtPoint(event.clientX, event.clientY, refs);
-    if (!dropped) {
-      insertAtCaret(refs);
-    }
+    if (isCurrent(owner)) onFilesAdded?.("drop");
   }
 
   return {

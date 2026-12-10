@@ -15,7 +15,7 @@ import { TaskStore } from "./store";
 import { TaskRuntime, setActiveTaskRuntime } from "./runtime";
 
 import type { TaskExecutorAdapter, TaskExecutorResult } from "./runtime";
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "../agent-process-types";
 import type {
   Task,
   TaskAttempt,

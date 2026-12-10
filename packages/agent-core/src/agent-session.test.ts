@@ -1,12 +1,12 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as childProcess from "node:child_process";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AgentStreamEvent, ChatTurn, ExpertProfile } from "@zen/shared";
 
@@ -16,6 +16,7 @@ import {
   rewriteSubAgentPanelEvent,
 } from "./agent-session";
 import type { AgentImageAttachment } from "./agent-session";
+import { MAX_TOOL_RESULT_CHARS } from "./agent-tools";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:child_process")>();
@@ -167,11 +168,16 @@ type Behavior =
   | "text"
   | "tasks"
   | "approve-write"
+  | "permission-repeated-write"
+  | "permission-batched-writes"
   | "approve-terminal"
   | "write-then-read"
   | "ask"
   | "spawn-tasks"
+  | "spawn-detached"
+  | "spawn-large"
   | "spawn-ask"
+  | "spawn-approval"
   | "spawn-error"
   | "spawn-retry"
   | "spawn-expert"
@@ -190,6 +196,8 @@ const routes = new Map<string, Behavior>();
 const requestBodies: string[] = [];
 /** 每个请求命中的路径（协议改写断言用：/v1/chat/completions vs /v1/messages） */
 const requestPaths: string[] = [];
+/** 每个请求的 Authorization 头（跨供应商凭据覆盖断言用），与 requestBodies 同下标 */
+const requestAuth: string[] = [];
 /** 打到 /v1/messages 的请求体（anthropic 原生协议改写断言用） */
 const anthropicBodies: string[] = [];
 
@@ -227,6 +235,15 @@ function anthropicTextBlocks(text: string): string[] {
 }
 const childSeq = new Map<string, number>();
 const parentSeq = new Map<string, number>();
+const detachedChildRelease = new Map<string, () => void>();
+const createdSessions: AgentSession[] = [];
+
+afterEach(async () => {
+  for (const session of createdSessions.splice(0)) {
+    await session.cancel();
+    await pollUntil(() => !session.getRunState().runActive);
+  }
+});
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -284,6 +301,26 @@ function textBlocks(text: string): string[] {
 }
 
 function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] {
+  if (behavior === "spawn-large") {
+    if (isChild) return textBlocks(`子任务大结果 ${seq}\n${"x".repeat(16_000)}`);
+    return seq <= 3
+      ? toolCall("spawnAgent", { name: `large-${seq}`, task: "返回详细结果" }, `large_spawn_${seq}`)
+      : textBlocks(seq === 4 ? "子任务之后会验收" : "父会话完成大结果验收");
+  }
+  if (behavior === "spawn-detached") {
+    if (isChild) return textBlocks("子任务最终结果：已完成验收");
+    return seq === 1
+      ? toolCall("spawnAgent", { name: "detached", task: "延迟返回最终结果" }, "detached_spawn")
+      : textBlocks(seq === 2 ? "子任务仍在执行，之后会验收" : "父会话已根据子任务结果完成验收");
+  }
+  if (behavior === "spawn-approval") {
+    if (isChild) return seq === 1
+      ? toolCall("writeFile", { path: "child-approved.txt", content: "approved" }, "child_write")
+      : textBlocks("child completed after approval");
+    return seq === 1
+      ? toolCall("spawnAgent", { name: "审批子任务", task: "写文件" }, "spawn_approval")
+      : seq === 2 ? toolCall("waitForAgents", {}, "wait_approval") : textBlocks("parent completed");
+  }
   if (behavior === "text") {
     return textBlocks("hello");
   }
@@ -306,6 +343,24 @@ function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] 
     return seq === 1
       ? toolCall("writeFile", { path: "approve.txt", content: "x" }, "call_write_1")
       : textBlocks("written");
+  }
+  if (behavior === "permission-repeated-write") {
+    return seq % 2 === 1
+      ? toolCall("writeFile", { path: "permission-refresh.txt", content: String(seq) }, `permission_write_${seq}`)
+      : textBlocks("written");
+  }
+  if (behavior === "permission-batched-writes") {
+    return seq === 1
+      ? [
+          chunk({ role: "assistant", content: "" }, null),
+          chunk({ tool_calls: ["first", "second"].map((name, index) => ({
+            index, id: `queued_write_${name}`, type: "function",
+            function: { name: "writeFile", arguments: JSON.stringify({ path: `queued-${name}.txt`, content: name }) },
+          })) }, null),
+          chunk({}, "tool_calls"),
+          "data: [DONE]\n\n",
+        ]
+      : textBlocks("batch completed");
   }
   if (behavior === "approve-terminal") {
     return seq === 1
@@ -560,6 +615,7 @@ function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] 
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const body = await readBody(req);
   requestBodies.push(body);
+  requestAuth.push(String(req.headers.authorization ?? ""));
   const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
   requestPaths.push(path);
   // anthropic 原生端点：直接回 SSE 文本，不查 routes/seq（协议改写测试专用）
@@ -583,6 +639,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const counters = isChild ? childSeq : parentSeq;
   const seq = (counters.get(path) ?? 0) + 1;
   counters.set(path, seq);
+  if (behavior === "spawn-detached" && isChild) {
+    await new Promise<void>((resolve) => detachedChildRelease.set(path, resolve));
+  }
 
   if ((behavior === "spawn-error" || behavior === "spawn-retry" && seq === 1) && isChild) {
     res.writeHead(400, { "content-type": "application/json" });
@@ -651,7 +710,7 @@ function createSession(
 ): AgentSession {
   const path = `/${name}`;
   routes.set(`${path}/v1/chat/completions`, behavior);
-  return new AgentSession({
+  const session = new AgentSession({
     sessionId: `sess-${name}`,
     workspaceRoot,
     protocol: "openai-chat",
@@ -662,6 +721,8 @@ function createSession(
     emit: (event) => events.push(event),
     ...overrides,
   });
+  createdSessions.push(session);
+  return session;
 }
 
 beforeAll(async () => {
@@ -721,6 +782,170 @@ describe("AgentSession 消息组装", () => {
 });
 
 describe("AgentSession 工具事件与审批", () => {
+  it("运行中切换完全访问会放行已挂起的工具审批", async () => {
+    const events: AgentStreamEvent[] = [];
+    requestBodies.length = 0;
+    const session = createSession(events, "permission-upgrade", "approve-write");
+    try {
+      await session.start("写文件");
+      expect(session.getRunState().waitingApproval).toBe(true);
+      await session.updatePermissionMode("full");
+      await pollUntil(() => !session.getRunState().runActive);
+      expect(events.some(event => event.type === "approval_resolved" && event.approved)).toBe(true);
+      expect(events.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toBe(true);
+      expect(requestBodies[0]).toContain("当前权限模式：default");
+      expect(requestBodies.at(-1)).toContain("当前权限模式：full");
+      expect(requestBodies.at(-1)).not.toContain("当前权限模式：default");
+    } finally { await session.cancel(); }
+  });
+
+  it("审批事件刚到达就切完全访问，仍等完整审批checkpoint再继续", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "permission-approval-checkpoint", "approve-write", {
+      emit: event => {
+        events.push(event);
+        if (event.type === "approval_request") void session.updatePermissionMode("full");
+      },
+    });
+    try {
+      await session.start("写文件");
+      await pollUntil(() => !session.getRunState().runActive);
+      expect(events.some(event => event.type === "error")).toBe(false);
+      expect(events.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toBe(true);
+    } finally { await session.cancel(); }
+  });
+
+  it("异步审批闸等待期间升级完全访问，不留下旧权限的人工审批", async () => {
+    const events: AgentStreamEvent[] = [];
+    let releaseGate: (() => void) | undefined;
+    const gate = vi.fn(() => new Promise<{ approved: boolean }>(resolve => {
+      releaseGate = () => resolve({ approved: false });
+    }));
+    const session = createSession(events, "permission-gate-update", "approve-write", { approvalGate: gate });
+    const running = session.start("写文件");
+    try {
+      await pollUntil(() => gate.mock.calls.length === 1);
+      await session.updatePermissionMode("full");
+      releaseGate?.();
+      await running;
+      expect(session.getRunState().waitingApproval).toBe(false);
+      expect(events.some(event => event.type === "approval_request")).toBe(false);
+      expect(events.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toBe(true);
+    } finally { releaseGate?.(); await session.cancel(); await running; }
+  });
+
+  it("审批审阅无响应时切完全访问立即继续，并吸收审阅的迟到拒绝", async () => {
+    const events: AgentStreamEvent[] = [];
+    let rejectReview: ((error: Error) => void) | undefined;
+    const gate = vi.fn(() => new Promise<{ approved: boolean }>((_resolve, reject) => {
+      rejectReview = reject;
+    }));
+    const session = createSession(events, "permission-hanging-gate", "approve-write", { approvalGate: gate });
+    const running = session.start("写文件");
+    try {
+      await pollUntil(() => gate.mock.calls.length === 1);
+      await session.updatePermissionMode("full");
+      await pollUntil(() => events.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok), 1000);
+      expect(events.some(event => event.type === "approval_request")).toBe(false);
+      rejectReview?.(new Error("late reviewer failure"));
+      await running;
+      await delay(0);
+      expect(events.some(event => event.type === "error")).toBe(false);
+      expect(session.getRunState().runActive).toBe(false);
+    } finally {
+      rejectReview?.(new Error("test cleanup"));
+      await session.cancel();
+      await running;
+    }
+  });
+
+  it("降权后新工具调用重新审批，旧的全部允许记忆失效", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "permission-downgrade", "permission-repeated-write");
+    try {
+      await session.start("首次写入");
+      const request = events.find(event => event.type === "approval_request");
+      if (request?.type !== "approval_request") throw new Error("缺少首轮审批");
+      await session.approve({ approvalId: request.request.approvalId, approved: true, always: true });
+      await session.updatePermissionMode("full");
+      await session.updatePermissionMode("default");
+      await session.start("再次写入");
+      expect(events.filter(event => event.type === "approval_request")).toHaveLength(2);
+      expect(session.getRunState().waitingApproval).toBe(true);
+      expect(events.filter(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toHaveLength(1);
+    } finally { await session.cancel(); }
+  });
+
+  it("完全访问降权后排队副作用工具失效，已开始的写入仍正常完成", async () => {
+    const events: AgentStreamEvent[] = [];
+    const root = mkdtempSync(join(workspaceRoot, "queued-permission-"));
+    let releaseFirst: (() => void) | undefined;
+    const backup = vi.fn((path: string) => path.endsWith("queued-first.txt")
+      ? new Promise<null>(resolve => { releaseFirst = () => resolve(null); })
+      : Promise.resolve(null));
+    const session = createSession(events, "permission-queued-downgrade", "permission-batched-writes", {
+      workspaceRoot: root,
+      permissionMode: "full",
+      checkpointBridge: { backupFile: backup },
+    });
+    const running = session.start("批量写入");
+    try {
+      await pollUntil(() => backup.mock.calls.length === 1 && events.filter(event => event.type === "tool_start").length === 2);
+      await session.updatePermissionMode("default");
+      releaseFirst?.();
+      await running;
+      expect(existsSync(join(root, "queued-first.txt"))).toBe(true);
+      expect(existsSync(join(root, "queued-second.txt"))).toBe(false);
+      expect(events.some(event => event.type === "tool_end" && event.toolCallId === "queued_write_second" && !event.ok && event.summary.includes("权限已变更"))).toBe(true);
+    } finally { releaseFirst?.(); await session.cancel(); await running; }
+  });
+
+  it("切换权限同步已有子 Agent 的挂起审批", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "permission-child-upgrade", "spawn-approval");
+    const running = session.start("派子任务写文件");
+    try {
+      await pollUntil(() => session.getRunState().waitingApproval);
+      await session.updatePermissionMode("full");
+      await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+      expect(events.some(event => event.type === "approval_resolved" && event.approved)).toBe(true);
+      expect(events.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toBe(true);
+    } finally { await session.cancel(); await running; }
+  });
+
+  it("后续子 Agent 继承最新权限，不沿用创建父会话时的完全访问", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "permission-child-downgrade", "spawn-approval", { permissionMode: "full" });
+    let running: Promise<void> | undefined;
+    try {
+      await session.updatePermissionMode("default");
+      running = session.start("派子任务写文件");
+      await pollUntil(() => session.getRunState().waitingApproval);
+      expect(events.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toBe(false);
+    } finally { await session.cancel(); await running; }
+  });
+
+  it("切换完全访问不回答 askUser，也不绕过计划只读限制", async () => {
+    const askEvents: AgentStreamEvent[] = [];
+    const asking = createSession(askEvents, "permission-ask", "ask");
+    const running = asking.start("询问用户");
+    try {
+      await pollUntil(() => asking.getRunState().waitingAskCount === 1);
+      await asking.updatePermissionMode("full");
+      expect(asking.getRunState().waitingAskCount).toBe(1);
+    } finally { await asking.cancel(); await running; }
+    const planEvents: AgentStreamEvent[] = [];
+    const planRoot = mkdtempSync(join(workspaceRoot, "permission-plan-"));
+    const planning = createSession(planEvents, "permission-plan", "approve-write", { planReadOnly: true, workspaceRoot: planRoot });
+    try {
+      await planning.updatePermissionMode("full");
+      await planning.start("计划中的写入");
+      expect(planEvents.some(event => event.type === "approval_request")).toBe(false);
+      expect(planEvents.some(event => event.type === "tool_end" && event.toolName === "writeFile" && event.ok)).toBe(false);
+      expect(existsSync(join(planRoot, "approve.txt"))).toBe(false);
+    } finally { await planning.cancel(); }
+  });
+
   it.each([false, true])("smart 可疑命令等待人工审批，不启动进程（自动闸=%s）", async (withGate) => {
     const events: AgentStreamEvent[] = [];
     const gate = vi.fn(async () => ({ approved: false }));
@@ -835,6 +1060,23 @@ describe("AgentSession 工具事件与审批", () => {
 });
 
 describe("AgentSession 子 Agent 派生", () => {
+  it("子 Agent 等待审批时保持活跃，父会话裁决路由到子会话后正常汇总", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "child-approval", "spawn-approval");
+    const run = session.start("派发写入");
+    try {
+      await pollUntil(() => events.some((event) => event.type === "approval_request"), 500);
+      const request = events.find((event) => event.type === "approval_request");
+      if (request?.type !== "approval_request") throw new Error("missing child approval");
+      expect(request.sessionId).toBe(session.sessionId);
+      expect(session.agentTree?.agents[0]?.status).not.toBe("error");
+      await session.approve({ approvalId: request.request.approvalId, approved: true });
+      await run;
+      expect(session.agentTree?.agents[0]).toMatchObject({ status: "done", result: "child completed after approval" });
+    } finally {
+      await session.cancel();
+    }
+  });
   it("spawnAgent 派生子会话：tasks 事件改挂父会话，结果收进 agentTree", async () => {
     const events: AgentStreamEvent[] = [];
     const session = createSession(events, "sess-spawn", "spawn-tasks");
@@ -858,6 +1100,66 @@ describe("AgentSession 子 Agent 派生", () => {
       // 条目 id 加 agentId 前缀（agentId 是节点 id，不是显示名）
       expect(update.items[0]?.id.endsWith("-t1")).toBe(true);
     }
+  });
+
+  it("父模型先 stop 时继续等待子任务并回灌验收，不能提前宣布完成", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "detached-drain", "spawn-detached");
+    const path = "/detached-drain/v1/chat/completions";
+    try {
+      await session.start("派发任务后必须收集结果");
+      await pollUntil(() => detachedChildRelease.has(path));
+      expect(events.some(event => event.type === "done")).toBe(false);
+      expect(session.getRunState().runActive).toBe(true);
+      detachedChildRelease.get(path)?.();
+      await pollUntil(() => events.some(event => event.type === "done"));
+      expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "stop" }]);
+      expect(requestBodies.at(-1)).toContain("子任务最终结果：已完成验收");
+      expect(events.some(event => event.type === "delta" && event.text.includes("父会话已根据子任务结果完成验收"))).toBe(true);
+    } finally {
+      detachedChildRelease.get(path)?.();
+      await session.cancel();
+    }
+  });
+
+  it("父会话等待子任务期间取消会收尾，迟到子结果不再唤醒主模型", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "detached-cancel", "spawn-detached");
+    const path = "/detached-cancel/v1/chat/completions";
+    try {
+      await session.start("派发任务后取消");
+      await pollUntil(() => detachedChildRelease.has(path));
+      expect(session.getRunState().runActive).toBe(true);
+      await session.cancel();
+      await pollUntil(() => events.some(event => event.type === "done"));
+      detachedChildRelease.get(path)?.();
+      await delay(30);
+      expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "cancelled" }]);
+      expect(parentSeq.get(path)).toBe(2);
+    } finally {
+      detachedChildRelease.get(path)?.();
+      await session.cancel();
+    }
+  });
+
+  it("多子任务大结果的自动回灌有总预算，原始结果仍可按需读取", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "large-drain", "spawn-large");
+    await session.start("收集三个子任务的详细结果");
+    await pollUntil(() => events.some(event => event.type === "done"));
+    const finalRequest = JSON.parse(requestBodies.at(-1)!) as {
+      messages: Array<{ role: string; content: unknown }>;
+    };
+    const summary = finalRequest.messages.find(message =>
+      typeof message.content === "string" && message.content.startsWith("[子任务完成汇总 · 系统自动收集]"),
+    )?.content;
+    expect(typeof summary).toBe("string");
+    expect(String(summary).length).toBeLessThanOrEqual(MAX_TOOL_RESULT_CHARS);
+    expect(summary).toContain("汇总已截断");
+    expect(summary).toContain("collectAgentResults");
+    expect(session.agentTree?.agents).toHaveLength(3);
+    expect(session.agentTree?.agents.every(node => node.status === "done" && (node.result?.length ?? 0) > 16_000)).toBe(true);
+    expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "stop" }]);
   });
 
   it("专家角色注入子 Agent 提示；同供应商模型覆盖并写入轨迹", async () => {
@@ -929,11 +1231,50 @@ describe("AgentSession 子 Agent 派生", () => {
     // 跨供应商不覆盖模型：仍是会话模型
     expect((JSON.parse(childBody) as { model: string }).model).toBe("zen-test-model");
     const node = session.agentTree?.agents[0];
-    // 轨迹只记录实际生效的模型；未覆盖时不带 model
-    expect(node?.expert).toEqual({ id: "tpl-frontend", name: "前端专家" });
+    // 轨迹按专家指定记录展示模型；实际回落会话模型由日志说明
+    expect(node?.expert).toEqual({ id: "tpl-frontend", name: "前端专家", model: "expert-model" });
     expect(
       node?.log.some((line) => line.text.includes("专家模型与当前供应商不同，已使用会话模型")),
     ).toBe(true);
+  });
+
+  it("跨供应商命中 providerOverrides：子会话凭据与模型整体覆盖", async () => {
+    const events: AgentStreamEvent[] = [];
+    // 三个记录数组按请求同下标对齐：本用例同时断言 path/body/auth，必须一起清
+    requestBodies.length = 0;
+    requestPaths.length = 0;
+    requestAuth.length = 0;
+    const expert: ExpertProfile = {
+      id: "tpl-frontend",
+      name: "前端专家",
+      scope: "页面实现",
+      instructions: "复用既有组件。",
+      model: { providerId: "other-provider", modelId: "expert-model" },
+      enabled: true,
+    };
+    const session = createSession(events, "sess-expert-override", "spawn-expert", {
+      providerId: "p1",
+      experts: [expert],
+      providerOverrides: {
+        "other-provider": {
+          protocol: "openai-chat",
+          baseUrl: `${origin}/cross-override`,
+          apiKey: "override-key",
+        },
+      },
+    });
+    await session.start("派给专家");
+
+    await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+    // 子会话请求打到 override 的端点与密钥，而不是父会话的 baseUrl/apiKey
+    const index = requestPaths.findIndex((path) => path.startsWith("/cross-override/"));
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(requestPaths[index]).toBe("/cross-override/v1/chat/completions");
+    expect((JSON.parse(requestBodies[index] ?? "") as { model: string }).model).toBe("expert-model");
+    expect(requestAuth[index]).toBe("Bearer override-key");
+    const node = session.agentTree?.agents[0];
+    expect(node?.expert).toEqual({ id: "tpl-frontend", name: "前端专家", model: "expert-model" });
+    expect(node?.log.some((line) => line.text.includes("使用专家模型：expert-model"))).toBe(true);
   });
 
   it("子 Agent 的 askUser 上抛父会话，resolveAsk 按 askId 路由到子会话", async () => {
@@ -950,6 +1291,8 @@ describe("AgentSession 子 Agent 派生", () => {
     }
     expect(ask.question.agentName).toBe("helper");
     expect(ask.question.sourceSessionId?.startsWith(`${session.sessionId}::`)).toBe(true);
+    expect(session.getRunState().runActive).toBe(true);
+    expect(events.some(event => event.type === "done")).toBe(false);
 
     expect(session.resolveAsk(ask.question.askId, "选 A")).toBe(true);
     await pollUntil(() => {
@@ -957,6 +1300,8 @@ describe("AgentSession 子 Agent 派生", () => {
       return tree?.agents[0]?.status === "done";
     });
     expect(session.agentTree?.agents[0]?.result).toContain("子任务已回答");
+    await pollUntil(() => events.some(event => event.type === "done"));
+    expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "stop" }]);
     expect(session.resolveAsk("unknown-ask", "x")).toBe(false);
   });
 
@@ -966,6 +1311,7 @@ describe("AgentSession 子 Agent 派生", () => {
     const session = createSession(events, "sess-manual-retry", "spawn-retry");
     await session.start("完成任务");
     await pollUntil(() => session.agentTree?.agents[0]?.status === "error");
+    await pollUntil(() => events.some(event => event.type === "done"));
     const agentId = session.agentTree?.agents[0]?.id;
     expect(agentId).toBeTruthy();
     expect(session.getRunState().runActive).toBe(false);
@@ -987,6 +1333,7 @@ describe("AgentSession 子 Agent 派生", () => {
     const session = createSession(events, "sess-manual-retry-fails", "spawn-error");
     await session.start("完成任务");
     await pollUntil(() => session.agentTree?.agents[0]?.status === "error");
+    await pollUntil(() => events.some(event => event.type === "done"));
     const agentId = session.agentTree?.agents[0]?.id;
     expect(session.retrySubAgent(agentId!)).toBe(true);
     await pollUntil(() => events.filter((event) => event.type === "done").length === 2);
@@ -1029,6 +1376,7 @@ describe("AgentSession 子 Agent 派生", () => {
     // 重复取消幂等
     expect(await session.cancelSubAgent(agentId!)).toMatchObject({ ok: true, status: "cancelled" });
     // 主会话本身没有被取消
+    await pollUntil(() => events.some(event => event.type === "done"));
     expect(session.getRunState().runActive).toBe(false);
   });
 
@@ -1197,6 +1545,31 @@ describe("AgentSession 步间主动压缩", () => {
     await delay(20);
     expect(rewrites.length).toBe(rewriteCount);
     expect(events.some((event) => event.type === "context_compacted" || event.type === "error")).toBe(false);
+  });
+
+  it("摘要器永不返回时按模型等待上限回退确定性裁剪并继续执行", async () => {
+    const events: AgentStreamEvent[] = [];
+    let signal: AbortSignal | undefined;
+    const session = createSession(events, "compact-timeout", "auto-compact", {
+      contextWindow: 1000, modelIdleTimeoutMs: 100,
+      summarizeHistory: (_messages, _instructions, summarySignal) => {
+        signal = summarySignal;
+        return new Promise(() => {});
+      },
+    });
+    let settled = false;
+    const run = session.start("当前任务", bigHistory()).then(() => { settled = true; });
+    try {
+      await pollUntil(() => signal !== undefined);
+      await delay(250);
+      expect(settled).toBe(true);
+      expect(signal?.aborted).toBe(true);
+      expect(events.some((event) => event.type === "context_compacted" && event.mode === "deterministic")).toBe(true);
+      await run;
+    } finally {
+      await session.cancel();
+      await run;
+    }
   });
 
   it("摘要取消后的迟到拒绝被消费，不触发裁剪或错误终态", async () => {

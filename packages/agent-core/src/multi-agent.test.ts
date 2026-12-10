@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ExpertProfile } from "@zen/shared";
 
@@ -41,13 +41,40 @@ async function retryWhenSettled(
 }
 
 describe("MultiAgentOrchestrator 空闲超时与保活", () => {
+  it("失联子任务空闲超时后不并发重试，迟到日志也不能改写失败终态", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      let lateLog = (_text: string) => {};
+      const orchestrator = createOrchestrator((spec) => {
+        calls += 1;
+        lateLog = spec.onLog;
+        return new Promise(() => {});
+      }, { subAgentIdleTimeoutMs: 40, cancelSettleTimeoutMs: 20 });
+      const spawned = orchestrator.spawn({ name: "失联", task: "never resolves", maxAttempts: 3 });
+      const waiting = orchestrator.waitForAgents([spawned.id]);
+      await vi.advanceTimersByTimeAsync(200);
+      const [node] = await waiting;
+      expect(node?.status).toBe("error");
+      expect(node?.error).toContain("清理未确认");
+      expect(calls).toBe(1);
+      lateLog("late result must not publish");
+      expect(orchestrator.list()[0]?.log.some((line) => line.text === "late result must not publish")).toBe(false);
+      expect(orchestrator.retry(spawned.id)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("无进展时按空闲超时取消，重试耗尽后标记失败", async () => {
     let calls = 0;
     const orchestrator = createOrchestrator(
-      () => {
+      (spec) => {
         calls += 1;
-        // 模拟挂死：永不返回、无任何进展
-        return new Promise(() => {});
+        // 模型无进展，但收到取消会确认停止；清理确认后才可重试。
+        return new Promise((resolve) => {
+          spec.signal.addEventListener("abort", () => resolve({ ok: false, text: "", error: "cancelled" }), { once: true });
+        });
       },
       { subAgentIdleTimeoutMs: 40 },
     );
@@ -73,7 +100,7 @@ describe("MultiAgentOrchestrator 空闲超时与保活", () => {
         signals.push(spec.signal);
         return new Promise(() => {});
       },
-      { subAgentIdleTimeoutMs: 30 },
+      { subAgentIdleTimeoutMs: 30, cancelSettleTimeoutMs: 20 },
     );
 
     const spawned = orchestrator.spawn({ name: "挂死任务", task: "x" });
@@ -174,9 +201,9 @@ describe("MultiAgentOrchestrator 空闲超时与保活", () => {
     );
 
     const spawned = orchestrator.spawn({ name: "长跑任务", task: "跑很久但不空闲" });
-    // 等到进入 waiting_user（此时已远超空闲阈值，但持续进展保活）
-    await new Promise((r) => setTimeout(r, 280));
-    expect(orchestrator.list()[0]?.status).toBe("waiting_user");
+    // Wait for the transition rather than assuming eight real timers finish in
+    // 280ms while other suites compete for the event loop.
+    await vi.waitFor(() => expect(orchestrator.list()[0]?.status).toBe("waiting_user"));
     expect(orchestrator.list()[0]?.error).toBeUndefined();
 
     release?.("done");
@@ -564,7 +591,7 @@ describe("MultiAgentOrchestrator 专家派发", () => {
         received = spec.expert;
         return { ok: true, text: "ok" };
       },
-      { experts: () => experts, sessionProviderId: "p1" },
+      { experts: () => experts },
     );
     const execute = spawnTool(orchestrator);
 
@@ -582,11 +609,33 @@ describe("MultiAgentOrchestrator 专家派发", () => {
 
     await orchestrator.waitForAgents(orchestrator.list().map((node) => node.id));
     expect(received?.id).toBe("tpl-frontend");
-    // 同供应商专家模型记入节点快照
+    // 专家指定模型记入节点快照
     expect(orchestrator.list()[0]?.expert).toEqual({
       id: "tpl-frontend",
       name: "前端专家",
       model: "expert-model",
+    });
+  });
+
+  it("专家模型跨供应商也记入节点展示（是否实际生效由派发层决定）", async () => {
+    const crossExpert: ExpertProfile = {
+      id: "tpl-cross",
+      name: "跨供应商专家",
+      scope: "任意",
+      instructions: "x",
+      model: { providerId: "other-p", modelId: "cross-model" },
+      enabled: true,
+    };
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "ok" }), {
+      experts: () => [crossExpert],
+    });
+    const execute = spawnTool(orchestrator);
+    await execute({ name: "跨供应商任务", task: "y", expert: "tpl-cross" }, { toolCallId: "c", messages: [] });
+    await orchestrator.waitForAgents(orchestrator.list().map((node) => node.id));
+    expect(orchestrator.list()[0]?.expert).toEqual({
+      id: "tpl-cross",
+      name: "跨供应商专家",
+      model: "cross-model",
     });
   });
 
@@ -699,11 +748,35 @@ describe("MultiAgentOrchestrator 单个子任务取消", () => {
 
     const result = await orchestrator.cancelAgent(spawned.id);
     expect(result.ok).toBe(false);
-    expect(result.status).toBe("running");
+    expect(result.status).toBe("error");
     expect(result.error).toContain("未在 40ms 内停止");
     // 不假报已停止，也不允许重试（旧 attempt 仍在跑）
-    expect(orchestrator.list()[0]?.status).toBe("running");
+    expect(orchestrator.list()[0]?.status).toBe("error");
     expect(orchestrator.retry(spawned.id)).toBe(false);
+  });
+
+  it("取消忽略 abort 的子任务后，主 Agent 的等待在清理宽限后结束", async () => {
+    vi.useFakeTimers();
+    try {
+      const orchestrator = createOrchestrator(() => new Promise(() => {}), {
+        subAgentIdleTimeoutMs: 1000, cancelSettleTimeoutMs: 40,
+      });
+      const spawned = orchestrator.spawn({ name: "失联任务", task: "never settles" });
+      await vi.advanceTimersByTimeAsync(0);
+      let settled = false;
+      const waiting = orchestrator.waitForAgents([spawned.id]).then((nodes) => {
+        settled = true;
+        return nodes;
+      });
+      const cancelling = orchestrator.cancelAgent(spawned.id);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(settled).toBe(true);
+      expect((await waiting)[0]).toMatchObject({ status: "error", waitingUser: false });
+      expect(await cancelling).toMatchObject({ ok: false, status: "error" });
+      expect(orchestrator.retry(spawned.id)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("取消后可重试，但必须等旧 attempt 确认停止", async () => {

@@ -33,6 +33,8 @@ export * from "./external-agent";
 export * from "./side-chat";
 export * from "./git-worktree";
 export * from "./work-integration";
+export * from "./workspace-management";
+export * from "./managed-services";
 
 export * from "../theme/custom";
 export * from "../theme/color";

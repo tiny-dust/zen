@@ -536,6 +536,8 @@ describe("D7 零工具调用", () => {
       "./expert-store",
       "./model-api",
       "./model-db-connection",
+      // 只读会话团队列表与状态事件；不引入成员工具执行或终端能力。
+      "./session-team-store",
     ]);
     const files = [
       "discussion-service.ts",

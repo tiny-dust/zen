@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { IconPlus as Plus, IconX as X } from "@tabler/icons-vue";
+import { Tag } from "@/components/ui/tag";
+import { IconPlus as Plus } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -478,22 +479,18 @@ const preview = computed(() => {
                 <Button variant="outline" size="sm" class="flex-none" @click="addPath">{{ t("tasks.form.addPath") }}</Button>
               </div>
               <div v-if="form.paths.length" class="flex flex-wrap gap-1">
-                <span
+                <Tag
+            size="compact"
+            variant="secondary"
                   v-for="path in form.paths"
                   :key="path"
-                  class="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-txt)]"
+                  class="max-w-full bg-[var(--color-sunken)] font-mono text-[var(--color-txt)]"
+                  removable
+                  :remove-label="t('tasks.form.removePath')"
+                  @remove="togglePath(path)"
                 >
-                  <span class="min-w-0 truncate">{{ path }}</span>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    class="size-4 flex-none"
-                    :aria-label="t('tasks.form.removePath')"
-                    @click="togglePath(path)"
-                  >
-                    <X class="size-3" aria-hidden="true" />
-                  </Button>
-                </span>
+                  {{ path }}
+                </Tag>
               </div>
               <p class="m-0 text-[10px] text-[var(--color-dim)]">{{ t("tasks.form.pathsHint") }}</p>
             </div>

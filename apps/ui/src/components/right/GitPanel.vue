@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import BranchPicker from "@/components/session/BranchPicker.vue";
+import WorktreeList from "@/components/session/WorktreeList.vue";
 import GitRepositoryPicker from "@/components/git/GitRepositoryPicker.vue";
 import GitBranchCard from "@/components/right/GitBranchCard.vue";
 import GitBranchesSection from "@/components/right/GitBranchesSection.vue";
@@ -195,6 +196,11 @@ async function runSync(op: SyncOp) {
 /** 新建分支：复用会话信息卡的分支弹层（同一套 createBranch 语义） */
 const newBranchOpen = ref(false);
 
+/** 工作树清单按当前选中的仓库展示：切仓库即换一份清单 */
+const selectedRepo = computed(
+  () => gitStore.repositories.find((repo) => repo.path === gitStore.selectedRepositoryPath) ?? null,
+);
+
 /** 贮藏分区只挂在「变更」视图内，展开时再取数 */
 const stashesOpen = ref(false);
 watch(stashesOpen, (open) => {
@@ -212,6 +218,15 @@ watch(stashesOpen, (open) => {
       v-if="gitStore.branch"
       class="flex-none"
       @show-changes="activateTab('@changes')"
+    />
+
+    <!-- 工作树清单：该仓库 git worktree list 登记的全部工作树（含其他工具创建的），
+         只做「看到 + 打开 + 安全移除」，变更/提交仍由下方视图承担 -->
+    <WorktreeList
+      v-if="selectedRepo"
+      class="flex-none"
+      :repo-path="selectedRepo.path"
+      :repo-name="selectedRepo.name"
     />
 
     <!-- 操作栏：四个等宽浅底按钮 + 更宽的提交按钮；窄面板下按钮内文字截断而不是溢出 -->

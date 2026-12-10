@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { registerMcpRuntime } from "@zen/agent-core";
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell } from "electron";
 
-import { runAgentRequest, continueLarkChat, startLarkChat, stopCliRun, resolveCliApproval } from "./agent-runner";
+import { runAgentRequest, continueLarkChat, startLarkChat, stopCliRun, stopCliRunsForPermissionChange, resolveCliApproval, cancelAgentPreparation, cancelAllAgentPreparations, isAgentPreparing } from "./agent-runner";
 import { getAgentServicesRegistry, initAgentServices, shutdownAgentServices } from "./agent-services";
 import { registerAgentServicesIpc } from "./agent-services-ipc";
 import { registerImageIpc } from "./image-ipc";
@@ -32,6 +32,7 @@ import { registerPetIpc, restorePetWindow } from "./pet-service";
 import { isPetTrayWindow } from "./pet-tray-window";
 import { isPetWindow } from "./pet-window";
 import { registerExternalSessionsIpc } from "./external-sessions-ipc";
+import { stopExternalRunsForPermissionChange } from "./external-resume";
 import { registerSideChatIpc, shutdownSideChatRuns } from "./side-chat-ipc";
 import { registerSessionIpc } from "./session-ipc";
 import { classifyInsertGuard, insertFailureEvents } from "./insert-guard";
@@ -98,7 +99,12 @@ import { enabledMcpTools } from "./mcp-ipc";
 import { listSkills } from "@zen/skills";
 import { RemoteBridge } from "./remote/bridge";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
+import { shutdownAgentProcesses, updateAgentProcessesPermissionMode } from "./agent-process";
+import { withWorkspaceMutation } from "./workspace-control";
+import { registerWorkspaceManagementIpc } from "./workspace-management-ipc";
+import { registerManagedServicesIpc, shutdownManagedServices, releaseManagedValidation } from "./managed-services-ipc";
+import { archiveSessionWithResources } from "./session-resources";
 import { normalizeSessionMode } from "@zen/shared";
 import type {
   AgentRunRequest,
@@ -109,6 +115,16 @@ import type {
 } from "@zen/shared";
 
 const sessions = new Map<string, AgentSession>();
+
+// All windows share the same coordinator. A second app instance must not create
+// an independent writer/service registry against the same local profile.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+
+function isSessionBusy(sessionId: string): boolean {
+  if (isAgentPreparing(sessionId)) return true;
+  const state = sessions.get(sessionId)?.getRunState();
+  return !!state && (state.runActive || state.waitingApproval || state.waitingAskCount > 0 || state.inserting);
+}
 
 /**
  * 手机端「上下文 N%」要用的模型窗口：按桌面同一套阶段模型优先级解析
@@ -174,7 +190,7 @@ const remote = new RemoteBridge({
   runTaskNow,
   acceptTask,
   // 手机只能归档；取消归档不在本批登记的动作里
-  archiveSession: (id) => setSessionArchived(id, true),
+  archiveSession: (id) => archiveSessionWithResources(id, true),
   // 手机端上下文占比：真实模型窗口，解析不出就 null（中继只转发数值，不转发模型配置）
   contextWindowTokens: sessionContextWindow,
   // 飞书收集任务只读视图：owner 只取桌面当前登录身份，手机传来的身份一律忽略
@@ -395,17 +411,24 @@ function registerIpc(): void {
   );
 
   ipcMain.handle("agent:cancel", async (_event, sessionId: string) => {
+    await releaseManagedValidation(sessionId);
+    const preparing = cancelAgentPreparation(sessionId);
     const session = sessions.get(sessionId);
     if (!session) {
       // 外部 CLI 会话不在 AgentSession 表里：交给 CLI 停止（进程组整体收掉）
-      return stopCliRun(sessionId) ? { ok: true } : { ok: false, error: "session not running" };
+      return stopCliRun(sessionId) || preparing ? { ok: true } : { ok: false, error: "session not running" };
     }
-    await session.cancel();
-    sessions.delete(sessionId);
-    return { ok: true };
+    try {
+      await session.cancel();
+      if (sessions.get(sessionId) === session) sessions.delete(sessionId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "无法确认任务已停止，请稍后重试" };
+    }
   });
 
   ipcMain.handle("agent:pause", async (_event, sessionId: string) => {
+    await releaseManagedValidation(sessionId, { runOnly: true });
     const session = sessions.get(sessionId);
     if (!session) {
       return { ok: false, error: "session not running" };
@@ -434,7 +457,7 @@ function registerIpc(): void {
     if (!allowed.ok) {
       return allowed;
     }
-    if (!session.retrySubAgent(agentId)) {
+    if (!await session.retrySubAgent(agentId)) {
       return { ok: false, code: "not_retryable", error: "子 Agent 不存在或不在可重试状态" };
     }
     clearCancelPending(sessionId, agentId);
@@ -554,7 +577,7 @@ function registerIpc(): void {
       if (!answer?.askId || typeof answer.answer !== "string") {
         return { ok: false, error: "invalid ask answer" };
       }
-      const resolved = session.resolveAsk(answer.askId, answer.answer);
+      const resolved = await session.resolveAsk(answer.askId, answer.answer);
       return resolved ? { ok: true } : { ok: false, error: "ask not found" };
     },
   );
@@ -599,7 +622,7 @@ function registerIpc(): void {
       if (!workspaceRoot) {
         return { ok: false, error: "session not found" };
       }
-      return restoreFileCheckpoint(sessionId, workspaceRoot, checkpointId);
+      return withWorkspaceMutation({ownerId:sessionId,workspaceRoot,kind:"file"},()=>restoreFileCheckpoint(sessionId, workspaceRoot, checkpointId));
     },
   );
 
@@ -609,7 +632,7 @@ function registerIpc(): void {
     if (!workspaceRoot) {
       return { ok: false, error: "session not found" };
     }
-    return undoTurnCheckpoints(sessionId, workspaceRoot, run);
+    return withWorkspaceMutation({ownerId:sessionId,workspaceRoot,kind:"file"},()=>undoTurnCheckpoints(sessionId, workspaceRoot, run));
   });
 
   // 重新套用已撤销的一轮：恢复该轮所有改后副本
@@ -620,7 +643,7 @@ function registerIpc(): void {
       if (!workspaceRoot) {
         return { ok: false, error: "session not found" };
       }
-      return reapplyTurnCheckpoints(sessionId, workspaceRoot, run);
+      return withWorkspaceMutation({ownerId:sessionId,workspaceRoot,kind:"file"},()=>reapplyTurnCheckpoints(sessionId, workspaceRoot, run));
     },
   );
 
@@ -631,9 +654,9 @@ function registerIpc(): void {
 
   // 飞书桥接：lark:status 查询 + 答案写回（遍历 sessions Map）/ 会话状态快照
   registerLarkIpc(broadcast, {
-    resolveAsk: (askId, answer) => {
+    resolveAsk: async (askId, answer) => {
       for (const session of sessions.values()) {
-        if (session.resolveAsk(askId, answer)) {
+        if (await session.resolveAsk(askId, answer)) {
           return true;
         }
       }
@@ -732,18 +755,26 @@ app.whenReady().then(() => {
     if (window.webContents.isLoading()) window.webContents.once("did-finish-load", sendOpenRequest);
     else sendOpenRequest();
   });
-  registerSessionIpc((sessionId) => sessions.has(sessionId));
+  registerSessionIpc(isSessionBusy);
   registerExternalSessionsIpc();
   // 侧边对话：独立落库的续聊（共用 sessions 登记表，事件走 side-chat:stream 广播）
   registerSideChatIpc({
     sessions,
     broadcast: (event) => broadcast("side-chat:stream", event),
   });
-  registerWorkflowIpc((sessionId) => sessions.has(sessionId));
+  registerWorkflowIpc(isSessionBusy);
   registerWorkspaceIpc();
+  registerWorkspaceManagementIpc(isSessionBusy);
+  registerManagedServicesIpc(broadcast);
   registerGitIpc();
   registerShellIpc();
-  registerAgentIpc(broadcast);
+  registerAgentIpc(broadcast, async (mode) => {
+    await Promise.all([
+      updateAgentProcessesPermissionMode(mode),
+      stopCliRunsForPermissionChange(),
+      stopExternalRunsForPermissionChange(),
+    ]);
+  });
   registerAgentServicesIpc(initAgentServices(broadcast));
   registerImageIpc();
   registerMcpIpc();
@@ -786,7 +817,7 @@ app.whenReady().then(() => {
   createWindow();
   void restorePetWindow().catch((error) => console.warn("[zen] 桌宠恢复失败:", error));
   startGoalReminders({
-    isSessionRunning: (sessionId) => sessions.has(sessionId),
+    isSessionRunning: isSessionBusy,
     openSession: (sessionId) => {
       const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow();
       window.show();
@@ -826,6 +857,33 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();
   }
+});
+
+let quitCleanupStarted = false;
+let quitCleanupFinished = false;
+app.on("before-quit", (event) => {
+  if (quitCleanupFinished) return;
+  event.preventDefault();
+  if (quitCleanupStarted) return;
+  quitCleanupStarted = true;
+  cancelAllAgentPreparations();
+  // Stop producers first; will-quit does not wait for promises and can orphan detached commands.
+  remote.shutdown();
+  shutdownLark();
+  shutdownScheduler();
+  shutdownTasks();
+  const finish = () => {
+    if (quitCleanupFinished) return;
+    quitCleanupFinished = true;
+    app.quit();
+  };
+  const timer = setTimeout(finish, 10_000);
+  void Promise.allSettled([shutdownAgentProcesses(), shutdownAgentServices(), shutdownManagedServices().then((result)=>{
+    if (!result.ok) console.warn("[managed-services] 退出清理未确认:",result.error);
+  })]).finally(() => {
+    clearTimeout(timer);
+    finish();
+  });
 });
 
 app.on("will-quit", () => {

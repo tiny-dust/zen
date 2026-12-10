@@ -246,6 +246,33 @@ describe("workspace file snapshots", () => {
     await assert.rejects(listWorkspaceDir(root, "nope"), /directory not found: nope/);
     await assert.rejects(listWorkspaceDir(root, "a.txt"), /not a directory: a\.txt/);
   });
+
+  it("guides missing external paths to their parent rather than the workspace root", async () => {
+    const root = await makeRoot();
+    const outside = await makeRoot();
+    for (const [tool, path] of [[listWorkspaceDir, join(outside, "missing-runtime")], [readWorkspaceFile, join(outside, "missing-tool")]] as const) {
+      await assert.rejects(tool(root, path), (error: Error) => {
+        assert.match(error.message, /not found/);
+        assert.match(error.message, /parent directory/);
+        assert.ok(error.message.includes(outside));
+        assert.doesNotMatch(error.message, /workspace root|explore the workspace/);
+        return true;
+      });
+    }
+  });
+
+  it("suggests terminal diagnostics for executable binaries without reading them as text", async () => {
+    const root = await makeRoot();
+    for (const [name, header] of [["tool-elf", "7f454c4600000000"], ["tool-mach", "cffaedfe00000000"], ["tool.exe", "4d5a000000000000"]] as const) {
+      await writeFile(join(root, name), Buffer.from(header, "hex"));
+      await assert.rejects(readWorkspaceFile(root, name), (error: Error) => {
+        assert.match(error.message, /二进制文件/);
+        assert.match(error.message, /runTerminal/);
+        assert.match(error.message, /版本/);
+        return true;
+      });
+    }
+  });
 });
 
 describe("searchWorkspaceFiles (Node 回退实现)", () => {

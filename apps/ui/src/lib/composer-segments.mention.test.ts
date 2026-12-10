@@ -30,3 +30,16 @@ describe("parseSegments 的 excludeMention（输入中提及不装饰）", () =>
     expect(segments.some((segment) => segment.kind === "token")).toBe(false);
   });
 });
+
+it.each([
+  ["/skill:coder", "skill"],
+  ["#mcp:fs.read", "mcp"],
+  ["$notes.txt", "token"],
+])("keeps an in-progress %s mention plain even when its suffix resembles a completed token", (token, kind) => {
+  const source = `before ${token}`;
+  const attachments = token.startsWith("$") ? [{ id: "one", name: "notes.txt", path: "/work/notes.txt", size: 1, isImage: false }] : [];
+  expect(parseSegments(source, attachments, undefined).some(part => part.kind === kind)).toBe(true);
+  const parts = parseSegments(source, attachments, undefined, { start: 7, end: 8 });
+  expect(parts.map(part => part.text).join("")).toBe(source);
+  expect(parts.every(part => part.kind === "text")).toBe(true);
+});

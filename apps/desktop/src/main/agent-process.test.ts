@@ -1,0 +1,318 @@
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentSessionConfig } from "@zen/agent-core";
+import { AgentRpc } from "./agent-rpc";
+
+vi.mock("electron", () => ({ utilityProcess: { fork: vi.fn() } }));
+vi.mock("./agent-process-cleanup", () => ({ terminateAgentCommands: vi.fn(async () => undefined) }));
+vi.mock("./mcp-ipc", () => ({ callMcpTool: vi.fn() }));
+import { ProcessAgentSession } from "./agent-process";
+import { terminateAgentCommands } from "./agent-process-cleanup";
+import { callMcpTool } from "./mcp-ipc";
+
+class Child extends EventEmitter {
+  readonly rpc = new AgentRpc((message) => queueMicrotask(() => this.emit("message", message)));
+  readonly kill = vi.fn(() => { this.rpc.close("child exited"); this.emit("exit", 1); return true; });
+  constructor() {
+    super();
+    this.rpc.handle("session.init", () => undefined);
+    this.rpc.handle("session.start", () => new Promise(() => undefined));
+    this.rpc.handle("session.cancel", () => new Promise(() => undefined));
+  }
+  postMessage(message: unknown) { this.rpc.receive(message); }
+  ready() { this.emit("message", { agent: 1, kind: "ready" }); }
+}
+const active: ProcessAgentSession[] = [];
+afterEach(async () => { for (const session of active.splice(0)) session.dispose(); vi.useRealTimers(); vi.mocked(terminateAgentCommands).mockReset().mockResolvedValue(undefined); });
+
+function setup(overrides: Partial<AgentSessionConfig> = {}, options: Omit<NonNullable<ConstructorParameters<typeof ProcessAgentSession>[1]>, "spawn"> = {}) {
+  const child = new Child();
+  const emit = vi.fn();
+  const config: AgentSessionConfig = {
+    sessionId: "s1", workspaceRoot: "/workspace", protocol: "openai-chat", baseUrl: "https://example.invalid",
+    apiKey: "test", model: "test", permissionMode: "full", emit, ...overrides,
+  };
+  const session = new ProcessAgentSession(config, { spawn: () => child, startupMs: 30, heartbeatMs: 40, cancelMs: 20, ...options });
+  active.push(session);
+  return { session, child, emit };
+}
+
+it("discussion host cleanup runs on worker exit and lifecycle hooks never cross RPC", async () => {
+  const endRun = vi.fn(async () => undefined);
+  const { session, child } = setup({ discussionBridge: {
+    start: async () => ({ id: "owned" }), status: async () => ({ done: false, status: "running" }),
+    cancel: async () => undefined, endRun,
+  } }, { startupMs: 1000, heartbeatMs: 1000 });
+  const initialized = vi.fn();
+  child.rpc.handle("session.init", ([config]) => initialized(config));
+  const start = session.start("hello").catch(() => undefined);
+  child.ready();
+  await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+  expect(initialized.mock.calls[0]?.[0].bridges.discussionBridge).toEqual(["start", "status", "cancel"]);
+  child.emit("exit", 1);
+  await vi.waitFor(() => expect(endRun).toHaveBeenCalled());
+  await session.cancel();
+  await start;
+});
+
+it("stopping a run cancels host discussions even if its worker ignores cancellation", async () => {
+  const endRun = vi.fn(async () => undefined);
+  const { session, child } = setup({ discussionBridge: { endRun } }, { startupMs: 1000, heartbeatMs: 1000 });
+  const start = session.start("hello").catch(() => undefined);
+  child.ready();
+  await session.cancel();
+  expect(endRun).toHaveBeenCalled();
+  await start;
+});
+
+describe("isolated Agent session supervision", () => {
+  it("applies permission changes through the worker before acknowledging settings", async () => {
+    const { session, child } = setup({ permissionMode: "smart" }, { startupMs: 2000, heartbeatMs: 2000 });
+    const changed = vi.fn();
+    const initialized = vi.fn();
+    child.rpc.handle("session.init", () => initialized());
+    child.rpc.handle("session.updatePermissionMode", ([mode]) => changed(mode));
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+    await session.updatePermissionMode("full");
+    expect(changed).toHaveBeenCalledWith("full");
+    session.dispose();
+    await start;
+  });
+
+  it("keeps a permission update received before initialization in the worker snapshot", async () => {
+    const { session, child } = setup({ permissionMode: "smart" }, { startupMs: 2000, heartbeatMs: 2000 });
+    const initialized = vi.fn();
+    child.rpc.handle("session.init", ([config]) => initialized(config));
+    await session.updatePermissionMode("full");
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+    expect(initialized.mock.calls[0]?.[0].permissionMode).toBe("full");
+    session.dispose();
+    await start;
+  });
+
+  it("applies a policy received during initialization before starting the first model step", async () => {
+    const { session, child } = setup({ permissionMode: "full" }, { startupMs: 2000, heartbeatMs: 2000 });
+    const calls: string[] = [];
+    let finishInit: () => void = () => undefined;
+    const initialized = vi.fn(() => new Promise<void>((resolve) => { finishInit = resolve; }));
+    child.rpc.handle("session.init", initialized);
+    child.rpc.handle("session.updatePermissionMode", ([mode]) => { calls.push(String(mode)); });
+    child.rpc.handle("session.start", () => { calls.push("start"); });
+    const start = session.start("hello");
+    child.ready();
+    await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+    const update = session.updatePermissionMode("default");
+    finishInit();
+    await update;
+    await start;
+    expect(calls).toEqual(["default", "start"]);
+  });
+
+  it("ends validation on parent completion and pause, and starts it again on resume", async () => {
+    const beginRun = vi.fn();
+    const endRun = vi.fn(async () => undefined);
+    const { session, child } = setup({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), beginRun, endRun } });
+    child.rpc.handle("session.pause", () => undefined);
+    child.rpc.handle("session.resume", () => undefined);
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(beginRun).toHaveBeenCalledOnce());
+    child.emit("message", { agent: 1, kind: "event", event: { type: "done", sessionId: "s1", phase: "insert", reason: "stop" } });
+    expect(endRun).not.toHaveBeenCalled();
+    await session.pause();
+    expect(endRun).toHaveBeenCalledWith("pause");
+    await session.resume();
+    expect(beginRun).toHaveBeenCalledTimes(2);
+    child.emit("message", { agent: 1, kind: "event", event: { type: "done", sessionId: "s1", reason: "stop" } });
+    expect(endRun).toHaveBeenCalledWith("done");
+    session.dispose(); await start;
+    await session.cancel();
+    expect(endRun).toHaveBeenCalledWith("dispose");
+  });
+
+  it("keeps validation lifecycle hooks unavailable to the worker", async () => {
+    const { session, child } = setup({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), beginRun: vi.fn(), endRun: vi.fn() } });
+    const initialized = vi.fn();
+    child.rpc.handle("session.init", ([config]) => initialized(config));
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+    expect(initialized.mock.calls[0]?.[0].bridges.managedServicesBridge).toEqual(["acquire", "release"]);
+    session.dispose(); await start;
+  });
+
+  it("releases validation again after late host work settles on worker failure", async () => {
+    let finish: () => void = () => undefined;
+    const endRun = vi.fn(async () => undefined);
+    const { session, child } = setup({
+      managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), endRun },
+      checkpointBridge: { backupFile: () => new Promise<null>((resolve) => { finish = () => resolve(null); }) },
+    });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    const operation = child.rpc.call("checkpointBridge.backupFile", ["file.ts"]).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    child.emit("exit", 9);
+    expect(endRun).toHaveBeenCalledWith("failure");
+    const firstCount = endRun.mock.calls.length;
+    finish();
+    child.rpc.close("worker exited");
+    await operation; await start; await session.cancel();
+    expect(endRun.mock.calls.length).toBeGreaterThan(firstCount);
+    expect(endRun).toHaveBeenLastCalledWith("failure");
+  });
+
+  it("startup failure settles the caller instead of leaving a spinning chat", async () => {
+    vi.useFakeTimers();
+    const { session, emit } = setup();
+    const start = session.start("hello").catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(31);
+    expect(await start).toContain("启动");
+    expect(emit.mock.calls.map(([event]) => event.type)).toEqual(["error", "done"]);
+    expect(session.getRunState().runActive).toBe(false);
+  });
+
+  it("unexpected exit rejects pending start and emits one recoverable terminal", async () => {
+    const { session, child, emit } = setup();
+    const start = session.start("hello").catch((error: Error) => error.message);
+    child.ready();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    child.emit("exit", 9);
+    expect(await start).toContain("进程");
+    child.emit("exit", 9);
+    expect(emit.mock.calls.filter(([event]) => event.type === "done")).toHaveLength(1);
+    expect(session.getRunState().runActive).toBe(false);
+  });
+
+  it("a hung worker is terminated and late output is ignored", async () => {
+    vi.useFakeTimers();
+    const { session, child, emit } = setup();
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await vi.advanceTimersByTimeAsync(100);
+    await start;
+    expect(child.kill).toHaveBeenCalledOnce();
+    child.emit("message", { agent: 1, kind: "event", event: { type: "delta", sessionId: "s1", text: "late" } });
+    expect(emit.mock.calls.some(([event]) => event.type === "delta")).toBe(false);
+  });
+
+  it("unresponsive cancellation is bounded and settles pending work", async () => {
+    vi.useFakeTimers();
+    const endRun = vi.fn(async () => undefined);
+    const { session, child, emit } = setup({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), endRun } });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const cancel = session.cancel();
+    await vi.advanceTimersByTimeAsync(21);
+    await cancel;
+    await start;
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(endRun).toHaveBeenCalledWith("cancel");
+    expect(emit.mock.calls.filter(([event]) => event.type === "done")).toHaveLength(1);
+  });
+
+  it("host bridge methods retain their receiver", async () => {
+    const memory = {
+      label: "bound", appendNote: async () => ({ ok: true }),
+      async readNotes() { return [{ text: this.label }]; },
+    };
+    const { session, child } = setup({ memoryBridge: memory });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    expect(await child.rpc.call("memoryBridge.readNotes", ["user"])).toEqual([{ text: "bound" }]);
+    session.dispose();
+    await start;
+  });
+
+  it("a host tool deadline retires the worker; late cleanup can recover on a later turn", async () => {
+    vi.useFakeTimers();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let finish: (value: null) => void = () => undefined;
+    const { session, child, emit } = setup({
+      checkpointBridge: { backupFile: () => new Promise((resolve) => { finish = resolve; }) },
+    }, { bridgeMs: 30, heartbeatMs: 20_000 });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    const operation = child.rpc.call("checkpointBridge.backupFile", ["file.ts"], { timeoutMs: 0 }).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(31);
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(emit.mock.calls.some(([event]) => event.type === "done" && event.reason === "error")).toBe(true);
+    const firstCleanup = session.cancel().catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await firstCleanup).toContain("清理");
+    finish(null);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(session.cancel()).resolves.toBeUndefined();
+    await start; await operation;
+    warning.mockRestore();
+  });
+
+  it("interrupted terminal settle must await verified command cleanup before returning", async () => {
+    let confirm: () => void = () => undefined;
+    vi.mocked(terminateAgentCommands).mockImplementationOnce(() => new Promise((resolve) => { confirm = resolve; }));
+    const settle = vi.fn(async () => undefined);
+    const { session, child } = setup({ servicesBridge: { track: vi.fn(), settle } });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await child.rpc.call("servicesBridge.track", [{ sessionId: "s1", command: "fixture", cwd: "/workspace", pid: 90001 }]);
+    let finished = false;
+    const stop = child.rpc.call("servicesBridge.settle", [90001, { interrupted: true }]).then(() => { finished = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(terminateAgentCommands).toHaveBeenCalledWith([90001]);
+    expect(finished).toBe(false);
+    expect(settle).not.toHaveBeenCalled();
+    confirm();
+    await stop;
+    expect(settle).toHaveBeenCalledOnce();
+    session.dispose(); await start;
+  });
+
+  it("host event listener failure cannot crash the desktop event loop", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { session, child } = setup({ emit: () => { throw new Error("fixture persistence listener"); } });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    expect(() => child.emit("message", { agent: 1, kind: "event", event: { type: "delta", sessionId: "s1", text: "test" } })).not.toThrow();
+    expect(child.kill).toHaveBeenCalledOnce();
+    await start;
+    warning.mockRestore();
+  });
+
+  it("an abort may upgrade a normally handed-off command to verified cleanup", async () => {
+    const settle = vi.fn(async () => undefined);
+    const { session, child } = setup({ servicesBridge: { track: vi.fn(), settle } });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await child.rpc.call("servicesBridge.track", [{ sessionId: "s1", command: "fixture", cwd: "/workspace", pid: 90002 }]);
+    await child.rpc.call("servicesBridge.settle", [90002, { interrupted: false }]);
+    await expect(child.rpc.call("servicesBridge.settle", [90002, { interrupted: true }])).resolves.toBeUndefined();
+    expect(terminateAgentCommands).toHaveBeenCalledWith([90002]);
+    expect(settle).toHaveBeenCalledTimes(2);
+    session.dispose(); await start;
+  });
+
+  it("MCP enforces its tool allowlist and bounds an unresponsive external call", async () => {
+    vi.useFakeTimers();
+    let finish: (value: Awaited<ReturnType<typeof callMcpTool>>) => void = () => undefined;
+    vi.mocked(callMcpTool).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { session, child, emit } = setup({
+      mcpTools: [{ serverName: "fixture", name: "lookup", description: "fixture", inputSchema: { type: "object" } }],
+    }, { heartbeatMs: 1_000_000 });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    await expect(child.rpc.call("mcp.call", ["fixture", "not-enabled", {}])).rejects.toThrow("not enabled");
+    const pending = child.rpc.call("mcp.call", ["fixture", "lookup", {}], { timeoutMs: 0 }).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(120_001);
+    expect(callMcpTool).toHaveBeenCalledWith("fixture", "lookup", {}, expect.any(AbortSignal));
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(emit.mock.calls.some(([event]) => event.type === "done" && event.reason === "error")).toBe(true);
+    finish({ ok: true, text: "fixture" });
+    await vi.advanceTimersByTimeAsync(0);
+    await pending; await start;
+  });
+});

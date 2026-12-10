@@ -78,6 +78,20 @@ afterEach(() => {
 });
 
 describe("SettingsMcp npx 快捷添加", () => {
+  it("预设标签仍是可聚焦按钮，点击后预填配置且不会自动保存", async () => {
+    const wrapper = await mountWith([]);
+    const preset = buttonByText(wrapper, "Filesystem");
+    expect(preset.attributes("type")).toBe("button");
+    expect(preset.find(".zen-tag__icon svg").exists()).toBe(true);
+    expect(preset.find(".zen-tag__label").text()).toBe("Filesystem");
+    expect(preset.find(".zen-tag__meta").text()).toBeTruthy();
+    await preset.trigger("click");
+    await flushPromises();
+    expect(inputByPlaceholder(wrapper, "名称").element.value).toBe("Filesystem");
+    expect(setServers).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("有效命令保存解析后的配置、刷新状态并清空输入，普通表单不受影响", async () => {
     const wrapper = await mountWith([importedConfig]);
     const input = inputByPlaceholder(wrapper, "例如 npx");

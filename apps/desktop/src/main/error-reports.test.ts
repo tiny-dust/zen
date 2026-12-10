@@ -95,9 +95,15 @@ describe("recordErrorReport 存储与去重", () => {
   });
 
   it("上限 200 条：超限淘汰 lastSeenAt 最旧记录", async () => {
-    for (let i = 0; i < 202; i++) {
-      await recordErrorReport("main", "uncaught", `错误 #${i}`, undefined, file);
-    }
+    // File writes may complete within the same millisecond; the ordering assertion needs distinct times.
+    const epoch = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      for (let i = 0; i < 202; i++) {
+        clock.mockReturnValue(epoch + i);
+        await recordErrorReport("main", "uncaught", `错误 #${i}`, undefined, file);
+      }
+    } finally { clock.mockRestore(); }
     const list = await listErrorReports(file);
     expect(list).toHaveLength(200);
     // 最新的保留、最早的（#0/#1）被淘汰

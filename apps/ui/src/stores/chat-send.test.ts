@@ -13,6 +13,7 @@ import { useSessionStatusStore } from "@/stores/session-status";
 const agentRun = vi.fn();
 const agentInsert = vi.fn();
 const agentPause = vi.fn();
+const agentCancel = vi.fn();
 
 function stubZen() {
   vi.stubGlobal("zen", {
@@ -22,6 +23,7 @@ function stubZen() {
       run: agentRun,
       insert: agentInsert,
       pause: agentPause,
+      cancel: agentCancel,
     },
     session: {
       create: vi.fn(async (_workspaceId: string | null, id?: string) => ({
@@ -82,6 +84,26 @@ afterEach(() => {
   disposePinia(pinia);
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+describe("取消失联会话", () => {
+  it("停止 IPC 断开也收敛为可见错误，不能保留运行锁", async () => {
+    agentCancel.mockRejectedValueOnce(new Error("Agent 进程清理未确认"));
+    const chat = useChatStore();
+    chat.status = "thinking";
+    await expect(chat.cancel()).resolves.toBeUndefined();
+    expect(chat.isRunning).toBe(false);
+    expect(chat.lastError).toContain("清理未确认");
+  });
+  it("停止失败保留清理原因，不伪装成已安全停止", async () => {
+    agentCancel.mockResolvedValueOnce({ ok: false, error: "命令进程仍存活，清理未确认" });
+    const chat = useChatStore();
+    chat.status = "thinking";
+    await chat.cancel();
+    expect(chat.isRunning).toBe(false);
+    expect(chat.lastError).toContain("进程仍存活");
+    expect(chat.status).toBe("error");
+  });
 });
 
 describe("会话模型继承与恢复", () => {

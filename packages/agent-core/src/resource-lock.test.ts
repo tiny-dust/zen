@@ -18,6 +18,28 @@ function delay(ms: number): Promise<void> {
 }
 
 describe("ResourceLock", () => {
+  it.each(["acquire", "release"])("%s 状态回调抛错也必须释放锁和队位", async (phase) => {
+    vi.useFakeTimers();
+    try {
+      const lock = new ResourceLock();
+      lock.onHold = (owner) => {
+        if ((phase === "acquire" && owner !== null) || (phase === "release" && owner === null)) {
+          throw new Error("observer failed");
+        }
+      };
+      await expect(lock.run("first", "write", async () => "first")).rejects.toThrow("observer failed");
+      lock.onHold = null;
+      let settled = false;
+      const next = lock.run("second", "write", async () => "second").then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+      expect(lock.currentHolder).toBeNull();
+      await next;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("独占任务串行执行且 onHold 通知占用变化", async () => {
     const lock = new ResourceLock();
     const order: string[] = [];

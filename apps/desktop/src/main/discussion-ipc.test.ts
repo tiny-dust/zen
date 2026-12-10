@@ -61,7 +61,7 @@ beforeEach(() => {
 });
 
 describe("主进程 IPC", () => {
-  it("注册 6 个通道并接上状态摘要广播", () => {
+  it("注册 7 个通道并接上状态摘要广播", () => {
     const broadcast = vi.fn();
     registerDiscussionIpc(broadcast);
     expect(state.handlers.map((item) => item.channel).sort()).toEqual([
@@ -70,6 +70,7 @@ describe("主进程 IPC", () => {
       "discussions:finish",
       "discussions:get",
       "discussions:list",
+      "discussions:list-teams",
       "discussions:retry-summary",
     ]);
     // 讨论服务通过同一个事件通道推精简摘要（不含发言正文）

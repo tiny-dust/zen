@@ -50,6 +50,7 @@ export class McpHttpClient extends McpBaseClient {
       return;
     }
     this.authRequired = true;
+    this.connected = false;
     this.challenge = response.headers.get("www-authenticate");
   }
 

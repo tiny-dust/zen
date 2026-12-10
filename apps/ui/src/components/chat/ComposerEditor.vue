@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { caretOffsetIn, selectionOffsetsIn, setCaretAt } from "@/lib/composer-caret";
 import { parseSegments, snapToToken } from "@/lib/composer-segments";
@@ -33,6 +33,7 @@ let composing = false;
 // ---------- 装饰渲染：token 视图（含 tooltip）由工厂持有，状态随编辑器实例隔离 ----------
 
 const tokenView = createTokenView({
+  appContext: getCurrentInstance()?.appContext,
   onTokenHover: (id) => emit("tokenHover", id),
   attachments: () => props.attachments,
   elements: () => props.elements,
@@ -45,7 +46,7 @@ function currentSource(): string {
 }
 
 /** 全量重渲染（装饰不改字符，重渲染后按偏移恢复光标） */
-function render(source: string, caret: number | null): void {
+function render(source: string, caret: number | null, exclude = props.mentionExclude): void {
   const el = editorEl.value;
   if (!el) {
     return;
@@ -53,7 +54,7 @@ function render(source: string, caret: number | null): void {
   tokenView.unmountTokenViews();
   el.replaceChildren(
     ...tokenView.renderSegments(
-      parseSegments(source, props.attachments, props.elements, props.mentionExclude),
+      parseSegments(source, props.attachments, props.elements, exclude),
     ),
   );
   if (caret !== null) {
@@ -62,9 +63,9 @@ function render(source: string, caret: number | null): void {
 }
 
 /** 改写源文本并同步到 v-model */
-function applySource(source: string, caret: number): void {
+function applySource(source: string, caret: number, exclude?: MentionExcludeRange): void {
   emit("update:modelValue", source);
-  render(source, caret);
+  render(source, caret, exclude);
 }
 
 // ---------- 光标与插入 ----------
@@ -85,7 +86,7 @@ function selectionOffsets(): { start: number; end: number } {
   return selectionOffsetsIn(editorEl.value);
 }
 
-function insertSourceAt(offset: number, text: string, replaceSelection = false): void {
+function insertSourceAt(offset: number, text: string, replaceSelection = false, pendingMention = false): void {
   const el = editorEl.value;
   if (!el || !text || props.disabled || composing) {
     return;
@@ -96,7 +97,7 @@ function insertSourceAt(offset: number, text: string, replaceSelection = false):
   const safe = tokenBoundary(Math.min(Math.max(offset, 0), source.length), hasSelection ? "start" : "nearest");
   const end = hasSelection ? tokenBoundary(selected.end, "end") : safe;
   el.focus();
-  applySource(source.slice(0, safe) + text + source.slice(end), safe + text.length);
+  applySource(source.slice(0, safe) + text + source.slice(end), safe + text.length, pendingMention ? { start: safe, end: safe + text.length } : undefined);
 }
 
 // ---------- 事件 ----------
@@ -116,6 +117,42 @@ function onCompositionStart(): void {
 function onCompositionEnd(): void {
   composing = false;
   onInput();
+}
+
+/** 引用按源文本复制，部分选中也保留完整引用，便于粘贴和发送。 */
+function onClipboard(event: ClipboardEvent): void {
+  const selected = selectionOffsets();
+  if (!event.clipboardData || selected.start === selected.end) {
+    return;
+  }
+  const start = tokenBoundary(selected.start, "start");
+  const end = tokenBoundary(selected.end, "end");
+  const source = currentSource();
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", source.slice(start, end));
+  if (event.type === "cut" && !props.disabled && !composing) {
+    applySource(source.slice(0, start) + source.slice(end), start);
+  }
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (composing || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || props.mentionExclude) {
+    return;
+  }
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+    return;
+  }
+  const selected = selectionOffsets();
+  if (selected.start !== selected.end) {
+    return;
+  }
+  const direction = event.key === "ArrowLeft" ? -1 : 1;
+  const next = selected.start + direction;
+  const boundary = tokenBoundary(next, direction < 0 ? "start" : "end");
+  if (boundary !== next) {
+    event.preventDefault();
+    setCaretAt(editorEl.value, boundary);
+  }
 }
 
 /** Enter 换行 / 粘贴 / 拖文本统一收口为纯文本 \n 插入，防止 contenteditable 产生结构化节点 */
@@ -213,13 +250,15 @@ onBeforeUnmount(() => {
 
 defineExpose({
   focus: () => {
-    editorEl.value?.focus();
+    if (!composing) editorEl.value?.focus();
   },
   caretOffset,
   /** 在下一次重渲染完成后设置光标（供 setValue 之后的落点） */
   setCaretSoon: (offset: number) => {
-    void nextTick(() => setCaretAt(editorEl.value, offset));
+    void nextTick(() => { if (!composing) setCaretAt(editorEl.value, offset); });
   },
+  /** Menu actions restore the draft insertion point after focus moves to an overlay. */
+  insertAtOffset: (offset: number, text: string) => insertSourceAt(offset, text, false, true),
   /** 在光标处插入源文本 */
   insertAtCaret: (text: string) => {
     insertSourceAt(caretOffset(), text, true);
@@ -254,7 +293,7 @@ defineExpose({
        aria-label 跟随 placeholder：建议回复的文本同时作为可访问名称，而不只是视觉提示 -->
   <div
     ref="editorEl"
-    class="composer-editor max-h-[220px] min-h-[44px] w-full overflow-y-auto text-[14px] leading-relaxed text-[var(--color-txt-strong)]"
+    class="composer-editor min-h-[48px] w-full overflow-y-auto text-[14px] leading-relaxed text-[var(--color-txt-strong)]"
     :contenteditable="disabled ? 'false' : 'true'"
     :data-placeholder="placeholder"
     :data-disabled="disabled ? 'true' : undefined"
@@ -266,12 +305,16 @@ defineExpose({
     @compositionstart="onCompositionStart"
     @compositionend="onCompositionEnd"
     @beforeinput="onBeforeInput"
+    @copy="onClipboard"
+    @cut="onClipboard"
+    @keydown="onKeydown"
   ></div>
 </template>
 
 <!-- 动态创建的节点拿不到 scoped data-v，这里用 composer- 前缀类做组件级隔离 -->
 <style>
 .composer-editor {
+  max-height: min(25dvh, 240px);
   white-space: pre-wrap;
   overflow-wrap: break-word;
   user-select: text;
@@ -317,22 +360,16 @@ defineExpose({
   color: var(--color-dim);
 }
 
-/* 附件引用 token：蓝色链接样式 + 文件图标。
-   vertical-align 1.8px：把 12px chip 文字基线与 14px 正文基线对齐（text-bottom 会高 1px） */
-.composer-token {
+/* 原子引用只管理编辑边界；尺寸、行高、图标及省略均来自 Tag。 */
+.composer-token,
+.composer-token-view {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
   min-width: 0;
-  box-sizing: border-box;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-chip-bg);
-  color: var(--color-link);
-  font-size: 12px;
-  line-height: 18px;
-  vertical-align: 1.8px;
+  max-width: min(100%, 28ch);
+  vertical-align: middle;
+}
+
+.composer-token {
   cursor: default;
 }
 
@@ -340,11 +377,15 @@ defineExpose({
   display: none;
 }
 
-.composer-token-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.composer-token-tag {
+  max-width: 100%;
+  color: var(--color-link);
+  background: var(--color-chip-bg);
+  border-color: var(--color-line-soft);
+}
+
+.composer-token-name[data-display-label]::after {
+  content: attr(data-display-label);
 }
 
 .composer-token:hover .composer-token-name {
@@ -352,40 +393,20 @@ defineExpose({
   text-underline-offset: 2px;
 }
 
-.composer-token-icon {
-  display: inline-flex;
-  flex: none;
-}
-
-/* 技能 token：强调色，与附件引用区分 */
-.composer-token-skill {
+.composer-token-skill .composer-token-tag,
+.composer-token-mcp .composer-token-tag {
   color: var(--color-accent);
 }
 
-/* MCP 工具引用 token：强调色，与技能 token 同构强调 */
-.composer-token-mcp {
-  color: var(--color-accent);
-}
-
-/* 页面元素 tag：与技能同构（chip + icon + 名称），仅地球图标区分 */
-.composer-token-element {
-  color: var(--color-accent);
-  background: var(--color-chip-bg);
-  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, var(--color-line-soft));
-  padding: 1px 8px 1px 6px;
-  gap: 5px;
-}
-
-.composer-token-element .composer-token-icon {
-  color: var(--color-accent);
+.composer-token-element .composer-token-tag {
+  border-color: color-mix(in srgb, var(--color-accent) 22%, var(--color-line-soft));
 }
 
 .composer-token-element .composer-token-name {
   color: var(--color-txt-strong);
-  font-weight: 500;
 }
 
-.composer-token-element:hover {
+.composer-token-element:hover .composer-token-tag {
   background: var(--color-menu-active);
   border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-line));
 }

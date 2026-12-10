@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { useErrorsStore } from "@/stores/errors";
 import { cn } from "@/lib/utils";
@@ -135,16 +135,18 @@ function relativeTime(ts: number): string {
         >
           <!-- 头行：来源 / 类型 / 次数 / 相对时间 -->
           <div class="flex items-center gap-1.5 text-[11px]">
-            <Badge variant="outline" class="h-5 flex-none px-1.5 text-[10px] font-normal">
+            <Tag size="compact" variant="outline">
               {{ sourceLabel(record.source) }}
-            </Badge>
+            </Tag>
             <span class="flex-none text-[var(--color-mut)]">{{ kindLabel(record.kind) }}</span>
-            <span
+            <Tag
+            size="compact"
+            variant="secondary"
               v-if="record.count > 1"
-              class="flex-none rounded-full bg-[var(--color-side-sel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--color-txt)]"
+              class="bg-[var(--color-side-sel)] tabular-nums text-[var(--color-txt)]"
             >
               {{ t("errors.countTimes", { n: record.count }) }}
-            </span>
+            </Tag>
             <span class="ml-auto min-w-0 flex-none text-[var(--color-dim)]">
               {{ relativeTime(record.lastSeenAt) }}
             </span>
@@ -206,16 +208,16 @@ function relativeTime(ts: number): string {
                 : 'bg-[var(--color-side)] text-[var(--color-mut)]',
             )"
           >
-            <Badge
+            <Tag
+                size="compact"
               :variant="analysisMap[record.id]!.softwareRelated ? 'destructive' : 'secondary'"
-              class="h-5 flex-none px-1.5 text-[10px] font-normal"
             >
               {{
                 analysisMap[record.id]!.softwareRelated
                   ? t("errors.softwareRelated")
                   : t("errors.environmentRelated")
               }}
-            </Badge>
+            </Tag>
             <span class="min-w-0 flex-1 leading-relaxed">{{ analysisMap[record.id]!.reason }}</span>
             <span class="flex-none text-[10px] opacity-70">
               {{

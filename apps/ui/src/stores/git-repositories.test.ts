@@ -154,3 +154,17 @@ describe("多个 Git 仓库的会话级选择", () => {
     expect(store.files.map((file) => file.path)).toEqual(["README.md"]);
   });
 });
+
+it("cannot restore a source repository selection when execution-root resolution fails", async () => {
+  const { useSessionWorktreeStore } = await import("./session-worktree");
+  const git = gitApi();
+  vi.stubGlobal("zen", { git, session: { worktree: async () => null, root: async () => { throw new Error("Workcopy unavailable"); } } });
+  const store = useGitStore();
+  await expect(useSessionWorktreeStore().load("session-a")).rejects.toThrow("Workcopy unavailable");
+  await store.selectRepository("/project");
+  await store.checkout("main");
+  expect(store.cwd()).toBeUndefined();
+  expect(git.discover).not.toHaveBeenCalled();
+  expect(git.checkout).not.toHaveBeenCalled();
+  expect(store.repositoryError).toBe("Workcopy unavailable");
+});

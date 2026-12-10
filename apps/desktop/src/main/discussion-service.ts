@@ -156,7 +156,7 @@ export class DiscussionService {
     this.emitFn = emit;
   }
 
-  async createDiscussion(input: CreateDiscussionInput): Promise<Discussion> {
+  async createDiscussion(input: CreateDiscussionInput, sessionExperts: ExpertProfile[] = []): Promise<Discussion> {
     const sessionId = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
     if (!sessionId) {
       throw new Error("缺少会话 id");
@@ -187,7 +187,8 @@ export class DiscussionService {
     }
 
     // 成员必须来自已启用专家（禁用/已删除的一律拒绝，不做静默替换）
-    const experts = await this.deps.experts();
+    // sessionExperts 仅由宿主已校验的会话团队注入，renderer IPC 不接受此参数。
+    const experts = [...await this.deps.experts(), ...sessionExperts];
     const enabled = new Map(
       experts.filter((expert) => expert.enabled).map((expert) => [expert.id, expert]),
     );

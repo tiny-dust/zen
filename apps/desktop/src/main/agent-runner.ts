@@ -1,8 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 
-import { AgentSession, runMockAgent } from "@zen/agent-core";
+import { runMockAgent } from "@zen/agent-core";
+import { ProcessAgentSession } from "./agent-process";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
+import { AgentPreparationError, beginAgentPreparation, isAgentPreparing } from "./agent-preparation";
+import type { AgentPreparationLease } from "./agent-preparation";
+export { cancelAgentPreparation, cancelAllAgentPreparations, isAgentPreparing } from "./agent-preparation";
 
+import { createAutomaticMutationBridge } from "./workspace-auto-isolation";
+import { createManagedServiceBridge, releaseManagedValidation } from "./managed-services-ipc";
 import { withAttachmentManifest } from "./agent-attachments";
 import { loadImageAttachments, isImagePath, withImageAnalysisText } from "./agent-images";
 import { getAgentServicesRegistry } from "./agent-services";
@@ -30,7 +37,9 @@ import {
 } from "./memory-conversations";
 import { loadExperts } from "./expert-store";
 import { loadTeams } from "./team-store";
-import { enabledMcpTools } from "./mcp-ipc";
+import { createSessionTeam, loadSessionTeams } from "./session-team-store";
+import { createSessionDiscussionBridge } from "./session-discussion-bridge";
+import { collectMcpReadiness } from "./mcp-ipc";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { chatGptUsageAccountKey, recordProviderUsage } from "./model-usage";
 import { getSelection, listProviders, loadProviderApiKey, isChatGptAuthProvider } from "./model-db";
@@ -79,7 +88,7 @@ import {
 } from "./session-mode";
 import { NO_PROGRESS_STEP_LIMIT, PlanProgressGuard } from "./plan-progress-guard";
 
-import type { AgentImageAttachment } from "@zen/agent-core";
+import type { AgentImageAttachment, AgentProviderCredentials } from "@zen/agent-core";
 import { expandElementTokens } from "@zen/tools-browser";
 import type {
   AgentDoneReason,
@@ -90,6 +99,7 @@ import type {
   ChatTurn,
   PhaseModelInfo,
   PhaseModelRef,
+  ProviderSummary,
   SessionGoal,
   SessionMode,
   SessionRecord,
@@ -116,6 +126,7 @@ export interface AgentRunResult {
   /** 稳定原因码（英文）：调用方按码判断收尾方式，不做文案匹配 */
   code?: string;
 }
+
 
 /** 助手回复（含思考文本）在 run 真正结束后一次性落库；run summary 本身也算有效内容 */
 function persistAssistant(sessionId: string, message: ChatMessage): void {
@@ -255,6 +266,51 @@ async function describePhaseModel(target: {
   };
 }
 
+/** run 凭据解析结果：纯快照进 config；ChatGPT 原始凭据留给用量归属与 Codex fetch */
+interface ResolvedProviderCredentials {
+  snapshot: AgentProviderCredentials;
+  chatgpt?: Awaited<ReturnType<typeof resolveChatGptCredentials>>;
+}
+
+/**
+ * 按供应商解析凭据（api-key 与 chatgpt-oauth 两种模式）。
+ * run 开始时主供应商与专家引用的供应商都经此解析，快照写入 config.providerOverrides
+ * 供子 Agent 跨供应商覆盖；纯数据（进 worker 的 structured clone 不能带函数）。
+ */
+async function resolveProviderCredentials(
+  provider: ProviderSummary,
+  modelId?: string,
+): Promise<ResolvedProviderCredentials> {
+  if (isChatGptAuthProvider(provider)) {
+    // ChatGPT 方案登录：access_token 走 apiKey 通道（Bearer）；端点/账号头随登录模式而变
+    const credentials = await resolveChatGptCredentials(provider.id);
+    const target = chatGptRequestTarget(credentials);
+    return {
+      snapshot: {
+        protocol: "openai-responses",
+        baseUrl: target.baseUrl,
+        apiKey: credentials.accessToken,
+        authHeaders: Object.keys(target.headers).length ? target.headers : undefined,
+        chatgptPlan: true,
+      },
+      chatgpt: credentials,
+    };
+  }
+  const capabilities = modelId ? inspectModelCapabilities(modelId) : undefined;
+  return {
+    snapshot: {
+      // 模型级对话端点覆盖优先（如 Responses-only 的 gpt-6 系列），否则沿用供应商协议
+      protocol:
+        capabilities?.chatEndpoint && capabilities.chatEndpoint !== "auto"
+          ? capabilities.chatEndpoint
+          : provider.protocol,
+      baseUrl: provider.baseUrl,
+      apiKey: await loadProviderApiKey(provider.id),
+    },
+    chatgpt: undefined,
+  };
+}
+
 interface PhaseRunResult extends AgentRunResult {
   text?: string;
   doneReason?: AgentDoneReason;
@@ -269,17 +325,46 @@ export async function runAgentRequest(
   request: AgentRunRequest,
   options: RunAgentOptions,
 ): Promise<AgentRunResult> {
-  if (request.runtimeCli) {
-    return runCliRuntimeRequest(request, options);
+  if (!request?.sessionId || !request.userMessage) {
+    return { ok: false, error: "invalid agent run request" };
   }
-  return runAgentSinglePhase(request, options);
+  const preparation = beginAgentPreparation(request.sessionId);
+  const scopedOptions: RunAgentOptions = {
+    ...options,
+    send: (event) => {
+      if (preparation.isActive()) options.send?.({ ...event, runId: preparation.runId });
+    },
+  };
+  try {
+    options.send?.({ type: "run_start", sessionId: request.sessionId, runId: preparation.runId });
+    return request.runtimeCli
+      ? await runCliRuntimeRequest(request, scopedOptions, preparation)
+      : await runAgentSinglePhase(request, scopedOptions, preparation, { runId: preparation.runId });
+  } catch (error) {
+    if (!(error instanceof AgentPreparationError)) throw error;
+    if (preparation.isLatest() && error.code !== "preparation_superseded") {
+      const events: AgentStreamEvent[] = [
+        { type: "error", sessionId: request.sessionId, runId: preparation.runId, message: error.message },
+        { type: "done", sessionId: request.sessionId, runId: preparation.runId,
+          reason: error.code === "preparation_cancelled" ? "cancelled" : "error" },
+      ];
+      for (const event of events) {
+        notifyLarkEvent(event);
+        notifyTaskEvent(event);
+        options.send?.(event);
+      }
+    }
+    return { ok: false, code: error.code, error: error.message };
+  } finally {
+    preparation.endPreparation();
+  }
 }
 
 /** 外部 CLI 权限请求的等待上限：超时按拒绝处理 */
 const CLI_APPROVAL_TIMEOUT_MS = 120_000;
 
 /** 运行中的 CLI 进程：sessionId → 停止函数（agent:cancel 与同会话重发都走它） */
-const cliRuns = new Map<string, () => void>();
+const cliRuns = new Map<string, { stop: () => void; done: Promise<unknown> }>();
 
 /** 停止会话的 CLI 进程；没有在跑返回 false（供 agent:cancel 回退判断） */
 export function stopCliRun(sessionId: string): boolean {
@@ -288,12 +373,20 @@ export function stopCliRun(sessionId: string): boolean {
     return false;
   }
   cliRuns.delete(sessionId);
-  stop();
+  stop.stop();
   return true;
 }
 
 export function isCliRunActive(sessionId: string): boolean {
   return cliRuns.has(sessionId);
+}
+
+/** A one-way CLI cannot acknowledge a new policy. Stop without replaying any tools. */
+export async function stopCliRunsForPermissionChange(): Promise<void> {
+  await Promise.all([...cliRuns.values()].map(async (run) => {
+    run.stop();
+    await run.done;
+  }));
 }
 
 /** 外部 CLI 的待审批项（按 approvalId 关联，跨会话/旧轮次的决定无效） */
@@ -319,6 +412,7 @@ function clearCliApprovals(sessionId: string, runId: string): void {
 async function runCliRuntimeRequest(
   request: AgentRunRequest,
   options: RunAgentOptions,
+  preparation: AgentPreparationLease,
 ): Promise<AgentRunResult> {
   const sessionId = request.sessionId;
   const runtimeId = request.runtimeCli;
@@ -330,7 +424,7 @@ async function runCliRuntimeRequest(
     return { ok: false, error: "session not found" };
   }
 
-  const settings = await loadAgentSettings();
+  const settings = await preparation.wait(() => loadAgentSettings());
   if (settings.permissionMode === "default") {
     return {
       ok: false,
@@ -343,17 +437,19 @@ async function runCliRuntimeRequest(
     return { ok: false, error: `${runtimeId} 未安装或不在 PATH 中` };
   }
 
-  const cwd =
-    request.workspaceRoot ||
-    getWorkspace(record.session.workspaceId)?.path ||
-    process.cwd();
+  const projectPath = getWorkspace(record.session.workspaceId)?.path || request.workspaceRoot;
+  const cwd = projectPath
+    ? (await preparation.wait(() => resolveSessionWorktreeRoot(sessionId, projectPath)))
+      ?? (await preparation.wait(() => resolveWorkspaceDir(projectPath, settings.sandboxMode))).dir
+    : sessionCacheDir(sessionId);
+  if (!projectPath) await preparation.wait(() => mkdir(cwd, { recursive: true }));
 
   // 同会话重发：先收掉上一轮还在跑的 CLI，避免两个进程抢同一份工作区
   stopCliRun(sessionId);
   // 新消息：作废上一轮的建议回复（CLI 会话本身不生成，这条只是清掉旧提示所属的轮次）
   replySuggestions.beginRound(sessionId);
   // 本轮的归属标记：旧轮结束时只清自己登记的停止入口与审批项，不能影响新轮
-  const runId = randomUUID();
+  const runId = preparation.runId;
 
   // 原生续聊绑定：只有 claude / codex 有核实过的配方，其余底座每条消息都是新会话
   const resumeSupported = isResumableCliRuntime(runtimeId);
@@ -393,70 +489,97 @@ async function runCliRuntimeRequest(
   let stoppedByUser = false;
   // 本次运行解析到的厂商会话 ID：只有进程成功才写绑定（失败不能留下可续聊的坏 ID）
   let detectedSessionId: string | undefined;
-  const run = startCliRun({
-    id: runtimeId,
-    path: runtime.path,
-    prompt: request.userMessage,
-    cwd,
-    ...(resumeSessionId ? { resumeSessionId } : {}),
-    onSession: (id) => {
-      // 只有 claude / codex 写绑定；cursor/pi 等也带新会话 id，但每条消息都是新会话
-      if (resumeSupported) {
-        detectedSessionId = id;
-      }
-    },
-    onDelta: (chunk) => {
-      text += chunk;
-      options.send?.({ type: "delta", sessionId, text: chunk });
-    },
-    // 外部 CLI 的权限请求交给审批卡：只认用户明确同意；超时/取消/结束都按拒绝
-    onPermission: (permission) => {
-      // 完全访问：用户已声明全部放行，直接同意，不再弹卡
-      if (settings.permissionMode === "full") {
-        return true;
-      }
-      const approvalId = `cli-${sessionId}-${permission.id}`;
-      const decision = cliApprovals.wait(sessionId, approvalId, runId);
-      options.send?.({
-        type: "approval_request",
-        sessionId,
-        request: {
-          approvalId,
-          toolCallId: approvalId,
-          toolName: permission.tool ?? "external-cli",
-          input: { title: permission.title },
-          reason: permission.title,
-          risk: "exec",
-        },
-      });
-      // 卡住的风险要可控：两分钟没人决定就按拒绝，CLI 收到 cancelled 会继续/结束
-      setTimeout(() => {
-        if (cliApprovals.resolve(sessionId, approvalId, false)) {
-          options.send?.({
-            type: "approval_resolved",
-            sessionId,
+  const mutationBridge = createAutomaticMutationBridge(sessionId, cwd);
+  const preparedCommand = await mutationBridge.prepare([cwd], "command");
+  const mutationToken = preparedCommand.token;
+  const executionCwd = preparedCommand.cwd ?? cwd;
+  let run: ReturnType<typeof startCliRun>;
+  try {
+    preparation.assertCurrent();
+    // Settings may have changed while runtime/workspace preparation was awaiting I/O.
+    settings.permissionMode = (await preparation.wait(() => loadAgentSettings())).permissionMode;
+    preparation.endPreparation();
+    run = startCliRun({
+      id: runtimeId,
+      permissionMode: settings.permissionMode,
+      path: runtime.path,
+      prompt: `${request.userMessage}\n\n[Zen 工作区协调] 本轮实际工作目录：${executionCwd}。请仅在本轮实际工作目录及其子目录修改和验证，不要沿用历史轮次的临时副本路径。${executionCwd !== cwd ? `源工作目录 ${cwd} 中的仓库已自动隔离；完成后 Zen 自动安全回迁。` : ""}不要杀死其他会话服务或重置源仓库。`,
+      cwd: executionCwd,
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      onSession: (id) => {
+        // 只有 claude / codex 写绑定；cursor/pi 等也带新会话 id，但每条消息都是新会话
+        if (resumeSupported) {
+          detectedSessionId = id;
+        }
+      },
+      onDelta: (chunk) => {
+        text += chunk;
+        options.send?.({ type: "delta", sessionId, text: chunk });
+      },
+      // 外部 CLI 的权限请求交给审批卡：只认用户明确同意；超时/取消/结束都按拒绝
+      onPermission: (permission) => {
+        // 完全访问：用户已声明全部放行，直接同意，不再弹卡
+        if (settings.permissionMode === "full") {
+          return true;
+        }
+        const approvalId = `cli-${sessionId}-${permission.id}`;
+        const decision = cliApprovals.wait(sessionId, approvalId, runId);
+        options.send?.({
+          type: "approval_request",
+          sessionId,
+          request: {
             approvalId,
             toolCallId: approvalId,
-            approved: false,
-          });
-        }
-      }, CLI_APPROVAL_TIMEOUT_MS).unref?.();
-      return decision;
-    },
-  });
+            toolName: permission.tool ?? "external-cli",
+            input: { title: permission.title },
+            reason: permission.title,
+            risk: "exec",
+          },
+        });
+        // 卡住的风险要可控：两分钟没人决定就按拒绝，CLI 收到 cancelled 会继续/结束
+        setTimeout(() => {
+          if (cliApprovals.resolve(sessionId, approvalId, false)) {
+            options.send?.({
+              type: "approval_resolved",
+              sessionId,
+              approvalId,
+              toolCallId: approvalId,
+              approved: false,
+            });
+          }
+        }, CLI_APPROVAL_TIMEOUT_MS).unref?.();
+        return decision;
+      },
+    });
+  } catch (error) {
+    await mutationBridge.finish(mutationToken, false);
+    await mutationBridge.complete();
+    throw error;
+  }
   const stopThisRun = () => {
     stoppedByUser = true;
     run.stop();
   };
-  cliRuns.set(sessionId, stopThisRun);
+  const runControl = { stop: stopThisRun, done: run.done };
+  cliRuns.set(sessionId, runControl);
 
-  const result = await run.done;
+  let result = await run.done.then(async (outcome) => {
+    await mutationBridge.finish(mutationToken, outcome.ok && !stoppedByUser, run.pid);
+    return outcome;
+  }, async (error: unknown) => {
+    await mutationBridge.finish(mutationToken, false, run.pid);
+    throw error;
+  });
+  const reconciliation = await mutationBridge.complete();
+  if (reconciliation.conflicts.length) result = { ...result, ok: false, error: `自动回迁冲突，改动已保留：${reconciliation.conflicts.join("；")}` };
   // 归属校验：同会话重发后旧轮才结束，不能删掉新轮登记的停止入口
-  if (cliRuns.get(sessionId) === stopThisRun) {
+  if (cliRuns.get(sessionId) === runControl) {
+    await releaseManagedValidation(sessionId, { runOnly: true });
     cliRuns.delete(sessionId);
   }
   // 本轮结束：只拒掉本轮登记的审批，别误清新轮留在界面上的卡
   clearCliApprovals(sessionId, runId);
+  preparation.assertCurrent();
 
   // 绑定回写：成功才记（首次执行成功后才写绑定）；续聊失败只标记 stale，
   // 错误原文本轮照常透出，不自动重试、不自动新开。用户主动取消不算失败。
@@ -530,8 +653,10 @@ async function settlePlanPhaseFailure(
 async function runAgentSinglePhase(
   request: AgentRunRequest,
   options: RunAgentOptions,
+  preparation: AgentPreparationLease,
   phase: PhaseRunOptions = {},
 ): Promise<PhaseRunResult> {
+  preparation.beginPhase();
   const { sessions, send } = options;
   if (!request?.sessionId || !request.userMessage) {
     return { ok: false, error: "invalid agent run request" };
@@ -591,9 +716,11 @@ async function runAgentSinglePhase(
       });
     }
 
-    await sessions.get(request.sessionId)?.cancel();
-    sessions.delete(request.sessionId);
+    const previous = sessions.get(request.sessionId);
+    await preparation.wait(() => previous?.cancel());
+    if (sessions.get(request.sessionId) === previous) sessions.delete(request.sessionId);
   } catch (error) {
+    if (error instanceof AgentPreparationError) throw error;
     return { ok: false, error: error instanceof Error ? error.message : "agent run failed" };
   }
 
@@ -630,14 +757,29 @@ async function runAgentSinglePhase(
   let petSession: AgentSession | null = null;
   /** 本段会话实例（计划段无进展时用于收尾）；构造后立即赋值 */
   let activeSession: AgentSession | null = null;
+  const managedServicesBridge = createManagedServiceBridge(request.sessionId, request.sessionId, {
+    isRunActive: () => {
+      const state = activeSession?.getRunState();
+      return !!state?.runActive && !state.waitingApproval && state.waitingAskCount === 0;
+    },
+  });
   // 自动预规划的无进展上限：只对计划段生效，吃本会话自己的 step/tool 事件
   const planGuard = phase.phase === "plan" ? new PlanProgressGuard() : null;
   let planGuardTripped = false;
+  let persistenceFailed = false;
+  const reportPersistenceFailure = () => {
+    if (persistenceFailed) return;
+    persistenceFailed = true;
+    const event: AgentStreamEvent = { type: "error", sessionId: request.sessionId, runId, message: "会话保存失败，请检查磁盘空间后继续；本轮不会自动重放工具" };
+    applyStreamToMessage(accMessage, event);
+    send?.(event);
+  };
   const persistRun = () => {
     if (persisted) {
       return;
     }
-    persistAssistant(request.sessionId, accMessage);
+    try { persistAssistant(request.sessionId, accMessage); }
+    catch { reportPersistenceFailure(); }
     persisted = true;
   };
   const rotateAcc = () => {
@@ -653,6 +795,9 @@ async function runAgentSinglePhase(
   };
   let collectedText = "";
   let phaseDoneReason: AgentDoneReason | undefined;
+  let automaticMutation: ReturnType<typeof createAutomaticMutationBridge> | undefined;
+  let repositoryCompletion: Promise<void> | undefined;
+  let forwardingCompletion = false;
   /** 本次 run 的标识：随事件下发，渲染层据此丢弃上一轮迟到的输出 */
   const runId = phase.runId ?? randomUUID();
   // 先声明本轮身份：哪怕上一轮还有输出在飞，渲染层也能立刻判定归属。
@@ -660,7 +805,17 @@ async function runAgentSinglePhase(
   if (phase.runId === undefined) {
     options.send?.({ type: "run_start", sessionId: request.sessionId, runId });
   }
+  const notifyIntegrations = (event: AgentStreamEvent) => {
+    notifyLarkEvent(event);
+    notifyTaskEvent(event);
+    if (petSession && !(event.type === "done" && event.phase === "insert")) {
+      recordPetRunEvent(event, petSession, petRunId);
+    }
+  };
   const emitTo = (streamEvent: AgentStreamEvent) => {
+    // A superseded preparation must stay inert. An already running old session still
+    // persists its cancelled partial reply; scopedOptions.send filters it from the new UI run.
+    if (!preparation.isActive() && !activeSession) return;
     // 自动 P 无进展上限：只看本会话自己的步/工具事件，超限立即收尾（cancel 会补 done）
     if (
       planGuard &&
@@ -678,6 +833,27 @@ async function runAgentSinglePhase(
     if (phase.collectText && streamEvent.type === "delta") {
       collectedText += streamEvent.text;
     }
+    if (streamEvent.type === "done" && streamEvent.sessionId === request.sessionId && streamEvent.phase !== "insert" && !forwardingCompletion) {
+      const done = streamEvent;
+      // Publish completion only after safe merge-back. Pauses/approval waits do not
+      // emit done, so their execution bindings and source grants remain intact.
+      repositoryCompletion = Promise.resolve(managedServicesBridge.endRun?.(done.reason === "error" ? "failure" : "done"))
+        .then(() => automaticMutation?.complete() ?? { pending: [], conflicts: [] })
+        .then((result) => {
+        forwardingCompletion = true;
+        try {
+          if (result.conflicts.length) emitTo({ type: "error", sessionId: request.sessionId, message: `自动回迁遇到内容冲突，改动已保留：\n${result.conflicts.join("\n")}` });
+          emitTo(result.conflicts.length ? { ...done, reason: "error" } : done);
+        } finally { forwardingCompletion = false; }
+      }).catch((error) => {
+        forwardingCompletion = true;
+        try {
+          emitTo({ type: "error", sessionId: request.sessionId, message: `工作区回迁未完成，隔离改动已保留：${error instanceof Error ? error.message : String(error)}` });
+          emitTo({ ...done, reason: "error" });
+        } finally { forwardingCompletion = false; }
+      });
+      return;
+    }
     if (streamEvent.type === "done") {
       phaseDoneReason = streamEvent.reason;
     }
@@ -690,14 +866,8 @@ async function runAgentSinglePhase(
     ) {
       getAgentServicesRegistry()?.appendOutput(streamEvent.sessionId, streamEvent.event.outputTail);
     }
-    // 飞书桥接：ask_user / ask_resolved / done 事件喂给网关（推送与待答清理）
-    notifyLarkEvent(streamEvent);
-    // 持续任务：done 事件驱动 `app.run.finished` 触发器（tasks/runtime 内做冷却与排队）
-    notifyTaskEvent(streamEvent);
-    if (petSession && !(streamEvent.type === "done" && streamEvent.phase === "insert")) {
-      recordPetRunEvent(streamEvent, petSession, petRunId);
-    }
     if (streamEvent.sessionId !== request.sessionId) {
+      notifyIntegrations(streamEvent);
       send?.(streamEvent);
       return;
     }
@@ -723,7 +893,8 @@ async function runAgentSinglePhase(
     }
     if (streamEvent.type === "tasks_updated") {
       // 任务清单只进 task_lists 表（悬浮面板恢复用）；不再写入消息流
-      saveTaskList(request.sessionId, streamEvent.version, streamEvent.items);
+      try { saveTaskList(request.sessionId, streamEvent.version, streamEvent.items); }
+      catch { reportPersistenceFailure(); }
     } else if (
       streamEvent.type === "insert_started" ||
       streamEvent.type === "original_resumed" ||
@@ -737,23 +908,31 @@ async function runAgentSinglePhase(
     // 持久化绑定 done：暂停/等审批不是 run 终点，resume 后继续写同一条
     if (streamEvent.type === "done") {
       persistRun();
+      if (persistenceFailed) {
+        streamEvent = { ...streamEvent, reason: "error" };
+        phaseDoneReason = "error";
+      }
       // 计划段成功收尾：run 还没结束（后面还有执行段），只落库不通知渲染层
       if (phase.suppressDoneToUi && streamEvent.reason === "stop") {
         return;
       }
     }
+    // Task/Lark completion must observe the committed outcome, never done(stop) before
+    // a failed persistence write, nor an intermediate successful P/A planning phase.
+    notifyIntegrations(streamEvent);
     send?.(streamEvent);
   };
 
   try {
-    const selection = await getSelection();
+    const selection = await preparation.wait(() => getSelection());
     // 阶段模型优先级：会话阶段覆盖 → 设置页全局阶段默认 → 会话/请求模型（含自动路由结果）。
     // 设置读取失败（磁盘异常等）不阻塞 run：回落到会话模型，保持既有行为。
     let phaseDefaults: { planModel?: PhaseModelRef | null; actModel?: PhaseModelRef | null } | undefined;
     try {
-      const appSettings = await loadAppSettings();
+      const appSettings = await preparation.wait(() => loadAppSettings());
       phaseDefaults = { planModel: appSettings.planModel, actModel: appSettings.actModel };
     } catch (error) {
+      if (error instanceof AgentPreparationError) throw error;
       console.warn("[zen] 阶段模型默认读取失败，回落会话模型", error);
     }
     const fallback = {
@@ -769,10 +948,13 @@ async function runAgentSinglePhase(
     );
     const providerId = routed.providerId;
     const modelId = routed.modelId;
-    const provider = (await listProviders()).find((item) => item.id === providerId);
+    const providers = await preparation.wait(() => listProviders());
+    const provider = providers.find((item) => item.id === providerId);
 
     if (!provider || !modelId) {
       const controller = new AbortController();
+      preparation.assertCurrent();
+      preparation.endPreparation();
       await runMockAgent(request.sessionId, request.userMessage, controller.signal, emitTo);
       // mock 始终发 done；此处兜底防止遗漏
       persistRun();
@@ -785,12 +967,6 @@ async function runAgentSinglePhase(
     const capabilities = isChatGptAuthProvider(provider)
       ? provider.models.find((item) => item.id === modelId)?.capabilities ?? inspectModelCapabilities(modelId)
       : inspectModelCapabilities(modelId);
-    // 模型级对话端点覆盖优先（如 Responses-only 的 gpt-6 系列），否则沿用供应商协议
-    const protocol = isChatGptAuthProvider(provider)
-      ? "openai-responses"
-      : capabilities.chatEndpoint && capabilities.chatEndpoint !== "auto"
-        ? capabilities.chatEndpoint
-        : provider.protocol;
 
     // 附件图片路由：视觉模型 → 原生多模态 part；非视觉模型 → 视觉兜底预分析
     let runUserMessage = request.userMessage;
@@ -800,78 +976,105 @@ async function runAgentSinglePhase(
     );
     if (imageRefs.length) {
       if (capabilities.vision === true) {
-        sessionImages = await loadImageAttachments(imageRefs);
+        sessionImages = await preparation.wait(() => loadImageAttachments(imageRefs));
       } else {
-        runUserMessage = await withImageAnalysisText(request.userMessage, imageRefs, {
+        runUserMessage = await preparation.wait(() => withImageAnalysisText(request.userMessage, imageRefs, {
           providerId: provider.id,
           modelId,
-        });
+        }));
       }
     }
     // 附件路径清单：$名称 引用对模型只是文本，注入路径后 Agent 才能读到
     // 工作区外的上传文件（视觉模型看到的图片同样需要路径来保存/处理）
     runUserMessage = withAttachmentManifest(runUserMessage, request.attachments);
 
-    // ChatGPT 方案登录：access_token 走 apiKey 通道（Bearer）；
-    // 其余供应商走静态 API Key
-    let apiKey: string;
-    let authHeaders: Record<string, string> | undefined;
-    let modelFetch: typeof globalThis.fetch | undefined;
+    // 凭据解析（api-key / chatgpt-oauth 两种模式）：纯快照进 config（含 providerOverrides）；
+    // ChatGPT 用量归属与 Codex fetch 还要原始凭据，解析时一并带出
+    const { snapshot: runCredentials, chatgpt: chatgptCredentials } = await preparation.wait(() =>
+      resolveProviderCredentials(provider, modelId),
+    );
     /** 实际请求端点：Codex 账号走 ChatGPT 后端，Zen 自注册账号走公开 API */
-    let runBaseUrl = provider.baseUrl;
-    if (isChatGptAuthProvider(provider)) {
-      const credentials = await resolveChatGptCredentials(provider.id);
-      apiKey = credentials.accessToken;
-      const authStatus = await getChatGptAuthStatus(provider.id);
-      usageAccountKey = chatGptUsageAccountKey(credentials.accountId ?? authStatus.accountId, authStatus.email);
-      const target = chatGptRequestTarget(credentials);
-      runBaseUrl = target.baseUrl;
-      authHeaders = Object.keys(target.headers).length ? target.headers : undefined;
-      if (credentials.profile === "codex") {
-        modelFetch = createCodexResponseFetch(provider.id, credentials, request.fastMode === true);
+    const { protocol, baseUrl: runBaseUrl, apiKey, authHeaders, chatgptPlan } = runCredentials;
+    let modelFetch: typeof globalThis.fetch | undefined;
+    if (chatgptCredentials) {
+      const authStatus = await preparation.wait(() => getChatGptAuthStatus(provider.id));
+      usageAccountKey = chatGptUsageAccountKey(chatgptCredentials.accountId ?? authStatus.accountId, authStatus.email);
+      if (chatgptCredentials.profile === "codex") {
+        modelFetch = createCodexResponseFetch(provider.id, chatgptCredentials, request.fastMode === true);
       }
     } else {
-      apiKey = await loadProviderApiKey(provider.id);
       usageAccountKey = "";
     }
 
     // agent 域配置：权限模式、提示词、技能路径；工作区按沙箱模式解析实际目录
-    const agentSettings = await loadAgentSettings();
+    const agentSettings = await preparation.wait(() => loadAgentSettings());
     // 专家配置：run 开始时快照，本轮派发与提示词共用同一份；读取失败不阻塞 run。
-    // 未开启专家模式时不注入清单，主 Agent 不会按专家派发（保留通用子 Agent 能力）。
+    // 专家与团队始终注入：主 Agent 按任务领域自行决定是否派给专家/团队成员；
+    // expertMode 只决定「必须派发」这条硬约束，不再决定名单是否可见。
     const expertMode = request.expertMode === true;
-    const experts = expertMode ? await loadExperts().catch(() => []) : [];
-    // 团队名单与专家清单同源（同为 expertMode 快照）：成员引用专家 id，
-    // 未开专家模式时不注入，避免提示词里出现无法解析的成员。
-    const teams = expertMode ? await loadTeams().catch(() => []) : [];
+    const collaborationEnabled = request.collaborationEnabled ?? expertMode;
+    const experts = await preparation.wait(() => loadExperts().catch(() => []));
+    // 团队名单与专家清单同源：成员引用专家 id，解析不到成员的团队在提示词里整队不展示。
+    const teams = await preparation.wait(() => loadTeams().catch(() => []));
+    // 专家指定模型跨供应商生效：run 开始时把主供应商与专家引用供应商的凭据解析成纯快照
+    // （key=provider.id），子 Agent 派发时按专家 model.providerId 覆盖。单个解析失败跳过
+    // 不阻断 run——该专家届时回落会话模型并留日志。
+    const providerOverrides: Record<string, AgentProviderCredentials> = {
+      [provider.id]: runCredentials,
+    };
+    const expertProviderModels = new Map<string, string>();
+    for (const expert of experts) {
+      const expertProviderId = expert.model?.providerId;
+      if (expertProviderId && expert.model?.modelId && !expertProviderModels.has(expertProviderId)) {
+        expertProviderModels.set(expertProviderId, expert.model.modelId);
+      }
+    }
+    for (const [expertProviderId, expertModelId] of expertProviderModels) {
+      if (providerOverrides[expertProviderId]) {
+        continue;
+      }
+      const expertProvider = providers.find((item) => item.id === expertProviderId);
+      if (!expertProvider) {
+        continue;
+      }
+      try {
+        const { snapshot } = await preparation.wait(() =>
+          resolveProviderCredentials(expertProvider, expertModelId),
+        );
+        providerOverrides[expertProviderId] = snapshot;
+      } catch (error) {
+        if (error instanceof AgentPreparationError) throw error;
+        console.warn("[zen] 专家供应商凭据解析失败，跨供应商模型将回落会话模型", expertProviderId, error);
+      }
+    }
     const projectPath = getWorkspace(request.workspaceId)?.path;
     let workspaceRoot: string;
     if (projectPath) {
       workspaceRoot =
-        (await resolveSessionWorktreeRoot(request.sessionId, projectPath)) ??
-        (await resolveWorkspaceDir(projectPath, agentSettings.sandboxMode)).dir;
+        (await preparation.wait(() => resolveSessionWorktreeRoot(request.sessionId, projectPath))) ??
+        (await preparation.wait(() => resolveWorkspaceDir(projectPath, agentSettings.sandboxMode))).dir;
     } else {
       // 无项目会话（公共区）：Agent 产物落 ~/.zen/cache/sessions/<sessionId>，
       // 不再落到用户主目录/应用启动 cwd；mkdir 保证目录先于首次写文件存在
       workspaceRoot = sessionCacheDir(request.sessionId);
-      await mkdir(workspaceRoot, { recursive: true });
+      await preparation.wait(() => mkdir(workspaceRoot, { recursive: true }));
     }
 
     // MCP 准备可能在连接或枚举工具时挂起；本轮有界等待，超时只跳过工具，不取消会话/连接。
     let mcpTimer: ReturnType<typeof setTimeout> | undefined;
     const boundedMcpTools = Promise.race([
-      enabledMcpTools().catch(() => []),
-      new Promise<Awaited<ReturnType<typeof enabledMcpTools>>>((resolve) => {
+      collectMcpReadiness().catch(() => ({ tools: [], issues: [{ serverName: "MCP", message: "连接准备失败，请检查服务状态", requiresAuth: false }] })),
+      new Promise<Awaited<ReturnType<typeof collectMcpReadiness>>>((resolve) => {
         mcpTimer = setTimeout(() => {
           console.warn("[mcp] 工具准备超时，本轮不加载 MCP 工具");
-          resolve([]);
+          resolve({ tools: [], issues: [{ serverName: "MCP", message: "连接准备超时，本轮尚未获取工具清单", requiresAuth: false }] });
         }, 10_000);
       }),
     ]).finally(() => clearTimeout(mcpTimer));
 
     // 技能与 MCP 惰性汇总（失败不阻塞会话）
     // skill-router 正文一并取出：作为系统提示常驻段落，保证新会话也有技能路由（不依赖模型主动 loadSkill）
-    const [skills, skillRouter, mcpTools] = await Promise.all([
+    const [skills, skillRouter, mcpReadiness] = await preparation.wait(() => Promise.all([
       import("@zen/skills")
         .then(({ listSkills }) => listSkills(agentSettings.skillExtraPaths))
         .then((items) =>
@@ -883,14 +1086,16 @@ async function runAgentSinglePhase(
         .then((found) => found?.body ?? "")
         .catch(() => ""),
       boundedMcpTools,
-    ]);
+    ])).finally(() => clearTimeout(mcpTimer));
+    const mcpTools = mcpReadiness.tools;
 
     // 每轮 run 开始处打 turn 标记：本轮（含子 Agent/插入执行）全部文件改动
     // 归属同一 run 序号，供「文件快照」区按轮分组撤销/重新套用；失败不阻塞 run
     let checkpointRun = 1;
     try {
-      checkpointRun = await beginTurnCheckpoint(request.sessionId);
+      checkpointRun = await preparation.wait(() => beginTurnCheckpoint(request.sessionId));
     } catch (error) {
+      if (error instanceof AgentPreparationError) throw error;
       console.warn("[checkpoints] turn 标记失败:", error);
     }
 
@@ -929,14 +1134,14 @@ async function runAgentSinglePhase(
       ) {
         // P/A 两阶段共用本函数开头声明的同一个 run 标识（不再重复声明）
         // 两段各自的实际模型：与内层 run 用同一解析函数，事件里带的就是真正传给请求的那份
-        const planModel = await describePhaseModel(
+        const planModel = await preparation.wait(() => describePhaseModel(
           resolvePhaseModelWithSource(phaseSession!, "plan", fallback, phaseDefaults),
-        );
-        const actModel = await describePhaseModel(
+        ));
+        const actModel = await preparation.wait(() => describePhaseModel(
           resolvePhaseModelWithSource(phaseSession!, runMode, fallback, phaseDefaults),
-        );
+        ));
         options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "plan", model: planModel, runId });
-        const planRun = await runAgentSinglePhase(request, options, {
+        const planRun = await runAgentSinglePhase(request, options, preparation, {
           forcedMode: "plan",
           suppressDoneToUi: true,
           collectText: true,
@@ -944,6 +1149,7 @@ async function runAgentSinglePhase(
           phaseModel: planModel,
           runId,
         });
+        preparation.assertCurrent();
         // 边界收严：只有严格 done(stop) + 有正文才进入执行段。
         // 暂停/等审批拿不到 done（doneReason 缺省）、取消/异常/无进展各给可辨认原因。
         const gate = gatePlanPhase({
@@ -956,7 +1162,7 @@ async function runAgentSinglePhase(
           return { ok: false, code: gate.code, error: gate.error };
         }
         options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel, runId });
-        return runAgentSinglePhase(request, options, {
+        return runAgentSinglePhase(request, options, preparation, {
           planContext: gate.planText,
           phase: "act",
           phaseModel: actModel,
@@ -969,18 +1175,30 @@ async function runAgentSinglePhase(
     // 计划文本由编排层注入：计划段是独立的只读 run
     const planContext = phase.planContext ?? "";
 
-    const session = new AgentSession({
+    const memoryContext = await preparation.wait(() => buildMemoryContext(request.userMessage).catch(() => undefined));
+    const webSearchApiKeys = await preparation.wait(() => getWebSearchApiKeys().catch(() => ({})));
+    preparation.assertCurrent();
+    automaticMutation = createAutomaticMutationBridge(request.sessionId, workspaceRoot);
+    const startingMutation = automaticMutation;
+    await preparation.wait(() => startingMutation.activate(() => preparation.assertCurrent()));
+    preparation.assertCurrent();
+    agentSettings.permissionMode = (await preparation.wait(() => loadAgentSettings())).permissionMode;
+    preparation.endPreparation();
+    const session = new ProcessAgentSession({
       sessionId: request.sessionId,
       workspaceRoot,
+      ...(projectPath && projectPath !== workspaceRoot ? { sourceWorkspaceRoot: projectPath } : {}),
       protocol,
       baseUrl: runBaseUrl,
       apiKey,
       model: modelId,
       providerId: provider.id,
+      providerOverrides,
       experts,
       expertMode,
+      collaborationEnabled,
       teams,
-      chatgptPlan: isChatGptAuthProvider(provider),
+      chatgptPlan,
       // 已知上下文窗口下发给 agent-core：run 内步间按真实 usage 主动压缩；未知则不主动压缩
       contextWindow: capabilities.contextWindow,
       reasoningEffort: request.reasoningEffort,
@@ -997,6 +1215,7 @@ async function runAgentSinglePhase(
             resolvePromptText(agentSettings),
             runMode,
             agentSettings.permissionMode,
+            phase.phase,
           ),
           runGoal,
         ),
@@ -1005,7 +1224,7 @@ async function runAgentSinglePhase(
       // 任务清单：版本号接着会话已落库的最大版本，新一轮 startNew 才真正开新版
       taskListSeed,
       // 设备环境 + 用户习惯记忆（+ 对话记忆召回，开启时）：注入系统提示词
-      memoryContext: await buildMemoryContext(request.userMessage).catch(() => undefined),
+      memoryContext,
       memoryBridge: {
         appendNote: async (scope, text, category) => {
           await appendMemoryNote(scope, text, category);
@@ -1023,6 +1242,7 @@ async function runAgentSinglePhase(
       skillRouter,
       skillExtraPaths: agentSettings.skillExtraPaths,
       mcpTools,
+      mcpConnectionIssues: mcpReadiness.issues,
       // 后台会话必须使用自己的浏览器 scope，不能借用用户当前正在看的工作区视图。
       // 桥每次调用解析当前注册表：渲染层崩溃恢复会重建注册表，长期持有实例会操作已 dispose 的服务。
       browserBridge: createScopeBrowserBridge(request.workspaceId),
@@ -1046,6 +1266,15 @@ async function runAgentSinglePhase(
             })
           : undefined,
       // 会话文件快照：写/改文件前备份原文件、写入成功后备份改后副本（失败不阻塞写入）
+      mutationBridge: automaticMutation,
+      managedServicesBridge,
+      // 专家讨论：Agent 在需要多方判断时发起，等结论回来继续当前任务。
+      // 成员只讨论、不执行工具；讨论记录落在会话面板，结论交给主 Agent 自行整合。
+      teamBridge: collaborationEnabled ? {
+        create: (input) => createSessionTeam(request.sessionId, input, experts),
+        list: () => loadSessionTeams(request.sessionId),
+      } : undefined,
+      discussionBridge: collaborationEnabled ? createSessionDiscussionBridge(request.sessionId) : undefined,
       checkpointBridge: {
         backupFile: async (rel) => {
           try {
@@ -1073,8 +1302,8 @@ async function runAgentSinglePhase(
         },
       },
       // 网络搜索供应商 Key：密文读回，失败按无 key 处理
-      webSearchApiKeys: await getWebSearchApiKeys().catch(() => ({})),
-      // 模型历史持久化桥（SQLite）：run 内 append / 压缩 rewrite，存储失败只告警。
+      webSearchApiKeys,
+      // 模型历史持久化桥（SQLite）：run 内 append / 压缩 rewrite；失败交由 worker 中断并报告。
       // 计划段例外：只读预规划的对话不写入历史——否则执行段从历史里再拿到一份计划正文
       //（系统提示已注入一份），同一次请求付两份 token，还会把同一条用户消息写两遍。
       // 历史只读回放不受影响：计划段照样复用上一轮前缀，缓存命中不变。
@@ -1083,18 +1312,10 @@ async function runAgentSinglePhase(
           ? undefined
           : {
               append: (messages) => {
-                try {
-                  appendSessionModelHistory(request.sessionId, messages);
-                } catch (error) {
-                  console.warn("[model-history] 追加失败:", error);
-                }
+                appendSessionModelHistory(request.sessionId, messages);
               },
               rewrite: (history) => {
-                try {
-                  rewriteSessionModelHistory(request.sessionId, history);
-                } catch (error) {
-                  console.warn("[model-history] 重写失败:", error);
-                }
+                rewriteSessionModelHistory(request.sessionId, history);
               },
             },
       emit: emitTo,
@@ -1104,6 +1325,8 @@ async function runAgentSinglePhase(
     activeSession = session;
     registerPetRun(request.sessionId, session, petRunId, request.display?.content ?? request.userMessage);
     await session.start(runUserMessage, request.history, sessionImages, modelHistory ?? undefined);
+    await repositoryCompletion;
+    preparation.assertCurrent();
     // 不在此处 persist：暂停/等审批时 start 会提前返回，终态由 done/error 事件落库
     if (!phase.forcedMode && phaseDoneReason === "stop") {
       // 对话记忆自动摘要：正常结束后后台触发，失败只记 lastError，不影响返回与流
@@ -1136,10 +1359,15 @@ async function runAgentSinglePhase(
       ...(planGuardTripped ? { code: "plan_stalled" } : {}),
     };
   } catch (error) {
+    if (error instanceof AgentPreparationError) throw error;
+    await managedServicesBridge.endRun?.("failure");
     const message = error instanceof Error ? error.message : "agent run failed";
     // 走 emitTo 保证落库与飞书网关（done 清理/完成推送）与渲染层口径一致
-    emitTo({ type: "error", sessionId: request.sessionId, message });
-    emitTo({ type: "done", sessionId: request.sessionId, reason: "error" });
+    if (!phaseDoneReason) {
+      emitTo({ type: "error", sessionId: request.sessionId, message });
+      emitTo({ type: "done", sessionId: request.sessionId, reason: "error" });
+      await repositoryCompletion;
+    }
     return { ok: false, error: message };
   }
 }
@@ -1238,11 +1466,9 @@ export function continueLarkChat(
     }
     const runState = sessions.get(sessionId)?.getRunState();
     if (
-      runState &&
-      (runState.runActive ||
-        runState.waitingApproval ||
-        runState.waitingAskCount > 0 ||
-        runState.inserting)
+      isAgentPreparing(sessionId) ||
+      (runState &&
+        (runState.runActive || runState.waitingApproval || runState.waitingAskCount > 0 || runState.inserting))
     ) {
       return {
         ok: false,
