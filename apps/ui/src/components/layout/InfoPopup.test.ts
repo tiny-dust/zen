@@ -50,9 +50,9 @@ it("keeps the repository confirmation alive inside the anchored environment card
   await flushPromises();
   const row = document.querySelector<HTMLElement>('[data-repository="/workspace/console"]');
   expect(row).not.toBeNull();
-  row?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  row?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
   await flushPromises();
-  const commit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === "提交");
+  const commit = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button')].find(item => item.textContent?.trim() === "提交");
   expect(commit).toBeDefined();
   commit?.click();
   await flushPromises();
@@ -65,4 +65,27 @@ it("keeps the repository confirmation alive inside the anchored environment card
   await flushPromises();
   expect(sessionAction).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat-A", repositoryPath: "/workspace/console", expectedBranch: "feature/card", action: "commit" }));
   expect(document.body.textContent).toContain("已提交：fix: scoped change");
+});
+
+it.each(["cancel", "escape"])("returns keyboard focus to the repository after %s closes its confirmation", async (close) => {
+  vi.stubGlobal("zen", { workspaceManagement: {
+    sessionChanges: async () => [{ repositoryId: "console", repositoryPath: "/workspace/console", executionPath: "/workspace/console", name: "console", branch: "main", head: "abc", files: ["a.ts"], additions: 1, deletions: 0, binaryFiles: 0 }],
+  } });
+  const chat = useChatStore(); chat.sessionId = "chat-A"; chat.sessionWorkspaceId = "workspace";
+  const anchor = document.createElement("button"); anchor.setAttribute("data-session-info-trigger", ""); document.body.append(anchor);
+  wrapper = mount(InfoPopup, { attachTo: document.body, global: { stubs: { ExportSessionDialog: true } } });
+  useLayoutStore().infoOpen = true;
+  await flushPromises();
+  const row = document.querySelector<HTMLButtonElement>('[data-repository="/workspace/console"]');
+  row?.focus(); row?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  await flushPromises();
+  const commit = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button')].find(item => item.textContent?.trim() === "提交");
+  commit?.click(); await flushPromises();
+  const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+  expect(dialog).not.toBeNull();
+  if (close === "escape") document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  else [...(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(button => button.textContent?.trim() === "取消")?.click();
+  await flushPromises(); await new Promise(resolve => setTimeout(resolve, 20));
+  expect(useLayoutStore().infoOpen).toBe(true);
+  expect(document.activeElement).toBe(row);
 });

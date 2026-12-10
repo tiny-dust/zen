@@ -61,6 +61,96 @@ afterEach(() => {
 });
 
 describe("多个 Git 仓库的会话级选择", () => {
+  it("首次仓库扫描迟到时仍保留从会话变更选中的隔离副本", async () => {
+    const git = gitApi();
+    const discovery = deferred<GitRepository[]>();
+    git.discover.mockReturnValueOnce(discovery.promise);
+    vi.stubGlobal("zen", { git });
+    const store = useGitStore();
+    const scanned = store.refreshRepositories();
+    const copyPath = "/worktrees/session-a/console";
+    await store.selectRepository(copyPath);
+
+    discovery.resolve([rootRepo, nestedRepo]);
+    await scanned;
+
+    expect(store.cwd()).toBe(copyPath);
+    expect(store.repositories.map(repo => repo.path)).toEqual([rootRepo.path, nestedRepo.path, copyPath]);
+    await store.refreshStatus();
+    expect(git.status).toHaveBeenLastCalledWith(copyPath);
+  });
+
+  it("刷新保留显式隔离副本，切换会话时副本列表和选择互不串用", async () => {
+    const git = gitApi();
+    vi.stubGlobal("zen", { git });
+    const store = useGitStore();
+    await store.refreshRepositories();
+    const copyPath = "/worktrees/session-a/console";
+    await store.selectRepository(copyPath);
+    await store.refreshRepositories();
+    expect(store.cwd()).toBe(copyPath);
+
+    const chat = useChatStore();
+    chat.sessionId = "session-b";
+    await nextTick();
+    await store.refreshRepositories();
+    expect(store.cwd()).toBe(rootRepo.path);
+    expect(store.repositories.map(repo => repo.path)).not.toContain(copyPath);
+
+    chat.sessionId = "session-a";
+    await nextTick();
+    await store.refreshRepositories();
+    expect(store.cwd()).toBe(copyPath);
+    expect(store.repositories.map(repo => repo.path)).toContain(copyPath);
+  });
+
+  it("旧会话的扫描响应不会把隔离副本带进新会话", async () => {
+    const git = gitApi();
+    const oldDiscovery = deferred<GitRepository[]>();
+    git.discover.mockReturnValueOnce(oldDiscovery.promise);
+    vi.stubGlobal("zen", { git });
+    const store = useGitStore();
+    const oldScan = store.refreshRepositories();
+    await store.selectRepository("/worktrees/session-a/console");
+
+    useChatStore().sessionId = "session-b";
+    await nextTick();
+    await store.refreshRepositories();
+    oldDiscovery.resolve([{ path: "/stale-a", relativePath: ".", name: "stale" }]);
+    await oldScan;
+
+    expect(store.cwd()).toBe(rootRepo.path);
+    expect(store.repositories).toEqual([rootRepo, nestedRepo]);
+  });
+
+  it("切走再切回同一会话时，前一代扫描不得覆盖新扫描或清除其loading", async () => {
+    const git = gitApi();
+    const firstA = deferred<GitRepository[]>();
+    const nextA = deferred<GitRepository[]>();
+    git.discover.mockReturnValueOnce(firstA.promise).mockResolvedValueOnce([rootRepo, nestedRepo]).mockReturnValueOnce(nextA.promise);
+    vi.stubGlobal("zen", { git });
+    const store = useGitStore();
+    const oldScan = store.refreshRepositories();
+    await store.selectRepository("/worktrees/session-a/console");
+    const chat = useChatStore();
+    chat.sessionId = "session-b";
+    await nextTick();
+    await store.refreshRepositories();
+    chat.sessionId = "session-a";
+    await nextTick();
+    const currentScan = store.refreshRepositories();
+
+    firstA.resolve([{ path: "/stale-a", relativePath: ".", name: "stale" }]);
+    await oldScan;
+    expect(store.repositories).toEqual([]);
+    expect(store.repositoriesLoading).toBe(true);
+
+    nextA.resolve([rootRepo, nestedRepo]);
+    await currentScan;
+    expect(store.cwd()).toBe("/worktrees/session-a/console");
+    expect(store.repositories.map(repo => repo.path)).not.toContain("/stale-a");
+  });
+
   it("发现根仓库与子仓库，默认展示根仓库，切换后读取都指向所选仓库", async () => {
     const git = gitApi();
     vi.stubGlobal("zen", { git });

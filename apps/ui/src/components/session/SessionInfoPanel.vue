@@ -39,10 +39,6 @@ function openTrace() {
   useLayoutStore().infoOpen = false;
 }
 
-/**
- * 会话信息栏：不再用整块「信息卡」包起来，改为各节折叠面板平铺。
- * 只保留纵向滚动与节间距，边框/底色交给各节自己的折叠头。
- */
 const listCls = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [scrollbar-width:thin]";
 </script>
 
@@ -50,8 +46,8 @@ const listCls = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [scrollbar-w
   <aside
     :class="
       embedded
-        ? 'flex min-w-0 flex-col'
-        : 'flex h-full min-w-0 flex-col overflow-hidden bg-transparent p-2'
+        ? 'flex min-w-0 flex-col bg-[var(--color-set-card)]'
+        : 'flex h-full min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-[var(--color-set-card)] p-2'
     "
     :aria-label="t('shell.sessionInfo')"
     data-select-text

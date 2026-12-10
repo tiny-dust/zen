@@ -38,6 +38,7 @@ app.setName("Zen Agent Smoke");
 const children = new Set();
 const counts = new Map();
 const pendingRequests = new Map();
+let failedChildDisconnected = false;
 
 function chunk(delta, finish = null) {
   return { id: "smoke", object: "chat.completion.chunk", created: 1, model: "smoke", choices: [{ index: 0, delta, finish_reason: finish }] };
@@ -51,15 +52,42 @@ const server = createServer((request, response) => {
     if (mode === "hang" || mode === "kill") return;
     const count = (counts.get(mode) ?? 0) + 1;
     counts.set(mode, count);
+    if (mode === "parent-error-child") {
+      const body = JSON.parse(rawBody);
+      const isChild = body.messages?.some((message) => message.role === "user" && message.content === "fixture-failing-parent-child");
+      const key = isChild ? "failed-child" : "failed-parent";
+      const attempt = (counts.get(key) ?? 0) + 1;
+      counts.set(key, attempt);
+      if (isChild && attempt === 1) {
+        response.once("close", () => { failedChildDisconnected = true; });
+        return;
+      }
+      if (!isChild && attempt === 2) {
+        const failAfterChildStarts = () => {
+          if (!counts.has("failed-child")) { setTimeout(failAfterChildStarts, 10); return; }
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "Our servers are currently overloaded. Please try again later.", type: "invalid_request_error" } }));
+        };
+        failAfterChildStarts();
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const parts = !isChild && attempt === 1
+        ? [chunk({ role: "assistant", tool_calls: [{ index: 0, id: "spawn-error-child", type: "function", function: { name: "spawnAgent", arguments: JSON.stringify({ name: "failure-child", task: "fixture-failing-parent-child" }) } }] }), chunk({}, "tool_calls")]
+        : [chunk({ role: "assistant", content: isChild ? "recovered-child-proof" : "parent-recovered-after-error" }), chunk({}, "stop")];
+      for (const part of parts) response.write(`data: ${JSON.stringify(part)}\n\n`);
+      response.end("data: [DONE]\n\n");
+      return;
+    }
     response.writeHead(200, { "content-type": "text/event-stream" });
     const writes = mode.startsWith("write-");
     let parts = count === 1 ? [
       chunk({ role: "assistant", tool_calls: [{ index: 0, id: "fixture-1", type: "function", function: { name: writes ? "writeFile" : "browserStatus", arguments: writes ? JSON.stringify({path:`${mode}.txt`,content:"authorized-write"}) : "{}" } }] }),
       chunk({}, "tool_calls"),
     ] : [chunk({ role: "assistant", content: "isolated-agent-ok" }), chunk({}, "stop")];
-    if (mode === "inspection" || mode === "external-file") {
-      const name = mode === "inspection" ? "runTerminal" : "writeFile";
-      const input = mode === "inspection" ? { command: "node --version" } : { path: join(fixtureRoot, "global-skills", "SKILL.md"), content: "approved-external-skill" };
+    if (mode === "inspection" || mode === "fatal-track" || mode === "external-file") {
+      const name = mode === "external-file" ? "writeFile" : "runTerminal";
+      const input = mode === "external-file" ? { path: join(fixtureRoot, "global-skills", "SKILL.md"), content: "approved-external-skill" } : { command: "node --version" };
       if (count === 1) parts = [chunk({ role: "assistant", tool_calls: [{ index: 0, id: "fixture-1", type: "function", function: { name, arguments: JSON.stringify(input) } }] }), chunk({}, "tool_calls")];
     }
     if (mode.startsWith("discussion-")) {
@@ -103,6 +131,7 @@ async function launch(mode, baseUrl, permissionMode = "full") {
   let discussionPolls = 0;
   let discussionCancels = 0;
   let discussionActive = false;
+  let fatalMessage = "";
   const historyWrites = [];
   let readyResolve;
   const ready = new Promise((resolveReady) => { readyResolve = resolveReady; });
@@ -114,12 +143,17 @@ async function launch(mode, baseUrl, permissionMode = "full") {
   child.on("message", (message) => {
     if (rpc.receive(message)) return;
     if (message.kind === "ready") readyResolve();
+    if (message.kind === "fatal") { fatalMessage = message.message; child.kill(); }
     if (message.kind === "event") {
       if (message.event.type === "done" && message.event.reason === "stop") assert.ok(saved > 0, "done preceded persistence ack");
       events.push(message.event);
     }
   });
   rpc.handle("browserBridge.status", () => { browserCalls += 1; return { state: "stopped", url: "", title: "fixture browser" }; });
+  if (mode === "fatal-track") {
+    rpc.handle("servicesBridge.track", () => { throw new Error("fixture command registration failed"); });
+    rpc.handle("servicesBridge.settle", () => undefined);
+  }
   if (mode.startsWith("discussion-")) {
     rpc.handle("discussionBridge.start", ([input]) => {
       assert.equal(input.topic, "fixture-discussion");
@@ -179,11 +213,12 @@ async function launch(mode, baseUrl, permissionMode = "full") {
   await rpc.call("session.init", [{
     sessionId: `smoke-${mode}`, workspaceRoot: workspace, protocol: "openai-chat", baseUrl: `${baseUrl}/${mode}`,
     apiKey: "smoke-only", model: "smoke", permissionMode, systemPrompt: "Use the fixture browserStatus then answer.",
-    multiAgent: mode === "orphan-child", skills: [], hasModelFetch: false, hasApprovalGate: false,
+    multiAgent: mode === "orphan-child" || mode === "parent-error-child", skills: [], hasModelFetch: false, hasApprovalGate: false,
     collaborationEnabled: mode.startsWith("discussion-"),
-    bridges: { browserBridge: ["status"], modelHistoryStore: ["append", "rewrite"], mutationBridge:automatic ? ["begin","finish","prepare","resolvePath","mappings"] : ["begin","finish"], ...(mode.startsWith("discussion-") ? { discussionBridge: ["start", "status", "cancel"] } : {}) },
+    bridges: { browserBridge: ["status"], modelHistoryStore: ["append", "rewrite"], mutationBridge:automatic ? ["begin","finish","prepare","resolvePath","mappings"] : ["begin","finish"], ...(mode === "fatal-track" ? { servicesBridge: ["track", "settle"] } : {}), ...(mode.startsWith("discussion-") ? { discussionBridge: ["start", "status", "cancel"] } : {}) },
   }]);
   return { child, rpc, events, exited, historyWrites, browserCalls: () => browserCalls, grants:()=>grants, completed:()=>completed, automatic,
+    fatal: () => fatalMessage,
     discussion: () => ({ startedAt: discussionStartedAt, polls: discussionPolls, cancels: discussionCancels, active: discussionActive }),
   };
 }
@@ -208,6 +243,13 @@ app.whenReady().then(async () => {
   inspection.child.kill(); await inspection.exited;
   console.log("PASS real worker: node version probe skips mutation isolation");
 
+  const badRegistration = await launch("fatal-track", baseUrl);
+  await bounded(badRegistration.rpc.call("session.start", ["Probe node and fail command registration", []], { timeoutMs: 0 }).catch(() => undefined), "fatal registration terminates worker");
+  await bounded(badRegistration.exited, "fatal worker exit");
+  assert.ok(badRegistration.fatal().includes("命令进程登记失败"), "failed registration must escalate to host supervision, not only emit an ordinary error");
+  assert.equal(badRegistration.events.some((event) => event.type === "done" && event.reason === "stop"), false);
+  console.log("PASS real worker: failed command registration escalates to fatal supervision and stops the worker");
+
   mkdirSync(join(fixtureRoot, "global-skills"));
   const external = await launch("external-file", baseUrl);
   await bounded(external.rpc.call("session.start", ["Update the approved external skill fixture", []], { timeoutMs: 0 }), "external skill run");
@@ -225,6 +267,27 @@ app.whenReady().then(async () => {
   assert.ok(orphan.historyWrites.some((write) => JSON.stringify(write.messages).includes("child-proof-result")));
   orphan.child.kill(); await orphan.exited;
   console.log("PASS real worker: uncollected child result is persisted and verified before parent completion");
+
+  const parentFailure = await launch("parent-error-child", baseUrl);
+  await bounded(parentFailure.rpc.call("session.start", ["Delegate then encounter provider overload", []], { timeoutMs: 0 }), "parent failure cleans up child");
+  const failedAt = parentFailure.events.findIndex((event) => event.type === "error");
+  const cancelledAt = parentFailure.events.findIndex((event) => event.type === "agent_status" && event.agent.status === "cancelled");
+  assert.ok(cancelledAt >= 0 && cancelledAt < failedAt, "child cancellation must precede the parent's error boundary");
+  assert.equal(parentFailure.events.filter((event) => event.type === "done" && event.reason === "error").length, 1);
+  await bounded(new Promise((done) => {
+    const poll = () => failedChildDisconnected ? done() : setTimeout(poll, 10);
+    poll();
+  }), "cancelled child's model request disconnects");
+  const childId = parentFailure.events[cancelledAt].agent.id;
+  assert.equal(await parentFailure.rpc.call("session.retrySubAgent", [childId]), true, "confirmed child cancellation must remain retryable");
+  await bounded(new Promise((done) => {
+    const poll = () => parentFailure.events.some((event) => event.type === "done" && event.reason === "stop") ? done() : setTimeout(poll, 10);
+    poll();
+  }), "manual child retry resumes parent after provider recovery");
+  assert.ok(parentFailure.events.some((event) => event.type === "agent_status" && event.agent.status === "done" && event.agent.result === "recovered-child-proof"));
+  assert.ok(parentFailure.historyWrites.some((write) => JSON.stringify(write.messages).includes("recovered-child-proof")));
+  parentFailure.child.kill(); await parentFailure.exited;
+  console.log("PASS real worker: provider failure cancels child before parent terminal, disconnects its request and allows a verified manual retry");
 
   const discussion = await launch("discussion-long", baseUrl);
   await bounded(discussion.rpc.call("session.start", ["Discuss and verify the conclusion", []], { timeoutMs: 0 }), "discussion beyond former 30-second RPC limit", 45_000);

@@ -39,9 +39,10 @@ useOverlayGeometry(contentEl)
     >
       <DialogContent
         ref="contentEl"
+        data-slot="dialog-content"
         :class="
           cn(
-            'relative z-50 grid w-full max-w-lg my-8 gap-4 border border-border bg-background p-6 shadow-lg duration-200 sm:rounded-lg md:w-full',
+            'relative z-50 my-8 grid w-full max-w-[calc(100%-2rem)] gap-4 rounded-lg border border-border bg-background p-6 shadow-lg duration-200 sm:max-w-lg',
             props.class,
           )
         "

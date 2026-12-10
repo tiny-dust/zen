@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionConfig } from "@zen/agent-core";
+import type { AgentNodeState, AgentStreamEvent } from "@zen/shared";
 import { AgentRpc } from "./agent-rpc";
 
 vi.mock("electron", () => ({ utilityProcess: { fork: vi.fn() } }));
@@ -66,6 +67,54 @@ it("stopping a run cancels host discussions even if its worker ignores cancellat
 });
 
 describe("isolated Agent session supervision", () => {
+  it.each(["failure", "fatal-bridge", "cancel"] as const)("%s finalizes active child snapshots before the parent terminal event", async (outcome) => {
+    const events: AgentStreamEvent[] = [];
+    const { session, child } = setup({ emit: event => events.push(event) }, { startupMs: 2000, heartbeatMs: 2000 });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    const node: AgentNodeState = {
+      id: "sub-1", parentId: "main", name: "child", task: "work", sessionId: "s1", status: "running",
+      dependsOn: [], attempts: 1, maxAttempts: 1, log: [], waitingUser: true, busyResource: "write",
+    };
+    child.emit("message", { agent: 1, kind: "state", state: session.getRunState(), tree: {
+      sessionId: "s1", agents: [node, { ...node, id: "finished", status: "done", result: "kept" }],
+      concurrency: { limit: 2, running: 1 },
+    } });
+    if (outcome === "fatal-bridge") {
+      child.emit("message", { agent: 1, kind: "fatal", message: "命令进程登记失败，无法确认后台服务状态" });
+      expect(child.kill).toHaveBeenCalledOnce();
+    } else if (outcome === "failure") child.emit("exit", 1);
+    else await session.cancel();
+    await start;
+    const treeEvent = events.find(event => event.type === "agent_tree");
+    expect(treeEvent?.type).toBe("agent_tree");
+    if (treeEvent?.type !== "agent_tree") return;
+    expect(treeEvent.agents[0]).toMatchObject({ status: outcome === "cancel" ? "cancelled" : "error", waitingUser: false, busyResource: null });
+    expect(treeEvent.agents[1]).toMatchObject({ status: "done", result: "kept" });
+    expect(treeEvent.concurrency.running).toBe(0);
+    const boundary = events.findIndex(event => event.type === "error" || event.type === "done");
+    expect(events.indexOf(treeEvent)).toBeLessThan(boundary);
+    expect(session.agentTree?.agents[0]?.status).toBe(outcome === "cancel" ? "cancelled" : "error");
+  });
+
+  it("an ordinary worker error event does not invent terminal states for still-active children", async () => {
+    const { session, child, emit } = setup({}, { startupMs: 2000, heartbeatMs: 2000 });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    const node: AgentNodeState = {
+      id: "sub-1", parentId: "main", name: "child", task: "work", sessionId: "s1", status: "running",
+      dependsOn: [], attempts: 1, maxAttempts: 1, log: [],
+    };
+    child.emit("message", { agent: 1, kind: "state", state: { ...session.getRunState(), runActive: true }, tree: {
+      sessionId: "s1", agents: [node], concurrency: { limit: 2, running: 1 },
+    } });
+    child.emit("message", { agent: 1, kind: "event", event: { type: "error", sessionId: "s1", message: "nonterminal or insert-stage diagnostic" } });
+    expect(session.agentTree?.agents[0]?.status).toBe("running");
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(emit.mock.calls.some(([event]) => event.type === "agent_tree")).toBe(false);
+    session.dispose();
+    await start;
+  });
   it("applies permission changes through the worker before acknowledging settings", async () => {
     const { session, child } = setup({ permissionMode: "smart" }, { startupMs: 2000, heartbeatMs: 2000 });
     const changed = vi.fn();

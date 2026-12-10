@@ -162,11 +162,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- 设置整页（对齐 nomi）：占满内容区，左侧导航 + 右侧面板 -->
+  <!-- 超宽屏限制整体阅读宽度；窄窗口随内容区收缩，内部面板独立滚动。 -->
   <section
     data-large-panel="true"
     data-select-text
-    class="grid h-full min-h-0 grid-cols-[208px_minmax(0,1fr)] overflow-hidden bg-[var(--color-settings-content)] text-[var(--color-txt)]"
+    class="mx-auto grid h-full min-h-0 w-full max-w-[1200px] grid-cols-[208px_minmax(0,1fr)] overflow-hidden bg-[var(--color-settings-content)] text-[var(--color-txt)]"
     :aria-label="t('settings.nav.title')"
   >
       <aside

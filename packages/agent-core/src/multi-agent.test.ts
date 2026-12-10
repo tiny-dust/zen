@@ -779,6 +779,28 @@ describe("MultiAgentOrchestrator 单个子任务取消", () => {
     }
   });
 
+  it("cancelAll 等待取消确认，失联子任务宽限到期后以清理失败收尾", async () => {
+    vi.useFakeTimers();
+    try {
+      const orchestrator = createOrchestrator(() => new Promise(() => {}), {
+        subAgentIdleTimeoutMs: 1000, cancelSettleTimeoutMs: 40,
+      });
+      const spawned = orchestrator.spawn({ name: "失联任务", task: "never settles" });
+      await vi.advanceTimersByTimeAsync(0);
+      let settled = false;
+      const cancelling = orchestrator.cancelAll("父运行失败").then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(40);
+      await cancelling;
+      expect(orchestrator.list()[0]).toMatchObject({ status: "error", waitingUser: false });
+      expect(orchestrator.list()[0]?.error).toContain("清理未确认");
+      expect(orchestrator.retry(spawned.id)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("取消后可重试，但必须等旧 attempt 确认停止", async () => {
     let calls = 0;
     const orchestrator = createOrchestrator(

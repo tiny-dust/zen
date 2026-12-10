@@ -583,10 +583,7 @@ export class AgentSession {
     if (mode === "full" && !this.config.planReadOnly && this.pending && this.approvalCheckpointReady) {
       const approvalId = this.pending.approvalId;
       // The settings RPC acknowledges policy application, not completion of the model turn.
-      void this.approve({ approvalId, approved: true }).catch(error => {
-        this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
-        this.finishRun("error");
-      });
+      void this.approve({ approvalId, approved: true }).catch(error => this.failRun(errorMessage(error)));
     }
     await Promise.all(children);
   }
@@ -685,8 +682,7 @@ export class AgentSession {
       if (!this.runActive || this.controller !== controller) {
         return;
       }
-      this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
-      this.finishRun("error");
+      await this.failRun(errorMessage(error));
     }
   }
 
@@ -1331,6 +1327,18 @@ export class AgentSession {
     this.config.emit({ type: "done", sessionId: this.sessionId, reason });
   }
 
+  private async failRun(message: string): Promise<void> {
+    if (!this.runActive) return;
+    const controller = this.controller;
+    // A child can still be listening to an earlier model-step controller. Aborting
+    // only the failing step leaves it running after the UI closes this run.
+    // Publish its final status before error/done seal the parent's event stream.
+    if (!this.inserting) await this.orchestrator?.cancelAll("主会话运行失败，已取消子任务");
+    if (!this.runActive || this.controller !== controller) return;
+    this.config.emit({ type: "error", sessionId: this.sessionId, message });
+    this.finishRun("error");
+  }
+
   private subAgentAttemptKey(node: AgentNodeState): string {
     return `${node.attempts}:${node.status}:${node.endedAt ?? ""}`;
   }
@@ -1404,8 +1412,7 @@ export class AgentSession {
         this.finishInterruptedStep(controller);
         return;
       }
-      this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
-      this.finishRun("error");
+      await this.failRun(errorMessage(error));
     }
   }
 
@@ -1558,12 +1565,7 @@ export class AgentSession {
       if (await this.recoverFromOverflow(error)) {
         return;
       }
-      this.config.emit({
-        type: "error",
-        sessionId: this.sessionId,
-        message: errorMessage(error),
-      });
-      this.finishRun("error");
+      await this.failRun(errorMessage(error));
       controller.abort();
       return;
     }
@@ -1633,8 +1635,7 @@ export class AgentSession {
 
     // 错误终态：不得再发 done(stop) 覆盖。
     if (modelTimedOut) {
-      this.config.emit({ type: "error", sessionId: this.sessionId, message: state.streamError ?? "模型响应超时" });
-      this.finishRun("error");
+      await this.failRun(state.streamError ?? "模型响应超时");
       controller.abort();
       return;
     }
@@ -1658,12 +1659,7 @@ export class AgentSession {
           // 工具调用重新生成后走正常执行/审批流
           if (this.missingFinishReplays >= 3) {
             this.emitUnfinishedTools("error");
-            this.config.emit({
-              type: "error",
-              sessionId: this.sessionId,
-              message: state.streamError,
-            });
-            this.finishRun("error");
+            await this.failRun(state.streamError);
             return;
           }
           // 本步 tool_start 已发但不会有 tool_end：补终态事件，避免 UI 悬挂「运行中」
@@ -1677,24 +1673,14 @@ export class AgentSession {
         return;
       } else {
         // 真实流错误到这里才发 error 事件：终态唯一出口，避免中途误报
-        this.config.emit({
-          type: "error",
-          sessionId: this.sessionId,
-          message: state.streamError,
-        });
-        this.finishRun("error");
+        await this.failRun(state.streamError);
         return;
       }
     }
 
     // 新版 SDK 对有输出却缺少结束事件的流标记 interrupted；不能把半截回复当作正常完成。
     if (state.finishReason === "interrupted") {
-      this.config.emit({
-        type: "error",
-        sessionId: this.sessionId,
-        message: "模型响应流意外中断，请重试",
-      });
-      this.finishRun("error");
+      await this.failRun("模型响应流意外中断，请重试");
       return;
     }
 
@@ -1706,8 +1692,7 @@ export class AgentSession {
       if (signal.aborted) {
         this.finishInterruptedStep(controller);
       } else {
-        this.config.emit({ type: "error", sessionId: this.sessionId, message: errorMessage(error) });
-        this.finishRun("error");
+        await this.failRun(errorMessage(error));
         controller.abort();
       }
       return;

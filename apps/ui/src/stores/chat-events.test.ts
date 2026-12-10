@@ -1139,6 +1139,30 @@ describe("createChatEventGateway 会话终态收口子 Agent 面板", () => {
     expect(agents.nodes[0]?.result).toBe("完成");
   });
 
+  it.each(["cancelled", "error"] as const)("父运行报错前收到子任务 %s：保留原因，旧运行迟到状态不能覆盖下一轮", (status) => {
+    const ctx = liveContextOf();
+    const agents = useAgentsStore();
+    agents.ensureSession("s1");
+    const { handleStreamEvent } = createChatEventGateway(ctx);
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "failed-run" });
+    handleStreamEvent({ type: "agent_status", sessionId: "s1", runId: "failed-run",
+      agent: { ...runningAgent(), status, error: "父会话失败，已中断子任务" },
+      concurrency: { limit: 2, running: 0 } });
+    handleStreamEvent({ type: "error", sessionId: "s1", runId: "failed-run", message: "供应商过载" });
+    handleStreamEvent({ type: "done", sessionId: "s1", runId: "failed-run", reason: "error" });
+    expect(agents.nodes[0]).toMatchObject({ status, error: "父会话失败，已中断子任务" });
+    expect(agents.running).toBe(0);
+
+    handleStreamEvent({ type: "run_start", sessionId: "s1", runId: "next-run" });
+    handleStreamEvent({ type: "agent_status", sessionId: "s1", runId: "next-run",
+      agent: { ...runningAgent(), attempts: 2 }, concurrency: { limit: 2, running: 1 } });
+    handleStreamEvent({ type: "agent_status", sessionId: "s1", runId: "failed-run",
+      agent: { ...runningAgent(), status: "done", result: "旧运行迟到结果" },
+      concurrency: { limit: 2, running: 0 } });
+    expect(agents.nodes[0]).toMatchObject({ status: "running", attempts: 2 });
+    expect(agents.nodes[0]?.result).toBeUndefined();
+  });
+
   it("插入段的 done 只是阶段收尾：不收口子任务", () => {
     const ctx = liveContextOf();
     const agents = useAgentsStore();

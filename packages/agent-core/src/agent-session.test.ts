@@ -175,6 +175,7 @@ type Behavior =
   | "ask"
   | "spawn-tasks"
   | "spawn-detached"
+  | "spawn-parent-error"
   | "spawn-large"
   | "spawn-ask"
   | "spawn-approval"
@@ -307,7 +308,7 @@ function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] 
       ? toolCall("spawnAgent", { name: `large-${seq}`, task: "返回详细结果" }, `large_spawn_${seq}`)
       : textBlocks(seq === 4 ? "子任务之后会验收" : "父会话完成大结果验收");
   }
-  if (behavior === "spawn-detached") {
+  if (behavior === "spawn-detached" || behavior === "spawn-parent-error") {
     if (isChild) return textBlocks("子任务最终结果：已完成验收");
     return seq === 1
       ? toolCall("spawnAgent", { name: "detached", task: "延迟返回最终结果" }, "detached_spawn")
@@ -639,8 +640,15 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const counters = isChild ? childSeq : parentSeq;
   const seq = (counters.get(path) ?? 0) + 1;
   counters.set(path, seq);
-  if (behavior === "spawn-detached" && isChild) {
+  if ((behavior === "spawn-detached" || behavior === "spawn-parent-error") && isChild) {
     await new Promise<void>((resolve) => detachedChildRelease.set(path, resolve));
+  }
+
+  if (behavior === "spawn-parent-error" && !isChild && seq > 1) {
+    await pollUntil(() => detachedChildRelease.has(path));
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "Our servers are currently overloaded. Please try again later.", type: "invalid_request_error" } }));
+    return;
   }
 
   if ((behavior === "spawn-error" || behavior === "spawn-retry" && seq === 1) && isChild) {
@@ -1135,6 +1143,31 @@ describe("AgentSession 子 Agent 派生", () => {
       detachedChildRelease.get(path)?.();
       await delay(30);
       expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "cancelled" }]);
+      expect(parentSeq.get(path)).toBe(2);
+    } finally {
+      detachedChildRelease.get(path)?.();
+      await session.cancel();
+    }
+  });
+
+  it("父模型派发子任务后报错：先取消子任务并发送真实终态，再结束父会话", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "parent-error-child", "spawn-parent-error");
+    const path = "/parent-error-child/v1/chat/completions";
+    try {
+      await session.start("派发任务后供应商报错");
+      const errorIndex = events.findIndex(event => event.type === "error");
+      expect(errorIndex).toBeGreaterThan(0);
+      expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "error" }]);
+      expect(session.agentTree?.agents[0]?.status).toBe("cancelled");
+      const terminalIndex = events.findIndex(event => event.type === "agent_status" && event.agent.status === "cancelled");
+      expect(terminalIndex).toBeGreaterThan(0);
+      expect(terminalIndex).toBeLessThan(errorIndex);
+      const terminalCount = events.filter(event => event.type === "done").length;
+      detachedChildRelease.get(path)?.();
+      await delay(30);
+      expect(session.agentTree?.agents[0]?.status).toBe("cancelled");
+      expect(events.filter(event => event.type === "done")).toHaveLength(terminalCount);
       expect(parentSeq.get(path)).toBe(2);
     } finally {
       detachedChildRelease.get(path)?.();

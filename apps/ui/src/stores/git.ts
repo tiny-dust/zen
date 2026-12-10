@@ -99,9 +99,12 @@ export const useGitStore = defineStore("git", () => {
   const selectedRepositoryPath = ref("");
   const selectedScopeKey = ref("");
   const selectionByScope = new Map<string, string>();
+  /** 扫描目录外的执行副本只属于当前会话及执行根目录，刷新不能退回共享源仓库。 */
+  const additionalRepositoriesByScope = new Map<string, GitRepository[]>();
   const mutationCount = ref(0);
   const mutationBusy = computed(() => mutationCount.value > 0 || !!opBusy.value);
   let discovery: { key: string; promise: Promise<void> } | null = null;
+  let discoveryGeneration = 0;
   let summaryGeneration = 0;
 
   async function runMutation<T>(action: () => Promise<T>): Promise<T> {
@@ -164,6 +167,8 @@ export const useGitStore = defineStore("git", () => {
     const zen = window.zen;
     const { key, root } = directoryScope();
     if (!zen?.git?.discover || !root) {
+      discoveryGeneration++;
+      discovery = null;
       repositories.value = [];
       repositoriesLoading.value = false;
       selectedRepositoryPath.value = "";
@@ -173,12 +178,18 @@ export const useGitStore = defineStore("git", () => {
       return;
     }
     if (discovery?.key === key) return discovery.promise;
+    const generation = ++discoveryGeneration;
+    const currentDiscovery = () => scopeKey.value === key && discoveryGeneration === generation;
     repositoriesLoading.value = true;
     repositoryError.value = "";
     const promise = (async () => {
       try {
-        const found = await zen.git.discover(root);
-        if (scopeKey.value !== key) return;
+        const discovered = await zen.git.discover(root);
+        if (!currentDiscovery()) return;
+        const discoveredPaths = new Set(discovered.map(repo => repo.path));
+        // 在响应到达时读取显式选择，覆盖「先点变更行、首次扫描稍后返回」的顺序。
+        const additional = additionalRepositoriesByScope.get(key) ?? [];
+        const found = [...discovered, ...additional.filter(repo => !discoveredPaths.has(repo.path))];
         repositories.value = found;
         const preferred = selectionByScope.get(key);
         const selected = found.find((repo) => repo.path === preferred)
@@ -195,14 +206,14 @@ export const useGitStore = defineStore("git", () => {
           void Promise.all([refreshStatus(), refreshBranches(), refreshLog(), refreshStashes()]);
         }
       } catch (error) {
-        if (scopeKey.value !== key) return;
+        if (!currentDiscovery()) return;
         repositories.value = [];
         selectedRepositoryPath.value = "";
         selectedScopeKey.value = "";
         repositoryError.value = error instanceof Error ? error.message : String(error);
         reset();
       } finally {
-        if (scopeKey.value === key) repositoriesLoading.value = false;
+        if (currentDiscovery()) repositoriesLoading.value = false;
       }
     })();
     discovery = { key, promise };
@@ -219,17 +230,21 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function selectRepository(path: string): Promise<void> {
-    if (!directoryScope().root) return;
+    const { key, root } = directoryScope();
+    if (!root) return;
     if (mutationBusy.value) return;
     if (!repositories.value.some((repo) => repo.path === path)) {
-      // 外部/Agent 创建的工作树不在扫描结果里：补一条临时条目，让它也能在 Git 面板里操作
+      // 外部/Agent 创建的工作树不在扫描结果里：按作用域记忆，后续扫描仍能操作该副本。
       const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
-      repositories.value = [...repositories.value, { path, relativePath: path, name }];
+      const repo = { path, relativePath: path, name };
+      const known = additionalRepositoriesByScope.get(key) ?? [];
+      additionalRepositoriesByScope.set(key, [...known.filter(item => item.path !== path), repo]);
+      repositories.value = [...repositories.value, repo];
     }
-    if (selectedRepositoryPath.value === path) return;
+    if (selectedRepositoryPath.value === path && selectedScopeKey.value === key) return;
     selectedRepositoryPath.value = path;
-    selectedScopeKey.value = scopeKey.value;
-    selectionByScope.set(scopeKey.value, path);
+    selectedScopeKey.value = key;
+    selectionByScope.set(key, path);
     reset();
     await Promise.all([refreshStatus(), refreshBranches(), refreshLog(), refreshStashes()]);
   }
@@ -1063,6 +1078,8 @@ export const useGitStore = defineStore("git", () => {
   }
 
   watch(scopeKey, () => {
+    discoveryGeneration++;
+    discovery = null;
     repositories.value = [];
     repositoriesLoading.value = false;
     selectedRepositoryPath.value = "";

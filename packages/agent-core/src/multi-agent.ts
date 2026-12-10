@@ -776,14 +776,15 @@ export class MultiAgentOrchestrator {
     }
   }
 
-  async cancelAll(): Promise<void> {
+  async cancelAll(message = "主会话已取消"): Promise<void> {
+    const running = [...this.runs.values()];
     for (const agent of this.nodes.values()) {
       if (!TERMINAL_STATUSES.has(agent.status)) {
         if (agent.status === "running" || agent.status === "waiting_user") {
           // 未确认停止前禁止重试（settle 时由 runOne 解除）
           this.cancelling.add(agent.id);
         }
-        this.markCancelled(agent, "主会话已取消");
+        this.markCancelled(agent, message);
         this.emitStatus(agent);
       }
     }
@@ -792,6 +793,9 @@ export class MultiAgentOrchestrator {
     }
     this.aborts.clear();
     this.emitTree();
+    // Each attempt has its own bounded cancellation race. Wait for those attempts
+    // to publish their confirmed cancellation or cleanup failure before parent completion.
+    await Promise.allSettled(running);
   }
 
   /**

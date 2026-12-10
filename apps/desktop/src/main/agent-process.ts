@@ -260,6 +260,10 @@ export class ProcessAgentSession implements AgentSessionHandle {
     if (!value || typeof value !== "object" || !("agent" in value) || value.agent !== 1 || !("kind" in value)) return;
     this.lastHeartbeat = Date.now();
     if (value.kind === "ready") { clearTimeout(this.timers.startup); this.resolveReady(); return; }
+    if (value.kind === "fatal" && "message" in value && typeof value.message === "string") {
+      this.fail(value.message);
+      return;
+    }
     if (value.kind === "state" && "state" in value && "tree" in value) {
       this.state = value.state as SessionState;
       this.tree = value.tree as AgentSession["agentTree"];
@@ -283,6 +287,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
     if (this.closed) return;
     this.close(message, "failure");
     if (!this.terminal && !this.cancelRequested) {
+      this.settleAgentTree("error", message);
       this.emitEvent({ type: "error", sessionId: this.sessionId, message });
       this.emitTerminal("error");
     }
@@ -291,7 +296,25 @@ export class ProcessAgentSession implements AgentSessionHandle {
   private emitTerminal(reason: "error" | "cancelled"): void {
     if (this.terminal) return;
     this.terminal = true;
+    this.settleAgentTree(reason, reason === "cancelled" ? "主会话已取消" : "Agent 工作进程中断，子任务未完成");
     this.emitEvent({ type: "done", sessionId: this.sessionId, reason });
+  }
+
+  private settleAgentTree(reason: "error" | "cancelled", message: string): void {
+    if (!this.tree) return;
+    let changed = false;
+    const at = Date.now();
+    const agents = this.tree.agents.map(node => {
+      if (node.status === "done" || node.status === "error" || node.status === "cancelled") return node;
+      changed = true;
+      return { ...node, status: reason, reason, endedAt: at, waitingUser: false, busyResource: null,
+        error: message, log: [...node.log, { t: at, text: message }] };
+    });
+    if (!changed) return;
+    this.tree = { ...this.tree, agents, concurrency: { ...this.tree.concurrency, running: 0 } };
+    // The renderer seals the run on error/done. Publish the last known children
+    // first even when a dead/unresponsive worker cannot acknowledge cancellation.
+    this.emitEvent({ type: "agent_tree", ...this.tree });
   }
 
   private emitEvent(event: AgentStreamEvent): void {

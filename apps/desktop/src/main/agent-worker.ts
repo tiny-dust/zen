@@ -15,10 +15,20 @@ let session: AgentSession | null = null;
 let writes = Promise.resolve();
 let outbound = Promise.resolve();
 let storageError: Error | null = null;
+let fatalSent = false;
 
 function send(message: AgentWorkerMessage): void { port.postMessage(message); }
 function snapshot(): void {
   if (session) send({ agent: 1, kind: "state", state: session.getRunState(), tree: session.agentTree });
+}
+function failWorker(message: string): void {
+  if (fatalSent) return;
+  fatalSent = true;
+  // A fatal worker failure is supervision, not an ordinary model/insert error.
+  // The host must stop this process before publishing child/parent terminal states.
+  snapshot();
+  send({ agent: 1, kind: "fatal", message });
+  void session?.cancel().catch(() => { process.exitCode = 1; });
 }
 const eventBuffer = new AgentEventBuffer(enqueueEvent);
 function emit(event: AgentStreamEvent): void { eventBuffer.push(event); }
@@ -67,7 +77,7 @@ rpc.handle("session.init", ([raw]) => {
         };
       } else if (key === "servicesBridge") {
         methods[name] = name === "settle" ? (...args) => rpc.call(`${key}.${name}`, args, { timeoutMs: 0 }) : (...args) => {
-          void rpc.call(`${key}.${name}`, args).catch(() => emit({ type: "error", sessionId: data.sessionId, message: "命令进程登记失败，无法确认后台服务状态" }));
+          void rpc.call(`${key}.${name}`, args).catch(() => failWorker("命令进程登记失败，无法确认后台服务状态；本轮已中断"));
         };
       } else {
         methods[name] = (...args) => rpc.call(`${key}.${name}`, args, { timeoutMs: 0 });
@@ -107,11 +117,9 @@ port.on("message", (event) => rpc.receive(event.data));
 const heartbeat = setInterval(() => send({ agent: 1, kind: "heartbeat" }), 1000);
 heartbeat.unref();
 process.on("uncaughtException", () => {
-  emit({ type: "error", sessionId: session?.sessionId ?? "", message: "Agent 工作进程发生异常，已中断本轮" });
-  void outbound.finally(() => process.exit(1));
+  failWorker("Agent 工作进程发生异常，已中断本轮");
 });
 process.on("unhandledRejection", () => {
-  emit({ type: "error", sessionId: session?.sessionId ?? "", message: "Agent 工作进程发生未处理错误，已中断本轮" });
-  void outbound.finally(() => process.exit(1));
+  failWorker("Agent 工作进程发生未处理错误，已中断本轮");
 });
 send({ agent: 1, kind: "ready" });

@@ -1,9 +1,15 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { defineComponent, ref } from "vue";
-import { expect, it, vi } from "vitest";
+import { ref } from "vue";
+import { afterEach, expect, it, vi } from "vitest";
 import type { SessionRepositoryChange } from "@zen/shared";
 import SessionChangesSection from "./SessionChangesSection.vue";
 import { useChatStore } from "@/stores/chat";
+import { useRightPanelStore } from "@/stores/right-panel";
+import { useLayoutStore } from "@/stores/layout";
+
+const git = vi.hoisted(() => ({ selectRepository: vi.fn(async () => undefined), mutationBusy: false }));
+vi.mock("@/stores/git", () => ({ useGitStore: () => git }));
+afterEach(() => { document.body.innerHTML = ""; git.mutationBusy = false; vi.clearAllMocks(); });
 
 let state: {
   rows: ReturnType<typeof ref<SessionRepositoryChange[]>>;
@@ -16,23 +22,55 @@ const row = (name: string): SessionRepositoryChange => ({ name, repositoryId: na
 const Slot = { template: "<div><slot /></div>" };
 const stubs = {
   SessionSectionHead: { props: ["title"], template: "<button>{{ title }}</button>" },
-  DropdownMenu: Slot, DropdownMenuTrigger: Slot, DropdownMenuContent: Slot,
-  DropdownMenuItem: defineComponent({ emits: ["select"], template: '<button @click="$emit(\'select\')"><slot /></button>' }),
   Dialog: { props: ["open"], template: '<div v-if="open"><slot /></div>' },
   DialogContent: Slot, DialogTitle: { template: '<h2><slot /></h2>' }, DialogDescription: Slot,
 };
+
+it("opens the exact execution repository immediately when its change row is clicked", async () => {
+  const isolated = { ...row("console"), executionPath: "/worktrees/session/console" };
+  state = { rows: ref([isolated]), error: ref(""), feedback: ref(""), loading: ref(false), busy: ref(false), refresh: vi.fn(), act: vi.fn() };
+  const chat = useChatStore(); chat.sessionId = "A"; chat.sessionWorkspaceId = "workspace";
+  const wrapper = mount(SessionChangesSection, { attachTo: document.body, global: { stubs } });
+  await wrapper.get('[data-repository="/workspace/console"]').trigger("click");
+  expect(git.selectRepository).toHaveBeenCalledWith("/worktrees/session/console");
+  expect(useRightPanelStore().activeTab?.kind).toBe("git");
+  expect(useLayoutStore().infoOpen).toBe(false);
+  wrapper.unmount();
+});
+
+it("keeps the card open and explains why another repository cannot open during a Git write", async () => {
+  state = { rows: ref([row("console")]), error: ref(""), feedback: ref(""), loading: ref(false), busy: ref(false), refresh: vi.fn(), act: vi.fn() };
+  const chat = useChatStore(); chat.sessionId = "A"; chat.sessionWorkspaceId = "workspace";
+  useLayoutStore().infoOpen = true;
+  git.mutationBusy = true;
+  const wrapper = mount(SessionChangesSection, { global: { stubs } });
+  await wrapper.get('[data-repository="/workspace/console"]').trigger("click");
+  expect(git.selectRepository).not.toHaveBeenCalled();
+  expect(useRightPanelStore().activeTab?.kind).toBe("files");
+  expect(useLayoutStore().infoOpen).toBe(true);
+  expect(wrapper.get('[role="status"]').text()).toContain("Git 操作正在进行");
+  git.mutationBusy = false;
+  await wrapper.get('[data-repository="/workspace/console"]').trigger("click");
+  expect(git.selectRepository).toHaveBeenCalledWith("/workspace/console");
+  wrapper.unmount();
+});
 
 it("does not close a new chat's action dialog when an old chat's commit finishes late", async () => {
   let finish!: (value: boolean) => void;
   state = { rows: ref([row("A")]), error: ref(""), feedback: ref(""), loading: ref(false), busy: ref(false), refresh: vi.fn(), act: vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; })) };
   const chat = useChatStore(); chat.sessionId = "A"; chat.sessionWorkspaceId = "workspace";
-  const wrapper = mount(SessionChangesSection, { global: { stubs } });
-  const button = (text: string) => wrapper.findAll("button").find(item => item.text() === text)!;
-  await button("提交").trigger("click");
+  const wrapper = mount(SessionChangesSection, { attachTo: document.body, global: { stubs } });
+  const click = async (text: string) => {
+    const button = Array.from(document.querySelectorAll("button")).find(item => item.textContent?.trim() === text);
+    expect(button).toBeTruthy(); button?.click(); await flushPromises();
+  };
+  await wrapper.get('[data-repository="/workspace/A"]').trigger("pointerenter"); await flushPromises();
+  await click("提交");
   expect(wrapper.get("h2").text()).toBe("提交当前会话改动");
-  await button("确认").trigger("click");
+  await click("确认");
   chat.sessionId = "B"; state.rows.value = [row("B")]; await flushPromises();
-  await button("推送").trigger("click");
+  await wrapper.get('[data-repository="/workspace/B"]').trigger("pointerenter"); await flushPromises();
+  await click("推送");
   expect(wrapper.get("h2").text()).toBe("推送当前分支");
   finish(true); await flushPromises();
   expect(wrapper.get("h2").text()).toBe("推送当前分支");

@@ -40,5 +40,6 @@ export type WorkerConfig = Omit<AgentSessionConfig,
 export type AgentWorkerMessage =
   | { agent: 1; kind: "ready" }
   | { agent: 1; kind: "heartbeat" }
+  | { agent: 1; kind: "fatal"; message: string }
   | { agent: 1; kind: "state"; state: SessionState; tree: AgentSession["agentTree"] }
   | { agent: 1; kind: "event"; event: Parameters<AgentSessionConfig["emit"]>[0] };

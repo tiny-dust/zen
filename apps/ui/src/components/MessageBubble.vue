@@ -848,8 +848,8 @@ async function ocrAttachment(path: string) {
   border-radius: var(--chat-bubble-radius);
   background: var(--color-menu-hover);
   color: var(--color-txt-strong);
-  font-size: 16px;
-  line-height: 24px;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
   letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
@@ -860,8 +860,8 @@ async function ocrAttachment(path: string) {
 }
 
 .message-assistant :deep(.md-content) {
-  font-size: 16px;
-  line-height: 24px;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
   letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }

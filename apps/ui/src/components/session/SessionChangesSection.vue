@@ -1,21 +1,26 @@
 <script setup lang="ts">
-import { IconArrowUp as ArrowUp, IconGitBranch as GitBranch, IconGitCommit as GitCommit, IconGitFork as GitFork, IconRefresh as Refresh } from "@tabler/icons-vue";
+import { IconGitBranch as GitBranch, IconRefresh as Refresh } from "@tabler/icons-vue";
 import { computed, ref, toRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { SessionRepositoryChange } from "@zen/shared";
 import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
+import SessionRepositoryRow from "@/components/session/SessionRepositoryRow.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useSessionChanges } from "@/composables/useSessionChanges";
 import { useChatStore } from "@/stores/chat";
+import { useGitStore } from "@/stores/git";
+import { useLayoutStore } from "@/stores/layout";
+import { useRightPanelStore } from "@/stores/right-panel";
 
 const { t } = useI18n();
 const chat = useChatStore();
 const changes = useSessionChanges(toRef(chat, "sessionWorkspaceId"), () => chat.sessionId ?? "");
 const { rows, error, feedback, loading, busy } = changes;
 const open = ref(true);
+const section = ref<HTMLElement | null>(null);
+let returnRepositoryPath = "";
 const target = ref<SessionRepositoryChange | null>(null);
 const action = ref<"checkout" | "commit" | "push" | "handoff" | "">("");
 const branches = ref<string[]>([]);
@@ -27,9 +32,32 @@ const dialogOpen = computed({ get: () => !!action.value, set: (value: boolean) =
 const filteredBranches = computed(() => branches.value.filter(name => name.toLowerCase().includes(filter.value.trim().toLowerCase())));
 const dialogTitle = computed(() => t(`sessionEnvironment.${action.value === "checkout" ? "chooseBranch" : action.value === "commit" ? "confirmCommit" : action.value === "push" ? "confirmPush" : "confirmHandoff"}`));
 const dialogDescription = computed(() => action.value === "checkout" ? (target.value?.executionPath ?? "") : t(`sessionEnvironment.${action.value === "commit" ? "commitHint" : action.value === "push" ? "pushHint" : "handoffHint"}`, { count: target.value?.files.length ?? 0 }));
-watch(() => `${chat.sessionWorkspaceId}:${chat.sessionId}`, () => { action.value = ""; target.value = null; branchRevision++; });
+watch(() => `${chat.sessionWorkspaceId}:${chat.sessionId}`, () => { action.value = ""; target.value = null; returnRepositoryPath = ""; branchRevision++; });
+
+function restoreActionFocus(event: Event) {
+  event.preventDefault();
+  if (!returnRepositoryPath) return;
+  const row = Array.from(section.value?.querySelectorAll<HTMLButtonElement>("button[data-repository]") ?? [])
+    .find(button => button.dataset.repository === returnRepositoryPath);
+  (row ?? section.value?.querySelector<HTMLButtonElement>("button"))?.focus({ preventScroll: true });
+  returnRepositoryPath = "";
+}
+
+function openRepository(row: SessionRepositoryChange) {
+  const git = useGitStore();
+  if (git.mutationBusy) {
+    feedback.value = t("sessionEnvironment.gitBusy");
+    return;
+  }
+  feedback.value = "";
+  // Open immediately; select the execution copy rather than the shared source.
+  useRightPanelStore().ensureTab("git");
+  useLayoutStore().infoOpen = false;
+  void git.selectRepository(row.executionPath);
+}
 
 async function choose(row: SessionRepositoryChange, next: typeof action.value) {
+  returnRepositoryPath = row.repositoryPath;
   target.value = { ...row, files: [...row.files] };
   action.value = next; filter.value = ""; branchError.value = ""; branches.value = [];
   const revision = ++branchRevision;
@@ -59,7 +87,7 @@ async function execute(branch?: string) {
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col" data-testid="session-changes" data-environment-section="changes">
+  <section ref="section" class="flex min-w-0 flex-col" data-testid="session-changes" data-environment-section="changes">
     <div class="flex items-center">
       <SessionSectionHead class="min-w-0 flex-1" :icon="GitBranch" :title="t('sessionEnvironment.changes')" :open="open" @toggle="open = !open" />
       <Button variant="ghost" size="icon-xs" :aria-label="t('sessionEnvironment.refresh')" :disabled="loading || busy" @click="changes.refresh()"><Refresh class="size-3 text-[var(--color-dim)]" :class="loading ? 'animate-spin' : ''" /></Button>
@@ -67,29 +95,15 @@ async function execute(branch?: string) {
     <div v-if="open" class="mt-0.5 flex min-w-0 flex-col gap-1">
       <p v-if="loading && !rows.length" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.loading') }}</p>
       <p v-else-if="!rows.length && !error" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.empty') }}</p>
-      <DropdownMenu v-for="row in rows" :key="`${row.repositoryId}:${row.executionPath}`">
-        <DropdownMenuTrigger as-child>
-          <Button variant="ghost" class="h-7 w-full min-w-0 justify-start gap-2 rounded-[var(--radius-sm)] bg-[var(--color-np-btn-bg)] px-2 text-left text-[12px] font-normal leading-4 hover:bg-[var(--color-menu-hover)]" :disabled="busy" :title="row.executionPath + (row.binaryFiles ? ` · ${t('sessionEnvironment.binary', { count: row.binaryFiles })}` : '')" :data-repository="row.repositoryPath">
-            <GitBranch class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate text-[var(--color-txt)]">{{ row.name }}<span class="text-[var(--color-mut)]"> · {{ row.branch || 'HEAD' }}</span></span>
-            <span class="flex-none tabular-nums text-[var(--color-add)]">+{{ row.additions }}</span>
-            <span class="flex-none tabular-nums text-[var(--color-del)]">-{{ row.deletions }}</span>
-            <span v-if="row.binaryFiles" class="sr-only">{{ t('sessionEnvironment.binary', { count: row.binaryFiles }) }}</span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="left" :collision-padding="8" class="min-w-44">
-          <DropdownMenuItem :disabled="busy || !!row.error || !row.files.length" @select="choose(row, 'commit')"><GitCommit />{{ t('sessionEnvironment.commit') }}</DropdownMenuItem>
-          <DropdownMenuItem :disabled="busy || !!row.error" @select="choose(row, 'push')"><ArrowUp />{{ t('sessionEnvironment.push') }}</DropdownMenuItem>
-          <DropdownMenuItem :disabled="busy || !!row.error" @select="choose(row, 'checkout')"><GitBranch />{{ t('sessionEnvironment.checkout') }}</DropdownMenuItem>
-          <DropdownMenuItem :disabled="busy || !!row.error" @select="choose(row, 'handoff')"><GitFork />{{ t('sessionEnvironment.handoff') }}</DropdownMenuItem>
-        </DropdownMenuContent>
+      <template v-for="row in rows" :key="`${chat.sessionId}:${row.repositoryId}:${row.executionPath}`">
+        <SessionRepositoryRow :row="row" :disabled="busy" @open="openRepository(row)" @action="choose(row, $event)" />
         <p v-if="row.error" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-err)]" role="alert">{{ row.error }}</p>
-      </DropdownMenu>
+      </template>
       <p v-if="error" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-err)]" role="alert">{{ error }}</p>
       <p v-if="feedback" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-mut)]" role="status">{{ feedback }}</p>
     </div>
     <Dialog v-model:open="dialogOpen">
-      <DialogContent class="max-w-sm gap-3 border-[var(--color-line)] bg-[var(--color-popover)] p-4" :show-close-button="!busy">
+      <DialogContent class="max-w-sm gap-3 border-[var(--color-line)] bg-[var(--color-popover)] p-4" :show-close-button="!busy" @close-auto-focus="restoreActionFocus">
         <DialogTitle class="text-[14px] text-[var(--color-txt-strong)]">{{ dialogTitle }}</DialogTitle>
         <DialogDescription class="break-words text-[12px] leading-5 text-[var(--color-mut)]">{{ dialogDescription }}</DialogDescription>
         <p v-if="target" class="m-0 truncate text-[12px] text-[var(--color-txt)]">{{ target.name }} · {{ target.branch }}</p>
