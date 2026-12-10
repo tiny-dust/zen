@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { nextTick, ref } from "vue";
 
 import { createMessageQueue } from "@/stores/chat-queue";
-import type { ComposerAttachment } from "@/stores/chat-types";
+import type { ComposerAttachment, ComposerElementMark, QueuedMessage } from "@/stores/chat-types";
 
 function att(id: string, name: string): ComposerAttachment {
   return { id, name, path: `/tmp/${name}`, size: 1, isImage: name.endsWith(".png") };
@@ -12,15 +12,15 @@ function setup() {
   const input = ref("");
   const attachments = ref<ComposerAttachment[]>([]);
   const isRunning = ref(false);
-  /** 续发时 composer 现场（正文 + 附件），供断言还原是否正确 */
+  /** 续发收到的是队列条目，不是输入框现场。 */
   const sent: Array<{ text: string; attachments: ComposerAttachment[] }> = [];
-  const send = vi.fn(async () => {
-    sent.push({ text: input.value, attachments: [...attachments.value] });
-    input.value = "";
+  const send = vi.fn(async (item: QueuedMessage, take: () => boolean) => {
+    if (take()) sent.push({ text: item.text, attachments: item.attachments ?? [] });
   });
   const queue = createMessageQueue({
     input,
     attachments,
+    elementMarks: ref<ComposerElementMark[]>([]),
     isRunning: isRunning as never,
     send,
   });
@@ -76,7 +76,7 @@ describe("createMessageQueue", () => {
     queue.scheduleDispatch();
     await vi.advanceTimersByTimeAsync(400);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(input.value).toBe("");
+    expect(input.value).toBe("keep");
     expect(queue.queuedMessages.value).toHaveLength(0);
     vi.useRealTimers();
   });
@@ -103,7 +103,7 @@ describe("createMessageQueue", () => {
     ]);
   });
 
-  it("scheduleDispatch 续发时还原正文与附件", async () => {
+  it("scheduleDispatch 续发提交条目内的正文与附件", async () => {
     vi.useFakeTimers();
     const { send, sent, queue } = setup();
     queue.enqueue("看图", [att("a1", "图.png")]);
@@ -115,7 +115,7 @@ describe("createMessageQueue", () => {
     vi.useRealTimers();
   });
 
-  it("续发不带附件的条目时替换 composer 当前附件（不串）", async () => {
+  it("续发不带附件的条目时保留 composer 当前附件（不串）", async () => {
     vi.useFakeTimers();
     const { attachments, send, sent, queue } = setup();
     queue.enqueue("纯文本");
@@ -125,7 +125,24 @@ describe("createMessageQueue", () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(send).toHaveBeenCalledTimes(1);
     expect(sent[0]).toEqual({ text: "纯文本", attachments: [] });
+    expect(attachments.value).toEqual([att("b1", "新草稿.png")]);
     vi.useRealTimers();
+  });
+
+  it("发送未接收条目时不出队，已移除条目不能再被接收", async () => {
+    const { send, queue } = setup();
+    queue.enqueue("等待发送");
+    const item = queue.queuedMessages.value[0]!;
+    send.mockResolvedValueOnce(undefined);
+    await queue.dispatch(item.id);
+    expect(queue.queuedMessages.value).toEqual([item]);
+
+    send.mockImplementationOnce(async (_item, take) => {
+      queue.remove(item.id);
+      expect(take()).toBe(false);
+    });
+    await queue.dispatch(item.id);
+    expect(queue.queuedMessages.value).toHaveLength(0);
   });
 
   it("edit 放回输入框时一并还原附件", () => {

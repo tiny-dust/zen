@@ -1,6 +1,6 @@
 // 运行中发送默认排队（回归）：
 // - 运行中发送文本/附件消息 → 一并入队（不打断当前 run），输入框与附件清空；
-// - run 正常结束后队列按序自动续发（还原正文与附件，走 agent.run）；
+// - run 正常结束后队列按序自动续发（读取队列正文与附件，走 agent.run）；
 // - 「立即插入」仍走 agent.insert（打断当前任务 → 先跑这条 → 自动恢复），
 //   带附件的排队消息不支持插入执行（插入通道只传文本）；
 // - 计划模式批准 → 以「批准执行」用户消息 + approvePlan 标记走 agent.run。
@@ -38,6 +38,7 @@ function stubZen() {
       open: vi.fn(),
       setDraft: vi.fn(),
       rename: vi.fn(),
+      trimMessages: vi.fn().mockResolvedValue(undefined),
       setWorkspace: vi.fn(),
       setMode: vi.fn(),
       setPhaseModel: vi.fn(),
@@ -146,7 +147,7 @@ describe("运行中发送 = 排队编排", () => {
     expect(chat.attachments).toEqual([]);
   });
 
-  it("run 正常结束后队列自动续发：还原正文与附件走 agent.run", async () => {
+  it("run 正常结束后队列自动续发：队列正文与附件走 agent.run", async () => {
     vi.useFakeTimers();
     const chat = useChatStore();
 
@@ -175,6 +176,139 @@ describe("运行中发送 = 排队编排", () => {
     expect(request.userMessage).toBe("看这张图");
     expect(request.attachments?.map((item) => item.name)).toEqual(["截图.png"]);
     expect(chat.queuedMessages).toHaveLength(0);
+  });
+
+  it.each(["自动续发", "空闲点发送"])("%s 只发送队列内容，不截断历史或覆盖编辑草稿", async (action) => {
+    vi.useFakeTimers();
+    const chat = useChatStore();
+    const trimMessages = window.zen?.session.trimMessages;
+    agentRun.mockResolvedValue({ ok: true });
+
+    chat.input = "历史消息";
+    await chat.send();
+    const original = chat.messages[0]!;
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "stop" });
+    chat.input = "长任务";
+    await chat.send();
+    chat.addAttachment(
+      { name: "队列.png", type: "image/png", size: 10 } as File,
+      "/tmp/queued.png",
+    );
+    chat.input = "排队的跟进";
+    await chat.send();
+    const queued = chat.queuedMessages[0]!;
+
+    chat.startEditFrom(original);
+    chat.input = "还没提交的改动";
+    chat.addAttachment(
+      { name: "草稿.png", type: "image/png", size: 10 } as File,
+      "/tmp/draft.png",
+    );
+    const history = chat.messages.map((message) => message.id);
+
+    if (action === "自动续发") {
+      chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "stop" });
+      await vi.advanceTimersByTimeAsync(400);
+    } else {
+      chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
+      await chat.insertQueued(queued.id);
+    }
+
+    expect(trimMessages).not.toHaveBeenCalled();
+    expect(chat.messages.slice(0, history.length).map((message) => message.id)).toEqual(history);
+    expect(agentRun).toHaveBeenLastCalledWith(expect.objectContaining({
+      userMessage: "排队的跟进",
+      attachments: [{ name: "队列.png", path: "/tmp/queued.png" }],
+      display: expect.objectContaining({ content: "排队的跟进" }),
+    }));
+    expect(chat.queuedMessages).toHaveLength(0);
+    expect(chat.editAnchorId).toBe(original.id);
+    expect(chat.input).toBe("还没提交的改动");
+    expect(chat.attachments.map((item) => item.name)).toEqual(["草稿.png"]);
+
+    // 只有用户提交编辑时，才从原锚点分叉。
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "stop" });
+    await chat.send();
+    expect(trimMessages).toHaveBeenCalledExactlyOnceWith(chat.sessionId, original.createdAt);
+    expect(agentRun).toHaveBeenLastCalledWith(expect.objectContaining({
+      userMessage: "还没提交的改动",
+      attachments: [{ name: "草稿.png", path: "/tmp/draft.png" }],
+    }));
+  });
+
+  it("运行中提交历史编辑不会变成普通队列消息；编辑队列条目不会沿用历史锚点", async () => {
+    const chat = useChatStore();
+    agentRun.mockResolvedValue({ ok: true });
+
+    chat.input = "原消息";
+    await chat.send();
+    const original = chat.messages[0]!;
+
+    chat.input = "排队的跟进";
+    await chat.send();
+    const queued = chat.queuedMessages[0]!;
+
+    chat.startEditFrom(original);
+    chat.input = "改过的历史";
+    await chat.send();
+    expect(chat.input).toBe("改过的历史");
+    expect(chat.editAnchorId).toBe(original.id);
+    expect(chat.queuedMessages.map((item) => item.id)).toEqual([queued.id]);
+
+    chat.editQueued(queued.id);
+    expect(chat.editAnchorId).toBe("");
+    expect(chat.input).toBe("排队的跟进");
+
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
+    await chat.send();
+    expect(window.zen?.session.trimMessages).not.toHaveBeenCalled();
+    expect(chat.messages[0]?.id).toBe(original.id);
+    expect(agentRun).toHaveBeenLastCalledWith(expect.objectContaining({ userMessage: "排队的跟进" }));
+  });
+
+  it("续发使用队列保存的元素标注，不读取同名的草稿标注", async () => {
+    vi.useFakeTimers();
+    const chat = useChatStore();
+    agentRun.mockResolvedValue({ ok: true });
+
+    chat.input = "长任务";
+    await chat.send();
+    const mark = {
+      id: "queued",
+      label: "按钮",
+      token: "$el:按钮",
+      ref: {
+        selector: "#queued",
+        selectorCandidates: [],
+        tag: "button",
+        id: "queued",
+        className: "",
+        text: "",
+        name: "",
+        type: "",
+        placeholder: "",
+        ariaLabel: "",
+        role: "",
+        href: "",
+        pageUrl: "https://example.com/",
+        pageTitle: "",
+        rect: { x: 0, y: 0, width: 8, height: 8 },
+      },
+    };
+    chat.elementMarks = [mark];
+    chat.input = "点击 $el:按钮";
+    await chat.send();
+    const draftMark = { ...mark, id: "draft", ref: { ...mark.ref, selector: "#draft" } };
+    chat.elementMarks = [draftMark];
+    chat.input = "另一个 $el:按钮";
+
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "stop" });
+    await vi.advanceTimersByTimeAsync(400);
+    const userMessage = agentRun.mock.calls.at(-1)?.[0].userMessage;
+    expect(userMessage).toContain("#queued");
+    expect(userMessage).not.toContain("#draft");
+    expect(chat.input).toBe("另一个 $el:按钮");
+    expect(chat.elementMarks).toEqual([draftMark]);
   });
 
   it("「立即插入」仍走 agent.insert：打断当前任务，先跑这条", async () => {

@@ -60,6 +60,12 @@ const LAST_SESSION_MODEL_KEY = "zen.chat.lastSessionModel";
 
 type SessionModel = { providerId: string; modelId: string };
 
+type SendOptions = {
+  approvePlan?: boolean;
+  autoGoal?: boolean;
+  queued?: { item: QueuedMessage; take: () => boolean };
+};
+
 function readLastSessionModel(): SessionModel | null {
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(LAST_SESSION_MODEL_KEY) ?? "null");
@@ -383,7 +389,13 @@ export const useChatStore = defineStore("chat", () => {
   });
 
   // ---------- 插入消息队列：运行中入队，run 正常结束后按序续发 ----------
-  const queue = createMessageQueue({ input, attachments, isRunning, send });
+  const queue = createMessageQueue({
+    input,
+    attachments,
+    elementMarks,
+    isRunning,
+    send: (item, take) => send(undefined, { queued: { item, take } }),
+  });
 
   /**
    * 插入执行进行中：原 run 已被打断（checkpoint 保留），插入 run 正在跑。
@@ -407,10 +419,9 @@ export const useChatStore = defineStore("chat", () => {
       return;
     }
     // 空闲分支：队列卡在终态时没有续发路径，主按钮承担「发这条」——
-    // 出队并把正文/附件快照放回 composer，走正常发送通道（允许带附件）
+    // 和自动续发共用队列发送通道，不替换当前编辑或草稿。
     if (!isRunning.value) {
-      queue.edit(id);
-      await send();
+      await queue.dispatch(id);
       return;
     }
     // 插入通道只传文本：带附件的排队消息不支持插入执行，UI 已禁用按钮，等队列轮到自动发送
@@ -1178,14 +1189,17 @@ export const useChatStore = defineStore("chat", () => {
    * 准备态按会话 ID 记录：当前会话立即显示反馈，切换后不会把 A 的准备态显示到 B。
    * 消息被接收后改由 isRunning 判断，同会话再发进队列，其它会话可独立发送。
    */
-  async function send(overrideText?: string, options?: { approvePlan?: boolean; autoGoal?: boolean }) {
+  async function send(overrideText?: string, options?: SendOptions) {
+    // 队列属于当前会话，不能等切换结束后再把它发到目标会话。
+    if (options?.queued && (switchInFlight || isRunning.value)) return;
     if (switchInFlight) await switchInFlight.catch(() => undefined);
     const id = sessionId.value;
     if (preparingSendIds.value.has(id)) return;
     if (
       !isRunning.value &&
       window.zen &&
-      ((overrideText ?? input.value).trim() || attachments.value.length)
+      ((options?.queued?.item.text ?? overrideText ?? input.value).trim() ||
+        (options?.queued ? options.queued.item.attachments?.length : attachments.value.length))
     ) {
       preparingSendIds.value = new Set(preparingSendIds.value).add(id);
     }
@@ -1201,8 +1215,10 @@ export const useChatStore = defineStore("chat", () => {
    * 不读输入框草稿、不带附件/技能/元素标注、不清空任何 composer 状态，
    * 且保留全部历史（不截断分叉），让 Agent 读完之前的进度后接着做。
    */
-  async function sendOnce(overrideText?: string, options?: { approvePlan?: boolean; autoGoal?: boolean }) {
+  async function sendOnce(overrideText?: string, options?: SendOptions) {
+    const queued = options?.queued;
     const continued = overrideText != null;
+    const fromComposer = !queued && !continued;
     const zen = window.zen;
     // 会话切换进行中（点了别的会话/新建但状态还没落定）：等切换完成再读当前会话，
     // 否则会把消息发给已被切走的旧会话（侧栏 loading 在旧会话上、消息区毫无反应）
@@ -1210,8 +1226,13 @@ export const useChatStore = defineStore("chat", () => {
       await switchInFlight.catch(() => undefined);
     }
     const seq = switchSeq;
-    const text = (continued ? overrideText : input.value).trim();
-    if (!zen || (!text && !attachments.value.length)) {
+    const text = (queued?.item.text ?? overrideText ?? input.value).trim();
+    const messageAttachments = queued ? (queued.item.attachments ?? []) : continued ? [] : attachments.value;
+    if (!zen || (!text && !messageAttachments.length)) return;
+
+    // 历史编辑只能在空闲时显式提交；运行中不把编辑稿变成普通队列消息。
+    if (fromComposer && editAnchorId.value && isRunning.value) {
+      statusText.value = i18n.global.t("chat.insertEditRunning");
       return;
     }
     // 新一轮开始：上一轮的建议回复（占位提示）随即作废，不会被 Tab 填进新轮次
@@ -1224,10 +1245,15 @@ export const useChatStore = defineStore("chat", () => {
       if (!text && (continued || !attachments.value.length)) {
         return;
       }
-      if (!continued) {
-        queue.enqueue(text, attachments.value);
+      if (fromComposer) {
+        queue.enqueue(
+          text,
+          messageAttachments,
+          elementMarks.value.filter((mark) => text.includes(mark.token)),
+        );
         input.value = "";
         attachments.value = [];
+        elementMarks.value = [];
       } else {
         queue.enqueue(text);
       }
@@ -1243,15 +1269,12 @@ export const useChatStore = defineStore("chat", () => {
     ) {
       sessionMode.value = "interactive";
     }
-    // 编辑插入（分叉）：先从被编辑消息起截断旧分支（内存 + 落库），再走正常发送；
-    // 「继续」不走分叉（要保留全部历史），仅放弃未发送的编辑锚点
-    if (editAnchorId.value) {
-      if (continued) {
-        editAnchorId.value = "";
-      } else {
-        await truncateFrom(editAnchorId.value);
-        editAnchorId.value = "";
-      }
+    // 只有用户提交 composer 内的历史编辑才截断分支。队列不读、不清编辑锚点。
+    if (fromComposer && editAnchorId.value) {
+      await truncateFrom(editAnchorId.value);
+      editAnchorId.value = "";
+    } else if (continued) {
+      editAnchorId.value = "";
     }
     // 免登录可用：会话与本地 Agent 功能不依赖 GitHub；仅云同步等账号功能需登录
 
@@ -1269,19 +1292,17 @@ export const useChatStore = defineStore("chat", () => {
       return;
     }
 
-    const attachmentRefs: AttachmentRef[] = continued
-      ? []
-      : attachments.value.map((item) => ({
-          name: item.name,
-          path: item.path,
-        }));
+    const attachmentRefs: AttachmentRef[] = messageAttachments.map((item) => ({
+      name: item.name,
+      path: item.path,
+    }));
 
     // 模型自动路由：开启后按本次请求特征（文本/图片/上下文估算）选推荐模型。
     // 仅改内存里的会话级覆盖（不落主进程 IPC），下次发送会重新路由
     if (modelsStore.autoRoute && modelsStore.routingCandidates.length) {
       const decision = routeModel(modelsStore.routingCandidates, {
         text,
-        hasImages: attachmentRefs.length > 0 && attachments.value.some((item) => item.isImage),
+        hasImages: messageAttachments.some((item) => item.isImage),
         // Agent 对话默认需要工具调用（模型未启用 toolCall 时路由函数会回退）
         needsTools: true,
         estimatedTokens: estimatedInputTokens.value,
@@ -1307,6 +1328,9 @@ export const useChatStore = defineStore("chat", () => {
       }
     }
 
+    // 已被编辑/移除的队列条目不再发送；准备未完成时不出队。
+    if (queued && (isRunning.value || !queued.take())) return;
+
     // 技能已以内联 token（/skill:名称）写在正文里，随消息直接发给 Agent；
     // meta.skills 供气泡渲染 tag（正文展示时会隐藏 token）
     const skills = extractSkills(text);
@@ -1315,7 +1339,8 @@ export const useChatStore = defineStore("chat", () => {
       useSkillUsageStore().noteSkills(sessionId.value, skills.map((item) => item.name));
     }
     // `$el:id` 链接展开为完整元素描述，便于 Agent 定位
-    const usedMarks = elementMarks.value.filter((mark) => text.includes(mark.token));
+    const messageMarks = queued ? (queued.item.elementMarks ?? []) : continued ? [] : elementMarks.value;
+    const usedMarks = messageMarks.filter((mark) => text.includes(mark.token));
     const agentText = expandBrowserElementTokens(text, usedMarks);
 
     lastError.value = "";
@@ -1324,8 +1349,8 @@ export const useChatStore = defineStore("chat", () => {
     currentStep.value = null;
     // 不清空 lastInputTokens/lastOutputTokens：既是运行中的上下文统计，
     // 也是下一次发送判断超限压缩的依据（清空会让 overThreshold 永远不触发）
-    // 「继续」不消费 composer 状态：草稿、附件、元素标注留给用户下一次正常发送
-    if (!continued) {
+    // 系统续发和队列发送都不消费 composer 状态。
+    if (fromComposer) {
       input.value = "";
       attachments.value = [];
       elementMarks.value = [];
@@ -2100,7 +2125,9 @@ export const useChatStore = defineStore("chat", () => {
     isRunning,
     isPreparing,
     queuedMessages: queue.queuedMessages,
-    editQueued: queue.edit,
+    editQueued: (id: string) => {
+      if (queue.edit(id)) cancelEdit();
+    },
     removeQueued: queue.remove,
     promoteQueued: queue.promote,
     insertQueued,
