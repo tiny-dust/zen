@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import { ScheduleEditor } from "@/components/scheduler";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -398,13 +398,15 @@ function lastRunLabel(task: ScheduledTask): string {
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
                 <span class="min-w-0 max-w-full break-words text-[12px] font-medium text-[var(--color-txt-strong)]">{{ task.name }}</span>
-                <Badge variant="secondary" class="text-[10px]">
-                  <CalendarClock class="mr-0.5 size-3" aria-hidden="true" />{{ scheduleLabel(task) }}
-                </Badge>
-                <Badge v-if="task.lastRunOk !== null" :variant="task.lastRunOk ? 'secondary' : 'destructive'"
-                  class="text-[10px]">
+                <Tag size="compact" variant="secondary">
+                  <template #icon>
+                    <CalendarClock class="mr-0.5" aria-hidden="true" />
+                  </template>
+                  {{ scheduleLabel(task) }}
+                </Tag>
+                <Tag size="compact" v-if="task.lastRunOk !== null" :variant="task.lastRunOk ? 'secondary' : 'destructive'">
                   {{ task.lastRunOk ? t("scheduler.ok") : t("scheduler.failed") }}
-                </Badge>
+                </Tag>
                 <span class="text-[10px] text-[var(--color-dim)]">{{ workspaceLabel(task) }}</span>
               </div>
               <p class="m-0 mt-0.5 line-clamp-2 text-[11px] text-[var(--color-mut)]" :title="task.prompt">
@@ -501,12 +503,12 @@ function lastRunLabel(task: ScheduledTask): string {
                   :key="run.id"
                   class="flex items-center gap-2 py-0.5"
                 >
-                  <Badge
+                  <Tag
+                size="compact"
                     :variant="run.ok === false ? 'destructive' : 'secondary'"
-                    class="flex-none text-[10px]"
                   >
                     {{ runStatusLabel(run.ok) }}
-                  </Badge>
+                  </Tag>
                   <span class="flex-none text-[10px] tabular-nums text-[var(--color-dim)]">
                     {{ runTimeLabel(run.startedAt) }}
                   </span>

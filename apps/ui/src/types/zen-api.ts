@@ -2,6 +2,7 @@ import type { CustomTheme, CustomThemePack, ThemeImagePickResult } from "@zen/sh
 import type {
   AbilityProbe,
   AddModelInput,
+  AddModelsInput,
   AgentRunRequest,
   AgentSettings,
   AgentStreamEvent,
@@ -12,8 +13,12 @@ import type {
   ErrorReportAnalysis,
   ErrorReportPayload,
   ErrorReportRecord,
+  ExpertAiOptimizedPrompt,
+  ExpertAiSuggestion,
+  ExpertAiTarget,
   ExpertProfile,
   ExpertTeam,
+  SessionTeam,
   CreateDiscussionInput,
   Discussion,
   DiscussionSummary,
@@ -289,6 +294,8 @@ export interface WorkAdvanceResult {
 }
 
 export interface ZenApi {
+  workspaceManagement: import("@zen/shared").WorkspaceManagementApi;
+  managedServices: import("@zen/shared").ManagedServicesApi;
   app: {
     info(): Promise<AppInfo>;
     openExternal(url: string): Promise<{ ok: boolean; error?: string }>;
@@ -411,6 +418,7 @@ export interface ZenApi {
     updateProvider(id: string, patch: Partial<ProviderInput>): Promise<ProviderSummary>;
     removeProvider(id: string): Promise<ProviderSummary[]>;
     addModel(input: AddModelInput): Promise<ProviderSummary>;
+    addModels(input: AddModelsInput): Promise<ProviderSummary>;
     updateModel(input: UpdateModelInput): Promise<ProviderSummary>;
     setEnabled(input: SetModelsEnabledInput): Promise<ProviderSummary>;
     removeModel(providerId: string, modelId: string): Promise<ProviderSummary>;
@@ -575,6 +583,10 @@ export interface ZenApi {
     list(): Promise<ExpertProfile[]>;
     save(experts: ExpertProfile[]): Promise<ExpertProfile[]>;
     templates(): Promise<ExpertProfile[]>;
+    /** AI 自动配置：为每个专家选模型并改写角色指令（只出建议，不落盘） */
+    aiAutoConfig(target: ExpertAiTarget): Promise<ExpertAiSuggestion[]>;
+    /** 单专家角色指令优化（只出建议，不落盘） */
+    aiOptimize(expertId: string, target: ExpertAiTarget): Promise<ExpertAiOptimizedPrompt>;
   };
   teams: {
     list(): Promise<ExpertTeam[]>;
@@ -583,6 +595,8 @@ export interface ZenApi {
   };
   /** 多 Agent 群聊（讨论）：成员只讨论、不执行工具，结论需用户确认后才转任务 */
   discussions: {
+    listTeams(sessionId: string): Promise<SessionTeam[]>;
+    onTeamUpdated(handler: (team: SessionTeam) => void): () => void;
     create(input: CreateDiscussionInput): Promise<Discussion>;
     list(sessionId: string): Promise<DiscussionSummary[]>;
     get(id: string): Promise<Discussion | null>;

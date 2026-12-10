@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const state = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   home: "",
+  failPublish: false,
+  externalLink: "",
+  extraPaths: [] as string[],
   // raw.githubusercontent 请求记录（URL -> 上游 SKILL.md 内容；缺省 404）
   remoteFiles: new Map<string, string>(),
   fetchLog: [] as string[],
@@ -27,13 +30,25 @@ vi.mock("node:os", async (importOriginal) => {
 
 vi.mock("./zen-dir", () => ({
   zenSkillsRoot: () => join(state.home, ".zen", "skills"),
+  loadAgentSettings: async () => ({ skillExtraPaths: state.extraPaths }),
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, rename: async (from: string, to: string) => {
+    if (state.failPublish && from.includes(".zen-install-") && !from.endsWith(".backup") && !to.includes(".zen-install-")) {
+      state.failPublish = false;
+      throw new Error("fixture publish failed");
+    }
+    return actual.rename(from, to);
+  } };
+});
 
 vi.mock("node:child_process", () => ({
   execFile: (
     cmd: string,
     args: string[],
-    _opts: unknown,
+    opts: { cwd?: string },
     cb: (err: Error | null, stdout: string, stderr: string) => void,
   ) => {
     state.execLog.push([cmd, ...args]);
@@ -44,9 +59,10 @@ vi.mock("node:child_process", () => ({
     // npx skills add：模拟装到 ~/.claude/skills/<skillId>
     const skillFlag = args.indexOf("--skill");
     const skillId = (skillFlag >= 0 ? args[skillFlag + 1] : "") ?? "";
-    const installed = join(state.home, ".claude", "skills", skillId);
+    const installed = join(opts.cwd ?? state.home, ".agents", "skills", skillId);
     mkdir(installed, { recursive: true })
       .then(() => writeFile(join(installed, "SKILL.md"), state.remoteFiles.get(skillId) ?? "installed\n", "utf8"))
+      .then(() => state.externalLink ? symlink(state.externalLink, join(installed, "outside"), "junction") : undefined)
       .then(() => cb(null, "", ""))
       .catch((error: Error) => cb(error, "", error.message));
   },
@@ -84,6 +100,9 @@ async function writeLocalSkill(dir: string, body: string) {
 describe("skills-market", () => {
   beforeEach(async () => {
     state.handlers.clear();
+    state.failPublish = false;
+    state.externalLink = "";
+    state.extraPaths = [];
     state.fetchLog.length = 0;
     state.execLog.length = 0;
     state.remoteFiles.clear();
@@ -106,6 +125,49 @@ describe("skills-market", () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
     await rm(state.home, { recursive: true, force: true });
+  });
+
+  it("市场安装从 CLI 项目落点复制到 Zen，不依赖旧版全局目录", async () => {
+    const result = await handler("skills:market-install")({}, {
+      id: "acme/skills/fresh", source: "acme/skills", skillId: "fresh", name: "fresh", installs: 1,
+    }) as { ok: boolean; dir?: string };
+    expect(result.ok).toBe(true);
+    expect(result.dir).toBe(join(state.home, ".zen", "skills", "fresh"));
+    expect(await readFile(join(result.dir ?? "", "SKILL.md"), "utf8")).toBe("installed\n");
+  });
+
+  it("安装拒绝含路径穿越的市场条目，不运行 CLI", async () => {
+    const result = await handler("skills:market-install")({}, {
+      id: "bad", source: "acme/skills", skillId: "../../escape", name: "bad", installs: 0,
+    }) as { ok: boolean };
+    expect(result.ok).toBe(false);
+    expect(state.execLog).toEqual([]);
+  });
+
+  it("技能里的外部目录链接不能把用户其它文件复制进技能", async () => {
+    const outside = join(state.home, "private-fixture");
+    await mkdir(outside);
+    await writeFile(join(outside, "private.txt"), "fixture only");
+    state.externalLink = outside;
+    const result = await handler("skills:market-install")({}, {
+      id: "acme/skills/linked", source: "acme/skills", skillId: "linked", name: "linked", installs: 0,
+    }) as { ok: boolean; error?: string };
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("链接");
+    await expect(readFile(join(state.home, ".zen", "skills", "linked", "outside", "private.txt"))).rejects.toThrow();
+  });
+
+  it("覆盖安装发布失败会恢复原技能，允许用户重试", async () => {
+    const dir = join(state.home, ".zen", "skills", "existing");
+    await writeLocalSkill(dir, "original\n");
+    state.failPublish = true;
+    const hit = { id: "acme/skills/existing", source: "acme/skills", skillId: "existing", name: "existing", installs: 0 };
+    const result = await handler("skills:market-install")({}, hit) as { ok: boolean };
+    expect(result.ok).toBe(false);
+    expect(await readFile(join(dir, "SKILL.md"), "utf8")).toBe("original\n");
+    const retried = await handler("skills:market-install")({}, hit) as { ok: boolean };
+    expect(retried.ok).toBe(true);
+    expect(await readFile(join(dir, "SKILL.md"), "utf8")).toBe("installed\n");
   });
 
   it("按锁文件 skillPath 精确定位上游（任意仓库布局都能比对）", async () => {
@@ -230,6 +292,26 @@ describe("skills-market", () => {
     ).rejects.toThrow();
   });
 
+  it("允许更新已配置的自定义技能路径，但拒绝其未配置的相邻目录", async () => {
+    const dir = join(state.home, "custom", "my-skill");
+    state.extraPaths = [dir];
+    await writeLocalSkill(dir, "old custom\n");
+    await writeFile(join(dir, ".zen-origin.json"), JSON.stringify({ source: "acme/skills", skillId: "my-skill" }));
+    state.remoteFiles.set("my-skill", "fresh custom\n");
+    state.remoteFiles.set("raw.githubusercontent.com/acme/skills/", "fresh custom\n");
+    const custom = { ...makeSkill("my-skill", dir), removable: false };
+    const check = await handler("skills:market-check-updates")({}, [custom]) as { items: Array<{ hasUpdate: boolean }> };
+    expect(check.items[0]?.hasUpdate).toBe(true);
+    const result = await handler("skills:market-update")({}, custom) as { ok: boolean; dir?: string };
+    expect(result.ok).toBe(true);
+    expect(await readFile(join(dir, "SKILL.md"), "utf8")).toBe("fresh custom\n");
+    const outsider = join(state.home, "custom", "my-skill-other");
+    await writeLocalSkill(outsider, "untouched\n");
+    const rejected = await handler("skills:market-update")({}, makeSkill("outsider", outsider)) as { ok: boolean };
+    expect(rejected.ok).toBe(false);
+    expect(await readFile(join(outsider, "SKILL.md"), "utf8")).toBe("untouched\n");
+  });
+
   it("无上游来源的技能更新时报错，不静默成功", async () => {
     const dir = join(state.home, ".zen", "skills", "local-only");
     await writeLocalSkill(dir, "local\n");
@@ -296,6 +378,22 @@ describe("skills-market", () => {
     expect(
       state.execLog.some((args) => args[0]?.includes("npx") && args.includes("larksuite/cli")),
     ).toBe(true);
+  });
+
+  it("卸载兼容目录链接时移除受管的 canonical 技能，避免刷新后再次出现", async () => {
+    const dir = join(state.home, ".agents", "skills", "linked");
+    const alias = join(state.home, ".claude", "skills", "linked");
+    await writeLocalSkill(dir, "canonical\n");
+    await mkdir(join(alias, ".."), { recursive: true });
+    await symlink(dir, alias, "junction");
+    const result = await handler("skills:uninstall")({}, makeSkill("linked", alias)) as { ok: boolean };
+    expect(result.ok).toBe(true);
+    await expect(readFile(join(dir, "SKILL.md"), "utf8")).rejects.toThrow();
+  });
+
+  it("已不存在的技能卸载可重复执行", async () => {
+    const skill = makeSkill("gone", join(state.home, ".zen", "skills", "gone"));
+    expect(await handler("skills:uninstall")({}, skill)).toEqual({ ok: true });
   });
 
   it("卸载拦截技能根目录本身（根级 SKILL.md 混入时防误删整个目录）", async () => {

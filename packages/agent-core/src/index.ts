@@ -27,7 +27,11 @@ export type {
   McpToolBridge,
   MemoryAgentBridge,
   ServicesAgentBridge,
+  AgentProviderCredentials,
   AgentSessionConfig,
+  DiscussionAgentBridge,
+  DiscussionAgentInput,
+  DiscussionAgentOutcome,
 } from "./agent-config";
 
 export * from "./multi-agent";

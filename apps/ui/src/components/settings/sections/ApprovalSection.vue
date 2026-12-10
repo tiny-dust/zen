@@ -4,7 +4,7 @@ import { storeToRefs } from "pinia";
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -93,13 +93,13 @@ function toggleReviewer(enabled: boolean) {
           <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]">
             {{ rule.pattern }}
           </span>
-          <Badge variant="secondary" class="flex-none text-[10px]">
+          <Tag size="compact" variant="secondary" class="flex-none">
             {{
               rule.decision === "allow"
                 ? t("settings.agent.approvalDecisionAllow")
                 : t("settings.agent.approvalDecisionAsk")
             }}
-          </Badge>
+          </Tag>
           <Button
             variant="ghost"
             size="icon-sm"

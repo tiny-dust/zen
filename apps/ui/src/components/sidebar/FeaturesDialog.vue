@@ -3,7 +3,7 @@ import { IconBlocks as Blocks, IconCircleCheck as CircleCheck, IconCircleOff as 
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 
 import type { FeatureStatus } from "@zen/shared";
@@ -105,21 +105,24 @@ function usageOf(entry: FeatureStatus): string {
               >
                 {{ nameOf(entry) }}
               </span>
-              <Badge variant="secondary" class="text-[10px]">
+              <Tag size="compact" variant="secondary">
                 {{ categoryLabel(entry) }}
-              </Badge>
-              <Badge
+              </Tag>
+              <Tag
+                size="compact"
                 :class="
                   entry.available
-                    ? 'border-transparent bg-[color-mix(in_srgb,var(--color-ok)_14%,transparent)]! text-[var(--color-ok)]! text-[10px]'
-                    : 'text-[10px]'
+                    ? 'border-transparent bg-[color-mix(in_srgb,var(--color-ok)_14%,transparent)]! text-[var(--color-ok)]!'
+                    : ''
                 "
                 variant="outline"
               >
-                <CircleCheck v-if="entry.available" class="size-3" data-icon="inline-start" />
-                <CircleOff v-else class="size-3" data-icon="inline-start" />
-                {{ statusLabel(entry) }}
-              </Badge>
+            <template #icon>
+              <CircleCheck v-if="entry.available" data-icon="inline-start" />
+                <CircleOff v-else data-icon="inline-start" />
+            </template>
+            {{ statusLabel(entry) }}
+              </Tag>
             </div>
             <p class="m-0 mt-0.5 text-[11px] text-[var(--color-mut)]">{{ descOf(entry) }}</p>
             <p v-if="entry.available" class="m-0 mt-1 text-[11px] text-[var(--color-txt)]">

@@ -10,7 +10,7 @@ import { runAgentRequest } from "./agent-runner";
 import { createCliLineSplitter, encodeCliResponse, isAuthorized, parseCliLine } from "./cli-protocol";
 import { createSession, createWorkspace, getSession, listWorkspaceGroups } from "./workspace-db";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import type { AgentRunRequest } from "@zen/shared";
 
 /**

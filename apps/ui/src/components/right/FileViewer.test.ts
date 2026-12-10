@@ -21,3 +21,14 @@ describe("FileViewer absolute paths without a workspace", () => {
     delete (window as { zen?: unknown }).zen;
   });
 });
+
+it("refuses saving an editor whose parent execution scope is no longer valid", async () => {
+  const writeFile = vi.fn();
+  vi.stubGlobal("zen", { workspace: { readFile: async () => ({ kind: "text", content: "hello", truncated: false }), writeFile } });
+  const wrapper = mount(FileViewer, { props: { path: "test.ts", root: "/source", canWrite: () => false } });
+  await flushPromises();
+  expect(await wrapper.vm.save()).toBe(false);
+  expect(writeFile).not.toHaveBeenCalled();
+  wrapper.unmount();
+  vi.unstubAllGlobals();
+});

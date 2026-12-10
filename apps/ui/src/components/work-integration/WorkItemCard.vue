@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { BugIcon, CalendarClockIcon, CodeIcon, FileTextIcon, TagIcon } from "@lucide/vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -152,42 +153,52 @@ function onKindChange(event: Event) {
     <div class="flex items-start gap-2">
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 items-center gap-1.5">
-          <span
+          <Tag
+            size="compact"
+            variant="secondary"
             :data-kind-badge="item.kind ?? 'unclassified'"
-            class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]"
+            class="border"
             :class="kindChipClass(item)"
           >
-            <component :is="kindIcon(item)" class="size-3" />
+            <template #icon>
+              <component :is="kindIcon(item)" />
+            </template>
             {{ kindLabel(item) }}
-          </span>
+          </Tag>
           <!-- 项目工单：需求 / 缺陷 + 工单状态，样式与分类徽标同一套 -->
-          <span
+          <Tag
+            size="compact"
+            variant="secondary"
             v-for="badge in projectBadges"
             :key="badge.key"
             :data-project-kind="badge.kind"
-            class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]"
+            class="border"
             :class="projectChipClass(badge)"
           >
-            <component :is="projectIcon(badge)" class="size-3" />
+            <template #icon>
+              <component :is="projectIcon(badge)" />
+            </template>
             {{ badge.label }}
             <span v-if="badge.status" :data-project-item-status="badge.status" class="text-[var(--color-mut)]">
               · {{ badge.status }}
             </span>
-          </span>
+          </Tag>
           <p class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
             {{ item.title }}
           </p>
           <!-- 上游状态：读到工单状态才显示；离开允许状态只换颜色，不写成失败/完成 -->
-          <span
+          <Tag
+            size="compact"
+            variant="secondary"
             v-if="upstreamStatus"
             data-upstream-status
             :data-upstream-value="upstreamStatus"
             :data-upstream-active="upstreamInactive ? 'false' : 'true'"
-            class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]"
+            class="border"
             :class="upstreamChipClass()"
           >
             {{ t("workIntegration.upstream.badge", { status: upstreamStatus }) }}
-          </span>
+          </Tag>
         </div>
         <p class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--color-mut)]">
           <span>{{ item.ownerName || t("workIntegration.blocked.owner_unknown") }}</span>
@@ -224,9 +235,9 @@ function onKindChange(event: Event) {
           {{ t("workIntegration.item.version", { version: devVersion }) }}
         </p>
       </div>
-      <span class="shrink-0 rounded-full bg-[var(--color-side-hover)] px-2 py-0.5 text-[11px] text-[var(--color-mut)]">
+      <Tag size="compact" variant="secondary" class="bg-[var(--color-side-hover)] text-[var(--color-mut)]">
         {{ statusLabel(item.status) }}
-      </span>
+      </Tag>
     </div>
 
     <ul v-if="item.sources.length" class="mt-2 flex flex-col gap-1">

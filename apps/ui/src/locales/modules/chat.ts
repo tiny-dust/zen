@@ -322,6 +322,8 @@ export default {
     permission: {
       select: "选择权限模式",
       label: "权限：{label}",
+      scope: "全局权限 · 对所有会话生效",
+      effect: "API 会话立即更新权限；运行中的外部 CLI 会停止，继续发送时使用新权限。",
     },
 
     /* 思考强度 */
@@ -846,6 +848,8 @@ export default {
     permission: {
       select: "Select permission mode",
       label: "Permissions: {label}",
+      scope: "Global permissions · All chats",
+      effect: "API chats update immediately. Running external CLIs stop and use the new permissions when you send again.",
     },
 
     /* Reasoning effort */

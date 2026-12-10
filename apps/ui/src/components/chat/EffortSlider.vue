@@ -12,6 +12,8 @@ import type { ReasoningEffort } from "@zen/shared";
 const props = defineProps<{
   modelValue: ReasoningEffort;
   allowed?: readonly ReasoningEffort[];
+  /** 小屏底栏：只显示信号条，档位文字进 title */
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -100,6 +102,7 @@ onBeforeUnmount(() => {
       :disabled="steps.length <= 1"
       :aria-expanded="open"
       :aria-label="t('chat.effort.title')"
+      :title="compact ? label : undefined"
       @click="toggle"
     >
       <span class="inline-flex h-3 items-end gap-0.5" aria-hidden="true">
@@ -116,7 +119,8 @@ onBeforeUnmount(() => {
           :class="filledBars >= 3 ? 'bg-[var(--color-accent)]' : 'bg-[var(--color-line-strong)]'"
         />
       </span>
-      <span>{{ label }}</span>
+      <span v-if="!compact">{{ label }}</span>
+      <span v-else class="sr-only">{{ label }}</span>
     </Button>
 
     <div

@@ -1,5 +1,6 @@
 import type {
   AddModelInput,
+  AddModelsInput,
   FetchModelsResult,
   ModelCapabilities,
   ModelSelection,
@@ -322,10 +323,6 @@ export async function removeProvider(id: string): Promise<void> {
 }
 
 export async function addModel(input: AddModelInput): Promise<ProviderSummary> {
-  const modelId = input.id.trim();
-  if (!modelId) {
-    throw new Error("请填写模型 ID");
-  }
   const provider = getDb()
     .prepare(`SELECT id FROM model_providers WHERE id = ?`)
     .get(input.providerId);
@@ -333,6 +330,23 @@ export async function addModel(input: AddModelInput): Promise<ProviderSummary> {
     throw new Error("供应商不存在");
   }
 
+  const modelId = upsertModelRow(input.providerId, input);
+
+  const selection = await getSelection();
+  if (!selection.modelId || selection.providerId !== input.providerId) {
+    await setSelection(input.providerId, modelId);
+  }
+
+  const providers = await listProviders();
+  return providers.find((p) => p.id === input.providerId)!;
+}
+
+/** 单条 upsert；id 非法抛错。能力统一走 resolveModelCapabilities（目录 ID 拆分匹配 + 启发式） */
+function upsertModelRow(providerId: string, input: Omit<AddModelInput, "providerId">): string {
+  const modelId = input.id.trim();
+  if (!modelId) {
+    throw new Error("请填写模型 ID");
+  }
   const capabilities = resolveModelCapabilities(modelId, input.capabilities);
   const name = input.name?.trim() || prettyModelName(modelId);
   const now = Date.now();
@@ -349,7 +363,7 @@ export async function addModel(input: AddModelInput): Promise<ProviderSummary> {
          updated_at = excluded.updated_at`,
     )
     .run(
-      input.providerId,
+      providerId,
       modelId,
       name,
       input.enabled === false ? 0 : 1,
@@ -358,10 +372,39 @@ export async function addModel(input: AddModelInput): Promise<ProviderSummary> {
       now,
       now,
     );
+  return modelId;
+}
 
-  const selection = await getSelection();
-  if (!selection.modelId || selection.providerId !== input.providerId) {
-    await setSelection(input.providerId, modelId);
+/**
+ * 批量新增（中转网关 /v1/models 一键导入）：先整批校验、再单事务写入（任一非法不落半套），
+ * 选中项与供应商列表只解析一次，避免逐条 IPC 的 O(n²) 重载。
+ */
+export async function addModels(input: AddModelsInput): Promise<ProviderSummary> {
+  const provider = getDb()
+    .prepare(`SELECT id FROM model_providers WHERE id = ?`)
+    .get(input.providerId);
+  if (!provider) {
+    throw new Error("供应商不存在");
+  }
+  const rows = Array.isArray(input.models) ? input.models : [];
+  for (const item of rows) {
+    if (!item || typeof item.id !== "string" || !item.id.trim()) {
+      throw new Error("请填写模型 ID");
+    }
+  }
+
+  const tx = getDb().transaction(() => {
+    for (const item of rows) {
+      upsertModelRow(input.providerId, item);
+    }
+  });
+  const first = rows[0];
+  if (first) {
+    tx();
+    const selection = await getSelection();
+    if (!selection.modelId || selection.providerId !== input.providerId) {
+      await setSelection(input.providerId, first.id.trim());
+    }
   }
 
   const providers = await listProviders();

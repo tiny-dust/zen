@@ -89,6 +89,7 @@ function rememberSessionModel(model: SessionModel) {
 }
 
 const EXPERT_MODE_KEY = "zen.expertMode";
+const COLLABORATION_KEY = "zen.collaborationEnabled";
 /**
  * 会话切换上限：主进程忙于跑 Agent 时，快照 IPC 可能排在长任务后面。
  * 超时后放弃本次切换并提示，而不是让界面永远停在「点了没反应」。
@@ -111,13 +112,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-function readExpertModes(): Record<string, boolean> {
+function readExpertModes(key = EXPERT_MODE_KEY): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(EXPERT_MODE_KEY);
+    const raw = localStorage.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     if (!parsed || typeof parsed !== "object") return {};
     return Object.fromEntries(
-      Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, boolean] => entry[1] === true),
+      Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"),
     );
   } catch {
     return {};
@@ -157,6 +158,14 @@ export const useChatStore = defineStore("chat", () => {
    */
   const expertModes = ref<Record<string, boolean>>(readExpertModes());
   const expertMode = computed(() => expertModes.value[sessionId.value] === true);
+  const collaborationModes = ref<Record<string, boolean>>(readExpertModes(COLLABORATION_KEY));
+  const collaborationEnabled = computed(() => collaborationModes.value[sessionId.value] ?? expertModes.value[sessionId.value] === true);
+
+  function setCollaborationEnabled(on: boolean) {
+    collaborationModes.value = { ...collaborationModes.value, [sessionId.value]: on };
+    try { localStorage.setItem(COLLABORATION_KEY, JSON.stringify(collaborationModes.value)); }
+    catch { /* 本地存储不可用时仍保留内存选择。 */ }
+  }
   /** 会话底座：本机外部 CLI；null = 走 API 模型（默认，旧会话一律 API） */
   const sessionRuntimeCli = ref<CliRuntimeId | null>(null);
   /** 会话目标（Goals 目标模式）：文本 + 状态 + token 预算；null = 未设定 */
@@ -1454,6 +1463,7 @@ export const useChatStore = defineStore("chat", () => {
         providerId: activeModelSelection.value.providerId || undefined,
         model: activeModelSelection.value.modelId || undefined,
         expertMode: expertModes.value[runSessionId] === true,
+        collaborationEnabled: collaborationModes.value[runSessionId] ?? expertModes.value[runSessionId] === true,
         reasoningEffort: effort.value,
         ...(useFast ? { fastMode: true } : {}),
         attachments: attachmentRefs.length ? attachmentRefs : undefined,
@@ -1497,16 +1507,24 @@ export const useChatStore = defineStore("chat", () => {
     if (!zen || !isRunning.value) {
       return;
     }
-    const result = await zen.agent.cancel(sessionId.value);
+    const id = sessionId.value;
+    let result: { ok: boolean; error?: string };
+    try { result = await zen.agent.cancel(id); }
+    catch (error) {
+      result = { ok: false, error: error instanceof Error ? error.message : i18n.global.t("app.chat.runFailed") };
+    }
+    if (sessionId.value !== id) return;
     if (!result.ok) {
       // 主进程已无此 run（渲染层重载后状态失联等）：本地直接落终态，
       // 否则会话永远停在「运行中」，停止按钮看似失灵
-      status.value = "idle";
+      const failed = !!result.error && result.error !== "session not running";
+      status.value = failed ? "error" : "idle";
       phase.value = "answering";
       isPaused.value = false;
       insertActive.value = false;
-      statusText.value = i18n.global.t("app.chat.stopped");
-      sessionStatusStore.set(sessionId.value, "done");
+      if (failed) lastError.value = result.error ?? "";
+      statusText.value = failed ? lastError.value : i18n.global.t("app.chat.stopped");
+      sessionStatusStore.set(id, failed ? "error" : "done");
     }
   }
 
@@ -2092,6 +2110,8 @@ export const useChatStore = defineStore("chat", () => {
     activeModelSelection,
     sessionMode,
     expertMode,
+    collaborationEnabled,
+    setCollaborationEnabled,
     setExpertMode,
     sessionRuntimeCli,
     sessionGoal,

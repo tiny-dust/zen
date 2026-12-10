@@ -5,7 +5,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Response } from "@/components/ai-elements/response";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { useAgentStore } from "@/stores/agent";
 import { useRightPanelStore } from "@/stores/right-panel";
 
@@ -147,11 +147,13 @@ watch(
         v-if="files.length > 1"
         class="flex flex-none flex-wrap gap-1 px-1"
       >
-        <button
+        <Tag
           v-for="file in files"
+          as="button"
+          variant="outline"
           :key="file.path"
           type="button"
-          class="inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-[3px] text-[11px] transition-colors"
+          class="max-w-full transition-colors"
           :class="
             file.path === activePath
               ? 'border-[var(--color-accent)] bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
@@ -160,14 +162,10 @@ watch(
           :title="`${file.path} · ${formatSize(file.size)}`"
           @click="loadFile(skillPreview.dir, file.path)"
         >
-          <FileText class="size-3 shrink-0" aria-hidden="true" />
-          <span class="min-w-0 truncate">{{ file.path }}</span>
-          <Badge
-            v-if="file.path === 'SKILL.md'"
-            variant="secondary"
-            class="h-3.5 shrink-0 px-1 text-[9px]"
-          >{{ t("chat.usage.injected") }}</Badge>
-        </button>
+          <template #icon><FileText aria-hidden="true" /></template>
+          {{ file.path }}
+          <template v-if="file.path === 'SKILL.md'" #meta>{{ t("chat.usage.injected") }}</template>
+        </Tag>
       </div>
 
       <div class="min-h-0 flex-1 overflow-y-auto px-1 pb-1">

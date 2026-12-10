@@ -12,7 +12,7 @@ import { toolFileDiff } from "@/components/chat/tool-file-diff";
 import { toolResult } from "@/components/chat/tool-result";
 import { Response } from "@/components/ai-elements/response";
 import DiffView from "@/components/right/DiffView.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import type { ToolPart } from "@/components/chat/tool-part";
 import { SLOW_STEP_MS, type TraceDocument, type TraceNode, type TraceToolCall } from "@/lib/trace/document";
@@ -181,10 +181,10 @@ const facts = computed<Array<{ label: string; value: string }>>(() => {
         <div class="inspector-title-row">
           <span class="inspector-icon"><TraceNodeIcon :node="node" :size="16" /></span>
           <span class="inspector-title" :title="node.title">{{ node.title }}</span>
-          <Badge :variant="statusVariant(node.status)">{{ statusLabel(node.status) }}</Badge>
+          <Tag size="compact" :variant="statusVariant(node.status)">{{ statusLabel(node.status) }}</Tag>
         </div>
         <div class="inspector-meta">
-          <span class="lane-chip">{{ props.doc.lanesById[node.laneId]?.name }}</span>
+          <Tag size="compact" variant="secondary">{{ props.doc.lanesById[node.laneId]?.name }}</Tag>
           <TraceExpertTag :args="node.call?.args" />
           <span v-if="node.durationMs !== undefined" class="mono">
             {{ formatDuration(node.durationMs) }}
@@ -283,16 +283,18 @@ const facts = computed<Array<{ label: string; value: string }>>(() => {
           <section v-if="triggered.length" class="section">
             <span class="section-label">{{ t("trace.triggeredActions") }}</span>
             <div class="chips">
-              <Button
+              <Tag
+                as="button"
+                type="button"
+                size="compact"
                 v-for="action in triggered"
                 :key="action.id"
                 variant="secondary"
-                size="xs"
                 @click="emit('select', action.id)"
               >
-                <TraceNodeIcon :node="action" :size="13" />
-                <span class="chip-text">{{ action.title }}</span>
-              </Button>
+                <template #icon><TraceNodeIcon :node="action" /></template>
+                {{ action.title }}
+              </Tag>
             </div>
           </section>
         </template>
@@ -446,13 +448,6 @@ const facts = computed<Array<{ label: string; value: string }>>(() => {
   color: var(--color-dim);
 }
 
-.lane-chip {
-  padding: 0 6px;
-  border-radius: var(--radius-shell);
-  background: var(--color-raise);
-  color: var(--color-mut);
-}
-
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -524,14 +519,6 @@ const facts = computed<Array<{ label: string; value: string }>>(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-}
-
-.chip-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
 }
 
 .overview {

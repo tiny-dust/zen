@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -438,8 +438,8 @@ async function authorizeServer(id: string) {
                 <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
                   {{ item.config.name }}
                 </span>
-                <Badge variant="outline" class="text-[10px]">{{ item.source }}</Badge>
-                <Badge variant="secondary" class="text-[10px]">{{ item.config.transport }}</Badge>
+                <Tag size="compact" variant="outline">{{ item.source }}</Tag>
+                <Tag size="compact" variant="secondary">{{ item.config.transport }}</Tag>
               </div>
               <p
                 class="m-0 mt-0.5 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]"
@@ -460,7 +460,7 @@ async function authorizeServer(id: string) {
             >
               <Download class="size-3.5" />{{ t("sidebar.mcp.import") }}
             </Button>
-            <Badge v-else variant="secondary" class="flex-none text-[10px]">{{ t("sidebar.mcp.imported") }}</Badge>
+            <Tag size="compact" v-else variant="secondary">{{ t("sidebar.mcp.imported") }}</Tag>
           </div>
         </div>
       </div>
@@ -480,7 +480,7 @@ async function authorizeServer(id: string) {
                 <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
                   {{ item.config.name }}
                 </span>
-                <Badge variant="secondary" class="text-[10px]">{{ stateLabel(item.state) }}</Badge>
+                <Tag size="compact" variant="secondary">{{ stateLabel(item.state) }}</Tag>
                 <Button
                   v-if="item.state === 'needs-auth'"
                   variant="secondary"

@@ -74,12 +74,24 @@ export const useTerminalStore = defineStore("terminal", () => {
    * 主进程 PTY 与输出缓冲不销毁——其它工作区的终端继续在后台跑，
    * 切回时 useTerminalPanes 重新挂载 xterm 并回放缓冲。
    */
+  function executionScope(workspaceId: string) {
+    const chat = useChatStore();
+    const roots = useSessionWorktreeStore();
+    const localPath = useWorkspaceStore().pathOf(chat.sessionWorkspaceId);
+    const root = roots.cwd(chat.sessionId, localPath);
+    const blocked = roots.rootBlocked(chat.sessionId);
+    const isolated = !!roots.current(chat.sessionId) || (!!root && root !== localPath);
+    const key = blocked
+      ? `${workspaceId}:unresolved:${chat.sessionId}`
+      : `${workspaceId}:root:${root ?? "legacy"}${isolated ? `:session:${chat.sessionId}` : ""}`;
+    return { key, root, blocked, sessionId: chat.sessionId, error: roots.rootError(chat.sessionId) };
+  }
+
   function bindWorkspaceScope(workspaceId: string) {
-    const sessionId = useChatStore().sessionId;
-    const scope = useSessionWorktreeStore().current(sessionId)
-      ? `${workspaceId}:worktree:${sessionId}`
-      : workspaceId;
-    if (workspaceBuckets.switchTo(scope) && !useLayoutStore().bottomCollapsed && !sessions.value.length) {
+    const scope = executionScope(workspaceId);
+    const changed = workspaceBuckets.switchTo(scope.key);
+    error.value = scope.error;
+    if (changed && !scope.blocked && !useLayoutStore().bottomCollapsed && !sessions.value.length) {
       void ensureForWorkspace();
     }
   }
@@ -294,21 +306,29 @@ export const useTerminalStore = defineStore("terminal", () => {
       error.value = i18n.global.t("app.terminal.ipcUnavailable");
       return;
     }
+    const chat = useChatStore();
+    const workspaceId = chat.sessionWorkspaceId;
+    const scope = executionScope(workspaceId);
+    if (scope.blocked) { error.value = scope.error; return; }
+    // Keep start safe even when its caller runs before the App scope watcher.
+    if (typeof window.zen.session?.root === "function") workspaceBuckets.switchTo(scope.key);
     error.value = "";
     await loadShell();
     await loadFont();
-    const workspace = useWorkspaceStore();
-    const chat = useChatStore();
-    const localPath = workspace.pathOf(chat.sessionWorkspaceId) || workspace.activePath || undefined;
-    const workdir = cwd || useSessionWorktreeStore().cwd(chat.sessionId, localPath);
+    if (executionScope(workspaceId).key !== scope.key || chat.sessionId !== scope.sessionId || chat.sessionWorkspaceId !== workspaceId) return;
     const result = await window.zen.terminal.create({
-      cwd: workdir,
+      cwd: cwd || scope.root,
       cols,
       rows,
-      ownerSessionId: chat.sessionId || undefined,
+      ownerSessionId: scope.sessionId || undefined,
     });
     if (!result.ok || !result.session) {
       error.value = result.error || i18n.global.t("app.terminal.startFailed");
+      return;
+    }
+    if (executionScope(workspaceId).key !== scope.key || chat.sessionId !== scope.sessionId || chat.sessionWorkspaceId !== workspaceId) {
+      // A terminal created for a stale directory must never attach to the new scope.
+      await window.zen.terminal.kill(result.session.id);
       return;
     }
     const created = result.session;
@@ -386,7 +406,14 @@ export const useTerminalStore = defineStore("terminal", () => {
     if (!window.zen?.terminal || !id) {
       return;
     }
-    await window.zen.terminal.write(id, data, useChatStore().sessionId || undefined);
+    const chat = useChatStore();
+    const scope = executionScope(chat.sessionWorkspaceId);
+    if (scope.blocked || (workspaceBuckets.activeKey && workspaceBuckets.activeKey !== scope.key)) {
+      error.value = scope.error || i18n.global.t("workspaceManagement.rootUnavailable");
+      return;
+    }
+    if (!sessions.value.some((item) => item.id === id)) return;
+    await window.zen.terminal.write(id, data, chat.sessionId || undefined);
   }
 
   async function resize(cols: number, rows: number, id = activeId.value) {
@@ -454,21 +481,19 @@ export const useTerminalStore = defineStore("terminal", () => {
     if (sessions.value.length) {
       return;
     }
-    const workspace = useWorkspaceStore();
-    const chat = useChatStore();
-    const localPath = workspace.pathOf(chat.sessionWorkspaceId) || workspace.activePath || undefined;
-    const cwd = useSessionWorktreeStore().cwd(chat.sessionId, localPath);
-    await start(cwd);
+    await start();
   }
 
   async function openExternal() {
     if (!window.zen?.terminal) {
       return { ok: false, error: i18n.global.t("app.terminal.ipcUnavailable") };
     }
-    const workspace = useWorkspaceStore();
-    const chat = useChatStore();
-    const localPath = workspace.pathOf(chat.sessionWorkspaceId) || workspace.activePath || undefined;
-    return window.zen.terminal.openExternal(useSessionWorktreeStore().cwd(chat.sessionId, localPath));
+    const scope = executionScope(useChatStore().sessionWorkspaceId);
+    if (scope.blocked) {
+      error.value = scope.error;
+      return { ok: false, error: scope.error };
+    }
+    return window.zen.terminal.openExternal(scope.root);
   }
 
   return {

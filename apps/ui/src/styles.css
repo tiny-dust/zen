@@ -70,8 +70,10 @@
   /* Win/Linux 窗口三键右上角预留区：由 WindowControls.vue 运行时按实际宽度覆盖；
      首帧给 0 兜底（macOS 红绿灯在左侧，恒为 0） */
   --titlebar-trail: 0px;
-  /* 消息、附件、审批卡与输入框共用的内容列宽：760 太窄，工具行会挤成两行 */
-  --chat-content-w: 960px;
+  /* 消息、附件、审批卡与输入框共用阅读列；宽屏控制行长，窄栏随可用空间收缩。 */
+  --chat-content-w: 768px;
+  --chat-bubble-radius: 16px;
+  --chat-composer-radius: 28px;
   --panel-head-h: 38px;
   --control-h: 28px;
   /* 图标线宽：lucide 默认 2 偏粗，全局收到 1.5（CSS 覆盖 SVG 呈现属性） */

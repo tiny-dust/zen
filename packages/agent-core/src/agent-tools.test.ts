@@ -1,14 +1,14 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { AgentStreamEvent, BrowserAgentBridge } from "@zen/shared";
+import type { AgentStreamEvent, BrowserAgentBridge, CuaScreenshotResult, ProviderProtocol } from "@zen/shared";
 
 import { buildToolSet, MAX_TOOL_RESULT_CHARS } from "./agent-tools";
 import type { ToolHooks } from "./agent-tools";
-import type { AgentSessionConfig } from "./agent-config";
+import { buildInstructions, type AgentSessionConfig } from "./agent-config";
 import { registerMcpRuntime } from "./mcp-runtime";
 import { ResourceLock } from "./resource-lock";
 
@@ -83,7 +83,153 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("explicit managed services", () => {
+  it("lists current workspace instances separately from saved service definitions", async () => {
+    const current = { ok: true as const, value: [] };
+    const tools = build({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), instances: async () => current } });
+    await expect(execTool(tools.listManagedServiceInstances, {})).resolves.toBe(current);
+    expect(tools.listManagedServices).toBeUndefined();
+    expect(build({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn() } }).listManagedServiceInstances).toBeUndefined();
+  });
+  it("returns protection refusal as data and leaves ordinary file tools available", async () => {
+    const refused = { ok: false as const, code: "validation-protected" as const, error: "Session A is validating", validation: { id: "guard-A", instanceId: "auth", ownerSessionId: "A", scope: "run" as const, expiresAt: 12345 } };
+    const begin = vi.fn(async () => "file-grant");
+    const restart = vi.fn(async () => refused);
+    const stop = vi.fn(async () => refused);
+    const tools = build({ mutationBridge: { begin, finish: vi.fn() }, managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), restart, stop } });
+    await expect(execTool(tools.restartManagedService, { instanceId: "auth" })).resolves.toBe(refused);
+    await expect(execTool(tools.stopManagedService, { instanceId: "auth" })).resolves.toBe(refused);
+    expect(restart).toHaveBeenCalledWith("auth"); expect(stop).toHaveBeenCalledWith("auth");
+    expect(begin).not.toHaveBeenCalled();
+    await execTool(tools.writeFile, { path: "guard-independent.txt", content: "still editable" });
+    expect(readFileSync(join(workspaceRoot, "guard-independent.txt"), "utf8")).toBe("still editable");
+    expect(begin).toHaveBeenCalledTimes(1);
+  });
+  it("registers each optional validation control independently and never exposes or calls host run lifecycle hooks", async () => {
+    const validation = { id: "guard", instanceId: "auth", ownerSessionId: "sess-tools", scope: "run" as const, expiresAt: 12345 };
+    const protect = vi.fn(async () => ({ ok: true as const, value: validation }));
+    const renewValidation = vi.fn(async () => ({ ok: true as const, value: validation }));
+    const releaseValidation = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const beginRun = vi.fn(); const endRun = vi.fn();
+    const tools = build({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), protect, renewValidation, releaseValidation, beginRun, endRun } });
+    await expect(execTool(tools.protectManagedService, { instanceId: "auth", reason: "Checking login" })).resolves.toEqual({ ok: true, value: validation });
+    await execTool(tools.renewManagedServiceValidation, { id: "guard" });
+    await execTool(tools.releaseManagedServiceValidation, { id: "guard" });
+    expect(protect).toHaveBeenCalledWith("auth", "Checking login");
+    expect(renewValidation).toHaveBeenCalledWith("guard"); expect(releaseValidation).toHaveBeenCalledWith("guard");
+    expect(beginRun).not.toHaveBeenCalled(); expect(endRun).not.toHaveBeenCalled();
+    expect(tools.beginRun).toBeUndefined(); expect(tools.endRun).toBeUndefined();
+    expect(tools.restartManagedService).toBeUndefined(); expect(tools.stopManagedService).toBeUndefined();
+    const legacy = build({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn() } });
+    for (const name of ["protectManagedService", "renewManagedServiceValidation", "releaseManagedServiceValidation"]) expect(legacy[name]).toBeUndefined();
+  });
+  it("instructs service validation to use expiring protection and treats refusals as local to service control", () => {
+    const instructions = buildInstructions(config({ managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), instances: vi.fn(), protect: vi.fn(), releaseValidation: vi.fn(), restart: vi.fn(), stop: vi.fn() } }));
+    expect(instructions).toContain("protectManagedService");
+    expect(instructions).toContain("releaseManagedServiceValidation");
+    expect(instructions).toContain("validation-protected");
+    expect(instructions).toContain("文件");
+    expect(buildInstructions(config())).not.toContain("protectManagedService");
+  });
+  it("lists saved definitions without changing manager results", async () => {
+    const catalog = { ok: true, value: [{ id: "auth", name: "Auth" }] };
+    const tools = build({ managedServicesBridge: { list: async () => catalog, acquire: vi.fn(), release: vi.fn() } });
+    await expect(execTool(tools.listManagedServices, {})).resolves.toBe(catalog);
+    expect(build().listManagedServices).toBeUndefined();
+  });
+
+  it("exposes only acquire/release of saved definitions and preserves manager failures", async () => {
+    const acquire = vi.fn(async () => ({ ok: false as const, code: "port-conflict" as const, error: "port 9000 belongs to auth" }));
+    const release = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const tools = build({ managedServicesBridge: { acquire, release } });
+    await expect(execTool(tools.acquireManagedService, { definitionId: "auth" })).resolves.toEqual({ ok: false, code: "port-conflict", error: "port 9000 belongs to auth" });
+    await expect(execTool(tools.releaseManagedService, { instanceId: "auth-instance" })).resolves.toEqual({ ok: true, value: undefined });
+    expect(acquire).toHaveBeenCalledWith("auth");
+    expect(release).toHaveBeenCalledWith("auth-instance");
+    expect(build().acquireManagedService).toBeUndefined();
+    expect(tools.saveManagedService).toBeUndefined();
+  });
+});
+
+describe("automatic workspace routing", () => {
+  it("does not write when cancellation arrives while the host prepares an isolated checkout", async () => {
+    const controller = new AbortController();
+    const target = join(workspaceRoot, "cancelled-during-prepare.txt");
+    const finish = vi.fn();
+    const tools = build({ mutationBridge: {
+      begin: vi.fn(), finish,
+      prepare: async () => { controller.abort(); return { token: "late-grant", paths: [target] }; },
+    } });
+    await expect(execTool(tools.writeFile, { path: target, content: "must not write" }, { abortSignal: controller.signal })).rejects.toThrow();
+    expect(existsSync(target)).toBe(false);
+    expect(finish).toHaveBeenCalledWith("late-grant", false);
+  });
+
+  it("routes reads and writes to the same isolated checkout without touching source", async () => {
+    const isolated = join(workspaceRoot, "isolated");
+    mkdirSync(isolated, { recursive: true });
+    writeFileSync(join(isolated, "routed.txt"), "private");
+    writeFileSync(join(workspaceRoot, "routed.txt"), "source");
+    const target = join(isolated, "routed.txt");
+    const tools = build({ mutationBridge: {
+      begin: vi.fn(), finish: vi.fn(),
+      resolvePath: async () => target,
+      prepare: async () => ({ token: "isolated-grant", paths: [target] }),
+    } });
+    await expect(execTool(tools.readFile, { path: "routed.txt" })).resolves.toBe("private");
+    await execTool(tools.editFile, { path: "routed.txt", oldString: "private", newString: "changed" });
+    expect(readFileSync(target, "utf8")).toBe("changed");
+    expect(readFileSync(join(workspaceRoot, "routed.txt"), "utf8")).toBe("source");
+  });
+
+  it("reuses a managed startup before requesting a repository write grant", async () => {
+    const begin = vi.fn(async () => { throw new Error("must not lock a runtime service"); });
+    const tryAcquireCommand = vi.fn(async () => ({ ok: true as const, value: { id: "auth-running", name: "Auth", status: "ready" as const, output: "ready", consumers: ["A", "B"], definitionId: "auth", workspaceId: "ws", repositoryPath: workspaceRoot, cwd: workspaceRoot, command: "pnpm dev", ports: [], pids: [123], creatorSessionId: "A", startedAt: 1, configurationKey: "config" } }));
+    const tools = build({ mutationBridge: { begin, finish: vi.fn() }, managedServicesBridge: {
+      acquire: vi.fn(), release: vi.fn(), tryAcquireCommand,
+    } });
+    const result = await execTool(tools.runTerminal, { command: "cd sub && pnpm dev" });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(tryAcquireCommand).toHaveBeenCalledWith({ cwd: join(workspaceRoot, "sub"), command: "pnpm dev" });
+    expect(begin).not.toHaveBeenCalled();
+  });
+});
+
 describe("fs 工具", () => {
+  it("denied mutation authorization cannot be swallowed by checkpoint handling", async () => {
+    const backupFile = vi.fn(async () => { throw new Error("backup unavailable"); });
+    const finish = vi.fn();
+    const tools = build({ mutationBridge: { begin: async () => { throw new Error("repository owned by chat B"); }, finish }, checkpointBridge: { backupFile } });
+    await expect(execTool(tools.writeFile, { path: "blocked.txt", content: "bad" })).rejects.toThrow("repository owned");
+    expect(existsSync(join(workspaceRoot, "blocked.txt"))).toBe(false);
+    expect(backupFile).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it("authorizes the same normalized path that the file writer will use", async () => {
+    const begin = vi.fn(async (paths?: string[]) => {
+      expect(paths).toEqual([join(workspaceRoot, "sub", "authorization-path.txt").replaceAll("\\", "/")]);
+      throw new Error("normalized target blocked");
+    });
+    const tools = build({ mutationBridge: { begin, finish: vi.fn() } });
+    await expect(execTool(tools.writeFile, { path: ' "sub/authorization-path.txt" ', content: "bad" })).rejects.toThrow("normalized target blocked");
+    expect(existsSync(join(workspaceRoot, "sub", "authorization-path.txt"))).toBe(false);
+  });
+
+  it("file authorization reports success only after persistence and failure after an unmatched edit", async () => {
+    const finish = vi.fn(async (_token: string, success: boolean) => {
+      if (success) expect(readFileSync(join(workspaceRoot, "authorized.txt"), "utf8")).toBe("saved");
+    });
+    const begin = vi.fn(async () => "grant");
+    const tools = build({ mutationBridge: { begin, finish }, checkpointBridge: { backupFile: async () => { throw new Error("backup unavailable"); } } });
+    await execTool(tools.writeFile, { path: "authorized.txt", content: "saved" });
+    expect(begin).toHaveBeenLastCalledWith([join(workspaceRoot, "authorized.txt").replaceAll("\\", "/")], "file");
+    expect(finish).toHaveBeenLastCalledWith("grant", true);
+    await expect(execTool(tools.editFile, { path: "authorized.txt", oldString: "absent", newString: "bad" })).rejects.toThrow("oldString not found");
+    expect(finish).toHaveBeenLastCalledWith("grant", false);
+    expect(readFileSync(join(workspaceRoot, "authorized.txt"), "utf8")).toBe("saved");
+  });
+
   it("readFile / writeFile / editFile / listDir / searchFiles", async () => {
     const tools = build();
 
@@ -279,7 +425,7 @@ describe("runTerminal", () => {
     const tools = build({
       servicesBridge: {
         track: (request) => tracked.push({ pid: request.pid }),
-        settle: (pid) => settled.push(pid),
+        settle: (pid) => { settled.push(pid); },
       },
     });
 
@@ -329,6 +475,118 @@ describe("runTerminal 卡死回归（孙进程持有 stdio 管道）", () => {
     )) as { ok: boolean; output: string };
     expect(result.ok).toBe(false);
     expect(result.output).toContain("start");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("runTerminal 中断必须确认命令停止", () => {
+  const waitForPid = async (file: string): Promise<number> => {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (existsSync(file)) return Number(readFileSync(file, "utf8").trim());
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("fixture command did not start");
+  };
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); return true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
+  };
+  const killFixture = (pid: number) => { if (pid > 1) { try { process.kill(-pid, "SIGKILL"); } catch {} } };
+
+  it.each(["abort", "timeout"] as const)("%s 返回前忽略TERM的shell必须已停止", async (mode) => {
+    const pidFile = join(workspaceRoot, `ignore-term-${mode}.pid`);
+    const controller = new AbortController();
+    const running = execTool(build().runTerminal, {
+      command: `trap '' TERM; echo $$ > '${pidFile}'; while :; do sleep 1; done`,
+      timeoutMs: mode === "timeout" ? 500 : 10000,
+    }, { abortSignal: controller.signal });
+    let pid = 0;
+    try {
+      pid = await waitForPid(pidFile);
+      if (mode === "abort") controller.abort();
+      await running;
+      expect(alive(pid)).toBe(false);
+    } finally {
+      killFixture(pid);
+      controller.abort();
+      await running.catch(() => undefined);
+    }
+  });
+
+  it.each(["resolve", "reject"] as const)("普通服务交接%s期间中断，升级清理确认前保持终端锁", async (mode) => {
+    const controller = new AbortController();
+    const lock = new ResourceLock();
+    let pid = 0;
+    let announceNormal: () => void = () => undefined;
+    const normalStarted = new Promise<void>((resolve) => { announceNormal = resolve; });
+    let finishNormal: () => void = () => undefined;
+    const normal = new Promise<void>((resolve, reject) => {
+      finishNormal = mode === "resolve" ? resolve : () => reject(new Error("normal handoff failed"));
+    });
+    let finishCleanup: () => void = () => undefined;
+    const cleanup = new Promise<void>((resolve) => { finishCleanup = resolve; });
+    const outcomes: Array<{ interrupted: boolean } | undefined> = [];
+    const tools = buildToolSet(workspaceRoot, emit, "sess-tools", config({ servicesBridge: {
+      track: (request) => { pid = request.pid; },
+      settle: (_pid, outcome) => {
+        outcomes.push(outcome);
+        if (outcome?.interrupted) return cleanup;
+        announceNormal();
+        return normal;
+      },
+    } }), noopHooks, { resourceLock: lock, ownerLabel: "normal-settlement" });
+    let finished = false;
+    const running = execTool(tools.runTerminal, { command: "echo ready; sleep 30 &", timeoutMs: 100 }, { abortSignal: controller.signal })
+      .then((value) => { finished = true; return value; }, (error: unknown) => { finished = true; return error; });
+    let successorStarted = false;
+    let successor: Promise<unknown> = Promise.resolve();
+    try {
+      await normalStarted;
+      successor = lock.run("next-task", "terminal", async () => { successorStarted = true; });
+      controller.abort();
+      finishNormal();
+      await vi.waitFor(() => expect(outcomes).toEqual([undefined, { interrupted: true }]), { timeout: 200, interval: 5 });
+      expect(finished).toBe(false);
+      expect(successorStarted).toBe(false);
+    } finally {
+      killFixture(pid);
+      finishNormal();
+      finishCleanup();
+      await successor;
+    }
+    expect(await running).toMatchObject({ ok: false, output: "已中断（暂停或取消）" });
+    expect(successorStarted).toBe(true);
+  });
+
+  it("服务清理Promise未完成时工具与终端锁不能提前释放", async () => {
+    const controller = new AbortController();
+    let pid = 0;
+    let started: () => void = () => undefined;
+    const tracked = new Promise<void>((resolve) => { started = resolve; });
+    let releaseCleanup: () => void = () => undefined;
+    const cleanup = new Promise<void>((resolve) => { releaseCleanup = resolve; });
+    const settle = vi.fn((_pid: number, _outcome?: { interrupted: boolean }) => cleanup);
+    const lock = new ResourceLock();
+    const finishMutation = vi.fn(async () => undefined);
+    const tools = buildToolSet(workspaceRoot, emit, "sess-tools", config({ mutationBridge: { begin: async () => "terminal-grant", finish: finishMutation }, servicesBridge: {
+      track: (request) => { pid = request.pid; started(); }, settle,
+    } }), noopHooks, { resourceLock: lock, ownerLabel: "fixture" });
+    let finished = false;
+    const running = execTool(tools.runTerminal, { command: "sleep 30" }, { abortSignal: controller.signal })
+      .then((value) => { finished = true; return value; });
+    try {
+      await tracked;
+      controller.abort();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(finished).toBe(false);
+      expect(finishMutation).not.toHaveBeenCalled();
+      expect(settle).toHaveBeenCalledWith(pid, { interrupted: true });
+    } finally {
+      killFixture(pid);
+      releaseCleanup();
+      await running;
+      expect(finishMutation).toHaveBeenCalledWith("terminal-grant", false, undefined);
+    }
   });
 });
 
@@ -726,5 +984,56 @@ describe("browser / mcp 工具桥接", () => {
       },
     );
     expect(tools.spawnAgent).toBeTruthy();
+  });
+});
+
+
+describe("CUA 截图视觉反馈", () => {
+  function screenshotTools(result: CuaScreenshotResult, protocol: ProviderProtocol = "anthropic-messages") {
+    return buildToolSet(workspaceRoot, emit, "sess-tools", config({ protocol, cuaBridge: {
+      status: async () => ({ supported: true }),
+      screenSize: async () => ({ ok: true, width: 800, height: 600 }),
+      screenshot: async () => result,
+      mouseMove: async () => ({ ok: true }),
+      mouseClick: async () => ({ ok: true }),
+      keyboardType: async () => ({ ok: true }),
+      keyboardKey: async () => ({ ok: true }),
+    } }), noopHooks);
+  }
+
+  async function modelOutput(protocol: ProviderProtocol, result: CuaScreenshotResult) {
+    const tools = screenshotTools(result, protocol);
+    const output = await execTool(tools.cuaScreenshot, {});
+    const convert = tools.cuaScreenshot?.toModelOutput;
+    if (!convert) throw new Error("Screenshot tool must map image output");
+    return { output, mapped: await convert({ toolCallId: "screenshot-1", input: {}, output }) };
+  }
+
+  it("截图读取错误返回明确的工具结果，不发出伪图片", async () => {
+    const { mapped } = await modelOutput("anthropic-messages", { ok: false, error: "屏幕录制权限不足" });
+    expect(mapped).toEqual({ type: "json", value: { ok: false, error: "屏幕录制权限不足" } });
+  });
+
+  it.each(["anthropic-messages", "openai-responses"] as const)("%s 真正把截图字节附给模型，事件只保留元数据", async (protocol) => {
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1]);
+    const path = join(workspaceRoot, "cua-shot.png");
+    writeFileSync(path, bytes);
+    const result = { ok: true, path, width: 800, height: 600 };
+    const { output, mapped } = await modelOutput(protocol, result);
+    expect(output).toEqual(result);
+    expect(mapped).toMatchObject({ type: "content", value: [
+      { type: "text" },
+      { type: "file", mediaType: "image/png", data: { type: "data", data: "iVBORw0KGgoAAQ==" } },
+    ] });
+  });
+
+  it("openai-chat 明确报告无法看图，不能把 base64 当作截图发给模型", async () => {
+    const { mapped } = await modelOutput("openai-chat", { ok: true, path: "/tmp/no-read-needed.png", width: 800, height: 600 });
+    expect(mapped).toMatchObject({ type: "json", value: { note: expect.stringContaining("无法接收工具截图") } });
+  });
+
+  it("越界截图路径转换为可重试的错误，不读取任意文件", async () => {
+    const { mapped } = await modelOutput("anthropic-messages", { ok: true, path: "/outside/workspace/private.png" });
+    expect(mapped).toEqual({ type: "json", value: { ok: false, error: "无法读取桌面截图，请重新截图后重试" } });
   });
 });

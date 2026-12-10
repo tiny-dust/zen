@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { IconArrowUpRight as ArrowUpRight, IconCheck as Check, IconInbox as Inbox } from "@tabler/icons-vue";
 import { reactive } from "vue";
 
@@ -74,11 +75,11 @@ function submitReply(ask: RemoteAsk) {
         </div>
         <p class="remote-inbox-question">{{ ask.question }}</p>
         <div v-if="props.readOnly && ask.options.length" class="remote-inbox-options">
-          <span
+          <Tag variant="outline"
             v-for="option in ask.options"
             :key="option"
-            class="inline-flex min-h-9 max-w-full items-center rounded-full border border-[var(--color-line)] px-3 py-1 text-[13px] text-[var(--color-mut)]"
-          >{{ option }}</span>
+            class="max-w-full border-[var(--color-line)] text-[var(--color-mut)]"
+          >{{ option }}</Tag>
         </div>
         <div v-if="ask.options.length && !props.readOnly" class="remote-inbox-options">
           <Button

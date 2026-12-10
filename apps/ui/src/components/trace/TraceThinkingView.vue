@@ -12,6 +12,7 @@ import { useLazyReveal } from "@/composables/useLazyReveal";
 
 import { Response } from "@/components/ai-elements/response";
 import { Button } from "@/components/ui/button";
+import { Tag } from "@/components/ui/tag";
 import type { TraceDocument } from "@/lib/trace/document";
 import { formatDuration, offsetLabel } from "@/lib/trace/format";
 import { extractThinkingChain, type TraceFilterResult } from "@/lib/trace/queries";
@@ -216,21 +217,21 @@ function toggleCard(nodeId: string) {
           <div v-if="item.triggeredActions.length" class="triggered-wrap">
             <span class="triggered-label">{{ t("trace.triggeredActions") }}</span>
             <div class="triggered-chips">
-              <Button
+              <Tag
+                as="button"
+                type="button"
                 v-for="action in item.triggeredActions"
                 :key="action.id"
-                variant="ghost"
-                size="xs"
+                variant="outline"
+                size="compact"
                 class="action-chip"
                 :data-status="action.status"
                 :data-selected="selectedId === action.id || undefined"
                 @click="emit('select', action.id)"
               >
-                <TraceNodeIcon :node="action" :size="13" />
-                <span class="action-text">
-                  <TraceHighlight :text="action.title" :query="searchQuery" />
-                </span>
-              </Button>
+                <template #icon><TraceNodeIcon :node="action" /></template>
+                <TraceHighlight :text="action.title" :query="searchQuery" />
+              </Tag>
             </div>
           </div>
         </div>
@@ -454,10 +455,8 @@ function toggleCard(nodeId: string) {
 
 .action-chip {
   max-width: 100%;
-  border: 1px solid var(--color-line);
   background: var(--color-sunken);
   color: var(--color-txt);
-  font-weight: 400;
 }
 
 .action-chip[data-status="error"] {
@@ -467,15 +466,6 @@ function toggleCard(nodeId: string) {
 
 .action-chip[data-selected] {
   border-color: var(--color-accent);
-}
-
-.action-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 12px;
 }
 
 .thinking-empty {

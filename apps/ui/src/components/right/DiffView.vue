@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { IconMessagePlus as MessageSquarePlus } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -187,12 +188,14 @@ function gutter(value: number | null): string {
     role="figure"
     :aria-label="t('panels.fileDiff')"
   >
-    <span
+    <Tag
+            size="compact"
+            variant="secondary"
       v-if="staged"
-      class="sticky left-0 mb-1 inline-block rounded-[3px] bg-[var(--color-np-btn-bg)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--color-mut)]"
+      class="sticky left-0 mb-1 bg-[var(--color-np-btn-bg)] text-[var(--color-mut)]"
     >
       {{ t("git-panel.gitPanel.stagedBadge") }}
-    </span>
+    </Tag>
     <template v-for="(line, index) in lines" :key="index">
       <div
         class="group/line flex items-start gap-1.5 rounded-[3px] px-1"

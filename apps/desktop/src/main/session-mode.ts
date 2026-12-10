@@ -127,8 +127,16 @@ export function appendSessionModeDirective(
   basePrompt: string,
   mode: SessionMode,
   permissionMode: PermissionMode,
+  phase?: "plan" | "act",
 ): string {
-  const directive = sessionModeDirective(mode, permissionMode);
+  const directive = phase === "plan"
+    ? [
+        "【自动预规划】这是已授权任务的内部只读准备阶段，产出可执行计划后由系统自动进入执行阶段。",
+        "- 可先做必要的只读探查，禁止写文件、运行终端或改变外部服务；只给出精炼计划与确实待核实的信息。",
+        "- 不要求用户回复批准执行；若用户明确只要方案或有需要另行授权的动作，在计划中注明，执行阶段仍须遵守原请求和权限。",
+        "- 本阶段工具被只读策略过滤，不能据此断言执行阶段没有终端、MCP 或写文件能力；也不要把过滤后的能力清单当成安装失败。",
+      ].join("\n")
+    : sessionModeDirective(mode, permissionMode);
   if (!directive) {
     return basePrompt;
   }

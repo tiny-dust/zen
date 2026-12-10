@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -74,6 +74,24 @@ describe("builtinSkillDirs", () => {
 });
 
 describe("scanSkillDir", () => {
+  it("扫描 CLI 安装的目录链接，忽略断链", async () => {
+    const root = mkdtempSync(join(tmpdir(), "zen-skills-links-"));
+    try {
+      symlinkSync(join(extraRoot, "extra-gamma"), join(root, "linked"), "junction");
+      symlinkSync(join(root, "missing"), join(root, "broken"), "junction");
+      const skills = await scanSkillDir(root);
+      expect(skills.map((skill) => skill.name)).toEqual(["gamma"]);
+      expect(skills[0]?.dir).toBe(join(root, "linked"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("自定义单技能目录中的 SKILL.md 可以从详情面板读取", async () => {
+    const dir = join(extraRoot, "extra-gamma");
+    expect((await listSkillFiles(dir, [dir])).map((file) => file.path)).toContain("SKILL.md");
+    expect((await readSkillFile(dir, "SKILL.md", [dir])).ok).toBe(true);
+  });
   it("不存在或不是目录时返回 []", async () => {
     await expect(scanSkillDir(join(tmpdir(), "zen-no-such-dir-xyz"))).resolves.toEqual([]);
     await expect(scanSkillDir(join(extraRoot, "plain.txt"))).resolves.toEqual([]);

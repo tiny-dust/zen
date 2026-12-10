@@ -1,3 +1,7 @@
+import { isAbsolute } from "node:path";
+import { lstat } from "node:fs/promises";
+import { resolve } from "node:path";
+import { withWorkspaceMutation } from "./workspace-control";
 import { ipcMain } from "electron";
 
 import { fallbackCommitMessage, generateAiMessage, planBatches } from "./git-commit-ai";
@@ -80,6 +84,8 @@ export interface GitCommitOptions {
   autoMessage?: boolean;
   /** 只提交已暂存内容（VS Code 行为）：不再先 git add，暂存区为空时直接失败 */
   stagedOnly?: boolean;
+  /** Session card commits must never include another chat's already-staged paths. */
+  scopedPaths?: boolean;
   model?: CompletionModel;
 }
 
@@ -106,6 +112,7 @@ export async function commitChanges(
   if (rejected.length) {
     return { ok: false, error: `路径不合法：${rejected.join("、")}` };
   }
+  if (options.scopedPaths && !paths.length) return { ok: false, error: "当前会话没有可提交的文件" };
   let trimmed = (message ?? "").trim();
   /** AI 生成失败原因：提交继续走兜底，但要让用户知道为什么不是 AI 生成 */
   let aiNote = "";
@@ -114,14 +121,14 @@ export async function commitChanges(
     // 任意提交相关操作：空 message 一律现场生成（AI 优先，失败用变更摘要兜底）
     if (!trimmed && options.autoMessage !== false) {
       trimmed = (
-        await generateAiMessage(workdir, options.model).catch((error: unknown) => {
+        await generateAiMessage(workdir, options.model, options.scopedPaths ? paths : undefined).catch((error: unknown) => {
           aiNote = error instanceof Error && error.message ? error.message : "模型调用失败";
           return "";
         })
       ).trim();
     }
     if (!trimmed && options.autoMessage !== false) {
-      trimmed = await fallbackCommitMessage(workdir);
+      trimmed = await fallbackCommitMessage(workdir, options.scopedPaths ? paths : undefined);
     }
     if (!trimmed) {
       return { ok: false, error: "提交信息不能为空" };
@@ -133,9 +140,16 @@ export async function commitChanges(
         return { ok: false, error: "暂存区为空：先暂存要提交的变更" };
       }
     } else if (includeUnstaged) {
-      await git(workdir, ["add", "--", ...(paths.length ? paths : ["."])]);
+      let stagePaths = paths;
+      if (options.scopedPaths) {
+        // A staged rename/deletion may already have removed its old path from the index.
+        const present = await Promise.all(paths.map(async path => !!await lstat(resolve(workdir, path)).catch(() => null) ||
+          await git(workdir, ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", path]).then(() => true, () => false)));
+        stagePaths = paths.filter((_path, index) => present[index]);
+      }
+      if (!options.scopedPaths || stagePaths.length) await git(workdir, [...(options.scopedPaths ? ["--literal-pathspecs"] : []), "add", "--", ...(stagePaths.length ? stagePaths : ["."])]);
     }
-    const commitOut = await git(workdir, ["commit", "-m", trimmed]);
+    const commitOut = await git(workdir, [...(options.scopedPaths ? ["--literal-pathspecs"] : []), "commit", "-m", trimmed, ...(options.scopedPaths ? ["--only", "--", ...paths] : [])]);
     if (push) {
       const pushOut = await pushWithUpstream(workdir);
       return {
@@ -153,7 +167,7 @@ export async function commitChanges(
 
 /** 推送当前分支：-u 兼容首推（无上游时自动建立 tracking，已设置时幂等）。
  *  remote 名取仓库第一个 remote（通常 origin），无 remote 时回落普通 push 交由 git 报错 */
-async function pushWithUpstream(workdir: string): Promise<string> {
+export async function pushWithUpstream(workdir: string): Promise<string> {
   const remotes = await git(workdir, ["remote"]).catch(() => "");
   const remote = remotes.split("\n")[0]?.trim();
   return remote
@@ -162,20 +176,48 @@ async function pushWithUpstream(workdir: string): Promise<string> {
 }
 
 /** 写入组：stage / unstage / commit / push / checkout / commit-batched / ai-message / create-branch / worktree-remove */
+const registerMutation: typeof ipcMain.handle = (channel, listener) => {
+  if (channel === "git:ai-message") {
+    ipcMain.handle(channel, listener);
+    return;
+  }
+  ipcMain.handle(channel, (event, ...args) => {
+    if (channel === "git:worktree-remove") {
+      if (typeof args[0] !== "string" || typeof args[1] !== "string" || !args[0].trim() || !args[1].trim()) {
+        return { ok: false, error: "仓库路径与工作树路径不能为空" };
+      }
+      if (!isAbsolute(args[0].trim()) || !isAbsolute(args[1].trim())) {
+        return { ok: false, error: "仓库路径与工作树路径必须是绝对路径" };
+      }
+    }
+    const root = typeof args[0] === "string" && args[0] ? args[0] : process.cwd();
+    const changesCheckout = ["git:checkout", "git:create-branch", "git:worktree-remove"].includes(channel);
+    const changesHistory = ["git:commit", "git:commit-batched"].includes(channel);
+    const kind = changesCheckout ? "branch" : changesHistory ? "history" : "git";
+    return withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths: [root], kind }, async () => {
+      if (channel === "git:worktree-remove" && typeof args[1] === "string") {
+        return withWorkspaceMutation({ ownerId: "manual", workspaceRoot: args[1], paths: [args[1]], kind: "branch" },
+          async () => listener(event, ...args));
+      }
+      return listener(event, ...args);
+    });
+  });
+};
+
 export function registerGitWriteIpc(): void {
-  ipcMain.handle(
+  registerMutation(
     "git:stage",
     async (_event, cwd: string | undefined, paths: string[]): Promise<GitSyncResult> =>
       stageFiles(cwd || process.cwd(), paths),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:unstage",
     async (_event, cwd: string | undefined, paths: string[]): Promise<GitSyncResult> =>
       unstageFiles(cwd || process.cwd(), paths),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:commit",
     async (
       _event,
@@ -186,7 +228,7 @@ export function registerGitWriteIpc(): void {
     ): Promise<GitCommitResult> => commitChanges(cwd || process.cwd(), message, files, options),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:push",
     async (_event, cwd?: string): Promise<{ ok: boolean; error?: string; output?: string }> => {
       const workdir = cwd || process.cwd();
@@ -200,7 +242,7 @@ export function registerGitWriteIpc(): void {
     },
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:checkout",
     async (_event, cwd: string | undefined, name: string): Promise<{ ok: boolean; error?: string }> => {
       const branch = name.trim();
@@ -219,7 +261,7 @@ export function registerGitWriteIpc(): void {
   );
 
   /** 分批提交：按文件变更内容分组，每批独立 add + pathspec 限定 commit，最后统一 push */
-  ipcMain.handle(
+  registerMutation(
     "git:commit-batched",
     async (
       _event,
@@ -267,7 +309,7 @@ export function registerGitWriteIpc(): void {
     },
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:ai-message",
     async (_event, cwd?: string, model?: CompletionModel): Promise<string> => {
       const workdir = cwd || process.cwd();
@@ -275,7 +317,7 @@ export function registerGitWriteIpc(): void {
     },
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:create-branch",
     async (
       _event,
@@ -304,7 +346,7 @@ export function registerGitWriteIpc(): void {
   );
 
   /** 删除链接工作树：主进程校验路径确实登记在该仓库，从不加 --force */
-  ipcMain.handle(
+  registerMutation(
     "git:worktree-remove",
     async (_event, repoPath: unknown, worktreePath: unknown): Promise<WorktreeRemoveResult> => {
       if (typeof repoPath !== "string" || typeof worktreePath !== "string") {

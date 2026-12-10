@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { cliExecutionEnv, stripAnsi } from "./cli-env";
+import { terminateAgentCommands } from "./agent-process-cleanup";
 
 /**
  * ACP（Agent Client Protocol）客户端：JSON-RPC 2.0 over stdio，双向。
@@ -49,6 +50,8 @@ export interface AcpRunOptions {
 }
 
 export interface AcpRun {
+  /** Actual process-group root; host retains mutation authority through descendant cleanup. */
+  pid?: number;
   done: Promise<{ ok: boolean; exitCode: number | null; error?: string }>;
   stop: () => void;
 }
@@ -121,13 +124,14 @@ export function startAcpRun(options: AcpRunOptions): AcpRun {
   let sessionId: string | null = null;
   let settled = false;
   let stopped = false;
+  let stopping = false;
   let exited = false;
   let stderr = "";
   let buffer = "";
   let killTimer: ReturnType<typeof setTimeout> | undefined;
 
   let finish: (result: { ok: boolean; exitCode: number | null; error?: string }) => void = () => undefined;
-  const done = new Promise<{ ok: boolean; exitCode: number | null; error?: string }>((resolve) => {
+  const result = new Promise<{ ok: boolean; exitCode: number | null; error?: string }>((resolve) => {
     finish = (result) => {
       if (settled) return;
       settled = true;
@@ -140,6 +144,20 @@ export function startAcpRun(options: AcpRunOptions): AcpRun {
       resolve(result);
     };
   });
+  const exitedPromise = new Promise<void>(resolve => child.once("exit", () => resolve()));
+  // A prompt response is only a logical result. Never reconcile files or acknowledge
+  // a permission change until the owned process group is confirmed stopped.
+  const done = result.then(async (outcome) => {
+    if (!child.pid) return outcome;
+    stopProcess();
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 3000);
+      void exitedPromise.then(() => { clearTimeout(timer); resolve(); });
+    });
+    await terminateAgentCommands([child.pid]);
+    return outcome;
+  }).finally(() => clearTimeout(killTimer));
+  void done.catch(() => undefined);
 
   function send(frame: RpcFrame): void {
     if (exited || child.stdin.destroyed) return;
@@ -313,7 +331,8 @@ export function startAcpRun(options: AcpRunOptions): AcpRun {
   })();
 
   function stopProcess(): void {
-    if (exited) return;
+    if (exited || stopping) return;
+    stopping = true;
     const pid = child.pid;
     if (!pid) return;
     if (process.platform === "win32") {
@@ -339,8 +358,9 @@ export function startAcpRun(options: AcpRunOptions): AcpRun {
     stopped = true;
     // 先请求取消（agent 有机会收尾），再终止进程
     if (sessionId) send({ method: "session/cancel", params: { sessionId } });
+    finish({ ok: false, exitCode: null, error: "ACP 会话已停止" });
     stopProcess();
   }
 
-  return { done, stop };
+  return { done, stop, pid: child.pid };
 }

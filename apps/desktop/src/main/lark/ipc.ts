@@ -51,7 +51,7 @@ let lockRetryTimer: NodeJS.Timeout | null = null;
 
 export interface LarkIpcDeps {
   /** 答案写回：遍历主进程 sessions Map 调 session.resolveAsk */
-  resolveAsk: (askId: string, answer: string) => boolean;
+  resolveAsk: (askId: string, answer: string) => boolean | Promise<boolean>;
   /** 会话运行状态快照（sessions Map 里没有 → 返回 null → 空闲） */
   sessionState?: (sessionId: string) => SessionRunState | null;
   /** 飞书「对话」命令：按项目路径找到/新建工作区，新建会话并异步运行 agent；路径为 null 时在公共区建会话 */

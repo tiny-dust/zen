@@ -4,7 +4,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ApprovalActionBar from "@/components/agent/ApprovalActionBar.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { useChatStore } from "@/stores/chat";
 
 /**
@@ -44,7 +44,7 @@ const approvalInputText = computed(() => {
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5 text-[var(--color-txt-strong)]">
           <strong>{{ t("chat.approval.needsConfirmation") }}</strong>
-          <Badge variant="outline" class="rounded-sm text-[11px]">{{ chatStore.pendingApproval.toolName }}</Badge>
+          <Tag size="compact" variant="outline">{{ chatStore.pendingApproval.toolName }}</Tag>
         </div>
         <p class="m-0 mt-0.5 truncate whitespace-normal text-[11px] text-[var(--color-mut)]">
           {{ chatStore.pendingApproval.prompt }}

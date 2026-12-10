@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { IconDots as Ellipsis, IconLoader2 as LoaderCircle, IconPin as Pin, IconPlugConnected as Server } from "@tabler/icons-vue";
+import { Tag } from "@/components/ui/tag";
+import { IconPlugConnected as Server } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -7,6 +8,7 @@ import { classes } from "rattail";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import SidebarActionIcon from "@/components/sidebar/SidebarActionIcon.vue";
 import { useAgentServicesStore } from "@/stores/agent-services";
 import { useSessionStatusStore } from "@/stores/session-status";
 
@@ -57,8 +59,8 @@ const resultDotLabel = computed(() =>
 );
 
 /**
- * 行结构（对齐 nomi）：行首一个状态点（运行转圈 / 完成绿点 / 失败红点，不占额外列宽），
- * 单行标题，行尾只有置顶与「更多」；重命名/分叉/导出/归档/删除都在「更多」与右键的同一个菜单里。
+ * 单行标题，未读结果保留行首点；运行状态在最右侧，hover / focus 时让位给置顶和更多。
+ * 隐藏操作绝对定位，不预留两个按钮的宽度；聚焦标题即可用 Tab 继续操作。
  * 注意必须是 computed：普通 const 只在 setup 时求值一次，切换会话后高亮不会跟随。
  */
 const rowCls = computed(() =>
@@ -75,6 +77,7 @@ const rowCls = computed(() =>
     ],
     [needsAction.value, "text-[var(--color-txt-strong)]"],
     [props.batchMode && props.selected, "bg-[var(--color-side-sel)]"],
+    [!props.batchMode, "hover:pr-[52px] focus-within:pr-[52px]"],
   ),
 );
 
@@ -88,16 +91,7 @@ const titleCls = computed(() =>
 /** 行首状态点：固定 12px 槽位，没有状态时留空，标题始终对齐 */
 const leadCls = "flex size-3 flex-none items-center justify-center";
 
-const tailBtnCls = classes(
-  "flex size-5 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mut)]",
-  "transition-opacity duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)]",
-  "focus-visible:opacity-100 group-hover/session:opacity-100",
-);
-
-/** 置顶按钮：置顶时常显，未置顶时 hover / 聚焦才浮现 */
-const pinBtnCls = computed(() => `${tailBtnCls} ${props.session.pinned ? "opacity-100" : "opacity-0"}`);
-/** 「更多」按钮：默认隐，hover / 聚焦时随 tailBtnCls 显现 */
-const moreBtnCls = `${tailBtnCls} opacity-0`;
+const tailBtnCls = "flex size-6 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mut)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt-strong)] focus-visible:bg-[var(--color-side-hover)]";
 
 function onMore(event: MouseEvent) {
   emit("more", event.currentTarget as HTMLElement);
@@ -127,13 +121,11 @@ function onPeek(event: Event) {
       @update:model-value="emit('toggle-select')"
     />
 
-    <!-- 行首状态：运行中转圈 / 完成未读绿点 / 失败红点（读屏用 role=status 文本） -->
-    <span v-if="batchMode ? false : running || showResultDot" :class="leadCls"
-      :title="running ? t('sidebar.running') : resultDotLabel"
-      :aria-label="running ? t('sidebar.running') : resultDotLabel" role="status">
-      <LoaderCircle v-if="running" class="size-3 shrink-0 animate-spin text-[var(--color-accent)]" aria-hidden="true" />
-      <span v-else class="size-1.5 shrink-0 rounded-full" :class="resultDotCls" aria-hidden="true" />
+    <span v-if="!batchMode && showResultDot" :class="leadCls"
+      :title="resultDotLabel" :aria-label="resultDotLabel" role="status">
+      <span class="size-1.5 shrink-0 rounded-full" :class="resultDotCls" aria-hidden="true" />
     </span>
+    <span v-if="!batchMode && running" class="sr-only" role="status" :aria-label="t('sidebar.running')">{{ t("sidebar.running") }}</span>
 
     <Button
       variant="ghost"
@@ -144,32 +136,36 @@ function onPeek(event: Event) {
     </Button>
 
     <!-- 需要操作：文字 tag 比图标更醒目（askUser 问询 / 工具审批等待） -->
-    <span v-if="needsAction"
-      class="mx-1 flex h-4 flex-none items-center rounded-full bg-[color-mix(in_srgb,var(--color-accent-2)_16%,transparent)] px-1.5 text-[10px] leading-none font-medium text-[var(--color-accent-2)]"
+    <Tag size="compact" variant="secondary" v-if="needsAction"
+      class="mx-1 bg-[color-mix(in_srgb,var(--color-accent-2)_16%,transparent)] text-[var(--color-accent-2)]"
       :title="t('sidebar.awaitingConfirmTitle')" :aria-label="t('sidebar.pendingConfirm')" role="status">
       {{ t("sidebar.pendingConfirm") }}
-    </span>
+    </Tag>
 
-    <span v-if="activeServiceCount > 0" class="mx-0.5 flex size-4 flex-none items-center justify-center text-[var(--color-accent)]"
-      :title="t('sidebar.activeTerminalServices', { n: activeServiceCount })"
-      :aria-label="t('sidebar.activeTerminalServices', { n: activeServiceCount })" role="status">
-      <Server class="size-3.5 shrink-0" aria-hidden="true" />
-    </span>
-
-    <!-- 行尾置顶开关：置顶时常显（accent 斜钉），可直接点击取消；未置顶时 hover 才浮现 -->
-    <button v-if="!batchMode" type="button" :class="pinBtnCls"
-      :aria-label="session.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
-      :title="session.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
-      :data-pinned="session.pinned || undefined"
-      @click.stop="emit('pin')">
-      <Pin class="size-3 shrink-0" :class="session.pinned ? '-rotate-45 text-[var(--color-accent)]' : ''" aria-hidden="true" />
-    </button>
-
-    <!-- 「更多」：与右键同一个菜单（重命名 / 分叉 / 导出 / 归档 / 删除） -->
-    <button v-if="!batchMode" type="button" :class="moreBtnCls"
-      :aria-label="t('sidebar.moreActions')" :title="t('sidebar.moreActions')" aria-haspopup="menu"
-      @click.stop="onMore">
-      <Ellipsis class="size-3.5 shrink-0" aria-hidden="true" />
-    </button>
+    <div v-if="!batchMode" data-session-default-tail class="flex flex-none items-center group-hover/session:hidden group-focus-within/session:hidden">
+      <span v-if="activeServiceCount > 0" class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)]"
+        :title="t('sidebar.activeTerminalServices', { n: activeServiceCount })"
+        :aria-label="t('sidebar.activeTerminalServices', { n: activeServiceCount })" role="status">
+        <Server class="size-4 shrink-0" aria-hidden="true" />
+      </span>
+      <span v-if="session.pinned" class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)]"
+        :title="t('sidebar.unpin')" :aria-label="t('sidebar.unpin')" role="img">
+        <SidebarActionIcon name="pin" class="-rotate-45" />
+      </span>
+      <span v-if="running" data-session-running class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)]" aria-hidden="true">
+        <SidebarActionIcon name="loading" />
+      </span>
+    </div>
+    <div v-if="!batchMode" data-session-actions class="invisible absolute inset-y-0 right-1 flex items-center group-hover/session:visible group-focus-within/session:visible">
+      <button type="button" :class="tailBtnCls"
+        :aria-label="session.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
+        :title="session.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
+        :data-pinned="session.pinned || undefined" @click.stop="emit('pin')">
+        <SidebarActionIcon name="pin" :class="session.pinned ? '-rotate-45 text-[var(--color-accent)]' : ''" />
+      </button>
+      <button type="button" :class="tailBtnCls" :aria-label="t('sidebar.moreActions')" :title="t('sidebar.moreActions')" aria-haspopup="menu" @click.stop="onMore">
+        <SidebarActionIcon name="more" />
+      </button>
+    </div>
   </div>
 </template>

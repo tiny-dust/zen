@@ -34,6 +34,7 @@ import { teamsApi } from "./teams";
 import { terminalApi } from "./terminal";
 import { updatesApi } from "./updates";
 import { workspaceApi } from "./workspace";
+import { workspaceManagementApi } from "./workspace-management";
 import { workflowApi } from "./workflow";
 
 export type { AppInfo } from "./app";
@@ -66,6 +67,7 @@ const zen = {
   ...workIntegrationApi,
   ...remoteApi,
   ...workspaceApi,
+  ...workspaceManagementApi,
   ...sessionApi,
   ...sideChatApi,
   ...workflowApi,

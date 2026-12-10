@@ -2,12 +2,14 @@ import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 
 import { buildToolSet, ResourceLock } from "@zen/agent-core";
-import { resolveDefaultShell } from "@zen/tools-terminal";
+import { resolveDefaultShell, terminateAgentCommands } from "@zen/tools-terminal";
 
 import type { AgentSessionConfig } from "@zen/agent-core";
 
 type ToolSet = ReturnType<typeof buildToolSet>;
 
+import { createManagedServiceBridge } from "./managed-services-ipc";
+import { createMutationBridge } from "./workspace-control";
 import { enabledMcpTools } from "./mcp-ipc";
 import { resolveWorkspaceDir } from "./sandbox";
 import { resolveSessionWorktreeRoot } from "./session-worktree";
@@ -78,8 +80,10 @@ export async function resolveWorkflowWorkspaceRoot(sessionId: string): Promise<s
   return (await resolveWorkspaceDir(projectPath, settings.sandboxMode)).dir;
 }
 
-async function createToolSet(sessionId: string, workspaceRoot: string): Promise<ToolSet> {
+async function createToolSet(sessionId: string, workspaceRoot: string, consumerId = sessionId, isRunActive: () => boolean = () => false): Promise<ToolSet> {
   const mcpTools = await enabledMcpTools().catch(() => []);
+  const managedServicesBridge = createManagedServiceBridge(consumerId, sessionId, { isRunActive });
+  await managedServicesBridge.beginRun?.();
   const config: AgentSessionConfig = {
     sessionId,
     workspaceRoot,
@@ -91,6 +95,8 @@ async function createToolSet(sessionId: string, workspaceRoot: string): Promise<
     permissionMode: "full",
     emit: () => undefined,
     mcpTools,
+    mutationBridge: createMutationBridge(sessionId, workspaceRoot),
+    managedServicesBridge,
   };
   return buildToolSet(
     workspaceRoot,
@@ -122,13 +128,19 @@ function parseHeaders(raw: string | undefined): Record<string, string> {
 }
 
 /** 脚本在会话工作区里执行；运行时可选平台 shell 或 Electron 内置 Node */
-function runScript(
+async function runScript(
   script: string,
   runtime: "shell" | "node",
   cwd: string,
   signal: AbortSignal,
   timeoutMs: number,
+  sessionId: string,
 ): Promise<string> {
+  const bridge = createMutationBridge(sessionId, cwd);
+  const token = await bridge.begin(undefined, "command");
+  let pid: number | undefined;
+  let success = false;
+  let cleanupUnconfirmed = false;
   const shell = resolveDefaultShell();
   // Windows 的 cmd 需要 /d /s /c；PowerShell 用户可在脚本里自行切换
   const command = runtime === "node"
@@ -139,47 +151,59 @@ function runScript(
   const env = runtime === "node"
     ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
     : process.env;
-  return new Promise<string>((resolve, reject) => {
-    const child = spawn(command.file, command.args, { cwd, env, windowsHide: true });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-      if (error) reject(error);
-      else resolve(capOutput(stdout.trim() || stderr.trim()));
-    };
-    const onAbort = () => {
-      child.kill("SIGTERM");
-      finish(new Error("Script cancelled or wall-time budget expired"));
-    };
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      finish(new Error(`Script timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (stdout.length < MAX_EFFECT_OUTPUT_CHARS) stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (stderr.length < MAX_EFFECT_OUTPUT_CHARS) stderr += chunk.toString();
-    });
-    child.on("error", (error) => finish(error));
-    child.on("close", (code, signalName) => {
-      if (code === 0) {
-        finish();
+  try {
+    signal.throwIfAborted();
+    return await new Promise<string>((resolve, reject) => {
+      const child = spawn(command.file, command.args, { cwd, env, windowsHide: true, detached: true });
+      pid = child.pid;
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const finish = (error?: Error, interrupted = false) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        void (async () => {
+          try {
+            if (interrupted && pid) await terminateAgentCommands([pid]);
+            if (error) reject(error);
+            else { success = true; resolve(capOutput(stdout.trim() || stderr.trim())); }
+          } catch (cleanupError) {
+            cleanupUnconfirmed = true;
+            reject(cleanupError);
+          }
+        })();
+      };
+      const onAbort = () => {
+        finish(new Error("Script cancelled or wall-time budget expired"), true);
+      };
+      const timer = setTimeout(() => {
+        finish(new Error(`Script timed out after ${timeoutMs}ms`), true);
+      }, timeoutMs);
+      if (signal.aborted) {
+        onAbort();
         return;
       }
-      finish(new Error(`Script exited with ${code ?? signalName}: ${(stderr || stdout).trim().slice(0, 2_000) || "no output"}`));
+      signal.addEventListener("abort", onAbort, { once: true });
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (stdout.length < MAX_EFFECT_OUTPUT_CHARS) stdout += chunk.toString();
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (stderr.length < MAX_EFFECT_OUTPUT_CHARS) stderr += chunk.toString();
+      });
+      child.on("error", (error) => finish(error));
+      child.on("close", (code, signalName) => {
+        if (code === 0) {
+          finish();
+          return;
+        }
+        finish(new Error(`Script exited with ${code ?? signalName}: ${(stderr || stdout).trim().slice(0, 2_000) || "no output"}`));
+      });
     });
-  });
+  } finally {
+    if (!cleanupUnconfirmed) await bridge.finish(token, success, pid);
+  }
 }
 
 /** 边读边截断：避免超大响应先整体进内存（上限的 2 倍即停） */
@@ -244,10 +268,10 @@ export type WorkflowEffectRunner = {
 };
 
 /** 一次运行共用一套工具集：MCP 枚举只做一次，独占工具串行化 */
-export async function createWorkflowEffectRunner(sessionId: string): Promise<WorkflowEffectRunner> {
+export async function createWorkflowEffectRunner(sessionId: string, consumerId = sessionId, options: { isRunActive?: () => boolean } = {}): Promise<WorkflowEffectRunner> {
   const workspaceRoot = await resolveWorkflowWorkspaceRoot(sessionId);
   let toolSetPromise: Promise<ToolSet> | null = null;
-  const loadToolSet = () => (toolSetPromise ??= createToolSet(sessionId, workspaceRoot));
+  const loadToolSet = () => (toolSetPromise ??= createToolSet(sessionId, workspaceRoot, consumerId, options.isRunActive));
   return {
     workspaceRoot,
     async listTools() {
@@ -255,10 +279,12 @@ export async function createWorkflowEffectRunner(sessionId: string): Promise<Wor
       return toolEntries(toolSet);
     },
     async run({ type, setting, resolve, signal, timeoutMs }) {
+      signal.throwIfAborted();
       const timeout = Math.max(1_000, Math.min(timeoutMs, MAX_EFFECT_TIMEOUT_MS));
       if (type === "tool") {
         const name = setting.toolName?.trim() ?? "";
         const toolSet = await loadToolSet();
+        signal.throwIfAborted();
         const item = toolSet[name] as { execute?: (input: unknown, options: unknown) => Promise<unknown> } | undefined;
         if (!item?.execute) throw new Error(`Unknown tool: ${name || "(none)"}`);
         const raw = setting.toolInput?.trim();
@@ -277,7 +303,7 @@ export async function createWorkflowEffectRunner(sessionId: string): Promise<Wor
       if (type === "script") {
         const script = setting.script?.trim();
         if (!script) throw new Error("Missing script");
-        return await runScript(interpolateOutputs(script, resolve), setting.runtime ?? "shell", workspaceRoot, signal, timeout);
+        return await runScript(interpolateOutputs(script, resolve), setting.runtime ?? "shell", workspaceRoot, signal, timeout, sessionId);
       }
       const url = setting.url?.trim();
       if (!url) throw new Error("Missing HTTP url");

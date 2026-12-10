@@ -37,7 +37,7 @@ export function builtinSkillDirs(): string[] {
 }
 
 function normalizeDir(dir: string): string {
-  return dir.startsWith("~") ? join(homedir(), dir.slice(1)) : dir;
+  return resolve(dir === "~" || /^~[\\/]/.test(dir) ? join(homedir(), dir.slice(1)) : dir);
 }
 
 /** 单目录扫描：每个子目录（或目录本身）含 SKILL.md 即为一个技能 */
@@ -70,7 +70,7 @@ export async function scanSkillDir(dir: string): Promise<LoadedSkill[]> {
     return [];
   }
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) {
+    if ((!entry.isDirectory() && !entry.isSymbolicLink()) || entry.name.startsWith(".")) {
       continue;
     }
     const skill = await tryLoadSkill(join(root, entry.name));
@@ -146,7 +146,8 @@ export async function readSkillById(
   }
   if (isAbsolute(key)) {
     const dirs = [...builtinSkillDirs(), ...extraPaths.map(normalizeDir)];
-    const allowed = dirs.some((dir) => key.startsWith(normalizeDir(dir)));
+    const normalized = normalizeDir(key);
+    const allowed = dirs.some((dir) => normalized === normalizeDir(dir) || normalized.startsWith(normalizeDir(dir) + sep));
     if (!allowed) {
       return null;
     }
@@ -170,11 +171,11 @@ const MAX_SKILL_FILES = 200;
 /** 单文件读取上限（字节）：技能文件都是文本，512KB 足够覆盖最大规范文档 */
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 
-/** 渲染层传来的 dir 不可信：必须是已知技能根的严格子目录 */
+/** 渲染层传来的 dir 不可信：必须是已知技能根或其子目录。 */
 function isAllowedSkillDir(dir: string, extraPaths: string[]): boolean {
   const normalized = normalizeDir(dir);
   const roots = [...builtinSkillDirs(), ...extraPaths.map(normalizeDir)];
-  return roots.some((root) => normalized.startsWith(root + sep));
+  return roots.some((root) => normalized === normalizeDir(root) || normalized.startsWith(normalizeDir(root) + sep));
 }
 
 /** 技能目录内文件枚举（技能调用 tag 弹窗用）：跳过点开头目录与 node_modules */

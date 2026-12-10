@@ -246,6 +246,25 @@ export const useModelsStore = defineStore("models", () => {
     });
   }
 
+  /** 批量新增（拉取列表一键导入）：单次 IPC + 单次刷新 */
+  async function addModels(input: {
+    providerId: string;
+    models: Array<{
+      id: string;
+      name?: string;
+      enabled?: boolean;
+      custom?: boolean;
+      capabilities?: ModelCapabilities;
+    }>;
+  }) {
+    return runModelAction(null, i18n.global.t("app.models.addModelFailed"), async (zen) => {
+      const provider = await zen.models.addModels(toPlain(input));
+      selection.value = await zen.models.selection();
+      await refresh();
+      return provider;
+    });
+  }
+
   async function updateModel(input: UpdateModelInput) {
     return runModelAction(null, i18n.global.t("app.models.updateModelFailed"), async (zen) => {
       const provider = await zen.models.updateModel(toPlain(input));
@@ -408,6 +427,7 @@ export const useModelsStore = defineStore("models", () => {
     updateProvider,
     removeProvider,
     addModel,
+    addModels,
     updateModel,
     setModelsEnabled,
     removeModel,

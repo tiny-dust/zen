@@ -25,6 +25,11 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
   let statsTicker: ReturnType<typeof setInterval> | null = null;
   let unbind: (() => void) | null = null;
 
+  function itemsForSession(sessionId: string): AgentServiceInfo[] {
+    if (!sessionId) return [];
+    return items.value.filter((item) => item.sessionId.split("::")[0] === sessionId);
+  }
+
   const count = computed(() => items.value.length);
   /** Agent 执行中、后台服务与手动终端活动统一按父会话归属；只用于侧栏提示。 */
   const terminalStore = useTerminalStore();
@@ -216,6 +221,7 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
 
   return {
     items,
+    itemsForSession,
     error,
     killingIds,
     expandedId,

@@ -3,14 +3,14 @@ import { IconShieldCheck as ShieldCheck, IconAlertTriangle as TriangleAlert } fr
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { useAgentStore } from "@/stores/agent";
 
 import type { PermissionMode } from "@zen/shared";
 import { PERMISSION_MODES } from "@zen/shared";
 
-/** 权限三档：默认 / 智能 / 完全访问（写 agent 设置，下次会话生效） */
+/** 权限三档：默认 / 智能 / 完全访问（写全局 agent 设置，同步运行中的 API 会话） */
 const { t } = useI18n();
 const agentStore = useAgentStore();
 const { settings } = storeToRefs(agentStore);
@@ -47,7 +47,7 @@ function pickMode(mode: PermissionMode) {
           <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
             {{ t(`settings.agent.permission.${item.id}.label`) }}
           </span>
-          <Badge v-if="item.id === 'full'" variant="secondary" class="text-[10px]">{{ t("settings.agent.highRisk") }}</Badge>
+          <Tag size="compact" v-if="item.id === 'full'" variant="secondary">{{ t("settings.agent.highRisk") }}</Tag>
         </div>
         <p class="m-0 mt-1 text-[11px] leading-snug text-[var(--color-mut)]">
           {{ t(`settings.agent.permission.${item.id}.desc`) }}

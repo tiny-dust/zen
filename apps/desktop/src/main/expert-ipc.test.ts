@@ -45,8 +45,10 @@ describe("expert-ipc", () => {
     rmSync(state.root, { recursive: true, force: true });
   });
 
-  it("注册 list / save / templates 三个频道", () => {
+  it("注册 list / save / templates / ai-auto-config / ai-optimize 频道", () => {
     expect([...state.handlers.keys()].sort()).toEqual([
+      "experts:ai-auto-config",
+      "experts:ai-optimize",
       "experts:list",
       "experts:save",
       "experts:templates",
@@ -73,5 +75,24 @@ describe("expert-ipc", () => {
     await save({}, [expert]);
     await expect(save({}, [{ ...expert, name: "" }])).rejects.toThrow("缺少名称");
     expect(await list({})).toEqual([expert]);
+  });
+
+  it("ai 频道入参校验：非空字符串 + 长度上限对齐 expert-store", async () => {
+    const autoConfig = state.handlers.get("experts:ai-auto-config")!;
+    const optimize = state.handlers.get("experts:ai-optimize")!;
+
+    await expect(autoConfig({}, { target: { providerId: "", modelId: "m1" } })).rejects.toThrow(
+      "target.providerId不能为空",
+    );
+    await expect(
+      autoConfig({}, { target: { providerId: "p1", modelId: "x".repeat(201) } }),
+    ).rejects.toThrow("长度不能超过 200");
+    await expect(optimize({}, { target: { providerId: "p1", modelId: "m1" } })).rejects.toThrow(
+      "expertId不能为空",
+    );
+    await expect(
+      optimize({}, { expertId: "expert-1", target: { providerId: "p1", modelId: "" } }),
+    ).rejects.toThrow("target.modelId不能为空");
+    await expect(autoConfig({}, null)).rejects.toThrow("参数必须是对象");
   });
 });

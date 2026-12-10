@@ -10,6 +10,7 @@ import DelegationGroup from "@/components/chat/DelegationGroup.vue";
 import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { summarizeTools } from "@/components/chat/message-groups";
 import ToolCallRow from "@/components/chat/ToolCallRow.vue";
+import { toolResultState } from "@/components/chat/tool-result";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
 import type { ToolPart } from "@/components/chat/tool-part";
@@ -18,12 +19,19 @@ const props = defineProps<{ tools: ToolPart[]; fresh?: boolean }>();
 const { t } = useI18n();
 const chatStore = useChatStore();
 const { view } = useTranscriptView(() => chatStore.sessionId);
-// 「详细」档默认展开工具步骤；切档时同步，用户手动开合后仍以本地为准
-const open = ref(toolsExpandedByDefault(view.value));
+// Separate activity segments keep their own disclosure state across streaming updates.
+// A transcript preference change deliberately reapplies the selected default.
+const expandedSegments = ref<Record<string, boolean>>({});
+function segmentOpen(key: string): boolean {
+  return expandedSegments.value[key] ?? toolsExpandedByDefault(view.value);
+}
+function setSegmentOpen(key: string, value: boolean): void {
+  expandedSegments.value = { ...expandedSegments.value, [key]: value };
+}
 watch(
   () => toolsExpandedByDefault(view.value),
-  (next) => {
-    open.value = next;
+  () => {
+    expandedSegments.value = {};
   },
 );
 /**
@@ -32,14 +40,14 @@ watch(
  */
 type ToolSegment =
   | { kind: "delegates"; key: string; tools: ToolPart[] }
-  | { kind: "steps"; key: string; tools: ToolPart[]; summary: ReturnType<typeof summarizeTools> };
+  | { kind: "steps"; key: string; tools: ToolPart[]; current: ToolPart[]; summary: ReturnType<typeof summarizeTools>; attentionStates: ReturnType<typeof summarizeTools>["states"] };
 
 /**
  * 先按顺序切出段落，再算每组摘要（摘要依赖该组最终的工具集合）。
  * 连续的委派合并成一个扇出：共享同一个主会话核心与连线，普通工具/正文仍在原位分段。
  */
 const segments = computed<ToolSegment[]>(() => {
-  const list: Array<Omit<Extract<ToolSegment, { kind: "steps" }>, "summary"> | Extract<ToolSegment, { kind: "delegates" }>> = [];
+  const list: Array<Omit<Extract<ToolSegment, { kind: "steps" }>, "summary" | "current" | "attentionStates"> | Extract<ToolSegment, { kind: "delegates" }>> = [];
   for (const tool of props.tools) {
     const last = list[list.length - 1];
     if (tool.toolName === "spawnAgent") {
@@ -56,9 +64,16 @@ const segments = computed<ToolSegment[]>(() => {
     }
     list.push({ kind: "steps", key: tool.toolCallId, tools: [tool] });
   }
-  return list.map((segment) =>
-    segment.kind === "steps" ? { ...segment, summary: summarizeTools(segment.tools) } : segment,
-  );
+  return list.map((segment) => {
+    if (segment.kind === "delegates") return segment;
+    const summary = summarizeTools(segment.tools);
+    return {
+      ...segment,
+      current: segment.tools.filter(tool => toolResultState(tool) !== "ok"),
+      summary,
+      attentionStates: summary.states.filter(status => status.state !== "ok"),
+    };
+  });
 });
 </script>
 
@@ -70,21 +85,27 @@ const segments = computed<ToolSegment[]>(() => {
         :parts="segment.tools"
         :fresh="fresh"
       />
-      <Collapsible v-else v-model:open="open" class="tool-group-steps">
+      <Collapsible
+        v-else
+        :open="segmentOpen(segment.key)"
+        class="tool-group-steps"
+        @update:open="setSegmentOpen(segment.key, $event)"
+      >
         <CollapsibleTrigger
           class="tool-group-trigger"
+          :title="segment.summary.states.map(status => status.label).join(' · ')"
           :aria-label="
-            open
+            segmentOpen(segment.key)
               ? t('chat.tool.collapseRecords', { label: segment.summary.label })
               : t('chat.tool.expandRecords', { label: segment.summary.label })
           "
         >
-          <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
+          <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': segmentOpen(segment.key) }" aria-hidden="true" />
           <Loader2 v-if="segment.summary.active" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
           <FeatureIcon v-else name="tool" class="size-3.5 shrink-0" />
           <span class="tool-group-label">{{ segment.summary.label }}</span>
           <span
-            v-for="status in segment.summary.states"
+            v-for="status in segment.attentionStates"
             :key="status.state"
             class="tool-group-state"
             :data-state="status.state"
@@ -95,6 +116,9 @@ const segments = computed<ToolSegment[]>(() => {
         <CollapsibleContent class="tool-group-content">
           <ToolCallRow v-for="tool in segment.tools" :key="tool.toolCallId" :part="tool" />
         </CollapsibleContent>
+        <div v-if="!segmentOpen(segment.key) && segment.current.length" class="tool-group-current" aria-live="polite">
+          <ToolCallRow v-for="tool in segment.current" :key="tool.toolCallId" :part="tool" />
+        </div>
       </Collapsible>
     </template>
   </div>
@@ -123,7 +147,7 @@ const segments = computed<ToolSegment[]>(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px 7px;
-  padding: 4px 0;
+  padding: 5px 0;
   color: var(--color-mut);
   text-align: left;
   font-size: 12px;
@@ -131,8 +155,14 @@ const segments = computed<ToolSegment[]>(() => {
   cursor: pointer;
 }
 
-.tool-group-trigger:hover {
+.tool-group-trigger:hover,
+.tool-group-trigger:focus-visible {
   color: var(--color-txt-strong);
+}
+
+.tool-group-trigger:focus-visible {
+  border-radius: var(--radius-xs);
+  background: var(--color-menu-hover);
 }
 
 .tool-group-label {
@@ -161,10 +191,20 @@ const segments = computed<ToolSegment[]>(() => {
   max-width: 100%;
   flex-direction: column;
   align-items: stretch;
-  gap: 3px;
-  margin-top: 4px;
-  margin-left: 6px;
-  padding-left: 12px;
-  border-left: 1px solid var(--color-line);
+  gap: 5px;
+  margin-top: 5px;
+  margin-left: 7px;
+  padding: 3px 0 3px 13px;
+  border-left: 1px solid var(--color-line-soft);
+}
+
+.tool-group-current {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  margin-left: 7px;
+  padding: 3px 0 3px 13px;
+  border-left: 1px solid var(--color-line-soft);
 }
 </style>

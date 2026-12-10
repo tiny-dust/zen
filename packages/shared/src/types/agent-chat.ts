@@ -352,4 +352,6 @@ export interface AgentRunRequest {
    * 已启用的专家子 Agent；关闭时不注入专家清单，子任务走通用流程。
    */
   expertMode?: boolean;
+  /** 本轮允许 Agent 创建会话团队与发起讨论；缺省关闭。 */
+  collaborationEnabled?: boolean;
 }

@@ -56,6 +56,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(dirname, "src/main/index.ts"),
+          "agent-worker": resolve(dirname, "src/main/agent-worker.ts"),
         },
       },
       watch: {},

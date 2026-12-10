@@ -11,6 +11,7 @@ import {
 } from "./workflow-store";
 import { createWorkflowEffectRunner, interpolateOutputs, listWorkflowTools, MAX_EFFECT_TIMEOUT_MS } from "./workflow-effects";
 import type { WorkflowEffectRunner } from "./workflow-effects";
+import { releaseManagedRunServices } from "./managed-services-ipc";
 
 /** getWorkflowRun 的返回形态（summary + 快照/日志/输出） */
 type WorkflowRunRecord = NonNullable<ReturnType<typeof getWorkflowRun>>;
@@ -99,13 +100,24 @@ async function executeEffectNode(options: {
   recordWorkflowOutput(run.id, key, node.id, output);
 }
 
+async function releaseRunServices(id: string): Promise<boolean> {
+  try {
+    const result = await releaseManagedRunServices(id);
+    if (result.ok) return true;
+    updateWorkflowRun(id, "failed", result.error);
+  } catch (error) {
+    updateWorkflowRun(id, "failed", error instanceof Error ? error.message : "Workflow cleanup failed");
+  }
+  return false;
+}
+
 /** A run is always resumed from its immutable version and committed journal. */
 async function driveRun(id: string) {
   const run = getWorkflowRun(id);
   if (!run) throw new Error("Run not found");
   const remaining = run.snapshot.budgets.maxWallMs - (Date.now() - run.created_at);
   if (remaining <= 0) {
-    updateWorkflowRun(id, "budget-exhausted", "Wall-time budget expired");
+    if (await releaseRunServices(id)) updateWorkflowRun(id, "budget-exhausted", "Wall-time budget expired");
     return getWorkflowRun(id);
   }
   const controller = new AbortController();
@@ -114,7 +126,10 @@ async function driveRun(id: string) {
   const timer = setTimeout(() => controller.abort(), remaining);
   // 工具/脚本/HTTP 各共用一次工具集；只有真正跑副作用节点时才解析工作区与 MCP 工具
   let effectRunner: Promise<WorkflowEffectRunner> | null = null;
-  const effects = () => (effectRunner ??= createWorkflowEffectRunner(run.session_id));
+  const effects = () => (effectRunner ??= createWorkflowEffectRunner(run.session_id, `run:${run.id}`, {
+    isRunActive: () => active.get(id) === controller && !controller.signal.aborted,
+  }));
+  let finishRun: () => void = () => undefined;
   try {
     commitPersistedEffectOutput(id);
     updateWorkflowRun(id, "running");
@@ -151,14 +166,18 @@ async function driveRun(id: string) {
     });
     const status = controller.signal.aborted && result.status === "cancelled" && Date.now() - run.created_at >= run.snapshot.budgets.maxWallMs
       ? "budget-exhausted" : result.status;
-    updateWorkflowRun(id, status, result.status === "pending-review" ? "Uncertain effect or approval requires human review; never replay automatically" : null);
+    finishRun = () => updateWorkflowRun(id, status, result.status === "pending-review" ? "Uncertain effect or approval requires human review; never replay automatically" : null);
   } catch (error) {
     console.error(`Workflow run ${id} failed`, error);
-    updateWorkflowRun(id, "failed", error instanceof Error ? error.message : "Workflow execution failed");
+    finishRun = () => updateWorkflowRun(id, "failed", error instanceof Error ? error.message : "Workflow execution failed");
   } finally {
-    clearTimeout(timer);
-    active.delete(id);
-    activeSessions.delete(run.session_id);
+    try {
+      if (await releaseRunServices(run.id)) finishRun();
+    } finally {
+      clearTimeout(timer);
+      active.delete(id);
+      activeSessions.delete(run.session_id);
+    }
   }
   return getWorkflowRun(id);
 }
@@ -200,7 +219,7 @@ export function registerWorkflowIpc(isSessionRunning: (id: string) => boolean): 
     if (!validId(id)) throw new Error("Invalid run identifier");
     return launchRun(id, ownedSession(sessionId), isSessionRunning);
   });
-  ipcMain.handle("workflow:cancel", (_event, id: unknown, sessionId: unknown) => {
+  ipcMain.handle("workflow:cancel", async (_event, id: unknown, sessionId: unknown) => {
     if (!validId(id)) throw new Error("Invalid run identifier");
     const run = ownedRun(id, ownedSession(sessionId));
     if (active.has(id)) {
@@ -208,6 +227,7 @@ export function registerWorkflowIpc(isSessionRunning: (id: string) => boolean): 
       return { ok: true, status: "cancelling" };
     }
     if (!["interrupted", "pending-review"].includes(run.status)) throw new Error("Run cannot be cancelled");
+    if (!await releaseRunServices(id)) return { ok: false, status: "failed" };
     updateWorkflowRun(id, "cancelled", "Cancelled by user; uncertain external effects may have completed");
     return { ok: true, status: "cancelled" };
   });
@@ -230,8 +250,11 @@ export function registerWorkflowIpc(isSessionRunning: (id: string) => boolean): 
       const timer = setTimeout(() => controller.abort(), remaining);
       updateWorkflowRun(id, "pending-review", RETRYING_DETAIL);
       let effectRunner: Promise<WorkflowEffectRunner> | null = null;
-      const effects = () => (effectRunner ??= createWorkflowEffectRunner(pending.run.session_id));
+      const effects = () => (effectRunner ??= createWorkflowEffectRunner(pending.run.session_id, `run:${pending.run.id}`, {
+        isRunActive: () => active.get(id) === controller && !controller.signal.aborted,
+      }));
       void (async () => {
+        let finishRun: () => void = () => undefined;
         try {
           await executeEffectNode({
             run: pending.run,
@@ -241,14 +264,18 @@ export function registerWorkflowIpc(isSessionRunning: (id: string) => boolean): 
             effects,
           });
           commitPersistedEffectOutput(id);
-          updateWorkflowRun(id, "pending-review", "Retry committed. Select Resume to continue.");
+          finishRun = () => updateWorkflowRun(id, "pending-review", "Retry committed. Select Resume to continue.");
         } catch (error) {
           console.error(`Workflow retry ${id} failed`, error);
-          updateWorkflowRun(id, "pending-review", "Retry did not commit; external effect may have completed. Inspect before deciding again.");
+          finishRun = () => updateWorkflowRun(id, "pending-review", "Retry did not commit; external effect may have completed. Inspect before deciding again.");
         } finally {
-          clearTimeout(timer);
-          active.delete(id);
-          activeSessions.delete(run.session_id);
+          try {
+            if (await releaseRunServices(pending.run.id)) finishRun();
+          } finally {
+            clearTimeout(timer);
+            active.delete(id);
+            activeSessions.delete(run.session_id);
+          }
         }
       })();
     } else {

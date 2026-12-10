@@ -19,6 +19,34 @@ function visibleDetails(wrapper: ReturnType<typeof mount>) {
 }
 
 describe("ToolCallGroup", () => {
+  it("keeps current progress and failures visible while completed records stay collapsed", async () => {
+    const wrapper = mount(ToolCallGroup, { props: { tools: [terminal, {
+      ...terminal, toolCallId: "live", state: "running", message: "正在执行类型检查",
+    }] } });
+    expect(wrapper.get(".tool-group-trigger").attributes("aria-expanded")).toBe("false");
+    expect(wrapper.text()).toContain("正在执行类型检查");
+    expect(wrapper.findAll(".tool-row")).toHaveLength(1);
+    expect(visibleDetails(wrapper)).toHaveLength(0);
+    await wrapper.setProps({ tools: [terminal, {
+      ...terminal, toolCallId: "live", state: "error", error: "类型检查退出：找不到模块",
+    }] });
+    expect(wrapper.text()).toContain("类型检查退出：找不到模块");
+    expect(wrapper.findAll(".tool-row")).toHaveLength(1);
+    await wrapper.setProps({ tools: [terminal] });
+    expect(wrapper.find(".tool-row").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each(["awaiting-approval", "cancelled", "interrupted", "denied"] as const)("keeps %s tools visible without expanding completed records", (state) => {
+    const wrapper = mount(ToolCallGroup, { props: { tools: [terminal, {
+      ...terminal, toolCallId: "attention", state, output: undefined,
+    }] } });
+    expect(wrapper.get(".tool-group-trigger").attributes("aria-expanded")).toBe("false");
+    expect(wrapper.get(".tool-row").attributes("data-state")).toBe(state);
+    expect(visibleDetails(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
   it("starts collapsed and exposes terminal output only through nested disclosure", async () => {
     const wrapper = mount(ToolCallGroup, { props: { tools: [terminal] } });
     expect(wrapper.get(".tool-group-trigger").attributes("aria-expanded")).toBe("false");
@@ -53,6 +81,31 @@ describe("ToolCallGroup", () => {
     expect(wrapper.findAll("[data-delegation-card]")).toHaveLength(3);
     // 中间的普通工具仍按原位置单独成组
     expect(wrapper.findAll(".tool-group-trigger")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("opens only the chosen activity segment across a delegation", async () => {
+    const wrapper = mount(ToolCallGroup, { props: { tools: [
+      terminal,
+      { type: "tool", toolCallId: "delegate", toolName: "spawnAgent", state: "ok", args: { name: "reviewer", task: "review" }, output: { id: "reviewer", status: "running" } },
+      { ...terminal, toolCallId: "after-delegation" },
+    ] } });
+    const triggers = wrapper.findAll(".tool-group-trigger");
+    const first = wrapper.get(".tool-group-steps:first-child .tool-group-trigger");
+    const last = wrapper.get(".tool-group-steps:last-child .tool-group-trigger");
+    await first.trigger("click");
+    expect(triggers.map(node => node.attributes("aria-expanded"))).toEqual(["true", "false"]);
+    expect(wrapper.findAll(".tool-row")).toHaveLength(1);
+    await last.trigger("click");
+    await first.trigger("click");
+    expect(triggers.map(node => node.attributes("aria-expanded"))).toEqual(["false", "true"]);
+    wrapper.unmount();
+  });
+
+  it("keeps completion counts in the disclosure description without repeating a status badge", () => {
+    const wrapper = mount(ToolCallGroup, { props: { tools: [terminal] } });
+    expect(wrapper.get(".tool-group-trigger").attributes("title")).toContain("完成 1");
+    expect(wrapper.find('[data-state="ok"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

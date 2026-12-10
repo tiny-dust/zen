@@ -14,6 +14,7 @@ import ServicesPanel from "@/components/right/ServicesPanel.vue";
 import SideChatPanel from "@/components/right/SideChatPanel.vue";
 import SkillPanel from "@/components/right/SkillPanel.vue";
 import TraceWorkbench from "@/components/trace/TraceWorkbench.vue";
+import WorkspaceManagementPanel from "@/components/workspace/WorkspaceManagementPanel.vue";
 import WorkflowPanel from "@/components/workflow/WorkflowDialog.vue";
 import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
@@ -89,6 +90,7 @@ watch(
       <AgentsPanel v-else-if="activeTab?.kind === 'agents'" />
       <RightTerminalsPanel v-else-if="activeTab?.kind === 'terminals'" />
       <ServicesPanel v-else-if="activeTab?.kind === 'services'" />
+      <WorkspaceManagementPanel v-else-if="activeTab?.kind === 'workspace'" :workspace-id="rightPanel.workspaceTargetId || chatStore.sessionWorkspaceId || ''" />
       <SkillPanel v-else-if="activeTab?.kind === 'skill'" />
       <ErrorsPanel v-else-if="activeTab?.kind === 'errors'" />
       <ExternalSessionsPanel v-else-if="activeTab?.kind === 'external'" />

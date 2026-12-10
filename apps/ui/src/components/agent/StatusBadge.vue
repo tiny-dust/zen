@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
 
 /**
@@ -30,11 +30,11 @@ const toneClass = computed(() => cn(TONE[props.status], props.class));
 </script>
 
 <template>
-  <Badge
+  <Tag size="compact"
     variant="outline"
-    :class="cn('h-[18px] gap-1 rounded-sm px-1.5 text-[11px] font-medium tabular-nums', toneClass)"
+    :class="toneClass"
   >
-    <slot />
+    <template v-if="$slots.default" #icon><slot /></template>
     {{ label }}
-  </Badge>
+  </Tag>
 </template>

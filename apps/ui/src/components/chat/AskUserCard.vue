@@ -4,6 +4,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
+import { Tag } from "@/components/ui/tag";
 import { Input } from "@/components/ui/input";
 import { useChatStore } from "@/stores/chat";
 import { askSourceKey } from "@/stores/chat-events";
@@ -381,14 +382,14 @@ async function submitAll() {
               <Check v-if="isPicked(current, askOptionLabel(option))" class="size-2.5" />
             </span>
             <span class="min-w-0 flex-1 break-words" data-select-text>{{ askOptionLabel(option) }}</span>
-            <span
+            <Tag size="compact" variant="outline"
               v-if="levelOf(option)"
-              class="flex-none rounded-full px-1.5 py-px text-[10px] leading-4 font-medium"
+              class="flex-none"
               :class="levelClass(option)"
               :title="levelTitle(option)"
             >
               {{ levelLabel(option) }}
-            </span>
+            </Tag>
           </Button>
         </div>
 

@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { IconCopy as Copy, IconPencil as Pencil, IconPlus as Plus, IconTrash as Trash, IconUserCog as UserCog } from "@tabler/icons-vue";
+import {
+  IconCopy as Copy,
+  IconPencil as Pencil,
+  IconPlus as Plus,
+  IconSparkles as Sparkles,
+  IconTrash as Trash,
+  IconUserCog as UserCog,
+  IconWand as Wand,
+} from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { Tag } from "@/components/ui/tag";
 import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,7 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useExpertsStore } from "@/stores/experts";
 import { useModelsStore } from "@/stores/models";
 
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertAiSuggestion, ExpertProfile } from "@zen/shared";
 
 /**
  * 专家：名称 + 适用任务 + 角色指令 + 可选模型。
@@ -79,17 +88,21 @@ function keyOf(model: { providerId: string; modelId: string } | null | undefined
   return model ? JSON.stringify([model.providerId, model.modelId]) : INHERIT;
 }
 
-function modelLabel(expert: ExpertProfile): string {
-  if (!expert.model) {
+function modelRefLabel(model: { providerId: string; modelId: string } | null): string {
+  if (!model) {
     return t("settings.agent.experts.modelInherit");
   }
-  const found = modelsStore.findEnabledModel(expert.model.providerId, expert.model.modelId);
+  const found = modelsStore.findEnabledModel(model.providerId, model.modelId);
   return found
     ? t("settings.agent.experts.modelOption", {
         provider: found.provider.name,
         model: found.model.name,
       })
-    : t("settings.agent.experts.modelUnavailable", { model: expert.model.modelId });
+    : t("settings.agent.experts.modelUnavailable", { model: model.modelId });
+}
+
+function modelLabel(expert: ExpertProfile): string {
+  return modelRefLabel(expert.model ?? null);
 }
 
 function modelMissing(expert: ExpertProfile): boolean {
@@ -276,16 +289,205 @@ const instructionsCount = computed(() =>
     max: INSTRUCTIONS_MAX,
   }),
 );
+
+// ---------- AI 自动配置：选执行模型 → 生成建议清单 → 确认写回 ----------
+const autoOpen = ref(false);
+const autoPhase = ref<"select" | "result">("select");
+const autoModelKey = ref("");
+const autoRunning = ref(false);
+const autoApplying = ref(false);
+const autoError = ref("");
+const autoSuggestions = ref<ExpertAiSuggestion[]>([]);
+const expandedSuggestions = ref(new Set<string>());
+const autoBusy = computed(() => autoRunning.value || autoApplying.value);
+
+// ---------- 单专家提示词优化：选模型 → 生成 → 可编辑结果 → 保存 ----------
+const optimizeTarget = ref<ExpertProfile | null>(null);
+const optimizePhase = ref<"select" | "edit">("select");
+const optimizeModelKey = ref("");
+const optimizeRunning = ref(false);
+const optimizeSaving = ref(false);
+const optimizeError = ref("");
+const optimizedInstructions = ref("");
+const optimizeBusy = computed(() => optimizeRunning.value || optimizeSaving.value);
+
+/** 执行模型选项只含已启用模型（不能选「继承会话」），直接复用 modelOptions */
+function execTargetOf(key: string): { providerId: string; modelId: string } | null {
+  const found = modelOptions.value.find((item) => item.key === key);
+  return found ? found.value : null;
+}
+
+/** 缺省执行模型：全局选中模型；不在已启用列表时退回第一个 */
+function defaultExecKey(): string {
+  const { providerId, modelId } = modelsStore.selection;
+  if (providerId && modelId) {
+    const key = keyOf({ providerId, modelId });
+    if (modelOptions.value.some((item) => item.key === key)) {
+      return key;
+    }
+  }
+  return modelOptions.value[0]?.key ?? "";
+}
+
+function suggestionModelChange(item: ExpertAiSuggestion): string {
+  const current = experts.value.find((row) => row.id === item.id)?.model ?? null;
+  if (keyOf(current) === keyOf(item.model)) {
+    return t("settings.agent.experts.aiModelSame");
+  }
+  return t("settings.agent.experts.aiModelTo", {
+    from: modelRefLabel(current),
+    to: modelRefLabel(item.model),
+  });
+}
+
+function toggleSuggestion(id: string) {
+  const next = new Set(expandedSuggestions.value);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  expandedSuggestions.value = next;
+}
+
+function openAutoConfig() {
+  autoPhase.value = "select";
+  autoError.value = "";
+  autoSuggestions.value = [];
+  expandedSuggestions.value = new Set();
+  autoModelKey.value = defaultExecKey();
+  autoOpen.value = true;
+}
+
+async function runAutoConfig() {
+  if (autoBusy.value) {
+    return;
+  }
+  const target = execTargetOf(autoModelKey.value);
+  if (!target) {
+    autoError.value = t("settings.agent.experts.aiExecModelRequired");
+    return;
+  }
+  autoRunning.value = true;
+  autoError.value = "";
+  try {
+    // 主进程对空结果已报中文错误，这里直接进结果页
+    autoSuggestions.value = await expertsStore.aiAutoConfig(target);
+    autoPhase.value = "result";
+  } catch (err) {
+    autoError.value = t("settings.agent.experts.aiRunFailed", { error: messageOf(err) });
+  } finally {
+    autoRunning.value = false;
+  }
+}
+
+/** 应用建议：只改被建议覆盖的字段；失败保留清单与错误提示 */
+async function applySuggestions() {
+  if (autoBusy.value) {
+    return;
+  }
+  autoApplying.value = true;
+  autoError.value = "";
+  try {
+    const byId = new Map(autoSuggestions.value.map((item) => [item.id, item]));
+    const next = experts.value.map((row) => {
+      const item = byId.get(row.id);
+      if (!item) {
+        return row;
+      }
+      return {
+        ...row,
+        model: item.model,
+        instructions: item.instructions,
+        ...(item.scope ? { scope: item.scope } : {}),
+      };
+    });
+    await expertsStore.save(next);
+    autoOpen.value = false;
+  } catch (err) {
+    autoError.value = t("settings.agent.experts.aiApplyFailed", { error: messageOf(err) });
+  } finally {
+    autoApplying.value = false;
+  }
+}
+
+function openOptimize(expert: ExpertProfile) {
+  optimizeTarget.value = expert;
+  optimizePhase.value = "select";
+  optimizeError.value = "";
+  optimizedInstructions.value = "";
+  // 缺省用该专家已配模型；不可用（未配 / 已停用）时退回全局选中模型
+  const ownKey = expert.model ? keyOf(expert.model) : "";
+  const ownUsable = Boolean(ownKey && modelOptions.value.some((item) => item.key === ownKey));
+  optimizeModelKey.value = ownUsable ? ownKey : defaultExecKey();
+}
+
+async function runOptimize() {
+  const target = optimizeTarget.value;
+  if (!target || optimizeBusy.value) {
+    return;
+  }
+  const exec = execTargetOf(optimizeModelKey.value);
+  if (!exec) {
+    optimizeError.value = t("settings.agent.experts.aiExecModelRequired");
+    return;
+  }
+  optimizeRunning.value = true;
+  optimizeError.value = "";
+  try {
+    const result = await expertsStore.aiOptimize(target.id, exec);
+    optimizedInstructions.value = result.instructions;
+    optimizePhase.value = "edit";
+  } catch (err) {
+    optimizeError.value = t("settings.agent.experts.aiOptimizeFailed", { error: messageOf(err) });
+  } finally {
+    optimizeRunning.value = false;
+  }
+}
+
+async function saveOptimized() {
+  const target = optimizeTarget.value;
+  if (!target || optimizeBusy.value) {
+    return;
+  }
+  const instructions = optimizedInstructions.value;
+  if (instructions.length > INSTRUCTIONS_MAX) {
+    optimizeError.value = t("settings.agent.experts.instructionsTooLong", { max: INSTRUCTIONS_MAX });
+    return;
+  }
+  optimizeSaving.value = true;
+  optimizeError.value = "";
+  try {
+    await expertsStore.save(
+      experts.value.map((row) => (row.id === target.id ? { ...row, instructions } : row)),
+    );
+    optimizeTarget.value = null;
+  } catch (err) {
+    optimizeError.value = t("settings.agent.experts.saveFailed", { error: messageOf(err) });
+  } finally {
+    optimizeSaving.value = false;
+  }
+}
 </script>
 
 <template>
-  <section id="set-agent-experts" class="flex scroll-mt-2 flex-col gap-3">
+  <section id="set-experts" class="flex scroll-mt-2 flex-col gap-3">
     <SectionHeader
       :icon="UserCog"
       :title="t('settings.agent.expertsTitle')"
       :desc="t('settings.agent.expertsDesc')"
     >
       <template #actions>
+        <Button
+          variant="outline"
+          size="sm"
+          class="gap-1 text-[12px]"
+          :disabled="autoBusy || !enabledModels.length"
+          @click="openAutoConfig"
+        >
+          <Sparkles class="size-3.5" aria-hidden="true" />
+          {{ autoBusy ? t("settings.agent.experts.aiRunning") : t("settings.agent.experts.aiAutoConfig") }}
+        </Button>
         <Button variant="outline" size="sm" class="gap-1 text-[12px]" @click="openTemplates">
           <Copy class="size-3.5" aria-hidden="true" />
           {{ t("settings.agent.experts.fromTemplate") }}
@@ -318,12 +520,12 @@ const instructionsCount = computed(() =>
             <span class="truncate text-[12px] font-medium text-[var(--color-txt-strong)]">
               {{ expert.name }}
             </span>
-            <span
+            <Tag size="compact" variant="outline"
               v-if="!expert.enabled"
-              class="flex-none rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] text-[var(--color-mut)]"
+              class="bg-[var(--color-chip-bg)] text-[var(--color-mut)]"
             >
               {{ t("settings.agent.experts.disabledTag") }}
-            </span>
+            </Tag>
           </div>
           <span class="truncate text-[11px] text-[var(--color-mut)]" :title="expert.scope">
             {{ expert.scope }}
@@ -346,6 +548,15 @@ const instructionsCount = computed(() =>
           @update:model-value="(value: boolean) => toggleEnabled(expert, value)"
         />
 
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="shrink-0 text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
+          :aria-label="t('settings.agent.experts.aiOptimizeAria', { name: expert.name })"
+          @click="openOptimize(expert)"
+        >
+          <Wand class="size-3.5" aria-hidden="true" />
+        </Button>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -539,6 +750,209 @@ const instructionsCount = computed(() =>
           </Button>
           <Button variant="destructive" size="sm" :disabled="submitting" @click="confirmDelete">
             {{ t("settings.agent.experts.deleteConfirm") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- AI 自动配置：选执行模型 → 建议清单 -->
+    <Dialog :open="autoOpen" @update:open="autoOpen = $event">
+      <DialogContent
+        class="flex max-h-[min(720px,calc(100vh-64px))] w-[min(640px,calc(100vw-32px))] flex-col gap-0 overflow-hidden p-0"
+      >
+        <DialogHeader class="shrink-0 gap-1 border-b border-[var(--color-line-soft)] px-4 py-3 pr-12">
+          <DialogTitle>
+            {{
+              autoPhase === "select"
+                ? t("settings.agent.experts.aiDialogTitle")
+                : t("settings.agent.experts.aiResultTitle")
+            }}
+          </DialogTitle>
+          <DialogDescription class="text-[12px]">
+            {{
+              autoPhase === "select"
+                ? t("settings.agent.experts.aiDialogDesc")
+                : t("settings.agent.experts.aiResultDesc")
+            }}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div v-if="autoPhase === 'select'" class="flex min-h-0 flex-1 flex-col gap-2.5 px-4 py-3">
+          <div class="field-row flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
+            <Label class="field-row-label font-normal" for="ai-exec-model">
+              {{ t("settings.agent.experts.aiExecModel") }}
+            </Label>
+            <Select
+              :model-value="autoModelKey"
+              @update:model-value="(value: unknown) => (autoModelKey = String(value))"
+            >
+              <SelectTrigger id="ai-exec-model" size="sm" class="h-8 min-w-0 flex-1 text-[12px]">
+                <SelectValue :placeholder="t('settings.agent.experts.aiExecModel')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem v-for="item in modelOptions" :key="item.key" :value="item.key">
+                    {{ item.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div v-else class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 py-3">
+          <div
+            v-for="item in autoSuggestions"
+            :key="item.id"
+            class="flex flex-col gap-1 rounded-[var(--radius-md)] border border-[var(--color-line-soft)] px-2.5 py-2"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="truncate text-[12px] font-medium text-[var(--color-txt-strong)]">
+                {{ item.name }}
+              </span>
+              <span
+                class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-dim)]"
+                :title="suggestionModelChange(item)"
+              >
+                {{ suggestionModelChange(item) }}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="h-6 shrink-0 px-1.5 text-[11px] text-[var(--color-mut)]"
+                @click="toggleSuggestion(item.id)"
+              >
+                {{
+                  expandedSuggestions.has(item.id)
+                    ? t("settings.agent.experts.aiCollapse")
+                    : t("settings.agent.experts.aiExpand")
+                }}
+              </Button>
+            </div>
+            <p
+              class="m-0 text-[11px] leading-relaxed break-words text-[var(--color-mut)]"
+              :class="expandedSuggestions.has(item.id) ? '' : 'line-clamp-2'"
+            >
+              {{ item.instructions }}
+            </p>
+          </div>
+        </div>
+
+        <p
+          v-if="autoError"
+          class="m-0 shrink-0 break-words px-4 pb-1 text-[11px] text-[var(--color-err)]"
+          role="alert"
+        >
+          {{ autoError }}
+        </p>
+
+        <DialogFooter class="shrink-0 gap-2 border-t border-[var(--color-line-soft)] px-4 py-3">
+          <Button variant="ghost" size="sm" :disabled="autoBusy" @click="autoOpen = false">
+            {{ t("settings.agent.experts.cancel") }}
+          </Button>
+          <Button v-if="autoPhase === 'select'" size="sm" :disabled="autoBusy" @click="runAutoConfig">
+            {{ autoRunning ? t("settings.agent.experts.aiRunning") : t("settings.agent.experts.aiRun") }}
+          </Button>
+          <Button v-else size="sm" :disabled="autoBusy" @click="applySuggestions">
+            {{ autoApplying ? t("settings.agent.experts.aiApplying") : t("settings.agent.experts.aiApply") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- 单专家提示词优化：选模型 → 可编辑结果 -->
+    <Dialog :open="Boolean(optimizeTarget)" @update:open="(open) => !open && (optimizeTarget = null)">
+      <DialogContent
+        class="flex max-h-[min(720px,calc(100vh-64px))] w-[min(640px,calc(100vw-32px))] flex-col gap-0 overflow-hidden p-0"
+      >
+        <DialogHeader class="shrink-0 gap-1 border-b border-[var(--color-line-soft)] px-4 py-3 pr-12">
+          <DialogTitle>{{ t("settings.agent.experts.aiOptimizeTitle") }}</DialogTitle>
+          <DialogDescription class="text-[12px]">
+            {{ t("settings.agent.experts.aiOptimizeDesc") }}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div v-if="optimizePhase === 'select'" class="flex min-h-0 flex-1 flex-col gap-2.5 px-4 py-3">
+          <div class="field-row flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
+            <Label class="field-row-label font-normal" for="ai-optimize-model">
+              {{ t("settings.agent.experts.aiExecModel") }}
+            </Label>
+            <Select
+              :model-value="optimizeModelKey"
+              @update:model-value="(value: unknown) => (optimizeModelKey = String(value))"
+            >
+              <SelectTrigger
+                id="ai-optimize-model"
+                size="sm"
+                class="h-8 min-w-0 flex-1 text-[12px]"
+              >
+                <SelectValue :placeholder="t('settings.agent.experts.aiExecModel')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem v-for="item in modelOptions" :key="item.key" :value="item.key">
+                    {{ item.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div v-else class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-4 py-3">
+          <p class="m-0 text-[11px] text-[var(--color-dim)]">
+            {{ t("settings.agent.experts.aiOriginal") }}
+          </p>
+          <p class="m-0 line-clamp-3 text-[11px] leading-relaxed break-words text-[var(--color-mut)]">
+            {{ optimizeTarget?.instructions || "—" }}
+          </p>
+          <div class="mt-1 flex items-center justify-between gap-2">
+            <Label class="text-[12px] font-normal" for="ai-optimized-instructions">
+              {{ t("settings.agent.experts.aiOptimized") }}
+            </Label>
+            <span class="text-[10px] tabular-nums text-[var(--color-dim)]">
+              {{
+                t("settings.agent.experts.instructionsCount", {
+                  count: optimizedInstructions.length,
+                  max: INSTRUCTIONS_MAX,
+                })
+              }}
+            </span>
+          </div>
+          <Textarea
+            id="ai-optimized-instructions"
+            v-model="optimizedInstructions"
+            :maxlength="INSTRUCTIONS_MAX"
+            class="min-h-[220px] flex-1 resize-y text-[12.5px] leading-relaxed break-words"
+          />
+        </div>
+
+        <p
+          v-if="optimizeError"
+          class="m-0 shrink-0 break-words px-4 pb-1 text-[11px] text-[var(--color-err)]"
+          role="alert"
+        >
+          {{ optimizeError }}
+        </p>
+
+        <DialogFooter class="shrink-0 gap-2 border-t border-[var(--color-line-soft)] px-4 py-3">
+          <Button variant="ghost" size="sm" :disabled="optimizeBusy" @click="optimizeTarget = null">
+            {{ t("settings.agent.experts.cancel") }}
+          </Button>
+          <Button
+            v-if="optimizePhase === 'select'"
+            size="sm"
+            :disabled="optimizeBusy"
+            @click="runOptimize"
+          >
+            {{
+              optimizeRunning
+                ? t("settings.agent.experts.aiOptimizeRunning")
+                : t("settings.agent.experts.aiOptimizeRun")
+            }}
+          </Button>
+          <Button v-else size="sm" :disabled="optimizeBusy" @click="saveOptimized">
+            {{ optimizeSaving ? t("settings.agent.experts.saving") : t("settings.agent.experts.save") }}
           </Button>
         </DialogFooter>
       </DialogContent>

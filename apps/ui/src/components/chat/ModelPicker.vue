@@ -8,6 +8,7 @@ import { useI18n } from "vue-i18n";
 import { isResumableCliRuntime, type CliRuntimeId, type SessionCliBinding } from "@zen/shared";
 
 import { Button } from "@/components/ui/button";
+import { Tag } from "@/components/ui/tag";
 import { Input } from "@/components/ui/input";
 import VendorLogo from "@/components/brand/VendorLogo.vue";
 import { useChatStore } from "@/stores/chat";
@@ -179,6 +180,13 @@ const planSlot = computed(() => resolvePhase("plan"));
 const actSlot = computed(() => resolvePhase("act"));
 /** 双模型展示只由会话的 P/A 开关决定：关闭时阶段配置保留但不生效 */
 const dualMode = computed(() => pairMode.value);
+/** 相同模型只显示一次；P/A 配置与执行方式保持独立。 */
+const distinctPhaseModels = computed(() =>
+  dualMode.value && (
+    planSlot.value.selection.providerId !== actSlot.value.selection.providerId ||
+    planSlot.value.selection.modelId !== actSlot.value.selection.modelId
+  ),
+);
 
 /** 外部 CLI 会话：执行模型由 CLI 自己决定，输入框的 P/A 配置不代表实际执行 */
 const cliRuntime = computed(() => chatStore.sessionRuntimeCli);
@@ -365,7 +373,7 @@ const triggerTitle = computed(() => {
 });
 
 const triggerAria = computed(() =>
-  dualMode.value
+  distinctPhaseModels.value
     ? t("chat.model.labelDual", { plan: planSlot.value.label, act: actSlot.value.label })
     : t("chat.model.label", {
         name: displayedModel.value?.model.name || displayedModel.value?.provider.name || t("chat.model.noModel"),
@@ -521,7 +529,7 @@ defineExpose({
       variant="ghost"
       class="inline-flex items-center rounded-lg text-[var(--color-txt-strong)] hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-55"
       :class="compact
-        ? ['h-7 justify-center', dualMode ? 'min-w-7 gap-0 px-1.5' : 'size-7']
+        ? ['h-7 justify-center', distinctPhaseModels ? 'min-w-7 gap-0 px-1.5' : 'size-7']
         : 'max-w-[280px] gap-1.5 px-1.5 py-1 text-[12px]'"
       :disabled="!enabledGroups.length"
       :title="triggerTitle"
@@ -529,7 +537,7 @@ defineExpose({
       @click="toggleOpen"
     >
       <!-- 小屏双模型：头像组（计划 / 执行 两个品牌图标叠放） -->
-      <span v-if="compact && dualMode" class="flex items-center -space-x-1.5">
+      <span v-if="compact && distinctPhaseModels" class="flex items-center -space-x-1.5">
         <VendorLogo
           :vendor="planSlot.vendor || planSlot.label || t('chat.model.noModel')"
           :size="15"
@@ -550,7 +558,7 @@ defineExpose({
         <Sparkles class="size-3" aria-hidden="true" />
       </span>
       <!-- 双模型：P · / A · 直接显示各自生效的模型名；单模型只写模型名（不再挂「单模型 / P/A 不适用」徽标，避免挤换行） -->
-      <span v-if="!compact && dualMode && !cliRuntime" class="flex min-w-0 items-center gap-1 font-medium">
+      <span v-if="!compact && distinctPhaseModels && !cliRuntime" class="flex min-w-0 items-center gap-1 font-medium">
         <span
           class="flex min-w-0 items-center gap-0.5"
           :class="currentPhase === 'plan' ? 'text-[var(--color-accent)]' : ''"
@@ -639,7 +647,7 @@ defineExpose({
               {{ pairModeStateText }}
             </span>
           </span>
-          <span class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]">
+          <Tag size="compact" variant="outline" class="shrink-0 text-[var(--color-mut)]">
             {{
               cliRuntime
                 ? t("chat.model.pairModeNa")
@@ -647,7 +655,7 @@ defineExpose({
                   ? t("chat.model.pairModeOnTag")
                   : t("chat.model.singleTag")
             }}
-          </span>
+          </Tag>
         </Button>
       </div>
 
@@ -677,9 +685,9 @@ defineExpose({
           >
             <span class="flex w-full items-center gap-1.5 text-[10px] text-[var(--color-dim)]">
               {{ phase.label }}
-              <span class="rounded-full border border-[var(--color-line-strong)] px-1 text-[10px] font-normal">
+              <Tag size="compact" variant="outline" class="">
                 {{ sourceLabel[slotOf(phase.id).source] }}
-              </span>
+              </Tag>
             </span>
             <span class="w-full truncate text-[12px] font-medium">
               {{ slotOf(phase.id).label || t("chat.model.noModel") }}
@@ -807,19 +815,19 @@ defineExpose({
               <span class="min-w-0 flex-1 truncate">
                 <span>{{ item.model.name }}</span>
                 <!-- 阶段 tab：标出全局默认来源（会话未覆盖时即生效模型） -->
-                <span
+                <Tag size="compact" variant="outline"
                   v-if="isPhaseGlobalDefault(item.providerId, item.model.id)"
-                  class="ml-1.5 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]"
+                  class="ml-1.5 text-[var(--color-mut)]"
                 >
                   {{ t("chat.model.globalDefault") }}
-                </span>
+                </Tag>
               </span>
-              <span
+              <Tag size="compact" variant="outline"
                 v-if="item.model.custom"
-                class="shrink-0 rounded-full border border-[var(--color-line-strong)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]"
+                class="shrink-0 text-[var(--color-mut)]"
               >
                 {{ t("chat.model.custom") }}
-              </span>
+              </Tag>
             </Button>
             <p v-if="!filtered.length" class="m-0 px-3 py-4 text-center text-[12px] text-[var(--color-mut)]">
               {{ t("chat.model.noMatch") }}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import {
   IconChevronDown as ChevronDown,
   IconExternalLink as ExternalLink,
@@ -23,9 +24,9 @@ import type { RepoWorktree } from "@zen/shared";
  * 仓库级工作树清单：展示 `git worktree list` 登记的全部工作树
  * （含 Agent / 其他工具创建的链接工作树），只做「看到 + 打开 + 安全移除」。
  *
- * 与 SessionWorktreeSection 的分工：那条会话工作树的生命周期（创建/移除）
- * 由会话节负责，这里只读展示它的状态徽标，不提供 Zen 语义的移除入口。
- * 仓库级的变更/提交/同步仍由下方的 RepoPanel 承担，本组件不重复一套 UI。
+ * 会话工作副本的生命周期由工作区管理负责；这里仅展示状态徽标，
+ * 不提供 Zen 会话工作副本的移除入口。
+ * 仓库级的变更/提交/同步仍由 Git 面板其它分区承担，本组件不重复一套 UI。
  */
 const props = defineProps<{
   repoPath: string;
@@ -113,7 +114,7 @@ const headerHint = computed(() => t("worktree.listHint", { repo: props.repoName 
 
 /** 徽标：主工作树 / Zen 管理 / 当前执行目录 / 已锁定 / 目录丢失 */
 const badgeCls =
-  "flex-none whitespace-nowrap rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] leading-4 text-[var(--color-mut)]";
+  "bg-[var(--color-chip-bg)] text-[var(--color-mut)]";
 
 function openPanelTitle(wt: RepoWorktree): string {
   if (wt.operable) return t("worktree.openPanelTitle");
@@ -204,12 +205,14 @@ async function confirmRemove() {
         />
         <GitBranch class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
         <span class="min-w-0 flex-1 truncate">{{ t("worktree.listTitle") }}</span>
-        <span
+        <Tag
+            size="compact"
+            variant="secondary"
           v-if="loaded && worktrees.length"
-          class="inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-full bg-[var(--color-chip-bg)] px-1 font-[family-name:var(--font-mono)] text-[10px] font-normal tabular-nums text-[var(--color-mut)]"
+          class="min-w-4 bg-[var(--color-chip-bg)] font-[family-name:var(--font-mono)] tabular-nums text-[var(--color-mut)]"
         >
           {{ worktrees.length }}
-        </span>
+        </Tag>
       </Button>
       <Button
         variant="ghost"
@@ -272,29 +275,33 @@ async function confirmRemove() {
             >
               {{ wt.branch }}
             </span>
-            <span v-if="wt.kind === 'main'" :class="badgeCls">
+            <Tag size="compact" variant="secondary" v-if="wt.kind === 'main'" :class="badgeCls">
               {{ t("worktree.kindMain") }}
-            </span>
-            <span v-if="wt.sessionId" :class="badgeCls" :title="t('worktree.kindZenTitle')">
+            </Tag>
+            <Tag size="compact" variant="secondary" v-if="wt.sessionId" :class="badgeCls" :title="t('worktree.kindZenTitle')">
               {{ t("worktree.kindZen") }}
-            </span>
-            <span v-if="wt.current" :class="badgeCls" :title="t('worktree.kindCurrentTitle')">
+            </Tag>
+            <Tag size="compact" variant="secondary" v-if="wt.current" :class="badgeCls" :title="t('worktree.kindCurrentTitle')">
               {{ t("worktree.kindCurrent") }}
-            </span>
-            <span
+            </Tag>
+            <Tag
+            size="compact"
+            variant="secondary"
               v-if="wt.locked"
               :class="badgeCls"
               :title="wt.lockReason || t('worktree.kindLockedTitle')"
             >
               {{ t("worktree.kindLocked") }}
-            </span>
-            <span
+            </Tag>
+            <Tag
+            size="compact"
+            variant="secondary"
               v-if="wt.missing"
               :class="[badgeCls, 'text-[var(--color-err)]']"
               :title="t('worktree.revealDisabled')"
             >
               {{ t("worktree.kindMissing") }}
-            </span>
+            </Tag>
           </div>
 
           <div class="flex min-w-0 items-center gap-0.5 pl-4">

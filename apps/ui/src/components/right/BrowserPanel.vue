@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { IconBookmark as Bookmark, IconCamera as Camera, IconChevronLeft as ChevronLeft, IconChevronRight as ChevronRight, IconFocusCentered as Crosshair, IconExternalLink as ExternalLink, IconWorld as Globe, IconHistory as History, IconPictureInPictureOn as PictureInPicture2, IconRotateClockwise as RotateCw, IconSearch as Search, IconAdjustments as Settings2, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -677,12 +678,14 @@ watch(
       <div class="mb-2 flex items-center gap-1.5 text-[12px] text-[var(--color-mut)]">
         <Search class="size-3.5" aria-hidden="true" />
         <span class="flex-none">{{ t("panels.historyLinks") }}</span>
-        <span
+        <Tag
+            size="compact"
+            variant="secondary"
           v-if="formattedHistory.length"
-          class="inline-flex h-4 flex-none items-center rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-dim)]"
+          class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-dim)]"
         >
           {{ formattedHistory.length }}
-        </span>
+        </Tag>
         <Button
           variant="ghost"
           size="xs"
@@ -706,11 +709,13 @@ watch(
       <div v-if="formattedBookmarks.length" class="mb-2 flex items-center gap-1.5 text-[12px] text-[var(--color-mut)]">
         <Bookmark class="size-3.5" aria-hidden="true" />
         <span class="flex-none">{{ t("panels.bookmarks") }}</span>
-        <span
-          class="inline-flex h-4 flex-none items-center rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] tabular-nums text-[var(--color-dim)]"
+        <Tag
+            size="compact"
+            variant="secondary"
+          class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-dim)]"
         >
           {{ formattedBookmarks.length }}
-        </span>
+        </Tag>
       </div>
       <ul v-if="formattedBookmarks.length" class="m-0 mb-3 grid list-none grid-cols-1 gap-1.5 p-0">
         <li v-for="item in formattedBookmarks" :key="item.url">

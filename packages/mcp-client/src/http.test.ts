@@ -496,3 +496,23 @@ describe("McpHttpClient legacy SSE", () => {
     expect(result.error).toContain("MCP HTTP 400");
   });
 });
+
+describe("MCP authorization state after a running connection fails", () => {
+  it("a tools/call 401 invalidates the connected state without replaying the tool", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: FetchInit) => {
+      const method = (JSON.parse(String(init.body)) as RpcBody).method;
+      if (method === "initialize") return echoId(init.body, {});
+      if (method?.startsWith("notifications/")) return textRes("", {}, 202);
+      calls++;
+      return textRes("expired", { "www-authenticate": 'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource"' }, 401);
+    }));
+    const client = new McpHttpClient(config());
+    await client.connect();
+    expect(client.isConnected).toBe(true);
+    expect((await client.callTool("write_document", {})).ok).toBe(false);
+    expect(calls).toBe(1);
+    expect(client.requiresAuth).toBe(true);
+    expect(client.isConnected).toBe(false);
+  });
+});

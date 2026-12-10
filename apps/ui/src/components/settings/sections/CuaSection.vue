@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconDevices as MonitorSmartphone, IconAlertTriangle as TriangleAlert } from "@tabler/icons-vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 
@@ -15,6 +15,23 @@ const { settings } = storeToRefs(agentStore);
 
 const isMac = computed(() => navigator.userAgent.includes("Mac"));
 const openError = ref("");
+const availabilityError = ref("");
+const probing = ref(false);
+
+async function checkAvailability() {
+  if (!settings.value.cuaEnabled || !window.zen?.cua?.probe) return;
+  probing.value = true;
+  try {
+    const result = await window.zen.cua.probe();
+    availabilityError.value = result.supported ? "" : result.reason ?? t("settings.agent.cuaOpenFailed");
+  } catch (error) {
+    availabilityError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    probing.value = false;
+  }
+}
+
+watch(() => settings.value.cuaEnabled, () => { void checkAvailability(); }, { immediate: true });
 
 function toggle() {
   void agentStore.updateSettings({ cuaEnabled: !settings.value.cuaEnabled });
@@ -63,6 +80,12 @@ async function openAccessibilitySettings() {
         {{ t("settings.agent.cuaWarning") }}
       </div>
     </div>
+    <template v-if="settings.cuaEnabled">
+      <p v-if="availabilityError" role="alert" class="m-0 text-[11px] text-[var(--color-warn)]">{{ availabilityError }}</p>
+      <Button variant="outline" size="sm" class="self-start" :disabled="probing" @click="checkAvailability">
+        {{ t("settings.skills.rescan") }}
+      </Button>
+    </template>
     <!-- macOS：辅助功能授权引导（CUA 鼠标/键盘控制的前置条件） -->
     <Button
       v-if="settings.cuaEnabled && isMac"

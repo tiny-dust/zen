@@ -25,6 +25,25 @@ function baseConfig(overrides: Partial<AgentSessionConfig> = {}): AgentSessionCo
 }
 
 describe("buildInstructions", () => {
+  it("distinguishes a configured unauthenticated MCP from missing installation", () => {
+    const text = buildInstructions(baseConfig({ mcpTools: [], mcpConnectionIssues: [{ serverName: "x-doc", requiresAuth: true, message: "请重新连接授权" }] })) ?? "";
+    expect(text).toContain("已配置但本轮未连接");
+    expect(text).toContain("x-doc: 需要重新授权");
+    expect(text).toContain("不要要求用户重复添加");
+    expect(text).not.toContain("已连接的 MCP 工具");
+    expect(text).toContain("不得把真实配置或已有技能覆盖成 test");
+  });
+  it.each(["default", "smart", "full"] as const)("identifies effective %s permission separately from OS and tool input failures", (permissionMode) => {
+    const text = buildInstructions(baseConfig({ permissionMode })) ?? "";
+    expect(text).toContain(`当前权限模式：${permissionMode}`);
+    expect(text).toContain("操作系统");
+    expect(text).toContain("ENOENT");
+    expect(text).toContain("二进制");
+    expect(text).toContain("runTerminal");
+    expect(text).toContain("不要猜测");
+    if (permissionMode === "full") expect(text).toContain("无需应用内审批");
+  });
+
   it("MCP 清单含工具列表与主动调用规则", () => {
     const text =
       buildInstructions(

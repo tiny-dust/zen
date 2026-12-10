@@ -1,5 +1,6 @@
 import { computed } from "vue";
 
+import { useSessionWorktreeStore } from "@/stores/session-worktree";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -11,7 +12,7 @@ export function useSessionRoot() {
   return computed(() => {
     try {
       const chat = useChatStore();
-      return useWorkspaceStore().pathOf(chat.sessionWorkspaceId) ?? "";
+      return useSessionWorktreeStore().cwd(chat.sessionId, useWorkspaceStore().pathOf(chat.sessionWorkspaceId)) ?? "";
     } catch {
       // pinia 未就绪（如单测直挂组件）时退化为空根，调用方按原样展示
       return "";

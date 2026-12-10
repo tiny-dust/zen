@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { withWorkspaceMutation } from "../workspace-control";
+
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -26,12 +28,18 @@ function gitError(error: unknown): string {
 
 async function git(cwd: string, args: string[]): Promise<string> {
   // execFile 不经 shell；timeout 防卡死；只做本地操作（add/commit/checkout/status 等），无 push/pull
-  const { stdout } = await execFileAsync("git", args, {
-    cwd,
-    timeout: GIT_TIMEOUT_MS,
-    maxBuffer: 1024 * 1024,
-  });
-  return stdout;
+  const execute = async () => {
+    const { stdout } = await execFileAsync("git", args, {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    });
+    return stdout;
+  };
+  if (["add", "commit", "checkout"].includes(args[0] ?? "")) {
+    return withWorkspaceMutation({ ownerId: "manual", workspaceRoot: cwd, paths: [cwd], kind: args[0] === "checkout" ? "branch" : args[0] === "commit" ? "history" : "git" }, execute);
+  }
+  return execute();
 }
 
 /** 分支名白名单：字母/数字开头，仅限 [A-Za-z0-9._/-]，防把选项注入 git 命令 */

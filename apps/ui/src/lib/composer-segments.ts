@@ -29,7 +29,7 @@ function overlaps(marked: MarkedRange[], start: number, end: number): boolean {
   return marked.some((range) => start < range.end && end > range.start);
 }
 
-/** 进行中的 @/$ 文件触发 token 范围：范围内的提及不做引用装饰（选中落定后才变 tag） */
+/** 进行中的文件 / 技能 / MCP 触发 token 范围：范围内的提及不做引用装饰（选中落定后才变 tag） */
 export interface MentionExcludeRange {
   start: number;
   end: number;
@@ -44,7 +44,7 @@ function isReferenceLikeMention(token: string): boolean {
 }
 
 /** 把 source 解析成装饰分段：token（附件引用）> 行首清单标记 > 加粗 > 链接，其余为纯文本。
- * excludeMention：@/$ 弹层打开时的输入中 token（tokenStart..光标），期间保持纯文本，避免「还没选中就变 tag」。 */
+ * excludeMention：引用弹层打开时的输入中 token（tokenStart..光标），期间保持纯文本，避免「还没选中就变 tag」。 */
 export function parseSegments(
   source: string,
   attachments: ComposerAttachment[],
@@ -52,6 +52,8 @@ export function parseSegments(
   excludeMention?: MentionExcludeRange | null,
 ): Segment[] {
   const marked: MarkedRange[] = [];
+  const inProgress = (start: number, end: number) => excludeMention != null
+    && start < excludeMention.end && end > excludeMention.start;
 
   // 附件引用 token：`$文件名`（长名优先，避免同名前缀互相吞并）
   const sortedAttachments = [...attachments].sort((a, b) => b.name.length - a.name.length);
@@ -64,7 +66,7 @@ export function parseSegments(
         break;
       }
       const end = index + needle.length;
-      if (!overlaps(marked, index, end)) {
+      if (!inProgress(index, end) && !overlaps(marked, index, end)) {
         marked.push({
           start: index,
           end,
@@ -82,7 +84,7 @@ export function parseSegments(
     if (!match || !match[0]) {
       break;
     }
-    if (!overlaps(marked, match.index, match.index + match[0].length)) {
+    if (!inProgress(match.index, match.index + match[0].length) && !overlaps(marked, match.index, match.index + match[0].length)) {
       marked.push({
         start: match.index,
         end: match.index + match[0].length,
@@ -98,7 +100,7 @@ export function parseSegments(
     if (!match || !match[0]) {
       break;
     }
-    if (!overlaps(marked, match.index, match.index + match[0].length)) {
+    if (!inProgress(match.index, match.index + match[0].length) && !overlaps(marked, match.index, match.index + match[0].length)) {
       marked.push({
         start: match.index,
         end: match.index + match[0].length,
@@ -118,7 +120,7 @@ export function parseSegments(
         break;
       }
       const end = index + needle.length;
-      if (!overlaps(marked, index, end)) {
+      if (!inProgress(index, end) && !overlaps(marked, index, end)) {
         marked.push({
           start: index,
           end,
@@ -139,9 +141,7 @@ export function parseSegments(
     const start = match.index + match[0].length - match[1].length;
     const end = start + match[1].length;
     // 弹层输入中的 token 不装饰：选中落定（apply 插入完整 `$路径 `）后才变 tag
-    const inProgress = excludeMention != null &&
-      start < excludeMention.end && end > excludeMention.start;
-    if (!inProgress && isReferenceLikeMention(match[1]) && !overlaps(marked, start, end)) {
+    if (!inProgress(start, end) && isReferenceLikeMention(match[1]) && !overlaps(marked, start, end)) {
       marked.push({ start, end, segment: { kind: "token", text: match[1] } });
     }
   }

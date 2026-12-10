@@ -341,7 +341,7 @@ export const useBrowserStore = defineStore("browser", () => {
   function ensurePanelVisible() {
     const layout = useLayoutStore();
     const right = useRightPanelStore();
-    layout.rightCollapsed = false;
+    layout.ensureRightOpen();
     right.ensureTab("browser");
   }
 

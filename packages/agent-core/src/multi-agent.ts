@@ -20,7 +20,7 @@ import { multiAgentInstructions, subAgentInstructions } from "./multi-agent-inst
  * - 空闲超时 `subAgentIdleTimeoutMs`（默认 4 分钟）：仅在「无进展且不在合法等待」时计时。
  *   进展 = onProgress（onLog / delta / tool_start / tool_end / usage / ask 等）。
  *   合法等待 = 工具执行中（onToolRunning）/ 等待用户回答（onWaitingUser）/ 等审批。
- *   空闲到点 abort 本轮，按可重试失败处理。
+ *   空闲到点 abort 本轮；确认旧尝试结束后才允许重试，清理未确认则失败并禁用重试。
  * - 不设按运行时长判断的墙钟上限：只要持续产出或处于合法等待，允许一直跑下去；
  *   只有真正空闲（无心跳）才超时取消。
  * - 保活：任何 onProgress 重置空闲计时；工具执行中 / waiting_user 暂停空闲计时。
@@ -38,7 +38,7 @@ import { multiAgentInstructions, subAgentInstructions } from "./multi-agent-inst
  * ## 单个子任务取消（cancelAgent）
  * - queued / waiting_deps：直接标记 cancelled，不启动、不占并发槽；依赖它的节点按依赖失败收尾。
  * - running / waiting_user：abort 该次 attempt 的 controller（子会话据此取消并清理 ask/未完成工具），
- *   然后等 attempt 真正 settle 才回报；等不到就如实回报「清理未完成」，不假报已停止。
+ *   然后等 attempt 真正 settle；宽限后未停止则收敛 error「清理未完成」，解除主 Agent 等待并禁用重试。
  * - 每次尝试都有 attempt 标识：旧 attempt 的迟到回调（日志/时间线/waiting_user）不得改写新尝试。
  * - 取消期间与清理未完成前禁止 retry。
  */
@@ -79,6 +79,8 @@ export interface MultiAgentDeps {
     onToolRunning: (running: boolean) => void;
     /** askUser 等待用户回答；true 时标记 waiting_user 并暂停空闲计时 */
     onWaitingUser: (waiting: boolean) => void;
+    /** 人工审批与 askUser 独立；审批等待暂停空闲计时，但不伪装成用户问询。 */
+    onWaitingApproval?: (waiting: boolean) => void;
     /** 子 Agent 消息流时间线（正文 / 工具 / 提问 / 错误）；调用方负责节流 */
     onTranscript?: (entries: AgentTranscriptEntry[]) => void;
     /** 派发时选中的专家（完整配置，角色指令注入子 Agent 系统提示） */
@@ -89,8 +91,6 @@ export interface MultiAgentDeps {
   concurrencyLimit?: number;
   /** 当前会话可用专家（含停用项，spawn 时按 id/名称解析并校验 enabled） */
   experts?: () => ExpertProfile[];
-  /** 当前会话供应商 id：专家模型仅在同供应商时才算实际生效（轨迹展示用） */
-  sessionProviderId?: string;
   /** 空闲超时（毫秒），缺省 SUB_AGENT_IDLE_TIMEOUT_MS */
   subAgentIdleTimeoutMs?: number;
   /** @deprecated 兼容旧字段：等价于 subAgentIdleTimeoutMs */
@@ -272,10 +272,8 @@ export class MultiAgentOrchestrator {
   }): AgentNodeState {
     const id = `sub-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const dependsOn = (input.dependsOn ?? []).filter((dep) => this.nodes.has(dep));
-    const expertModelId =
-      input.expert?.model && this.deps.sessionProviderId === input.expert.model.providerId
-        ? input.expert.model.modelId
-        : undefined;
+    // 专家指定的模型记入节点展示，不限同供应商（跨供应商实际是否生效看派发日志）
+    const expertModelId = input.expert?.model?.modelId;
     const agent: AgentNodeState = {
       id,
       sessionId: this.deps.parentSessionId,
@@ -445,12 +443,22 @@ export class MultiAgentOrchestrator {
       // 仅心跳（空闲）超时：合法等待（工具中 / 等用户）暂停空闲计时，无墙钟上限
       type RaceOutcome =
         | { type: "result"; ok: boolean; text: string; error?: string }
-        | { type: "timeout"; kind: "idle" };
+        | { type: "timeout"; kind: "idle" }
+        | { type: "cancel-timeout" };
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
       let timedOut: "idle" | null = null;
       let toolBusy = false;
       let waitingUser = false;
+      let waitingApproval = false;
       let finished = false;
+      let childSettled = false;
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+      const onAbort = () => {
+        clearIdle();
+        if (cancelTimer !== undefined) return;
+        cancelTimer = setTimeout(() => resolveTimeout?.({ type: "cancel-timeout" }), this.cancelSettleTimeoutMs);
+      };
+      controller.signal.addEventListener("abort", onAbort, { once: true });
       let resolveTimeout: ((value: RaceOutcome) => void) | null = null;
 
       const timeoutPromise = new Promise<RaceOutcome>((resolve) => {
@@ -473,7 +481,7 @@ export class MultiAgentOrchestrator {
       /** 重置空闲计时（保活）；合法等待时不武装 */
       const touch = () => {
         clearIdle();
-        if (finished || toolBusy || waitingUser || timedOut) {
+        if (finished || toolBusy || waitingUser || waitingApproval || timedOut) {
           return;
         }
         idleTimer = setTimeout(() => fireTimeout("idle"), this.idleTimeoutMs);
@@ -523,49 +531,71 @@ export class MultiAgentOrchestrator {
       };
 
       try {
+        const child = this.deps
+          .runChild({
+            agentId: agent.id,
+            name: agent.name,
+            task: agent.task,
+            signal: controller.signal,
+            onLog: (text) => {
+              if (finished || !isCurrent()) {
+                return;
+              }
+              this.appendLog(agent, text);
+              touch();
+              publish();
+            },
+            onProgress: () => touch(),
+            onToolRunning: setToolRunning,
+            onWaitingUser: setWaitingUser,
+            onWaitingApproval: (waiting) => {
+              if (finished || !isCurrent()) return;
+              waitingApproval = waiting;
+              this.appendLog(agent, waiting ? "等待工具审批" : "工具审批已处理");
+              touch();
+              publish();
+            },
+            // 子 Agent 消息流：写入节点并广播（调用方已按 delta 节流）
+            onTranscript: (entries) => {
+              if (finished || !isCurrent()) {
+                return;
+              }
+              agent.transcript = entries;
+              touch();
+              publish();
+            },
+            expert: this.expertProfiles.get(agent.id),
+          })
+          .then((result): RaceOutcome => ({ type: "result", ...result }))
+          .catch(
+            (error): RaceOutcome => ({
+              type: "result",
+              ok: false,
+              text: "",
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          ).finally(() => {
+            childSettled = true;
+            if (isCurrent()) this.cancelling.delete(agent.id);
+          });
+        if (controller.signal.aborted) onAbort();
         const raced = await Promise.race([
-          this.deps
-            .runChild({
-              agentId: agent.id,
-              name: agent.name,
-              task: agent.task,
-              signal: controller.signal,
-              onLog: (text) => {
-                if (!isCurrent()) {
-                  return;
-                }
-                this.appendLog(agent, text);
-                touch();
-                publish();
-              },
-              onProgress: () => touch(),
-              onToolRunning: setToolRunning,
-              onWaitingUser: setWaitingUser,
-              // 子 Agent 消息流：写入节点并广播（调用方已按 delta 节流）
-              onTranscript: (entries) => {
-                if (!isCurrent()) {
-                  return;
-                }
-                agent.transcript = entries;
-                touch();
-                publish();
-              },
-              expert: this.expertProfiles.get(agent.id),
-            })
-            .then((result): RaceOutcome => ({ type: "result", ...result }))
-            .catch(
-              (error): RaceOutcome => ({
-                type: "result",
-                ok: false,
-                text: "",
-                error: error instanceof Error ? error.message : String(error),
-              }),
-            ),
+          child,
           timeoutPromise,
         ]);
         finished = true;
         clearIdle();
         if (!isCurrent()) {
+          return;
+        }
+        if (raced.type === "cancel-timeout") {
+          this.cancelling.add(agent.id);
+          agent.status = "error";
+          agent.reason = "error";
+          agent.waitingUser = false;
+          agent.error = `取消已发出，但子任务未在 ${this.cancelSettleTimeoutMs}ms 内停止（清理未确认，已禁用重试）`;
+          agent.endedAt = now();
+          this.appendLog(agent, agent.error);
           return;
         }
         if (raced.type === "timeout") {
@@ -577,7 +607,15 @@ export class MultiAgentOrchestrator {
           }
           agent.error = message;
           agent.waitingUser = false;
-          if (agent.attempts < agent.maxAttempts) {
+          // 不得并发重试仍可能在执行工具的失联 attempt。
+          if (!childSettled) {
+            childSettled = await settleWithin(child.then(() => undefined), this.cancelSettleTimeoutMs);
+          }
+          if (!childSettled) {
+            this.cancelling.add(agent.id);
+            agent.error += "；取消后清理未确认，已禁用重试";
+          }
+          if (childSettled && agent.attempts < agent.maxAttempts) {
             agent.status = "queued";
             this.appendLog(agent, "将重试");
             return;
@@ -651,6 +689,8 @@ export class MultiAgentOrchestrator {
       } finally {
         finished = true;
         clearIdle();
+        clearTimeout(cancelTimer);
+        controller.signal.removeEventListener("abort", onAbort);
         // 父 signal 监听只在 run 期间挂，结束后摘除防泄漏
         parentSignal?.removeEventListener("abort", onParentAbort);
         if (isCurrent()) {
@@ -658,8 +698,8 @@ export class MultiAgentOrchestrator {
           if (this.aborts.get(agent.id) === controller) {
             this.aborts.delete(agent.id);
           }
-          // attempt 已确认 settle：解除「取消中」，此后允许重试
-          this.cancelling.delete(agent.id);
+          // 仅底层 attempt 确认 settle 才解除「取消中」；不能把上层 race 结束当作停止
+          if (childSettled) this.cancelling.delete(agent.id);
           this.emitStatus(agent);
           this.emitTree();
         }
@@ -797,6 +837,13 @@ export class MultiAgentOrchestrator {
     }
     const settled = await settleWithin(run, this.cancelSettleTimeoutMs);
     if (!settled) {
+      agent.status = "error";
+      agent.reason = "error";
+      agent.waitingUser = false;
+      agent.error = `取消已发出，但子任务未在 ${this.cancelSettleTimeoutMs}ms 内停止（清理未确认，已禁用重试）`;
+      agent.endedAt = now();
+      this.emitStatus(agent);
+      this.emitTree();
       return {
         agentId,
         ok: false,
@@ -804,7 +851,9 @@ export class MultiAgentOrchestrator {
         error: `取消已发出，但子任务未在 ${this.cancelSettleTimeoutMs}ms 内停止（工具或子进程可能仍在运行，已禁用重试）`,
       };
     }
-    this.cancelling.delete(agentId);
+    if (this.cancelling.has(agentId)) {
+      return { agentId, ok: false, status: agent.status, error: agent.error ?? "取消后清理未确认" };
+    }
     if (!TERMINAL_STATUSES.has(agent.status)) {
       this.markCancelled(agent, "已取消该子任务");
       this.emitStatus(agent);

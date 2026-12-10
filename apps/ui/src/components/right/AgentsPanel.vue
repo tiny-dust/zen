@@ -8,7 +8,7 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-e
 import { Response } from "@/components/ai-elements/response";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import FeatureIcon from "@/components/icon/FeatureIcon.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { SUB_AGENT_STATUS_META, subAgentControlMessage, useAgentsStore } from "@/stores/agents";
 
 import type { AgentNode } from "@/stores/agents";
@@ -276,15 +276,16 @@ async function onRetry() {
         <span v-if="selected" class="flex-none" :class="meta(selected.status).cls">
           {{ meta(selected.status).label }}
         </span>
-        <Badge
+        <Tag
+                size="compact"
           v-if="selected?.expert"
           variant="outline"
-          class="max-w-[160px] flex-none truncate text-[10px] font-normal"
+          class="max-w-[160px]"
           :title="selected.expert.model ? t('panels.expertWithModel', { expert: selected.expert.name, model: selected.expert.model }) : t('panels.expertTitle', { expert: selected.expert.name })"
         >
           {{ selected.expert.name }}
           <template v-if="selected.expert.model"> · {{ selected.expert.model }}</template>
-        </Badge>
+        </Tag>
         <span
           v-if="selected && elapsedLabel(selected)"
           class="flex-none tabular-nums text-[var(--font-size-xs)] text-[var(--color-dim)]"

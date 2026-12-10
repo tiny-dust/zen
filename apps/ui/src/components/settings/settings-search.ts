@@ -81,10 +81,10 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     titleKey: "settings.agent.cuaTitle",
     keywords: ["cua desktop automation mouse keyboard accessibility 桌面自动化 鼠标 键盘 辅助功能 屏幕操作"],
   },
-  // Agent 能力
+  // 专家
   {
-    tab: "agent",
-    sectionId: "set-agent-experts",
+    tab: "experts",
+    sectionId: "set-experts",
     titleKey: "settings.agent.expertsTitle",
     keywords: ["expert role sub-agent dispatch 专家 角色 子任务 派发 模型"],
   },

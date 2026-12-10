@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { IconPlayerPlay as Play, IconFlag as Flag, IconGitBranch as GitBranch, IconWorld as Globe, IconRepeat as Repeat, IconShieldCheck as ShieldCheck, IconSparkles as Sparkles, IconTerminal2 as Terminal, IconTrash as Trash2, IconTool as Wrench } from "@tabler/icons-vue";
 import { computed, onBeforeUnmount, ref, shallowRef, useId } from "vue";
 import { useI18n } from "vue-i18n";
@@ -335,12 +336,14 @@ function edgeSummary(edge: WorkflowEdge) {
             <path v-if="link" :d="linkPath" fill="none" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="4 4" />
           </svg>
 
-          <span
+          <Tag
+            size="compact"
+            variant="secondary"
             v-for="connection in connections"
             :key="`label-${connection.edge.id}`"
-            class="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--color-popover)] px-1.5 text-[10px] text-[var(--color-mut)]"
+            class="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 bg-[var(--color-popover)] text-[var(--color-mut)]"
             :style="{ left: `${(connection.x1 + connection.x2) / 2}px`, top: `${(connection.y1 + connection.y2) / 2 - 10}px` }"
-          >{{ edgeLabel(connection.edge) }}</span>
+          >{{ edgeLabel(connection.edge) }}</Tag>
 
           <!-- 节点卡片：整张卡片可直接拖动；右侧出口拖动即连线（出口与卡片同级，避免按钮嵌套） -->
           <div

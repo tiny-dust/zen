@@ -1,5 +1,10 @@
 import { BrowserWindow, ipcMain, Notification } from "electron";
 import { writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { withWorkspaceMutation } from "./workspace-control";
+import { releaseManagedSessionServices, releaseManagedValidation } from "./managed-services-ipc";
+import { hasAggregateSessionWorkcopy, hasAggregateWorkcopyInWorkspace } from "./workspace-workcopies";
+import { archiveSessionWithResources } from "./session-resources";
 
 import type { ChatMessage, SessionMode } from "@zen/shared";
 import { completedExportTurn, isSessionExportFormat, SESSION_MODES, normalizeSessionGoal } from "@zen/shared";
@@ -171,10 +176,15 @@ export function registerSessionIpc(
     return listWorkspaceGroups();
   });
 
-  ipcMain.handle("workspace:delete", (_event, id: string) => {
+  ipcMain.handle("workspace:delete", async (_event, id: string) => {
     // 工作树可能有未提交改动；先要求逐会话移除，避免级联删除绑定后留下孤儿目录。
-    if (hasWorktreeInWorkspace(id)) {
+    if (hasWorktreeInWorkspace(id) || hasAggregateWorkcopyInWorkspace(id)) {
       throw new Error("工作区内仍有会话工作树，请先逐个移除");
+    }
+    // Include side chats, which the sidebar groups omit; getSession enforces user ownership.
+    const sessions = getDb().prepare("SELECT id FROM chat_sessions WHERE workspace_id = ?").all(id) as Array<{ id: string }>;
+    for (const session of sessions) {
+      if (getSession(session.id)) await releaseManagedValidation(session.id);
     }
     deleteWorkspace(id);
     return listWorkspaceGroups();
@@ -192,13 +202,16 @@ export function registerSessionIpc(
     createSession(workspaceId, typeof id === "string" ? id : undefined),
   );
 
-  ipcMain.handle("session:set-workspace", (_event, id: string, workspaceId: string | null) => {
+  ipcMain.handle("session:set-workspace", async (_event, id: string, workspaceId: string | null) => {
     if (typeof id === "string" && id.trim()) {
-      const current = getSession(id)?.session.workspaceId ?? null;
+      const record = getSession(id);
+      if (!record) return;
+      const current = record.session.workspaceId ?? null;
       const target = workspaceId === "common" ? null : workspaceId;
-      if (current !== target && getSessionWorktree(id)) {
+      if (current !== target && (getSessionWorktree(id) || hasAggregateSessionWorkcopy(id))) {
         throw new Error("请先移除会话工作树，再切换工作区");
       }
+      if (current !== target) await releaseManagedValidation(id);
       setSessionWorkspace(id, workspaceId);
     }
   });
@@ -381,11 +394,13 @@ export function registerSessionIpc(
     setSessionPinned(id, pinned === true);
   });
 
-  ipcMain.handle("session:archive", (_event, id: string, archived: boolean) => {
-    setSessionArchived(id, archived === true);
+  ipcMain.handle("session:archive", async (_event, id: string, archived: boolean) => {
+    await archiveSessionWithResources(id,archived===true);
   });
 
   ipcMain.handle("session:delete", async (_event, id: string) => {
+    if (!getSession(id)) return;
+    if (hasAggregateSessionWorkcopy(id)) throw new Error("会话仍有多仓工作副本，请先在工作区管理页安全移除");
     if (getSessionWorktree(id)) {
       if (isSessionRunning(id)) {
         throw new Error("请等待当前会话运行结束后再删除");
@@ -393,6 +408,9 @@ export function registerSessionIpc(
       // git worktree remove 会拒绝有未提交改动的目录，防止删除用户代码。
       await removeSessionWorktree(id);
     }
+    await releaseManagedValidation(id);
+    const serviceResult=await releaseManagedSessionServices(id);
+    if (!serviceResult.ok) throw new Error(serviceResult.error);
     deleteSession(id);
   });
 
@@ -486,7 +504,7 @@ export function registerSessionIpc(
       return { ok: true, canceled: true };
     }
     try {
-      await writeFile(result.filePath, text, "utf8");
+      await withWorkspaceMutation({ownerId:"manual",workspaceRoot:dirname(result.filePath),paths:[result.filePath],kind:"file"},()=>writeFile(result.filePath!, text, "utf8"));
       return { ok: true, path: result.filePath };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };

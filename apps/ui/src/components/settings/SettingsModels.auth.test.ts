@@ -6,7 +6,7 @@ import SettingsModels from "@/components/settings/SettingsModels.vue";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useModelsStore } from "@/stores/models";
 
-import type { AddModelInput, FetchModelsResult, ProviderAuthMode, ProviderSummary } from "@zen/shared";
+import type { FetchModelsResult, ModelCapabilities, ProviderAuthMode, ProviderSummary } from "@zen/shared";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -88,23 +88,25 @@ describe("刷新模型时切换供应商", () => {
   }
 
   function mountModels(providerList: ProviderSummary[], fetchFromProvider: (id: string) => Promise<FetchModelsResult>) {
-    const addModel = vi.fn(async (input: AddModelInput) => {
+    const addModels = vi.fn(async (input: { providerId: string; models: Array<{ id: string; name?: string; enabled?: boolean; custom?: boolean; capabilities?: ModelCapabilities }> }) => {
       const provider = providerList.find((item) => item.id === input.providerId);
       if (!provider) throw new Error("供应商不存在");
-      provider.models = provider.models.filter((item) => item.id !== input.id);
-      provider.models.push({
-        id: input.id,
-        name: input.name ?? input.id,
-        enabled: input.enabled ?? true,
-        custom: input.custom,
-        capabilities: input.capabilities,
-      });
+      for (const model of input.models) {
+        provider.models = provider.models.filter((item) => item.id !== model.id);
+        provider.models.push({
+          id: model.id,
+          name: model.name ?? model.id,
+          enabled: model.enabled ?? true,
+          custom: model.custom,
+          capabilities: model.capabilities,
+        });
+      }
       return provider;
     });
     const list = vi.fn(async () => structuredClone(providerList));
     vi.stubGlobal("zen", { models: {
       fetchFromProvider,
-      addModel,
+      addModels,
       list,
       selection: vi.fn().mockResolvedValue({ providerId: null, modelId: null }),
       chatgptStatus: vi.fn().mockResolvedValue({ loggedIn: false, expiresAt: 0 }),
@@ -118,7 +120,7 @@ describe("刷新模型时切换供应商", () => {
       global: { plugins: [pinia], stubs: { CodexUsagePanel: true } },
       attachTo: document.body,
     });
-    return { wrapper, store, addModel, list };
+    return { wrapper, store, addModels, list };
   }
 
   it.each<ProviderAuthMode>(["chatgpt-oauth", "api-key"])(
@@ -130,7 +132,7 @@ describe("刷新模型时切换供应商", () => {
       let resolveFetch!: (result: FetchModelsResult) => void;
       const pending = new Promise<FetchModelsResult>((resolve) => { resolveFetch = resolve; });
       const fetchFromProvider = vi.fn().mockReturnValue(pending);
-      const { wrapper, store, addModel } = mountModels([original, next], fetchFromProvider);
+      const { wrapper, store, addModels } = mountModels([original, next], fetchFromProvider);
 
       await wrapper.get('[aria-label="刷新模型"]').trigger("click");
       await wrapper.get('[title="next-provider"]').trigger("click");
@@ -144,13 +146,15 @@ describe("刷新模型时切换供应商", () => {
       await flushPromises();
 
       expect(fetchFromProvider).toHaveBeenCalledWith(original.id);
-      expect(addModel).toHaveBeenCalledTimes(1);
-      expect(addModel).toHaveBeenCalledWith(expect.objectContaining({
+      expect(addModels).toHaveBeenCalledTimes(1);
+      expect(addModels).toHaveBeenCalledWith({
         providerId: original.id,
-        id: "gpt-6.2",
-        enabled: true,
-        custom: false,
-      }));
+        models: [expect.objectContaining({
+          id: "gpt-6.2",
+          enabled: true,
+          custom: false,
+        })],
+      });
       expect(store.providers.find((item) => item.id === original.id)?.models[0])
         .toEqual(original.models[0]);
       expect(store.activeProviderId).toBe(next.id);
@@ -170,7 +174,7 @@ describe("刷新模型时切换供应商", () => {
     let resolveFetch!: (result: FetchModelsResult) => void;
     const pending = new Promise<FetchModelsResult>((resolve) => { resolveFetch = resolve; });
     const fetchFromProvider = vi.fn().mockReturnValue(pending);
-    const { wrapper, store, addModel, list } = mountModels([original, next], fetchFromProvider);
+    const { wrapper, store, addModels, list } = mountModels([original, next], fetchFromProvider);
 
     await wrapper.get('[aria-label="刷新模型"]').trigger("click");
     await wrapper.get('[title="next-api"]').trigger("click");
@@ -185,7 +189,7 @@ describe("刷新模型时切换供应商", () => {
     await flushPromises();
 
     expect(fetchFromProvider).toHaveBeenCalledWith(original.id);
-    expect(addModel).not.toHaveBeenCalled();
+    expect(addModels).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledTimes(1);
     expect(store.providers.find((item) => item.id === original.id)?.models[0]).toEqual(existing);
     expect(store.activeProviderId).toBe(next.id);
@@ -202,7 +206,7 @@ describe("刷新模型时切换供应商", () => {
       const provider = createProvider("failed-provider", authMode);
       const existing = structuredClone(provider.models);
       const fetchFromProvider = vi.fn().mockRejectedValue(new Error("刷新失败，请重试"));
-      const { wrapper, store, addModel, list } = mountModels([provider], fetchFromProvider);
+      const { wrapper, store, addModels, list } = mountModels([provider], fetchFromProvider);
 
       await wrapper.get('[aria-label="刷新模型"]').trigger("click");
       await flushPromises();
@@ -210,7 +214,7 @@ describe("刷新模型时切换供应商", () => {
       expect(store.activeProvider?.models).toEqual(existing);
       expect(wrapper.get("ul").text()).toContain("用户命名");
       expect(wrapper.get('[role="alert"]').text()).toBe("刷新失败，请重试");
-      expect(addModel).not.toHaveBeenCalled();
+      expect(addModels).not.toHaveBeenCalled();
       expect(list).not.toHaveBeenCalled();
       expect(store.fetching).toBe(false);
       wrapper.unmount();

@@ -2,7 +2,7 @@
 import { IconChecklist as Checklist, IconFolders as Folders, IconGlobe as Globe, IconMessageQuestion as MessageQuestion, IconSettings as Settings } from "@tabler/icons-vue";
 import type { Component } from "vue";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 
 defineProps<{
@@ -44,11 +44,12 @@ function badgeText(count: number) {
           <component :is="icons[item.id] ?? Globe" />
         </span>
         <span class="remote-tab-label">{{ item.label }}</span>
-        <Badge
+        <Tag
+                size="compact"
           v-if="item.badge && item.badge > 0"
-          class="remote-tab-badge h-4 min-w-4 border-0 px-1 text-[10px] tabular-nums"
+          class="remote-tab-badge min-w-4 border-0 tabular-nums"
           aria-hidden="true"
-        >{{ badgeText(item.badge) }}</Badge>
+        >{{ badgeText(item.badge) }}</Tag>
       </Button>
     </div>
   </nav>

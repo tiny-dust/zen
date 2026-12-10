@@ -18,7 +18,7 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import TaskPlanPanel from "@/components/tasks/TaskPlanPanel.vue";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -464,10 +464,10 @@ function toggleDependency(id: string): void {
         <div class="min-w-0 flex-1">
           <h3 class="m-0 text-[14px] font-semibold break-words text-[var(--color-txt-strong)]">{{ task.title }}</h3>
           <div class="mt-1">
-            <Badge v-if="task.archivedAt" variant="outline" class="text-[10px]">{{ t("tasks.archived") }}</Badge>
-            <Badge v-else variant="secondary" class="text-[10px]" :data-testid="`task-detail-status-${stage}`">
+            <Tag size="compact" v-if="task.archivedAt" variant="outline">{{ t("tasks.archived") }}</Tag>
+            <Tag size="compact" v-else variant="secondary" :data-testid="`task-detail-status-${stage}`">
               {{ t(statusLabel(task.status).key) }}
-            </Badge>
+            </Tag>
           </div>
         </div>
         <Button
@@ -724,7 +724,7 @@ function toggleDependency(id: string): void {
                 class="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--color-line)] px-2 py-1.5"
               >
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
-                  <Badge variant="outline" class="text-[10px]">{{ t(attemptStatusLabel(attempt.status).key) }}</Badge>
+                  <Tag size="compact" variant="outline">{{ t(attemptStatusLabel(attempt.status).key) }}</Tag>
                   <span class="text-[var(--color-mut)]">{{ fmtTime(attempt.startedAt) }}</span>
                   <span class="text-[var(--color-dim)]">{{ t("tasks.detail.duration", { value: durationOf(attempt.startedAt, attempt.endedAt) }) }}</span>
                   <Button
@@ -855,13 +855,15 @@ function toggleDependency(id: string): void {
               <Shield class="size-3.5" aria-hidden="true" />{{ t("tasks.grant.title") }}
             </h4>
             <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-txt)]">
-              <Badge variant="outline" class="text-[10px]">{{ t(grantLevelLabel(grant?.level ?? 0).key) }}</Badge>
+              <Tag size="compact" variant="outline">{{ t(grantLevelLabel(grant?.level ?? 0).key) }}</Tag>
               <template v-if="task.executor.kind === 'agent'">
-                <span
+                <Tag
+            size="compact"
+            variant="secondary"
                   v-for="tool in task.executor.tools"
                   :key="tool"
-                  class="rounded-[var(--radius-xs)] bg-[var(--color-chip-bg)] px-1.5 py-0.5 text-[10px] text-[var(--color-chip-text)]"
-                >{{ t(toolLabel(tool).key) }}</span>
+                  class="bg-[var(--color-chip-bg)] text-[var(--color-chip-text)]"
+                >{{ t(toolLabel(tool).key) }}</Tag>
               </template>
               <span v-if="grantRevoked" class="text-[var(--color-err)]">{{ t("tasks.grant.revoked") }}</span>
               <span v-else-if="grant?.expiresAt" class="text-[var(--color-mut)]">

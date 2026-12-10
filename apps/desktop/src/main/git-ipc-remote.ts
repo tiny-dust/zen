@@ -1,3 +1,4 @@
+import { withWorkspaceMutation } from "./workspace-control";
 import { ipcMain } from "electron";
 
 import { cleanupBranches } from "./git-cleanup";
@@ -15,22 +16,38 @@ import {
 } from "./git-remote";
 
 /** 远端同步组：fetch / pull / merge（含 abort）/ stash；纯逻辑在 git-remote.ts（可单测） */
+const registerMutation: typeof ipcMain.handle = (channel, listener) => {
+  if (channel === "git:stash-list") {
+    ipcMain.handle(channel, listener);
+    return;
+  }
+  ipcMain.handle(channel, (event, ...args) => {
+    const root = typeof args[0] === "string" && args[0] ? args[0] : process.cwd();
+    const changesCheckout = ["git:cleanup-branches", "git:stash-apply"].includes(channel);
+    const paths = [root];
+    const changesHistory = ["git:pull", "git:merge", "git:merge-abort"].includes(channel);
+    const kind = changesCheckout ? "branch" : changesHistory ? "history" : "git";
+    return withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths, kind },
+      async () => listener(event, ...args));
+  });
+};
+
 export function registerGitRemoteIpc(): void {
-  ipcMain.handle("git:fetch", async (_event, cwd?: string): Promise<ReturnType<typeof fetchRemote>> =>
+  registerMutation("git:fetch", async (_event, cwd?: string): Promise<ReturnType<typeof fetchRemote>> =>
     fetchRemote(resolveWorkdir(cwd)),
   );
 
-  ipcMain.handle("git:pull", async (_event, cwd?: string): Promise<ReturnType<typeof pullRemote>> =>
+  registerMutation("git:pull", async (_event, cwd?: string): Promise<ReturnType<typeof pullRemote>> =>
     pullRemote(resolveWorkdir(cwd)),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:cleanup-branches",
     async (_event, cwd: string | undefined, confirmed: boolean): Promise<ReturnType<typeof cleanupBranches>> =>
       cleanupBranches(resolveWorkdir(cwd), confirmed),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:merge",
     async (
       _event,
@@ -39,13 +56,13 @@ export function registerGitRemoteIpc(): void {
     ): Promise<ReturnType<typeof mergeBranch>> => mergeBranch(resolveWorkdir(cwd), branch),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:merge-abort",
     async (_event, cwd?: string): Promise<ReturnType<typeof abortMerge>> =>
       abortMerge(resolveWorkdir(cwd)),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:discard",
     async (
       _event,
@@ -55,7 +72,7 @@ export function registerGitRemoteIpc(): void {
       discardChanges(resolveWorkdir(cwd), files),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:stash-push",
     async (
       _event,
@@ -64,7 +81,7 @@ export function registerGitRemoteIpc(): void {
     ): Promise<ReturnType<typeof stashPush>> => stashPush(resolveWorkdir(cwd), message),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:stash-apply",
     async (
       _event,
@@ -74,13 +91,13 @@ export function registerGitRemoteIpc(): void {
     ): Promise<ReturnType<typeof stashApply>> => stashApply(resolveWorkdir(cwd), index, mode ?? "apply"),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:stash-list",
     async (_event, cwd?: string): Promise<ReturnType<typeof stashList>> =>
       stashList(resolveWorkdir(cwd)),
   );
 
-  ipcMain.handle(
+  registerMutation(
     "git:stash-drop",
     async (
       _event,

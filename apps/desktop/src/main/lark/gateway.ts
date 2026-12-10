@@ -1184,11 +1184,19 @@ export interface AskReplyResult {
  * - 答案为纯数字/逗号顿号分隔数字且命中 options → 换成选项文本。
  */
 export function applyAskReply(
+  text: string, pending: LarkPendingAsk[], resolveAsk: (askId: string, answer: string) => boolean,
+  locale?: MainLocale,
+): AskReplyResult;
+export function applyAskReply(
+  text: string, pending: LarkPendingAsk[], resolveAsk: (askId: string, answer: string) => boolean | Promise<boolean>,
+  locale?: MainLocale,
+): AskReplyResult | Promise<AskReplyResult>;
+export function applyAskReply(
   text: string,
   pending: LarkPendingAsk[],
-  resolveAsk: (askId: string, answer: string) => boolean,
+  resolveAsk: (askId: string, answer: string) => boolean | Promise<boolean>,
   locale: MainLocale = "zh-CN",
-): AskReplyResult {
+): AskReplyResult | Promise<AskReplyResult> {
   if (!pending.length) {
     return { reply: mainT(locale, "lark.reply.noPending"), resolvedAskIds: [], invalidAskIds: [] };
   }
@@ -1235,22 +1243,22 @@ export function applyAskReply(
 
   const mapped = mapOptionAnswer(answer, entry.question.options);
   const finalAnswer = mapped ?? answer;
-  if (resolveAsk(entry.askId, finalAnswer)) {
-    return {
+  const selectedEntry = entry;
+  const result = (resolved: boolean): AskReplyResult => resolved ? {
       reply: mainT(locale, "lark.reply.answered", {
-        question: truncateText(entry.question.question, 80),
+        question: truncateText(selectedEntry.question.question, 80),
       }),
-      resolvedAskIds: [entry.askId],
+      resolvedAskIds: [selectedEntry.askId],
       invalidAskIds: [],
-    };
-  }
-  return {
+    } : {
     reply: mainT(locale, "lark.reply.invalid", {
-      question: truncateText(entry.question.question, 80),
+      question: truncateText(selectedEntry.question.question, 80),
     }),
     resolvedAskIds: [],
-    invalidAskIds: [entry.askId],
+    invalidAskIds: [selectedEntry.askId],
   };
+  const resolved = resolveAsk(entry.askId, finalAnswer);
+  return typeof resolved === "boolean" ? result(resolved) : resolved.then(result);
 }
 
 // ---------- 纯逻辑：卡片交互回调（card.action.trigger）解析 ----------
@@ -1451,7 +1459,7 @@ export interface LarkGatewayDeps {
   /** 会话清单（含运行状态映射后的摘要）；limit 控制条数 */
   listSessions: (limit: number) => LarkSessionSummary[];
   /** 答案写回：遍历主进程 sessions Map 调 session.resolveAsk */
-  resolveAsk: (askId: string, answer: string) => boolean;
+  resolveAsk: (askId: string, answer: string) => boolean | Promise<boolean>;
   /** 状态变化通知（ipc 层广播 lark:changed） */
   onStateChange: () => void;
   /** 项目清单（「项目」指令与项目名匹配的数据源） */
@@ -2173,7 +2181,7 @@ export class LarkGateway {
       await this.sendReply(mainT(this.locale, "lark.reply.invalidBare"));
       return;
     }
-    if (this.deps.resolveAsk(action.askId, action.answer)) {
+    if (await this.deps.resolveAsk(action.askId, action.answer)) {
       if (entry) {
         this.dropPendingAsk(action.askId);
         this.selfResolved.add(action.askId);
@@ -2292,7 +2300,7 @@ export class LarkGateway {
     }
     const pending = [...this.pendingAsks.values()];
     if (pending.length) {
-      const result = applyAskReply(text, pending, this.deps.resolveAsk, this.locale);
+      const result = await applyAskReply(text, pending, this.deps.resolveAsk, this.locale);
       for (const askId of result.resolvedAskIds) {
         this.pendingAsks.delete(askId);
         this.selfResolved.add(askId);

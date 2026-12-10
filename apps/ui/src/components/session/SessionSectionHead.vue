@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { IconChevronDown as ChevronDown, IconInfoCircle as Info } from "@tabler/icons-vue";
 import type { Component } from "vue";
 
 import { Button } from "@/components/ui/button";
 
 /**
- * 会话信息卡节头：icon + 标题 + 计数徽标 + 折叠箭头，三节共用保证左对齐。
+ * 会话信息卡节头：统一紧凑行盒，图标、文字与计数居中对齐。
  * hint 为可选说明文案：给一个问号图标，悬浮时以原生 tooltip 展示（图标在
  * 折叠按钮之外，避免按钮内嵌交互元素导致点击/键盘焦点串味）。
  */
@@ -28,18 +29,20 @@ const emit = defineEmits<{
   <div class="flex min-w-0 items-center gap-1">
     <Button
       variant="ghost"
-      class="flex h-auto min-h-8 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] px-1 text-left text-[13px] font-semibold text-[var(--color-txt-strong)] hover:bg-transparent hover:text-[var(--color-txt)] dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-[var(--color-txt-strong)]"
+      class="flex h-auto min-h-7 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] px-1 text-left text-[12px] font-medium leading-4 text-[var(--color-mut)] hover:bg-transparent hover:text-[var(--color-txt)] dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-[var(--color-mut)]"
       :aria-expanded="open"
       @click="emit('toggle')"
     >
       <component :is="icon" class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
       <span class="min-w-0 flex-1">{{ title }}</span>
-      <span
+      <Tag
         v-if="count"
-        class="inline-flex h-5 flex-none items-center rounded-full bg-[var(--color-chip-bg)] px-1.5 text-[10px] font-normal text-[var(--color-mut)]"
+        size="compact"
+        variant="secondary"
+        class="bg-[var(--color-chip-bg)] text-[var(--color-mut)]"
       >
         {{ count }}
-      </span>
+      </Tag>
       <ChevronDown
         class="size-3.5 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
         :class="open ? '' : '-rotate-90'"

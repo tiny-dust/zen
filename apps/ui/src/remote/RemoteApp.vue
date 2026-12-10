@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import {
   IconAlertTriangle as AlertTriangle,
   IconArchive as Archive,
@@ -752,11 +753,11 @@ const contextTitle = computed(() => {
               <!-- 只读：能看审批内容，但不给回答入口。 -->
               <template v-if="remote.readOnly.value">
                 <div v-if="remote.currentAsk.value.options.length" class="remote-ask-options">
-                  <span
+                  <Tag variant="outline"
                     v-for="option in remote.currentAsk.value.options"
                     :key="option"
-                    class="inline-flex min-h-9 max-w-full items-center rounded-full border border-[var(--color-line)] px-3 py-1 text-[13px] text-[var(--color-mut)]"
-                  >{{ option }}</span>
+                    class="max-w-full border-[var(--color-line)] text-[var(--color-mut)]"
+                  >{{ option }}</Tag>
                 </div>
                 <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ remoteCopy.app.readOnlyAsk }}</p>
               </template>

@@ -58,6 +58,7 @@ export type SettingsTab =
   | "pet"
   | "shortcuts"
   | "agent"
+  | "experts"
   | "lark"
   | "remote"
   | "skills"
@@ -103,6 +104,7 @@ export const useSettingsStore = defineStore("settings", () => {
       "pet",
       "shortcuts",
       "agent",
+      "experts",
       "lark",
       "remote",
       "skills",

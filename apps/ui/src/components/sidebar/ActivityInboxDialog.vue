@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import { IconArrowRight as ArrowRight, IconBell as Bell, IconCheck as Check, IconAlertCircle as CircleAlert, IconLoader2 as LoaderCircle, IconPlayerPlay as Play } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, shallowRef } from "vue";
@@ -101,9 +102,9 @@ function reminderLabel(hours: number): string {
         <h2 class="m-0 flex items-center gap-2 truncate text-[16px] font-semibold text-[var(--color-txt-strong)]">
           <Bell class="size-4 flex-none text-[var(--color-accent)]" aria-hidden="true" />
           {{ t("activityInbox.title") }}
-          <span v-if="pendingCount" class="rounded-full bg-[var(--color-side-chip)] px-1.5 py-0.5 text-[10px] text-[var(--color-accent)]">
+          <Tag size="compact" variant="secondary" v-if="pendingCount" class="bg-[var(--color-side-chip)] text-[var(--color-accent)]">
             {{ pendingCount }}
-          </span>
+          </Tag>
         </h2>
         <p class="m-0 truncate text-[12px] text-[var(--color-mut)]">{{ t("activityInbox.desc") }}</p>
       </div>

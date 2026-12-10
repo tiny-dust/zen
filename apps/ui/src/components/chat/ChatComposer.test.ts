@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ChatComposer from "@/components/chat/ChatComposer.vue";
 import { hasOpenOverlayLayer } from "@/composables/useBrowserOverlayAutoGuard";
 import { setAppLocale } from "@/locales";
+import { useAgentStore } from "@/stores/agent";
 import { useAgentsStore } from "@/stores/agents";
 import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
@@ -204,36 +205,134 @@ describe("ChatComposer Fast", () => {
 });
 
 describe("ChatComposer 发送交互", () => {
-  it("高级控制按需展开，常用发送操作保持可见", async () => {
+  it("加号菜单提供真实的文件、引用、技能与工具入口", async () => {
     const wrapper = composer();
-    const more = wrapper.get('button[aria-controls="composer-advanced-options"]');
-
-    expect(more.attributes("aria-expanded")).toBe("false");
-    expect(wrapper.find("session-mode-picker-stub").exists()).toBe(false);
-    expect(wrapper.find("model-picker-stub").exists()).toBe(true);
-    expect(wrapper.get('button[aria-label="添加文件"]')).toBeTruthy();
-
-    await more.trigger("click");
-    expect(more.attributes("aria-expanded")).toBe("true");
-    expect(wrapper.find("session-mode-picker-stub").exists()).toBe(true);
+    const plus = wrapper.get('button[aria-label="添加文件和更多"]');
+    expect(plus.attributes("aria-haspopup")).toBe("menu");
+    await plus.trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    const menu = document.body.querySelector('[data-testid="composer-add-menu"]');
+    expect(menu?.textContent).toContain("添加照片和文件");
+    expect(menu?.textContent).toContain("引用工作区文件");
+    expect(menu?.textContent).toContain("技能与指令");
+    expect(menu?.textContent).toContain("MCP 工具");
   });
 
-  it("工作流入口位于高级底栏右侧，并随语言切换", async () => {
+  it("从加号菜单引用文件保留草稿与原插入位置，打开真实引用列表", async () => {
+    Object.assign(window.zen!.workspace, { listFiles: vi.fn().mockResolvedValue([{ name: "notes.ts", path: "notes.ts", isDir: false }]) });
     const wrapper = composer();
-    expect(wrapper.find('button[aria-label="工作流"]').exists()).toBe(false);
+    type(wrapper, "before after");
+    const editor = wrapper.get(".composer-editor").element;
+    (editor as HTMLElement).focus();
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 7);
+    range.collapse(true);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    await wrapper.get('button[aria-label="添加文件和更多"]').trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    const action = document.body.querySelector<HTMLElement>('[data-composer-action="reference"]');
+    expect(action).not.toBeNull();
+    action?.click();
+    await flushPromises();
+    await vi.waitFor(() => expect(useChatStore().input).toBe("before @after"));
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+    const file = wrapper.findAll('[role="option"]').find(item => item.text().includes("notes.ts"));
+    expect(file).toBeTruthy();
+    await file?.trigger("click");
+    await flushPromises();
+    expect(useChatStore().input).toBe("before $notes.ts after");
+    expect(agentRun).not.toHaveBeenCalled();
+  });
 
-    await wrapper.get('button[aria-controls="composer-advanced-options"]').trigger("click");
-    const button = wrapper.get('button[aria-label="工作流"]');
-    // 断言语义而非相邻结构：工作流入口在高级区里可见、可访问、点击即抛事件
-    // （窄底栏只留图标，文案走 aria-label / title）
-    expect(button.attributes("title")).toBe("工作流");
-    expect(button.attributes("aria-label")).toBe("工作流");
-    await button.trigger("click");
-    expect(wrapper.emitted("openWorkflow")).toHaveLength(1);
+  it.each([
+    { action: "skill", prefix: "/", suffix: "skill:coder", label: "coder", inserted: "/skill:coder " },
+    { action: "mcp", prefix: "#", suffix: "mcp:fs.read", label: "read", inserted: "#mcp:fs.read " },
+  ])("$action menu retains a token-looking suffix while opening and choosing a real item", async ({ action, prefix, suffix, label, inserted }) => {
+    const agent = useAgentStore();
+    agent.skills = [{ id: "coder", name: "coder", description: "Code skill", dir: "/skills/coder", source: "user", removable: false, disabled: false }];
+    agent.mcpStatuses = [{ config: { id: "fs", name: "fs", transport: "http", url: "https://example.invalid/mcp", enabled: true }, state: "running", tools: [{ serverId: "fs", name: "read", description: "Read files", inputSchema: { type: "object" } }] }];
+    const wrapper = composer();
+    type(wrapper, `before ${suffix}`);
+    const editor = wrapper.get(".composer-editor").element;
+    (editor as HTMLElement).focus();
+    const range = document.createRange(); range.setStart(editor.firstChild!, 7); range.collapse(true);
+    window.getSelection()?.removeAllRanges(); window.getSelection()?.addRange(range);
+    await wrapper.get('button[aria-label="添加文件和更多"]').trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    document.body.querySelector<HTMLElement>(`[data-composer-action="${action}"]`)?.click();
+    await flushPromises();
+    await vi.waitFor(() => expect(useChatStore().input).toBe(`before ${prefix}${suffix}`));
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+    const item = wrapper.findAll('[role="option"]').find(option => option.text().includes(label));
+    expect(item).toBeTruthy(); await item?.trigger("click"); await flushPromises();
+    expect(useChatStore().input).toBe(`before ${inserted}${suffix}`);
+  });
 
-    setAppLocale("en-US");
+  it("文件菜单调用原生文件选择通道而不是直接发送", async () => {
+    const wrapper = composer();
+    const picker = vi.spyOn(wrapper.get('input[type="file"]').element as HTMLInputElement, "click");
+    await wrapper.get('button[aria-label="添加文件和更多"]').trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    document.body.querySelector<HTMLElement>('[data-composer-action="file"]')?.click();
+    await flushPromises();
+    await vi.waitFor(() => expect(picker).toHaveBeenCalledOnce());
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("上传文件保留正文，发送时仍携带附件元数据", async () => {
+    Object.assign(window.zen!, { pathForFile: () => "/work/notes.txt" });
+    const wrapper = composer();
+    type(wrapper, "review this");
+    const input = wrapper.get('input[type="file"]');
+    Object.defineProperty(input.element, "files", { configurable: true, value: [new File(["notes"], "notes.txt", { type: "text/plain" })] });
+    await input.trigger("change");
+    await flushPromises();
+    expect(useChatStore().input).toBe("review this");
+    expect(wrapper.get(".composer-editor").text()).toBe("review this");
+    expect(wrapper.get("[data-composer-attachments]").text()).toContain("notes.txt");
+    await wrapper.get('button[aria-label="发送"]').trigger("click");
+    await flushPromises();
+    expect(agentRun.mock.calls[0]?.[0]).toMatchObject({ userMessage: "review this", attachments: [{ name: "notes.txt", path: "/work/notes.txt" }] });
+  });
+
+  it("附件放在统一输入面中，编辑器和发送保留在同一表单", async () => {
+    const wrapper = composer();
+    useChatStore().attachments = [{ id: "one", name: "notes.txt", path: "/work/notes.txt", size: 10, isImage: false }];
     await wrapper.vm.$nextTick();
-    expect(wrapper.get('button[aria-label="Workflows"]').attributes("title")).toBe("Workflows");
+    const shell = wrapper.get("[data-composer-shell]");
+    expect(shell.find("[data-composer-attachments]").exists()).toBe(true);
+    expect(shell.find(".composer-editor").exists()).toBe(true);
+    expect(shell.find('button[aria-label="发送"]').exists()).toBe(true);
+  });
+
+  it("运行时有草稿可点击加入队列，同时保留停止按钮", async () => {
+    const wrapper = composer();
+    const chat = useChatStore();
+    chat.sessionId = "running-session";
+    chat.status = "thinking";
+    type(wrapper, "下一项工作");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('button[aria-label="停止"]').exists()).toBe(true);
+    await wrapper.get('button[aria-label="加入队列"]').trigger("click");
+    expect(chat.queuedMessages).toHaveLength(1);
+    expect(chat.queuedMessages[0]?.text).toBe("下一项工作");
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("输入区仅保留附件、模型与发送，不再展示任务配置入口", () => {
+    const wrapper = composer();
+    expect(wrapper.find("model-picker-stub").exists()).toBe(true);
+    expect(wrapper.get('button[aria-label="添加文件和更多"]')).toBeTruthy();
+    expect(wrapper.get('button[aria-label="发送"]')).toBeTruthy();
+    expect(wrapper.find('button[aria-controls="composer-advanced-options"]').exists()).toBe(false);
+    expect(wrapper.find("session-mode-picker-stub").exists()).toBe(false);
+    expect(wrapper.find("goal-chip-stub").exists()).toBe(false);
+    expect(wrapper.find('button[aria-label="工作流"]').exists()).toBe(false);
+    expect(wrapper.find('button[aria-label="专家模式"]').exists()).toBe(false);
+    expect(wrapper.find('button[aria-label="生成图片"]').exists()).toBe(false);
+    expect(wrapper.find('button[aria-label^="会话底座"]').exists()).toBe(false);
   });
 
   it("推理模型的思考强度常驻模型左侧，非推理模型不显示且高级区不重复", async () => {
@@ -253,34 +352,24 @@ describe("ChatComposer 发送交互", () => {
     expect(effort.element.nextElementSibling).toBe(picker.element);
     expect(effort.attributes("allowed")).toBe("low,high");
 
-    await wrapper.get('button[aria-controls="composer-advanced-options"]').trigger("click");
     expect(wrapper.findAll("effort-slider-stub")).toHaveLength(1);
     models.selection = { providerId: "p1", modelId: "m2" };
     await wrapper.vm.$nextTick();
     expect(wrapper.find("effort-slider-stub").exists()).toBe(false);
   });
 
-  it("窄底栏收起更多选项的文字，保留可访问名称和模型入口", async () => {
+  it("窄底栏保留模型入口，工具栏保持单行", () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({
       matches: true,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     })));
     const wrapper = composer();
-    const more = wrapper.get('button[aria-controls="composer-advanced-options"]');
-    expect(more.text()).toBe("");
-    expect(more.attributes("aria-label")).toBe("更多选项");
     expect(wrapper.get("model-picker-stub").attributes("compact")).toBe("true");
-
-    // 工具栏永不换行：窄到文字放不下时收成 icon，而不是折成两行
     const bar = wrapper.get("[data-composer-bar]");
     expect(bar.classes()).toEqual(expect.arrayContaining(["flex", "flex-nowrap"]));
     expect(bar.classes()).not.toContain("flex-wrap");
-
-    // 专家模式也收成 icon，图标统一 18px，可访问名称保留
-    const expert = wrapper.get('button[aria-label="专家模式"]');
-    expect(expert.text()).toBe("");
-    expect(expert.get("svg").classes()).toContain("size-[18px]");
+    expect(wrapper.find('button[aria-label="专家模式"]').exists()).toBe(false);
   });
 
   it("底栏中的模型菜单打开时不被工具栏裁剪", async () => {
@@ -295,7 +384,7 @@ describe("ChatComposer 发送交互", () => {
       selection: vi.fn().mockResolvedValue({ providerId: "p1", modelId: "m1" }),
     });
     const wrapper = composer({ ModelPicker: false });
-    await wrapper.get('[data-composer-bar] button[aria-label^="计划 "]').trigger("click");
+    await wrapper.get('[data-composer-bar] button[aria-label="模型：Reasoner"]').trigger("click");
     await flushPromises();
 
     const menu = wrapper.get('[role="listbox"]');
@@ -315,6 +404,34 @@ describe("ChatComposer 发送交互", () => {
 
     expect(agentRun).toHaveBeenCalledTimes(1);
     expect(agentRun.mock.calls[0][0]).toMatchObject({ userMessage: "你好" });
+  });
+
+  it("文件与技能 chip 编辑后按源文本发送", async () => {
+    const wrapper = composer();
+    type(wrapper, "查看 $src/App.vue 并用 /skill:coder 检查");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".composer-token-file .zen-tag__label").text()).toBe("App.vue");
+    expect(wrapper.get(".composer-token-skill .composer-token-name").text()).toBe("coder");
+    await wrapper.get('button[aria-label="发送"]').trigger("click");
+    expect(agentRun).toHaveBeenCalledWith(expect.objectContaining({
+      userMessage: "查看 $src/App.vue 并用 /skill:coder 检查",
+    }));
+  });
+
+  it("/context 打开上下文对话框，Escape 返回输入框，不发送消息", async () => {
+    const wrapper = composer({ ContextUsagePicker: false });
+    const editor = wrapper.get(".composer-editor").element as HTMLElement;
+    editor.tabIndex = 0;
+    editor.focus();
+    type(wrapper, "/context");
+    await wrapper.get(".composer-editor").trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const dialog = document.querySelector('[role="dialog"][data-state="open"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("本轮上下文");
+    expect(agentRun).not.toHaveBeenCalled();
+    dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
   });
 
   it("输入后点击发送按钮：agent.run 被调起", async () => {
@@ -368,14 +485,37 @@ describe("ChatComposer 发送交互", () => {
     expect(agentRun).not.toHaveBeenCalled();
   });
 
-  it("工具栏常驻底座与权限入口；账号入口已移除（账号在设置页管理）", async () => {
+  it("底部权限切换使用全局设置，不改写草稿或触发发送", async () => {
+    const wrapper = composer({ PermissionPicker: false });
+    const store = useAgentStore();
+    store.settings.permissionMode = "full";
+    const update = vi.spyOn(store, "updateSettings").mockImplementation(async partial => {
+      store.settings = { ...store.settings, ...partial };
+    });
+    type(wrapper, "保留中文草稿 @src/App.vue");
+    await flushPromises();
+    const picker = wrapper.get('[data-composer-bar] [data-testid="composer-permission-picker"]');
+    expect(picker.attributes("aria-label")).toContain("完全访问权限");
+    await picker.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const choice = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+      .find(item => item.textContent?.includes("智能权限"));
+    expect(choice).toBeTruthy();
+    choice?.click();
+    await flushPromises();
+    expect(update).toHaveBeenCalledExactlyOnceWith({ permissionMode: "smart" });
+    expect(wrapper.get(".composer-editor").element.textContent).toBe("保留中文草稿 @src/App.vue");
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("工具栏不展示底座和账号；底部提供权限入口", async () => {
     const wrapper = composer();
     await flushPromises();
 
-    // 默认底座是 Zen 内置（API 模型），按钮上给出真实名称
-    expect(wrapper.get('button[aria-label="底座：Vela 内置"]')).toBeTruthy();
-    // 权限模式从高级区提到常驻工具栏，只出现一次
+    expect(wrapper.find('button[aria-label^="底座："]').exists()).toBe(false);
+    // 权限选择位于输入框底栏，命令仍复用同一实例
     expect(wrapper.findAll("permission-picker-stub")).toHaveLength(1);
+    expect(wrapper.find("[data-composer-bar] permission-picker-stub").exists()).toBe(true);
     expect(wrapper.find('button[aria-label^="账号"]').exists()).toBe(false);
 
     // 即使是已登录的 OAuth 供应商，工具栏也不再挂邮箱（避免长文案把右侧模型与发送挤换行）
@@ -614,7 +754,7 @@ describe("ChatComposer 计划批准填入正文", () => {
   });
 });
 
-// 输入区从上到下的固定顺序：提问卡 → 派发汇总 → 技能面板 / 语音 / 元素引用 → 附件 → 技能 tag → 输入壳。
+// 输入区顺序：提问卡 → 派发汇总 → 技能面板 / 语音 → 技能 tag → 输入面（引用 / 附件 / 正文）。
 // 汇总卡与 tag 行都放在输入区容器里（容器本身 flex-none 贴底），消息刷新不会把它们推走。
 describe("ChatComposer 输入区顺序", () => {
   const TAGS_LABEL = "本会话已调用的技能与 MCP 服务";
@@ -626,7 +766,7 @@ describe("ChatComposer 输入区顺序", () => {
     isImage: true,
   };
 
-  it("技能 tag 行排在附件之后、输入壳之前，且与输入壳相邻", async () => {
+  it("技能 tag 保持在输入面之前，附件在输入面中且先于正文", async () => {
     const wrapper = composer({ SkillUsageTags: false });
     const chat = useChatStore();
     chat.attachments = [imageAttachment];
@@ -639,14 +779,15 @@ describe("ChatComposer 输入区顺序", () => {
 
     expect(tags.textContent).toContain("demo-skill");
     expect(
-      attachments.compareDocumentPosition(tags) & Node.DOCUMENT_POSITION_FOLLOWING,
+      tags.compareDocumentPosition(attachments) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(tags.compareDocumentPosition(shell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // 中间不夹任何节点：tag 行与输入壳是相邻兄弟
     expect(tags.nextElementSibling).toBe(shell);
+    expect(shell.contains(attachments)).toBe(true);
+    expect(attachments.compareDocumentPosition(wrapper.get(".composer-editor").element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("没有技能 tag 时不渲染 tag 行，附件与输入壳直接相邻", async () => {
+  it("没有技能 tag 时不渲染 tag 行，附件仍包含在输入面中", async () => {
     const wrapper = composer({ SkillUsageTags: false });
     const chat = useChatStore();
     chat.attachments = [imageAttachment];
@@ -654,9 +795,7 @@ describe("ChatComposer 输入区顺序", () => {
 
     expect(wrapper.find(`[aria-label="${TAGS_LABEL}"]`).exists()).toBe(false);
     const shell = wrapper.get("[data-composer-shell]").element;
-    expect(shell.previousElementSibling).toBe(
-      wrapper.get("[data-composer-attachments]").element,
-    );
+    expect(shell.contains(wrapper.get("[data-composer-attachments]").element)).toBe(true);
   });
 
   it("派发汇总卡挂在输入区顶部，排在附件区之前", async () => {

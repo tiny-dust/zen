@@ -46,7 +46,7 @@ export function registerTerminalIpc(
   );
 
   ipcMain.handle("terminal:write", async (_event, sessionId: string, data: string, ownerSessionId?: string) => {
-    return { ok: service.write(sessionId, data, ownerSessionId) };
+    return { ok: await service.writeChecked(sessionId, data, ownerSessionId) };
   });
 
   ipcMain.handle(

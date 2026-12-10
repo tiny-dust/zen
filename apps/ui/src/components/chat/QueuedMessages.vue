@@ -12,6 +12,7 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import { Button } from "@/components/ui/button";
+import { Tag } from "@/components/ui/tag";
 
 import type { QueuedMessage } from "@/stores/chat-types";
 
@@ -107,8 +108,8 @@ function stateLine(item: QueuedMessage): string {
           : 'border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)]'
       "
     >
-      <span
-        class="mt-0.5 flex size-4 flex-none items-center justify-center rounded-full text-[10px] font-medium tabular-nums"
+      <Tag size="compact" variant="outline"
+        class="mt-0.5 flex-none tabular-nums"
         :class="
           index === 0
             ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)]'
@@ -117,7 +118,7 @@ function stateLine(item: QueuedMessage): string {
         :title="index === 0 ? t('chat.queued.atHead') : t('chat.queued.position', { n: index + 1 })"
       >
         {{ index + 1 }}
-      </span>
+      </Tag>
 
       <div class="min-w-0 flex-1">
         <p class="m-0 line-clamp-2 whitespace-pre-wrap break-words text-[12px] leading-snug text-[var(--color-txt)]">

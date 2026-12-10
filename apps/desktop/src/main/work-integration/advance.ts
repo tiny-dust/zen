@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "../agent-process-types";
 import type { WorkItem } from "@zen/shared";
 
 import { runAgentRequest } from "../agent-runner";

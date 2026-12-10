@@ -1,5 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
 
@@ -16,6 +18,11 @@ import type {
   TerminalSessionInfo,
   TerminalShellInfo,
 } from "@zen/shared";
+
+import { resolveSessionWorktreeRoot } from "../session-worktree";
+import { getSession, getWorkspace } from "../workspace-db";
+import { loadAgentSettings, sessionCacheDir } from "../zen-dir";
+import { resolveWorkspaceDir } from "../sandbox";
 
 interface ProcessEntry {
   pid: number;
@@ -80,6 +87,18 @@ async function listProcesses(): Promise<ProcessEntry[]> {
   // macOS / Linux: stat filters defunct descendants; comm is the executable name.
   const { stdout } = await execFileAsync("ps", ["-axo", "pid=,ppid=,stat=,comm="], options);
   return parsePosixProcesses(stdout);
+}
+
+/** Match Agent/session:root resolution and never fall back after a failed binding. */
+async function sessionExecutionRoot(ownerSessionId: string): Promise<string> {
+  const session = getSession(ownerSessionId);
+  if (!session) throw new Error("Terminal owner session no longer exists");
+  const projectPath = getWorkspace(session.session.workspaceId)?.path;
+  if (!projectPath) return sessionCacheDir(ownerSessionId);
+  const worktree = await resolveSessionWorktreeRoot(ownerSessionId, projectPath);
+  if (worktree) return worktree;
+  const settings = await loadAgentSettings();
+  return (await resolveWorkspaceDir(projectPath, settings.sandboxMode)).dir;
 }
 
 interface SessionRecord {
@@ -170,16 +189,22 @@ export class TerminalService {
     }));
   }
 
-  create(options?: { cwd?: string; cols?: number; rows?: number; shell?: string; ownerSessionId?: string }): TerminalCreateResult {
+  async create(options?: { cwd?: string; cols?: number; rows?: number; shell?: string; ownerSessionId?: string }): Promise<TerminalCreateResult> {
     try {
       const shellInfo = resolveDefaultShell();
       const shellPath = options?.shell?.trim() || shellInfo.path;
       const args = options?.shell?.trim() ? [] : shellInfo.args;
-      const cwd = options?.cwd?.trim() || homedir();
+      const requestedCwd = options?.cwd?.trim() || homedir();
+      const owner = options?.ownerSessionId?.trim();
+      const cwd = owner ? await sessionExecutionRoot(owner) : requestedCwd;
       const cols = options?.cols && options.cols > 0 ? options.cols : 80;
       const rows = options?.rows && options.rows > 0 ? options.rows : 24;
       const id = randomUUID();
 
+      // Opening a human shell is not a repository mutation. Reserving its parent
+      // directory for the entire PTY lifetime blocks every Agent even while idle.
+      // Agent tool writes are coordinated separately; merge-back validates any
+      // external edits made through this terminal before changing source files.
       const term = pty.spawn(shellPath, args, {
         name: "xterm-256color",
         cols,
@@ -237,13 +262,32 @@ export class TerminalService {
   write(sessionId: string, data: string, ownerSessionId?: string): boolean {
     const record = this.sessions.get(sessionId);
     if (!record) return false;
+    // Changing chats cannot transfer an existing terminal to another session.
+    if (ownerSessionId?.trim() && ownerSessionId.trim() !== record.ownerSessionId) return false;
     record.pty.write(data);
-    // Only a submitted line may change ownership; typing or stdin for a running process must not.
-    if (!record.activity.active && /[\r\n]/.test(data) && ownerSessionId?.trim()) {
-      record.ownerSessionId = ownerSessionId.trim();
-      this.emitActivity(record, false);
-    }
     return true;
+  }
+
+  /** Renderer writes must still belong to this PTY's owner and current execution root. */
+  async writeChecked(sessionId: string, data: string, ownerSessionId?: string): Promise<boolean> {
+    const record = this.sessions.get(sessionId);
+    if (!record || typeof data !== "string" || (ownerSessionId !== undefined && typeof ownerSessionId !== "string")) return false;
+    if (ownerSessionId?.trim() && ownerSessionId.trim() !== record.ownerSessionId) return false;
+    if (!record.ownerSessionId) return this.write(sessionId, data);
+    try {
+      // The actual record owner is authoritative even when queued IPC omits an owner.
+      const owner = record.ownerSessionId;
+      const expectedRoot = await sessionExecutionRoot(owner);
+      if (!expectedRoot) return false;
+      const [actualCwd, actualRoot] = await Promise.all([realpath(record.cwd), realpath(expectedRoot)]);
+      const path = relative(actualRoot, actualCwd);
+      if (isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)) return false;
+      if (this.sessions.get(sessionId) !== record) return false;
+      return this.write(sessionId, data, ownerSessionId);
+    } catch {
+      // A pending/missing execution binding or failed canonicalization cannot authorize bytes.
+      return false;
+    }
   }
 
   resize(sessionId: string, cols: number, rows: number): boolean {

@@ -132,7 +132,7 @@ export interface RemoteDeps {
   createSession: (workspaceId: string, id?: string) => ReturnType<typeof createSession>;
   isBusy: (id: string) => boolean;
   /** 写回 Agent 问询答案；返回 false 表示该 askId 已不在待答集合（过期/已被回答） */
-  resolveAsk: (id: string, askId: string, answer: string) => boolean;
+  resolveAsk: (id: string, askId: string, answer: string) => boolean | Promise<boolean>;
   continueChat: (
     id: string,
     text: string,
@@ -150,7 +150,7 @@ export interface RemoteDeps {
   runTaskNow: (id: string) => { ok: boolean; error?: string };
   acceptTask: (id: string) => Task | null;
   /** 归档会话：只归档，可见性由本文件按 listGroups 校验后再调用 */
-  archiveSession: (id: string) => void;
+  archiveSession: (id: string) => void | Promise<void>;
   /** 会话生效模型的上下文窗口（真实能力值）；解析不出来返回 null，手机端据此整块不渲染 */
   contextWindowTokens: (session: SessionRecord) => Promise<number | null>;
   /** 当前飞书身份 open_id；未登录返回 null（手机端传参一律忽略，不伪造空数据） */
@@ -994,7 +994,7 @@ export class RemoteBridge {
       const visible = this.deps.listGroups().some((group) => group.sessions.some((item) => item.id === sessionId));
       if (!visible) return respond(false, undefined, "session unavailable");
       try {
-        this.deps.archiveSession(sessionId);
+        await this.deps.archiveSession(sessionId);
         return respond(true, { sessionId, archived: true });
       } catch { return respond(false, undefined, "session unavailable"); }
     }
@@ -1193,7 +1193,7 @@ export class RemoteBridge {
       }
       if (this.asks.get(askId)?.sessionId !== sessionId) return respond(false, undefined, "ask expired");
       let resolved = false;
-      try { resolved = this.deps.resolveAsk(sessionId, askId, answer); } catch { resolved = false; }
+      try { resolved = await this.deps.resolveAsk(sessionId, askId, answer); } catch { resolved = false; }
       if (!resolved) {
         this.asks.delete(askId);
         this.send(socket, { type: "ask.resolved", sessionId, askId, reason: "expired" });

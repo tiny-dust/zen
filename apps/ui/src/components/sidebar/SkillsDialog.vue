@@ -4,7 +4,7 @@ import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -330,16 +330,24 @@ async function uninstallSkill(skill: SkillSummary) {
 }
 
 async function addSkillPath() {
-  const picked = await agentStore.pickDirectory();
-  const path = (picked ?? newSkillPath.value).trim();
-  if (!path || settings.value.skillExtraPaths.includes(path)) {
-    return;
+  try {
+    const path = (newSkillPath.value.trim() || await agentStore.pickDirectory() || "").trim();
+    if (!path || settings.value.skillExtraPaths.includes(path)) return;
+    await agentStore.updateSettings({ skillExtraPaths: [...settings.value.skillExtraPaths, path] });
+    newSkillPath.value = "";
+    await refreshAll();
+  } catch (error) {
+    statusMsg.value = error instanceof Error ? error.message : String(error);
   }
-  await agentStore.updateSettings({
-    skillExtraPaths: [...settings.value.skillExtraPaths, path],
-  });
-  newSkillPath.value = "";
-  await refreshAll();
+}
+
+async function removeSkillPath(path: string) {
+  try {
+    await agentStore.updateSettings({ skillExtraPaths: settings.value.skillExtraPaths.filter((item) => item !== path) });
+    await refreshAll();
+  } catch (error) {
+    statusMsg.value = error instanceof Error ? error.message : String(error);
+  }
 }
 
 /** 一键分析提示词：在公共区新会话中交给 Agent，由 Agent 读取各技能 SKILL.md 后给出冲突审计 */
@@ -469,15 +477,16 @@ const tabCls = (id: Tab) =>
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ skill.name }}</span>
-                  <Badge variant="secondary" class="text-[10px]">
+                  <Tag size="compact" variant="secondary">
                     {{ skillSourceLabel(skill) }}
-                  </Badge>
-                  <Badge
+                  </Tag>
+                  <Tag
+                size="compact"
                     v-if="updateOf(skill)?.hasUpdate"
-                    class="border-transparent bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]! text-[var(--color-accent)]! text-[10px]"
+                    class="border-transparent bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]! text-[var(--color-accent)]!"
                   >
                     {{ t("sidebar.skillsDialog.updatable") }}
-                  </Badge>
+                  </Tag>
                 </div>
                 <p v-if="skill.description" class="m-0 mt-0.5 line-clamp-2 text-[11px] text-[var(--color-mut)]">
                   {{ skill.description }}
@@ -585,13 +594,13 @@ const tabCls = (id: Tab) =>
               >
                 <ExternalLink class="size-3.5" />
               </a>
-              <Badge
+              <Tag
+                size="compact"
                 v-if="isInstalledHit(hit)"
                 variant="secondary"
-                class="flex-none text-[10px]"
               >
                 {{ t("sidebar.skillsDialog.installed") }}
-              </Badge>
+              </Tag>
               <Button
                 v-else
                 size="sm"
@@ -642,10 +651,13 @@ const tabCls = (id: Tab) =>
 
       <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
         <div class="flex flex-wrap gap-1.5">
-          <Badge variant="outline" class="text-[10px]">
-            <FolderOpen :size="11" data-icon="inline-start" />~/.zen/skills
-          </Badge>
-          <Badge variant="outline" class="text-[10px]">{{ t("sidebar.skillsDialog.compatBadge") }}</Badge>
+          <Tag size="compact" variant="outline">
+            <template #icon>
+              <FolderOpen :size="11" data-icon="inline-start" />
+            </template>
+            ~/.zen/skills
+          </Tag>
+          <Tag size="compact" variant="outline">{{ t("sidebar.skillsDialog.compatBadge") }}</Tag>
         </div>
         <div
           v-for="path in settings.skillExtraPaths"
@@ -657,11 +669,7 @@ const tabCls = (id: Tab) =>
             variant="ghost"
             size="icon-sm"
             :aria-label="t('sidebar.skillsDialog.removeDir')"
-            @click="
-              agentStore.updateSettings({
-                skillExtraPaths: settings.skillExtraPaths.filter((item) => item !== path),
-              })
-            "
+            @click="removeSkillPath(path)"
           >
             <Trash2 :size="13" />
           </Button>

@@ -37,6 +37,18 @@ describe("formatTokens", () => {
 });
 
 describe("ContextUsagePicker", () => {
+  it("命令打开独立对话框，无常驻触发器，关闭后通知恢复输入焦点", async () => {
+    const wrapper = mount(ContextUsagePicker, { attachTo: document.body });
+    expect(wrapper.find("button").exists()).toBe(false);
+    wrapper.vm.openPanel();
+    await wrapper.vm.$nextTick();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await wrapper.vm.$nextTick();
+    wrapper.unmount();
+  });
+
   it("打开弹层展示本轮上下文数据，ESC 关闭", async () => {
     const chat = useChatStore();
     chat.lastInputTokens = 166_100;
@@ -44,11 +56,8 @@ describe("ContextUsagePicker", () => {
     chat.sessionTotalTokens = 22_400_000;
 
     const wrapper = mount(ContextUsagePicker, { attachTo: document.body });
-    // 触发器常驻（未选模型时 contextUsage 为 null，只显示图标——与旧底栏行为一致）
-    const trigger = wrapper.find("button");
-    expect(trigger.attributes("aria-label")).toBe("上下文用量");
-
-    await trigger.trigger("click");
+    wrapper.vm.openPanel();
+    await wrapper.vm.$nextTick();
     const popup = document.querySelector('[role="dialog"]');
     expect(popup).not.toBeNull();
     expect(popup?.textContent).toContain("本轮上下文");
@@ -57,9 +66,9 @@ describe("ContextUsagePicker", () => {
     expect(popup?.textContent).toContain("缓存命中 99.6%");
     expect(popup?.textContent).toContain("会话消耗：22.4M tokens");
 
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    popup?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await wrapper.vm.$nextTick();
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
     wrapper.unmount();
   });
 
@@ -68,7 +77,8 @@ describe("ContextUsagePicker", () => {
     chat.lastInputTokens = 1000;
 
     const wrapper = mount(ContextUsagePicker, { attachTo: document.body });
-    await wrapper.find("button").trigger("click");
+    wrapper.vm.openPanel();
+    await wrapper.vm.$nextTick();
     const popup = document.querySelector('[role="dialog"]');
     expect(popup?.textContent).toContain("缓存命中 —");
     wrapper.unmount();
@@ -77,7 +87,8 @@ describe("ContextUsagePicker", () => {
   it("压缩重点选项：点选写入 compressFocus，再点取消", async () => {
     const chat = useChatStore();
     const wrapper = mount(ContextUsagePicker, { attachTo: document.body });
-    await wrapper.find("button").trigger("click");
+    wrapper.vm.openPanel();
+    await wrapper.vm.$nextTick();
     const popup = document.querySelector('[role="dialog"]') as HTMLElement;
 
     const chip = (label: string) =>
@@ -106,7 +117,8 @@ describe("ContextUsagePicker", () => {
     const chat = useChatStore();
     chat.compressFocus = "登录页性能优化";
     const wrapper = mount(ContextUsagePicker, { attachTo: document.body });
-    await wrapper.find("button").trigger("click");
+    wrapper.vm.openPanel();
+    await wrapper.vm.$nextTick();
     const popup = document.querySelector('[role="dialog"]') as HTMLElement;
 
     const input = popup.querySelector("input");

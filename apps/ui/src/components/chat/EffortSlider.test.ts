@@ -33,4 +33,16 @@ describe("EffortSlider", () => {
     expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe("0");
     expect(wrapper.emitted("update:modelValue")).toBeUndefined();
   });
+
+  it("小屏底栏收起档位文字，进 title 与 sr-only", () => {
+    const wrapper = mount(EffortSlider, {
+      props: { modelValue: "high", allowed: ["low", "medium", "high"], compact: true },
+    });
+    const trigger = wrapper.get('button[aria-label="思考强度"]');
+    // 视觉上只留信号条；档位名只剩 sr-only（读屏），悬停走 title
+    const labelSpans = trigger.findAll("span").filter((item) => item.text() === "高");
+    expect(labelSpans).toHaveLength(1);
+    expect(labelSpans[0].classes()).toContain("sr-only");
+    expect(trigger.attributes("title")).toBe("高");
+  });
 });

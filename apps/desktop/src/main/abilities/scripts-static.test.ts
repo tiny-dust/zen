@@ -2,11 +2,11 @@
 // Linux 命令构建器的注入安全（补 commands.test.ts 未覆盖的路径分支）。
 // 本机（macOS）无 pwsh 时跳过真语法校验，仅做结构不变量与落盘回读冒烟。
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { CUA_PS1 } from "./cua";
 import { OCR_PS1 } from "./ocr";
@@ -25,8 +25,9 @@ const PS1_SCRIPTS = [
   { file: "zen-tts.ps1", source: TTS_PS1 },
 ] as const;
 
-/** 落盘冒烟与 pwsh 校验共用的检查目录（保留产物供人工核对） */
-const PS1_CHECK_DIR = join(homedir(), ".zen", "cache", "tmp-ps1-check");
+/** 落盘校验仅写临时目录，不污染用户的实际缓存。 */
+const PS1_CHECK_DIR = await mkdtemp(join(tmpdir(), "zen-ps1-check-"));
+afterAll(() => rm(PS1_CHECK_DIR, { recursive: true, force: true }));
 
 /**
  * PowerShell 轻量静态扫描：跳过字符串/here-string/注释后统计括号深度。
@@ -179,7 +180,7 @@ describe("内嵌 PS1 静态校验（Windows 分支四件套）", () => {
 });
 
 describe("PS1 落盘回读冒烟（模拟 ensurePs1Script 的写盘行为）", () => {
-  it("写出到 ~/.zen/cache/tmp-ps1-check/ 后回读与源一致", async () => {
+  it("写出到临时目录后回读与源一致", async () => {
     await rm(PS1_CHECK_DIR, { recursive: true, force: true });
     await mkdir(PS1_CHECK_DIR, { recursive: true });
     for (const { file, source } of PS1_SCRIPTS) {

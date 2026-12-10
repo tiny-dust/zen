@@ -13,7 +13,7 @@ import {
 
 export { shutdownScheduler } from "./scheduler";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun } from "@zen/shared";
 
 /**

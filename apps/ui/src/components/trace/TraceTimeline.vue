@@ -9,6 +9,7 @@ import { useI18n } from "vue-i18n";
 import { useLazyReveal } from "@/composables/useLazyReveal";
 
 import { Button } from "@/components/ui/button";
+import { Tag } from "@/components/ui/tag";
 import { SLOW_STEP_MS, type TraceDocument, type TraceNode, type TraceTurn } from "@/lib/trace/document";
 import { formatDuration, offsetLabel } from "@/lib/trace/format";
 import type { TraceFilterResult } from "@/lib/trace/queries";
@@ -247,9 +248,9 @@ function onKeydown(event: KeyboardEvent) {
                   <TraceHighlight :text="row.node.title" :query="searchQuery" />
                 </span>
                 <TraceExpertTag :args="row.node.call?.args" />
-                <span v-if="row.node.status === 'error'" class="row-badge">
+                <Tag v-if="row.node.status === 'error'" size="compact" variant="destructive">
                   {{ t("trace.failed") }}
-                </span>
+                </Tag>
               </span>
               <span class="track">
                 <span
@@ -441,12 +442,6 @@ function onKeydown(event: KeyboardEvent) {
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 12px;
-}
-
-.row-badge {
-  flex: none;
-  font-size: 11px;
-  color: var(--agent-danger);
 }
 
 .track {

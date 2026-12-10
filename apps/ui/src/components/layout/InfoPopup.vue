@@ -1,32 +1,48 @@
 <script setup lang="ts">
-import { IconInfoCircle as Info } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
+import { shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import SessionInfoPanel from "@/components/session/SessionInfoPanel.vue";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { useLayoutStore } from "@/stores/layout";
 
 const layoutStore = useLayoutStore();
 const { infoOpen } = storeToRefs(layoutStore);
 const { t } = useI18n();
+const anchor = shallowRef<HTMLElement | null>(null);
+let returnToTrigger = true;
+watch(infoOpen, (open) => {
+  if (open) {
+    anchor.value = document.querySelector<HTMLElement>("[data-session-info-trigger]");
+    returnToTrigger = true;
+  }
+});
+function interactOutside(event: CustomEvent<{ originalEvent: Event }>) {
+  const target = event.detail.originalEvent.target;
+  // The virtual anchor lives in the titlebar. Its own click toggles the card.
+  if (target instanceof Node && anchor.value?.contains(target)) event.preventDefault();
+  else returnToTrigger = false;
+}
+function restoreFocus(event: Event) {
+  event.preventDefault();
+  if (returnToTrigger) anchor.value?.focus({ preventScroll: true });
+}
 </script>
 
 <template>
-  <Dialog :open="infoOpen" @update:open="layoutStore.toggleInfo()">
-    <DialogContent
-      class="flex w-[min(760px,calc(100vw-48px))] max-h-[min(720px,calc(100vh-64px))] flex-col gap-0 overflow-hidden bg-[var(--color-set-card)] p-0"
-        data-large-panel="true"
+  <Popover v-model:open="infoOpen">
+    <PopoverAnchor :reference="anchor ?? undefined" />
+    <PopoverContent
+      align="end"
+      :side-offset="8"
+      :collision-padding="12"
+      class="max-h-[min(720px,var(--reka-popover-content-available-height))] w-[360px] overflow-y-auto rounded-[var(--radius-lg)] bg-[var(--color-set-card)] p-3"
+      :aria-label="t('shell.sessionInfo')"
+      @close-auto-focus="restoreFocus"
+      @interact-outside="interactOutside"
     >
-      <header class="flex flex-none items-center justify-between border-b border-[var(--color-line)] px-4 py-3.5">
-        <DialogTitle class="m-0 flex items-center gap-1.5 text-[14px] font-semibold text-[var(--color-txt-strong)]">
-          <Info class="size-4 text-[var(--color-mut)]" aria-hidden="true" />
-          {{ t("shell.sessionInfo") }}
-        </DialogTitle>
-      </header>
-      <div class="min-h-0 overflow-auto">
-        <SessionInfoPanel embedded />
-      </div>
-    </DialogContent>
-  </Dialog>
+      <SessionInfoPanel embedded />
+    </PopoverContent>
+  </Popover>
 </template>

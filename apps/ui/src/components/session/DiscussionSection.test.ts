@@ -220,7 +220,7 @@ afterEach(() => {
 });
 
 describe("DiscussionSection 讨论节", () => {
-  it("没有讨论时展示空态与发起入口，并订阅状态更新", async () => {
+  it("没有讨论时展示空态并订阅状态更新，不提供手工发起入口", async () => {
     const stub = stubZen({ summaries: [] });
     await mountSection();
 
@@ -228,7 +228,7 @@ describe("DiscussionSection 讨论节", () => {
     expect(text).toContain("还没有讨论");
     // 节说明走悬浮提示（原生 title），不占面板正文
     expect(document.querySelector('[title*="成员只讨论"]')).toBeTruthy();
-    expect(byTestId("discussion-create")).toBeTruthy();
+    expect(byTestId("discussion-create")).toBeNull();
     expect(stub.list).toHaveBeenCalledWith(SID);
     expect(stub.onUpdated).toHaveBeenCalledTimes(1);
   });
@@ -248,85 +248,6 @@ describe("DiscussionSection 讨论节", () => {
     expect(text).toContain("2 人 · 第 1/2 轮");
     expect(text).toContain("进行中");
     expect(text).toContain("已完成");
-  });
-
-  it("议题为空时不发请求并提示", async () => {
-    const stub = stubZen({ summaries: [] });
-    await mountSection();
-
-    clickTestId("discussion-create");
-    await flushPromises();
-
-    memberCheckboxes()[0]!.click();
-    memberCheckboxes()[1]!.click();
-    await flushPromises();
-
-    clickTestId("discussion-submit");
-    await flushPromises();
-
-    expect(stub.created).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("请填写讨论议题");
-  });
-
-  it("成员不足 2 人时不发请求并提示当前人数", async () => {
-    const stub = stubZen({ summaries: [] });
-    await mountSection();
-
-    clickTestId("discussion-create");
-    await flushPromises();
-
-    const textarea = document.querySelector<HTMLTextAreaElement>("#discussion-topic");
-    expect(textarea).toBeTruthy();
-    textarea!.value = "要不要拆 store";
-    textarea!.dispatchEvent(new Event("input"));
-    memberCheckboxes()[0]!.click();
-    await flushPromises();
-
-    clickTestId("discussion-submit");
-    await flushPromises();
-
-    expect(stub.created).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-      "至少选择 2 位成员（当前 1 位）",
-    );
-  });
-
-  it("校验通过后按所选成员/主持人/轮次发起讨论，并把新讨论展开", async () => {
-    const stub = stubZen({ summaries: [], details: { "d-new": discussion({ id: "d-new" }) } });
-    await mountSection();
-
-    clickTestId("discussion-create");
-    await flushPromises();
-
-    const textarea = document.querySelector<HTMLTextAreaElement>("#discussion-topic")!;
-    textarea.value = "登录重构要不要拆 store";
-    textarea.dispatchEvent(new Event("input"));
-    memberCheckboxes()[0]!.click();
-    memberCheckboxes()[1]!.click();
-    await flushPromises();
-    // 第 2 位专家设为主持人
-    const hostButtons = [
-      ...document.querySelectorAll<HTMLButtonElement>('button[aria-label*="为主持人"]'),
-    ];
-    hostButtons[1]!.click();
-    await flushPromises();
-    buttonByText("3 轮").click();
-    await flushPromises();
-
-    clickTestId("discussion-submit");
-    await flushPromises();
-
-    expect(stub.created).toHaveBeenCalledTimes(1);
-    expect(stub.created.mock.calls[0]![0]).toMatchObject({
-      sessionId: SID,
-      topic: "登录重构要不要拆 store",
-      memberIds: ["e1", "e2"],
-      hostId: "e2",
-      rounds: 3,
-    });
-    // 新讨论直接展开（用 create 返回的整场，不再多拉一次）
-    expect(byTestId("discussion-detail")).toBeTruthy();
-    expect(document.body.textContent ?? "").toContain("登录重构要不要拆 store");
   });
 
   it("展开进行中的讨论：逐轮发言、失败原因，并可取消 / 提前结束", async () => {

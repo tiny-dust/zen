@@ -420,3 +420,6 @@ export function resolveSystemTerminalFont(): TerminalFontSettings {
     isNerdFont: isNerdFontFamily(primary),
   };
 }
+
+export { terminateAgentCommands, parseGroupPids, probeAgentCommandPids } from "./command-cleanup";
+export type { AgentCommandCleanupOptions } from "./command-cleanup";

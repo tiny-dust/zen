@@ -253,3 +253,19 @@ Zen 对齐 **Xiaomi MiMo Desktop** 的视觉语言：极致克制的单色调 + 
   - 空会话改为「欢迎区 + 输入框」整体居中：`ChatTimeline` 新增 `empty` 属性（空态不占满高度），`App.vue` 用 `messages/pendingApproval/pendingAsk` 派生，不再看运行状态（发送后消息即刻出现，自然回到底部输入框）。实测整组中心偏移 0。
   - `DESIGN.md` 直接替换旧规则：配色改 nomi graphite/light 语义表、圆角 6/8/10/14/20、正文 14px、控件高走 `--control-h-*`；删除「暖橙为唯一强调色」「6px 圆角」「28px 控件」等 MiMo 条款，暖橙降级为可选主题。
   - 补充 Layout 段（标题栏 44 / 轨道 52 / 面板 260 / 内容列 768 / 信息列 350 / 断点 1360）。
+
+### 统一 Tag（2026-12-10）
+
+运行界面的语义标签统一使用 `components/ui/tag/Tag.vue`；`Badge` 仅作同一实现的兼容导出。`StatusBadge`、`CapabilityBadge`、`FileTag` 可以映射语义、文件操作及颜色，不得另写几何样式。
+
+| size | 最小高度 | 水平内边距 | 字号 / 行高 | 图标框 | 间隔 |
+| --- | --- | --- | --- | --- | --- |
+| compact | 20px | 6px | 12px / 16px | 14px | 4px |
+| default | 24px | 6px | 12px / 16px | 14px | 4px |
+| attachment | 28px | 8px | 12px / 16px | 14px | 4px |
+
+- `#icon` 放图标；默认槽放标签文字；`#meta` 放大小、计数等附属信息。只截断 label，图标、meta 和 remove 不收缩。调用方可限定最大宽度和语义颜色，不覆盖高度、padding、字号、行高、图标尺寸或对齐。
+- 根与内容使用 inline-flex / align-items:center；文字行盒显式为 16px，内联根使用 vertical-align:middle。SVG 和文件图片均由组件归一为 14px，不继承标题/按钮/正文的字体尺寸。
+- `interactive` + `@activate` 提供主操作，`removable` + `@remove` 提供独立移除操作。两者为兄弟按钮，移除视觉 18px / 图标 12px，命中区域至少 24px。单一标签按钮可以用 `as="button"`。
+- 编辑器只通过 Vue render 挂载同一 Tag，保留外层 contenteditable=false 原子节点和隐藏源文本。不要把菜单文案或额外描述写进引用的 textContent；不要嵌套 FileLabel 行盒。
+- 导航、标签页、筛选触发器、工作流连接端口、状态点、无框文件行不属于 Tag；静态会话导出 HTML 也不引入 Vue 运行时。`tag-migration.test.ts` 检查运行界面的导入及样式边界。

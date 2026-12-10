@@ -64,6 +64,8 @@ export async function summarizeWithModel(
     messages,
     abortSignal: signal,
   });
+  // 摘要超时后即使供应商忽略 abort，迟到结果也不能再写入本轮用量。
+  if (signal?.aborted) return null;
   // 摘要请求的真实开销计入用量账本；失败/取消时拿不到 usage，自然不上报
   const usage = usageFromPart({ usage: result.usage });
   if (usage) {

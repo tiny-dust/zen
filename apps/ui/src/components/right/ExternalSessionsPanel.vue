@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import {
   IconAlertCircle as CircleAlert,
   IconBrain as Brain,
@@ -217,17 +218,23 @@ onUnmounted(() => {
       <span class="min-w-0 flex-1 truncate font-medium text-[var(--color-txt-strong)]">
         {{ t("panels.externalTitle") }}
       </span>
-      <span
+      <Tag
+            size="compact"
+            variant="secondary"
         v-if="runningId"
-        class="flex flex-none items-center gap-1 rounded-full bg-[var(--color-menu-active)] px-1.5 py-0.5 text-[11px] text-[var(--color-accent)]"
+        class="bg-[var(--color-menu-active)] text-[var(--color-accent)]"
         data-testid="external-running"
       >
-        <Loader2 class="size-3 animate-spin" aria-hidden="true" />
-        {{ t("panels.externalStatus.running") }}
-      </span>
-      <span
+            <template #icon>
+              <Loader2 class="size-3 animate-spin" aria-hidden="true" />
+            </template>
+            {{ t("panels.externalStatus.running") }}
+      </Tag>
+      <Tag
+            size="compact"
+            variant="secondary"
         v-if="capabilityBadge"
-        class="min-w-0 truncate rounded-full border border-[var(--color-line)] px-1.5 py-0.5 text-[11px]"
+        class="min-w-0 border border-[var(--color-line)]"
         :class="store.currentCapability?.resume === 'supported'
           ? 'text-[var(--color-accent)]'
           : 'text-[var(--color-dim)]'"
@@ -235,7 +242,7 @@ onUnmounted(() => {
         data-testid="external-capability"
       >
         {{ capabilityBadge }}
-      </span>
+      </Tag>
       <span class="ml-auto flex-none tabular-nums text-[var(--font-size-xs)] text-[var(--color-dim)]">
         {{ filtered.length }}
       </span>

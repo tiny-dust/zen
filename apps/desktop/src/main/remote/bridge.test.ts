@@ -430,7 +430,7 @@ describe("RemoteBridge", () => {
       askId: "a1", question: "选哪个？", options: ["A", "B"], allowFreeText: false, multiple: true, createdAt: expect.any(Number) } });
 
     socket.message({ type: "request", id: "answer", action: "ask.answer", sessionId: "s1", askId: "a1", answer: "A" });
-    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "answer", ok: true });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: "response", id: "answer", ok: true }));
     expect(resolveAsk).toHaveBeenCalledWith("s1", "a1", "A");
     sendEvent({ type: "ask_resolved", sessionId: "s1", askId: "a1", toolCallId: "t1", answer: "A" });
     expect(socket.sent.at(-1)).toEqual({ type: "ask.resolved", sessionId: "s1", askId: "a1", reason: "answered" });
@@ -446,6 +446,7 @@ describe("RemoteBridge", () => {
       question: "继续？", options: [], allowFreeText: true } });
     resolveAskResult = false;
     socket.message({ type: "request", id: "stale", action: "ask.answer", sessionId: "s1", askId: "a2", answer: "继续" });
+    await vi.waitFor(() => expect(socket.sent.at(-1)).toMatchObject({ id: "stale", ok: false }));
     expect(socket.sent.at(-2)).toEqual({ type: "ask.resolved", sessionId: "s1", askId: "a2", reason: "expired" });
     expect(socket.sent.at(-1)).toMatchObject({ id: "stale", ok: false, error: "ask expired" });
 
@@ -690,8 +691,8 @@ describe("RemoteBridge", () => {
   it("operate 放行归档与任务写动作各一次，失败原因原样回传", async () => {
     const socket = await ready("operate");
     socket.message({ type: "request", id: "arc", action: "sessions.archive", sessionId: "s1" });
-    expect(socket.sent.at(-1)).toEqual({ type: "response", id: "arc", ok: true,
-      data: { sessionId: "s1", archived: true } });
+    await vi.waitFor(()=>expect(socket.sent.at(-1)).toEqual({ type: "response", id: "arc", ok: true,
+      data: { sessionId: "s1", archived: true } }));
     expect(archiveSession).toHaveBeenCalledTimes(1);
     expect(archiveSession).toHaveBeenCalledWith("s1");
 

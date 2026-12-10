@@ -111,3 +111,11 @@ describe("useAgentServicesStore 详情展开", () => {
     expect(store.activeSessionCounts).toEqual({});
   });
 });
+
+it("服务详情仅包含指定会话（包含子 Agent），不会泄露其他会话", () => {
+  setActivePinia(createPinia());
+  const store = useAgentServicesStore();
+  store.items = [service("a"), { ...service("worker"), sessionId: "session-1::worker" }, { ...service("other"), sessionId: "session-2" }];
+  expect(store.itemsForSession("session-1").map((item) => item.id)).toEqual(["a", "worker"]);
+  expect(store.itemsForSession("")).toEqual([]);
+});

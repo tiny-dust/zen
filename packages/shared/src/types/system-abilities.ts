@@ -52,6 +52,13 @@ export interface CuaScreenSize {
   error?: string;
 }
 
+/** 桌面截图：受控缓存文件，图像宽高与主显示器 DIP 坐标一致。 */
+export interface CuaScreenshotResult extends CuaActionResult {
+  path?: string;
+  width?: number;
+  height?: number;
+}
+
 export type CuaMouseButton = "left" | "right" | "middle";
 
 /**
@@ -63,6 +70,8 @@ export interface CuaAgentBridge {
   status(): Promise<AbilityProbe>;
   /** 主显示器尺寸 */
   screenSize(): Promise<CuaScreenSize>;
+  /** 捕获主显示器，返回本地缓存路径；失败包含授权或环境错误 */
+  screenshot(): Promise<CuaScreenshotResult>;
   /** 移动鼠标到 (x, y) */
   mouseMove(x: number, y: number): Promise<CuaActionResult>;
   /** 点击鼠标；x/y 缺省在当前位置点击 */

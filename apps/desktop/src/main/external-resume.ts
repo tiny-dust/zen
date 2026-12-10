@@ -12,8 +12,10 @@ import type {
   ExternalSessionSummary,
 } from "@zen/shared";
 
-import { cliExecutionEnv, cliSearchPath, resolveOnPath, spawnCliProcess, type CliRun } from "./cli-runtime";
+import { createAutomaticMutationBridge } from "./workspace-auto-isolation";
+import { cliExecutionEnv, cliPermissionArgs, cliSearchPath, resolveOnPath, spawnCliProcess, type CliRun } from "./cli-runtime";
 import { findExternalSession, isResumableSessionId } from "./external-sessions";
+import { loadAgentSettings } from "./zen-dir";
 
 /**
  * 在厂商自己的会话里续聊：探测本机 CLI、按固定配方起子进程、登记运行与停止。
@@ -146,10 +148,14 @@ interface ActiveRun {
   stop: () => void;
   /** 已由 stop() 广播过 stopped，退出时不再补发 error */
   stopped: boolean;
+  done: CliRun["done"];
+  broadcast: (event: ExternalRunEvent) => void;
 }
 
 const activeById = new Map<string, ActiveRun>();
+const preparingIds = new Set<string>();
 const activeByRunId = new Map<string, ActiveRun>();
+let permissionRevision = 0;
 
 /** 首个输出前的等待上限 / 单次运行上限（测试可注入更短的值） */
 const FIRST_OUTPUT_MS = 90_000;
@@ -202,6 +208,7 @@ export async function sendExternalMessage(
   if (codexFast !== undefined && typeof codexFast !== "boolean") {
     return { error: "Codex Fast 选项无效" };
   }
+  const startedAtRevision = permissionRevision;
 
   const findSession = deps.findSession ?? findExternalSession;
   const session = await findSession(id);
@@ -229,34 +236,54 @@ export async function sendExternalMessage(
   if (codexFast && session.client !== "codex") {
     return { error: "仅 Codex CLI 支持续聊 Fast" };
   }
-  const args = buildResumeArgs(session.client, session.sessionId, message, codexFast);
-  if (!args) {
+  const resumeArgs = buildResumeArgs(session.client, session.sessionId, message, codexFast);
+  if (!resumeArgs) {
     return { error: "该客户端暂不支持用会话 ID 续聊", blocked: "unsupported" };
   }
+  let args: string[];
+  try {
+    const settings = await loadAgentSettings();
+    args = [...cliPermissionArgs(session.client, settings.permissionMode), ...resumeArgs];
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error), blocked: "unsupported" };
+  }
 
-  if (activeById.has(id)) {
+  if (activeById.has(id) || preparingIds.has(id)) {
     return { error: "该会话正在运行" };
   }
 
+  preparingIds.add(id);
   const runId = randomUUID();
   let run: CliRun;
   let sawOutput = false;
+  const mutationBridge = createAutomaticMutationBridge(`external:${id}`, session.cwd || homedir());
+  let mutationToken: string | undefined;
   try {
+    const prepared = await mutationBridge.prepare([session.cwd || homedir()], "command");
+    mutationToken = prepared.token;
+    if (permissionRevision !== startedAtRevision) {
+      throw new Error("权限模式已更改，旧权限下准备的续聊已取消，请重新发送。");
+    }
     run = spawnCliProcess({
       path: capability.path,
       args,
       // 会话目录解析不出时落到用户主目录，不让 cwd 成为失败点
-      cwd: session.cwd || homedir(),
+      cwd: prepared.cwd || session.cwd || homedir(),
       onDelta: (text) => {
         sawOutput = true;
         broadcast({ id, runId, type: "delta", text });
       },
     });
   } catch (error) {
+    preparingIds.delete(id);
+    if (mutationToken) await mutationBridge.finish(mutationToken, false);
+    await mutationBridge.complete();
     return { error: error instanceof Error ? error.message : String(error) };
   }
 
-  const entry: ActiveRun = { id, runId, stop: run.stop, stopped: false };
+  const authorizedToken = mutationToken;
+  const entry: ActiveRun = { id, runId, stop: run.stop, stopped: false, done: run.done, broadcast };
+  preparingIds.delete(id);
   activeById.set(id, entry);
   activeByRunId.set(runId, entry);
   broadcast({ id, runId, type: "started" });
@@ -290,20 +317,27 @@ export async function sendExternalMessage(
   };
 
   void run.done
-    .then((result) => {
+    .then(async (result) => {
+      await mutationBridge.finish(authorizedToken, result.ok && !entry.stopped, run.pid);
+      const reconciliation = await mutationBridge.complete();
       clearTimers();
       activeById.delete(id);
       activeByRunId.delete(runId);
       if (entry.stopped) {
         return;
       }
-      if (result.ok) {
+      if (reconciliation.conflicts.length) {
+        broadcast({ id, runId, type: "error", error: `自动回迁冲突，改动已保留：${reconciliation.conflicts.join("；")}` });
+      } else if (result.ok) {
         broadcast({ id, runId, type: "done" });
       } else {
         broadcast({ id, runId, type: "error", error: result.error ?? "运行失败" });
       }
     })
-    .catch(() => {
+    .catch(async (error: unknown) => {
+      if (run.pid) await mutationBridge.finish(authorizedToken, false, run.pid).catch(() => undefined);
+      await mutationBridge.complete().catch(() => undefined);
+      broadcast({ id, runId, type: "error", error: error instanceof Error ? error.message : String(error) });
       // 终止流程自身出错也要清理登记表，避免会话被永久占住
       clearTimers();
       activeById.delete(id);
@@ -323,4 +357,12 @@ export function stopExternalRun(runId: string, broadcast: (event: ExternalRunEve
   entry.stop();
   broadcast({ id: entry.id, runId, type: "stopped" });
   return true;
+}
+
+/** 外部 CLI 权限固定在启动参数中；切换后终止旧进程，待准备请求也不能继续启动。 */
+export async function stopExternalRunsForPermissionChange(): Promise<void> {
+  permissionRevision += 1;
+  const entries = [...activeByRunId.values()];
+  for (const entry of entries) stopExternalRun(entry.runId, entry.broadcast);
+  await Promise.all(entries.map(entry => entry.done));
 }

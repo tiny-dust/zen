@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tag } from "@/components/ui/tag";
 import type { RemoteWorkAutoAdvance, RemoteWorkMemoryList } from "@zen/shared";
 import { IconChevronRight as ChevronRight, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { computed, shallowRef, useTemplateRef, watch } from "vue";
@@ -418,15 +419,15 @@ function onTouchEnd() {
                   <span class="remote-task-title">{{ item.title || workCopy.untitled }}</span>
                   <span class="remote-task-meta">
                     <span class="remote-work-status">{{ workStatusText(item.status) }}</span>
-                    <span class="remote-work-kind">{{ kindText(item.kind) }}</span>
+                    <Tag variant="outline" class="remote-work-kind">{{ kindText(item.kind) }}</Tag>
                     <!-- 上游状态：读到工单状态才显示；离开允许状态只换颜色，不写成完成/失败 -->
-                    <span
+                    <Tag variant="outline"
                       v-if="upstreamBadgeText(item.upstreamStatus)"
                       class="remote-work-upstream"
                       :class="{ 'is-inactive': item.upstreamActive === false }"
                       data-upstream-status
                       :data-upstream-active="item.upstreamActive === false ? 'false' : item.upstreamActive === true ? 'true' : 'unknown'"
-                    >{{ upstreamBadgeText(item.upstreamStatus) }}</span>
+                    >{{ upstreamBadgeText(item.upstreamStatus) }}</Tag>
                     <template v-if="item.ownerName">
                       <span aria-hidden="true">·</span>
                       <span>{{ item.ownerName }}</span>
@@ -472,8 +473,8 @@ function onTouchEnd() {
         <p class="remote-context-eyebrow">{{ copy.detailTitle }}</p>
         <h2 class="remote-task-detail-title">{{ detailTask.title || copy.untitled }}</h2>
         <div class="remote-task-badges">
-          <span class="remote-task-badge">{{ statusText(detailTask.status) }}</span>
-          <span class="remote-task-badge">{{ copy.planLabel }}：{{ planText(planState) }}</span>
+          <Tag variant="outline" class="remote-task-badge">{{ statusText(detailTask.status) }}</Tag>
+          <Tag variant="outline" class="remote-task-badge">{{ copy.planLabel }}：{{ planText(planState) }}</Tag>
         </div>
       </header>
 
@@ -519,16 +520,16 @@ function onTouchEnd() {
         <p class="remote-context-eyebrow">{{ workCopy.detailTitle }}</p>
         <h2 class="remote-task-detail-title">{{ workItem.title || workCopy.untitled }}</h2>
         <div class="remote-task-badges">
-          <span class="remote-task-badge">{{ workStatusText(workItem.status) }}</span>
-          <span class="remote-task-badge">{{ workCopy.kindLabel }}：{{ kindLabel }}</span>
-          <span
+          <Tag variant="outline" class="remote-task-badge">{{ workStatusText(workItem.status) }}</Tag>
+          <Tag variant="outline" class="remote-task-badge">{{ workCopy.kindLabel }}：{{ kindLabel }}</Tag>
+          <Tag variant="outline"
             v-if="upstreamBadgeText(workItem.upstreamStatus)"
             class="remote-task-badge remote-work-upstream"
             :class="{ 'is-inactive': workItem.upstreamActive === false }"
             data-upstream-status
             :data-upstream-active="workItem.upstreamActive === false ? 'false' : workItem.upstreamActive === true ? 'true' : 'unknown'"
-          >{{ upstreamBadgeText(workItem.upstreamStatus) }}</span>
-          <span v-if="workSession" class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</span>
+          >{{ upstreamBadgeText(workItem.upstreamStatus) }}</Tag>
+          <Tag variant="outline" v-if="workSession" class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</Tag>
         </div>
       </header>
 
@@ -564,7 +565,7 @@ function onTouchEnd() {
         <ul v-else class="remote-work-source-list">
           <li v-for="(source, index) in workItem.sources" :key="index" class="remote-work-source">
             <p class="remote-work-source-head">
-              <span class="remote-task-badge remote-work-source-kind">{{ sourceKindText(source.kind) }}</span>
+              <Tag variant="outline" class="remote-task-badge remote-work-source-kind">{{ sourceKindText(source.kind) }}</Tag>
               <span class="remote-work-source-name">{{ source.name }}</span>
               <span v-if="timeText(source.sentAt)" class="remote-task-time">{{ timeText(source.sentAt) }}</span>
             </p>
@@ -579,7 +580,7 @@ function onTouchEnd() {
         <p v-if="!workSession" class="remote-task-note">{{ workCopy.sessionNone }}</p>
         <template v-else>
           <p class="remote-work-session-line">
-            <span class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</span>
+            <Tag variant="outline" class="remote-task-badge remote-work-session-state">{{ workSessionStateText(workSession.state) }}</Tag>
             <span v-if="workSession.title" class="remote-work-session-title">{{ workSession.title }}</span>
             <span v-if="timeText(workSession.lastActivityAt)" class="remote-task-time">{{ timeText(workSession.lastActivityAt) }}</span>
           </p>
@@ -681,7 +682,7 @@ function onTouchEnd() {
 .remote-task-detail-head { display: flex; flex-direction: column; gap: 6px; }
 .remote-task-detail-title { margin: 0; color: var(--color-txt-strong); font-size: 19px; font-weight: 650; letter-spacing: -.02em; line-height: 1.4; }
 .remote-task-badges { display: flex; flex-wrap: wrap; gap: 6px; }
-.remote-task-badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 10px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-mut); font-size: 12px; }
+.remote-task-badge { color: var(--color-mut); }
 .remote-task-gate { margin: 0; padding: 10px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); color: var(--color-txt-strong); font-size: 13px; line-height: 1.6; }
 .remote-task-note { margin: 0; color: var(--color-mut); font-size: 12px; }
 .remote-task-facts { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 14px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-side); }
@@ -697,10 +698,9 @@ function onTouchEnd() {
 .remote-work-auto-line { margin: 0; color: var(--color-mut); font-size: 12px; line-height: 1.6; }
 .remote-work-auto-note { margin: 2px 0 0; color: var(--color-accent-2); font-size: 12px; line-height: 1.6; }
 .remote-work-status { color: var(--color-mut); }
-.remote-work-kind { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-mut); font-size: 11px; }
+.remote-work-kind { color: var(--color-mut); }
 /* 上游状态徽标：默认沿用普通徽标色；离开允许状态只换描边与文字色，不说成完成/失败 */
-.remote-work-upstream { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-mut); font-size: 11px; }
-.remote-task-badge.remote-work-upstream { min-height: 24px; padding: 2px 10px; font-size: 12px; }
+.remote-work-upstream { color: var(--color-mut); }
 .remote-work-upstream.is-inactive { border-color: var(--color-accent-2); color: var(--color-accent-2); }
 .remote-work-reason { color: var(--color-accent-2); font-size: 12px; }
 .remote-work-session-flag { color: var(--color-mut); }

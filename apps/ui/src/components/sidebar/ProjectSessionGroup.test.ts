@@ -3,6 +3,9 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import ProjectSessionGroup from "@/components/sidebar/ProjectSessionGroup.vue";
+import { useWorkbenchPageStore } from "@/stores/workbench-page";
+import { useRightPanelStore } from "@/stores/right-panel";
+import { useWorkspaceStore } from "@/stores/workspace";
 import SessionRow from "@/components/sidebar/SessionRow.vue";
 import { useAgentServicesStore } from "@/stores/agent-services";
 import { useSessionStatusStore } from "@/stores/session-status";
@@ -315,7 +318,7 @@ describe("ProjectSessionGroup 右键菜单", () => {
 
     const items = wrapper.findAll(".menu-item");
     // 新建会话 / 取消置顶 / 重命名 / 复制路径 / 显示 / 删除工作区
-    expect(items).toHaveLength(6);
+    expect(items).toHaveLength(7);
     expect(wrapper.text()).toContain("在访达中显示");
     expect(wrapper.text()).toContain("取消置顶");
 
@@ -323,7 +326,7 @@ describe("ProjectSessionGroup 右键菜单", () => {
     await items[2]!.trigger("click"); // 重命名
     await items[3]!.trigger("click"); // 复制路径
     await items[4]!.trigger("click"); // 在访达中显示
-    await items[5]!.trigger("click"); // 删除工作区
+    await items[6]!.trigger("click"); // 删除工作区
 
     expect(wrapper.emitted("pin-workspace")).toHaveLength(1);
     expect(wrapper.emitted("rename")).toHaveLength(1);
@@ -332,4 +335,17 @@ describe("ProjectSessionGroup 右键菜单", () => {
     expect(wrapper.emitted("delete-workspace")).toHaveLength(1);
     wrapper.unmount();
   });
+});
+
+it("从工作区菜单打开独立管理目标，不切换当前工作区", async () => {
+  const workspace = useWorkspaceStore(pinia);
+  workspace.activeId = "chat-workspace";
+  const wrapper = mountGroup();
+  const item = wrapper.findAll(".menu-item").find((entry) => entry.text().includes("管理工作区"));
+  await item!.trigger("click");
+  expect(useWorkbenchPageStore(pinia).workspaceId).toBe("ws-1");
+  expect(useWorkbenchPageStore(pinia).page).toBe("chat");
+  expect(useRightPanelStore(pinia).activeTab?.kind).toBe("workspace");
+  expect(workspace.activeId).toBe("chat-workspace");
+  wrapper.unmount();
 });

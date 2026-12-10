@@ -4,7 +4,7 @@ import { computed, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Response } from "@/components/ai-elements/response";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import {
   Dialog,
   DialogDescription,
@@ -245,20 +245,21 @@ function breathClass(item: SkillUsageItem): string {
         <!-- 技能 tag：点击弹出技能文件列表 -->
         <Popover v-if="item.kind === 'skill'" @update:open="(open: boolean) => open && ensureFiles(item)">
           <PopoverTrigger as-child>
-            <button
+            <Tag
+              as="button"
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--color-line)] bg-[var(--color-chip-bg)] px-2 py-[3px] text-[11px] text-[var(--color-mut)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-txt-strong)]"
+              variant="outline"
+              class="max-w-[220px] cursor-pointer bg-[var(--color-chip-bg)] text-[var(--color-mut)] hover:border-[var(--color-accent)] hover:text-[var(--color-txt-strong)]"
               :class="[item.running ? 'text-[var(--color-txt-strong)]' : '', breathClass(item)]"
               :title="tooltip(item)"
             >
-              <Loader2 v-if="item.running" class="size-3 animate-spin" aria-hidden="true" />
-              <Sparkles v-else class="size-3" aria-hidden="true" />
-              <span class="max-w-[160px] truncate leading-none">{{ item.name }}</span>
-              <span
-                v-if="item.calls > 1"
-                class="text-[10px] leading-none text-[var(--color-dim)]"
-              >×{{ item.calls }}</span>
-            </button>
+              <template #icon>
+                <Loader2 v-if="item.running" class="animate-spin" aria-hidden="true" />
+                <Sparkles v-else aria-hidden="true" />
+              </template>
+              {{ item.name }}
+              <template v-if="item.calls > 1" #meta>×{{ item.calls }}</template>
+            </Tag>
           </PopoverTrigger>
           <PopoverContent align="start" class="w-80 p-0">
             <div
@@ -316,11 +317,11 @@ function breathClass(item: SkillUsageItem): string {
                         <FileText class="size-3.5 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
                         <span class="min-w-0 flex-1 truncate text-[var(--color-txt)]">{{ file.path }}</span>
                         <span class="shrink-0 text-[10px] text-[var(--color-dim)]">{{ formatSize(file.size) }}</span>
-                        <Badge
+                        <Tag
                           v-if="file.path === 'SKILL.md'"
                           variant="secondary"
-                          class="h-4 shrink-0 px-1.5 text-[10px]"
-                        >{{ t("chat.usage.injected") }}</Badge>
+                          size="compact"
+                        >{{ t("chat.usage.injected") }}</Tag>
                         <ChevronRight
                           class="size-3 shrink-0 text-[var(--color-dim)] opacity-0 transition-opacity group-hover:opacity-100"
                           aria-hidden="true"
@@ -368,20 +369,20 @@ function breathClass(item: SkillUsageItem): string {
             </div>
           </PopoverContent>
         </Popover>
-        <span
+        <Tag
           v-else
-          class="inline-flex items-center gap-1 rounded-full border border-[var(--color-line)] bg-[var(--color-chip-bg)] px-2 py-[3px] text-[11px] text-[var(--color-mut)]"
+          variant="outline"
+          class="max-w-[220px] bg-[var(--color-chip-bg)] text-[var(--color-mut)]"
           :class="[item.running ? 'text-[var(--color-txt-strong)]' : '', breathClass(item)]"
           :title="tooltip(item)"
         >
-          <Loader2 v-if="item.running" class="size-3 animate-spin" aria-hidden="true" />
-          <Plug v-else class="size-3" aria-hidden="true" />
-          <span class="max-w-[160px] truncate leading-none">{{ item.name }}</span>
-          <span
-            v-if="item.calls > 1"
-            class="text-[10px] leading-none text-[var(--color-dim)]"
-          >×{{ item.calls }}</span>
-        </span>
+          <template #icon>
+            <Loader2 v-if="item.running" class="animate-spin" aria-hidden="true" />
+            <Plug v-else aria-hidden="true" />
+          </template>
+          {{ item.name }}
+          <template v-if="item.calls > 1" #meta>×{{ item.calls }}</template>
+        </Tag>
       </template>
     </TransitionGroup>
 

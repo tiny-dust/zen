@@ -1,10 +1,18 @@
 import { ipcRenderer } from "electron";
 
-import type { CreateDiscussionInput, Discussion, DiscussionSummary } from "@zen/shared";
-import { DISCUSSION_UPDATED_CHANNEL } from "@zen/shared";
+import type { CreateDiscussionInput, Discussion, DiscussionSummary, SessionTeam } from "@zen/shared";
+import { DISCUSSION_UPDATED_CHANNEL, SESSION_TEAM_UPDATED_CHANNEL } from "@zen/shared";
 
 export const discussionsApi = {
   discussions: {
+    listTeams(sessionId: string): Promise<SessionTeam[]> {
+      return ipcRenderer.invoke("discussions:list-teams", sessionId);
+    },
+    onTeamUpdated(handler: (team: SessionTeam) => void): () => void {
+      const listener = (_event: unknown, team: SessionTeam) => handler(team);
+      ipcRenderer.on(SESSION_TEAM_UPDATED_CHANNEL, listener);
+      return () => ipcRenderer.removeListener(SESSION_TEAM_UPDATED_CHANNEL, listener);
+    },
     create(input: CreateDiscussionInput): Promise<Discussion> {
       return ipcRenderer.invoke("discussions:create", input);
     },

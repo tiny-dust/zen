@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { IconGitBranch as GitBranch } from "@tabler/icons-vue";
+import { IconGitBranch as GitBranch, IconExternalLink as ExternalLink } from "@tabler/icons-vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
+import { openAppLink } from "@/lib/browser-element";
 import { useGitStore } from "@/stores/git";
 
 /**
  * Git 面板「当前分支」卡（Antumi 式面板头）：
- * 分支名 + 改动数 / 上游领先落后，第二行展示上游分支（origin/xxx）。
+ * 分支名 + 改动数 / 上游领先落后，第二行展示上游分支（origin/xxx），存在 PR 时再补一行链接。
  * 只取真实字段：后端仅在配置了 upstream 时给 ahead/behind（可能是 0），
  * 缺失时箭头与上游行都不渲染，不猜 remote 名。
  */
@@ -36,6 +37,9 @@ const upstream = computed(() => {
   );
   return match?.name ?? "";
 });
+
+/** 当前分支关联的 PR（后端查不到时为 null） */
+const pullRequest = computed(() => gitStore.pullRequest);
 </script>
 
 <template>
@@ -81,5 +85,19 @@ const upstream = computed(() => {
     >
       {{ upstream }}
     </p>
+    <a
+      v-if="pullRequest"
+      class="m-0 flex min-w-0 items-center gap-1 pl-5 text-[10px] text-[var(--color-link)] hover:underline"
+      :href="pullRequest.url"
+      :title="pullRequest.title"
+      target="_blank"
+      rel="noreferrer"
+      @click.prevent.stop="openAppLink(pullRequest.url)"
+    >
+      <ExternalLink class="size-3 flex-none" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate">
+        PR #{{ pullRequest.number }} · {{ pullRequest.title }}
+      </span>
+    </a>
   </section>
 </template>

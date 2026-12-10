@@ -4,6 +4,7 @@ import { createApp, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dedupeFileNames, useComposerFiles } from "@/composables/useComposerFiles";
+import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import type { ComposerAttachment } from "@/stores/chat-types";
 
@@ -65,16 +66,17 @@ function mountFiles(initial: ComposerAttachment[] = []) {
   const attachments = storeToRefs(useChatStore()).attachments;
   attachments.value = initial;
   let files: ReturnType<typeof useComposerFiles> | undefined;
+  const onFilesAdded = vi.fn();
   const app = createApp({
     setup() {
-      files = useComposerFiles({ attachments, insertAtCaret: vi.fn(), insertAtPoint: vi.fn(() => false) });
+      files = useComposerFiles({ attachments, onFilesAdded });
       return () => null;
     },
   });
   app.mount(document.createElement("div"));
   apps.push(app);
   if (!files) throw new Error("useComposerFiles did not mount");
-  return { files, attachments, app };
+  return { files, attachments, app, onFilesAdded };
 }
 
 function pathAttachment(name = "photo.png", path = "/cache/photo.png"): ComposerAttachment {
@@ -160,4 +162,74 @@ describe("useComposerFiles 草稿图片预览", () => {
     await flushPromises();
     expect(files.imageUrls.value.size).toBe(0);
   });
+});
+
+
+describe("useComposerFiles external attachments", () => {
+  it.each(["picker", "paste", "drop"] as const)("%s adds tray metadata without changing the existing draft", async source => {
+    const { files, attachments, onFilesAdded } = mountFiles();
+    const chat = useChatStore();
+    chat.input = "Keep this draft and caret";
+    const file = fileOf("notes.txt", "text/plain");
+    const preventDefault = vi.fn();
+    if (source === "picker") await files.onPickFiles({ target: { files: [file], value: "selected" } } as unknown as Event);
+    if (source === "paste") await files.onPaste({ clipboardData: { files: [file] }, preventDefault } as unknown as ClipboardEvent);
+    if (source === "drop") await files.onDrop({ dataTransfer: { files: [file] }, preventDefault } as unknown as DragEvent);
+    expect(chat.input).toBe("Keep this draft and caret");
+    expect(attachments.value).toHaveLength(1);
+    expect(attachments.value[0]).toMatchObject({ name: "notes.txt", path: "/cache/photo.png", isImage: false });
+    expect(onFilesAdded).toHaveBeenCalledExactlyOnceWith(source);
+    if (source !== "picker") expect(preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it("leaves internal text/path drags to the editor", async () => {
+    const { files, attachments, onFilesAdded } = mountFiles();
+    const preventDefault = vi.fn();
+    await files.onDrop({ dataTransfer: { files: [], types: ["text/plain"], getData: () => "$src/main.ts" }, preventDefault } as unknown as DragEvent);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(attachments.value).toEqual([]);
+    expect(onFilesAdded).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["paste", "drop"] as const)("does not attach or focus a new session when an asynchronous %s completes late", async source => {
+  const chat = useChatStore(); chat.sessionId = "session-A";
+  const { files, attachments, onFilesAdded } = mountFiles();
+  let complete: (result: { ok: boolean; path: string }) => void = () => undefined;
+  Object.assign(window.zen!, { pathForFile: () => "", cache: { savePaste: vi.fn(() => new Promise(resolve => { complete = resolve; })) } });
+  const file = fileOf("notes.txt", "text/plain");
+  const task = source === "paste"
+    ? files.onPaste({ clipboardData: { files: [file] }, preventDefault: vi.fn() } as unknown as ClipboardEvent)
+    : files.onDrop({ dataTransfer: { files: [file] }, preventDefault: vi.fn() } as unknown as DragEvent);
+  await flushPromises();
+  chat.sessionId = "session-B";
+  chat.input = "New session draft";
+  complete({ ok: true, path: "/cache/late.txt" }); await task;
+  expect(attachments.value).toEqual([]);
+  expect(chat.input).toBe("New session draft");
+  expect(onFilesAdded).not.toHaveBeenCalled();
+});
+
+
+it("keeps a native file-picker result bound to the session that opened it", async () => {
+  const chat = useChatStore(); chat.sessionId = "session-A";
+  const { files, attachments, onFilesAdded } = mountFiles();
+  vi.spyOn(useBrowserStore(), "beginFileDialog").mockResolvedValue(async () => undefined);
+  files.fileInputEl.value = document.createElement("input");
+  files.openFilePicker(); await flushPromises();
+  chat.sessionId = "session-B";
+  await files.onPickFiles({ target: { files: [fileOf("late.txt", "text/plain")], value: "picked" } } as unknown as Event);
+  expect(attachments.value).toEqual([]); expect(onFilesAdded).not.toHaveBeenCalled();
+});
+
+it("discards a pending file when its workspace changed and came back before IO completed", async () => {
+  const chat = useChatStore(); chat.sessionId = "session-A"; chat.sessionWorkspaceId = "workspace-A";
+  const { files, attachments, onFilesAdded } = mountFiles();
+  let complete: (result: { ok: boolean; path: string }) => void = () => undefined;
+  Object.assign(window.zen!, { pathForFile: () => "", cache: { savePaste: vi.fn(() => new Promise(resolve => { complete = resolve; })) } });
+  const task = files.onPaste({ clipboardData: { files: [fileOf("late.txt", "text/plain")] }, preventDefault: vi.fn() } as unknown as ClipboardEvent);
+  await flushPromises();
+  chat.sessionWorkspaceId = "workspace-B"; chat.sessionWorkspaceId = "workspace-A";
+  complete({ ok: true, path: "/cache/late.txt" }); await task;
+  expect(attachments.value).toEqual([]); expect(onFilesAdded).not.toHaveBeenCalled();
 });

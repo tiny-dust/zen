@@ -50,4 +50,21 @@ describe("SkillUsageTags 技能 tag", () => {
     ]);
     expect(wrapper.find("button.skill-tag-extra").exists()).toBe(false);
   });
+  it("技能和 MCP 共用图标、单行标签与调用次数结构", async () => {
+    const store = useSkillUsageStore();
+    store.noteSkills("s1", ["ponytail"]);
+    store.noteToolStart("s1", "mcp__filesystem__read", {});
+    store.noteToolEnd("s1", "mcp__filesystem__read", true, {});
+    store.noteToolStart("s1", "mcp__filesystem__read", {});
+    const wrapper = mount(SkillUsageTags);
+    const tags = wrapper.findAll(".zen-tag");
+    expect(tags).toHaveLength(2);
+    expect(tags.every(tag => tag.findAll(".zen-tag__icon").length === 1)).toBe(true);
+    expect(tags.every(tag => tag.findAll(".zen-tag__label").length === 1)).toBe(true);
+    const mcp = tags.find(tag => tag.get(".zen-tag__label").text() === "filesystem");
+    expect(mcp?.get(".zen-tag__meta").text()).toBe("×2");
+    expect(mcp?.find("svg.animate-spin").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
 });

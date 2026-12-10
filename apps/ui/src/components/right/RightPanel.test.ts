@@ -21,3 +21,12 @@ describe("RightPanel 面板本体", () => {
     wrapper.unmount();
   });
 });
+
+it("renders workspace management as right-side content with its independent target", () => {
+  const panel = useRightPanelStore(); panel.openWorkspace("workspace-A");
+  const wrapper = shallowMount(RightPanel);
+  expect(wrapper.get('[role="tabpanel"]').attributes("id")).toBe("panel-content-workspace");
+  expect(wrapper.getComponent({ name: "WorkspaceManagementPanel" }).props("workspaceId")).toBe("workspace-A");
+  expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
+  wrapper.unmount();
+});

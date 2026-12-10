@@ -132,6 +132,10 @@ async function submit() {
   }
   draft.value = "";
   draftDirty = false;
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
   scrollToBottom(true);
 }
 
@@ -210,6 +214,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   flushDraft();
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
   unbindStream?.();
   unbindStream = null;
 });

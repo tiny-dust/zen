@@ -4,7 +4,7 @@ import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { onMounted, ref } from "vue";
 
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { skillSourceLabel } from "@/lib/skill-source";
@@ -17,6 +17,7 @@ const { t } = useI18n();
 const agentStore = useAgentStore();
 const { skills, settings } = storeToRefs(agentStore);
 const newSkillPath = ref("");
+const errorMessage = ref("");
 
 const SKILL_SYSTEM_DIRS = [
   { path: "~/.zen/skills", label: "Vela 技能" },
@@ -25,36 +26,49 @@ const SKILL_SYSTEM_DIRS = [
 ];
 
 onMounted(() => {
-  void agentStore.refreshSkills();
+  void refreshSkills();
 });
 
-async function addSkillPath() {
-  const picked = await agentStore.pickDirectory();
-  const path = (picked ?? newSkillPath.value).trim();
-  if (!path || settings.value.skillExtraPaths.includes(path)) {
-    return;
+async function refreshSkills() {
+  errorMessage.value = "";
+  try {
+    await agentStore.refreshSkills();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error);
   }
-  await agentStore.updateSettings({
-    skillExtraPaths: [...settings.value.skillExtraPaths, path],
-  });
-  newSkillPath.value = "";
-  await agentStore.refreshSkills();
+}
+
+async function addSkillPath() {
+  errorMessage.value = "";
+  try {
+    const path = (newSkillPath.value.trim() || await agentStore.pickDirectory() || "").trim();
+    if (!path || settings.value.skillExtraPaths.includes(path)) return;
+    await agentStore.updateSettings({ skillExtraPaths: [...settings.value.skillExtraPaths, path] });
+    newSkillPath.value = "";
+    await refreshSkills();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error);
+  }
 }
 
 async function removeSkillPath(path: string) {
-  await agentStore.updateSettings({
-    skillExtraPaths: settings.value.skillExtraPaths.filter((item) => item !== path),
-  });
-  await agentStore.refreshSkills();
+  errorMessage.value = "";
+  try {
+    await agentStore.updateSettings({ skillExtraPaths: settings.value.skillExtraPaths.filter((item) => item !== path) });
+    await refreshSkills();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error);
+  }
 }
 </script>
 
 <template>
   <div class="flex flex-col gap-5">
+    <p v-if="errorMessage" role="alert" class="m-0 text-[12px] text-[var(--color-danger-fg)]">{{ errorMessage }}</p>
     <section class="flex flex-col gap-2.5">
       <div class="flex items-center justify-between gap-2">
         <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.skills.title") }}</h3>
-        <Button variant="ghost" size="sm" @click="agentStore.refreshSkills()">
+        <Button variant="ghost" size="sm" @click="refreshSkills">
           <RefreshCw :size="13" data-icon="inline-start" />{{ t("settings.skills.rescan") }}
         </Button>
       </div>
@@ -62,9 +76,10 @@ async function removeSkillPath(path: string) {
         {{ t("settings.skills.desc") }}
       </p>
       <div class="flex flex-wrap gap-1.5">
-        <Badge v-for="dir in SKILL_SYSTEM_DIRS" :key="dir.path" variant="outline">
-          <FolderOpen :size="11" data-icon="inline-start" />{{ dir.path }}
-        </Badge>
+        <Tag size="compact" v-for="dir in SKILL_SYSTEM_DIRS" :key="dir.path" variant="outline">
+          <template #icon><FolderOpen /></template>
+          {{ dir.path }}
+        </Tag>
       </div>
 
       <div v-if="skills.length" class="flex flex-col gap-1.5">
@@ -77,9 +92,9 @@ async function removeSkillPath(path: string) {
             <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
               {{ skill.name }}
             </span>
-            <Badge variant="secondary" class="text-[10px]">
+            <Tag size="compact" variant="secondary">
               {{ skillSourceLabel(skill) }}
-            </Badge>
+            </Tag>
           </div>
           <p v-if="skill.description" class="m-0 mt-0.5 line-clamp-2 text-[11px] text-[var(--color-mut)]">
             {{ skill.description }}

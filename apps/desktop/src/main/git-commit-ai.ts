@@ -246,12 +246,15 @@ function toCommitMessage(raw: string): string {
 export async function generateAiMessage(
   workdir: string,
   model?: CompletionModel,
+  paths?: string[],
 ): Promise<string> {
+  const scope = paths?.length ? ["--", ...paths] : [];
+  const literal = paths?.length ? ["--literal-pathspecs"] : [];
   const [diffStat, numstat, status, diffBody, historyRaw] = await Promise.all([
-    git(workdir, ["diff", "HEAD", "--stat"]).catch(() => ""),
-    git(workdir, ["diff", "HEAD", "--numstat"]).catch(() => ""),
-    git(workdir, ["status", "--porcelain"]).catch(() => ""),
-    git(workdir, ["diff", "HEAD", "--no-color", "-U1"]).catch(() => ""),
+    git(workdir, [...literal, "diff", "HEAD", "--stat", ...scope]).catch(() => ""),
+    git(workdir, [...literal, "diff", "HEAD", "--numstat", ...scope]).catch(() => ""),
+    git(workdir, [...literal, "status", "--porcelain", ...scope]).catch(() => ""),
+    git(workdir, [...literal, "diff", "HEAD", "--no-color", "-U1", ...scope]).catch(() => ""),
     git(workdir, ["log", "-n", "5", "--pretty=format:---%n%B"]).catch(() => ""),
   ]);
   const files = status
@@ -311,11 +314,10 @@ export async function generateAiMessage(
 }
 
 /** AI 不可用时的确定性兜底 commit message，保证提交链路不会因空 message 失败 */
-export async function fallbackCommitMessage(workdir: string): Promise<string> {
-  const status = await git(workdir, ["status", "--porcelain"]).catch(() => "");
+export async function fallbackCommitMessage(workdir: string, onlyPaths?: string[]): Promise<string> {
+  const status = await git(workdir, [...(onlyPaths?.length ? ["--literal-pathspecs"] : []), "status", "--porcelain", ...(onlyPaths?.length ? ["--", ...onlyPaths] : [])]).catch(() => "");
   const paths = status
     .split("\n")
-    .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
       const path = line.slice(3);
