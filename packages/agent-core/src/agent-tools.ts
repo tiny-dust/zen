@@ -13,8 +13,6 @@ import {
   formatSnapshotForPrompt,
 } from "@zen/tools-browser";
 import {
-  inspectImageFile,
-  readImageBase64,
   editWorkspaceFile,
   listWorkspaceDir,
   readWorkspaceFile,
@@ -41,6 +39,7 @@ import { runWebFetch } from "./agent-webfetch";
 import { searchWeb } from "./agent-websearch";
 import { truncateOutput } from "./agent-model";
 import { isInspectionCommand } from "./command-inspection";
+import { createCuaTools } from "./cua-tools";
 
 /** 工具文本结果统一输出上限：避免大输出每步重复挤占上下文 */
 export const MAX_TOOL_RESULT_CHARS = 30_000;
@@ -1037,83 +1036,7 @@ export function buildToolSet(
     });
   }
 
-  // CUA 桌面自动化（desktop 注入 cuaBridge 时注册；权限系统按 exec 风险逐次确认）
-  const cuaBridge = config.cuaBridge;
-  if (cuaBridge) {
-    toolSet.cuaStatus = tool({
-      description:
-        "Check desktop automation availability (backend: macOS CGEvent tool / Windows PowerShell / Linux xdotool).",
-      inputSchema: z.object({}),
-      execute: async () => cuaBridge.status(),
-    });
-    toolSet.cuaScreenshot = tool({
-      description:
-        "Capture the primary display before choosing mouse coordinates and after an action to verify its effect. " +
-        "Screenshot pixels match the DIP coordinates used by CUA tools. " +
-        (protocolCarriesToolImages(config.protocol)
-          ? "The screenshot is attached as an image to this tool result."
-          : "This model protocol cannot receive images in tool results; the returned path alone does not let you see the desktop."),
-      inputSchema: z.object({}),
-      execute: async () => cuaBridge.screenshot(),
-      toModelOutput: async ({ output }) => {
-        if (!output.ok || !output.path) return { type: "json", value: { ok: false, error: output.error ?? "Screenshot unavailable" } };
-        if (!protocolCarriesToolImages(config.protocol)) {
-          return { type: "json", value: { ...output, note: "当前模型协议无法接收工具截图图片；仅有路径不能看到桌面，请切换支持工具图片的模型协议后重试。" } };
-        }
-        try {
-          const image = await inspectImageFile(workspaceRoot, output.path);
-          const base64 = await readImageBase64(image.absolutePath);
-          return { type: "content", value: [
-            { type: "text", text: `Primary display: ${output.width} × ${output.height} DIP pixels. Use these coordinates for CUA actions.` },
-            { type: "file", mediaType: image.mediaType, data: { type: "data", data: base64 } },
-          ] };
-        } catch {
-          return { type: "json", value: { ok: false, error: "无法读取桌面截图，请重新截图后重试" } };
-        }
-      },
-    });
-    toolSet.cuaScreenSize = tool({
-      description:
-        "Get the primary display size in DIP pixels. Use before computing mouse coordinates.",
-      inputSchema: z.object({}),
-      execute: async () => cuaBridge.screenSize(),
-    });
-    toolSet.cuaMouseMove = tool({
-      description: "Move the mouse cursor to (x, y) on the primary display.",
-      inputSchema: z.object({
-        x: z.number().describe("X coordinate"),
-        y: z.number().describe("Y coordinate"),
-      }),
-      execute: async ({ x, y }) => cuaBridge.mouseMove(x, y),
-    });
-    toolSet.cuaMouseClick = tool({
-      description:
-        "Click the mouse. Defaults to left button at the current position; pass x/y to move first.",
-      inputSchema: z.object({
-        button: z.enum(["left", "right", "middle"]).optional().describe("Default left"),
-        x: z.number().optional(),
-        y: z.number().optional(),
-      }),
-      execute: async ({ button, x, y }) => cuaBridge.mouseClick(button, x, y),
-    });
-    toolSet.cuaKeyboardType = tool({
-      description: "Type a text string at the current keyboard focus.",
-      inputSchema: z.object({ text: z.string() }),
-      execute: async ({ text }) => cuaBridge.keyboardType(text),
-    });
-    toolSet.cuaKey = tool({
-      description:
-        'Press a key or hotkey, e.g. "enter", "tab", "esc", "ctrl+c", "cmd+shift+3".',
-      inputSchema: z.object({
-        key: z
-          .string()
-          .describe(
-            'Key name, optionally with modifiers joined by "+": ctrl/alt/shift/cmd(meta/win) + key name.',
-          ),
-      }),
-      execute: async ({ key }) => cuaBridge.keyboardKey(key),
-    });
-  }
+  Object.assign(toolSet, createCuaTools(workspaceRoot, config));
 
   // MCP 工具动态桥接：mcp__<server>__<tool>（Anthropic 等协议要求工具名匹配
   // ^[a-zA-Z0-9_-]+$，点号非法；描述里保留 [MCP server.tool] 原名供展示）

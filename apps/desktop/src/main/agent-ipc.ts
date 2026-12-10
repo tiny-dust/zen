@@ -25,6 +25,7 @@ import {
   WEB_SEARCH_API_PROVIDERS,
 } from "./websearch-auth-store";
 import { loadAgentSettings, saveAgentSettings, zenSandboxRoot } from "./zen-dir";
+import { getCuaService } from "./abilities/cua";
 
 /**
  * Agent 域 IPC：agent 设置（~/.zen/config.json）、技能列表、沙箱、提示词预设、
@@ -53,6 +54,7 @@ export function registerAgentIpc(
       const operation = settingsWrites.then(async () => {
         const previous = await loadAgentSettings();
         const next = await saveAgentSettings(partial);
+        getCuaService().setEnabled(next.cuaEnabled === true);
         try {
           if (previous.permissionMode !== next.permissionMode) await applyPermissionMode(next.permissionMode);
         } finally {

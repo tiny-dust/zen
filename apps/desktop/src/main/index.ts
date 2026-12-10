@@ -89,6 +89,7 @@ import {
 import { readLarkAuthSnapshot } from "./lark/auth";
 import { registerWindowControlsIpc, registerTitleBarOverlayThemeSync, titleBarOverlayOptions } from "./window-controls";
 import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities/ipc";
+import { registerComputerUseIpc, shutdownComputerUse } from "./computer-use-ipc";
 import { unregisterAllGlobalShortcuts } from "./global-shortcuts";
 import {
   appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups, setSessionArchived, setSessionModel,
@@ -801,6 +802,21 @@ app.whenReady().then(() => {
   registerMemoryIpc();
   // 系统能力四件套：语音输入 / TTS / OCR / CUA（probe 驱动 UI 显隐，平台不支持自动隐藏）
   registerSystemAbilitiesIpc();
+  registerComputerUseIpc({
+    broadcast,
+    open: () => {
+      const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow();
+      window.show(); window.focus();
+    },
+    openSession: sessionId => {
+      const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow();
+      window.show(); window.focus();
+      const open = () => window.webContents.send("session:open-request", sessionId);
+      if (window.webContents.isLoading()) window.webContents.once("did-finish-load", open);
+      else open();
+    },
+    quit: () => app.quit(),
+  });
   // 定时任务：IPC + 每分钟调度循环（含启动补跑错过的 daily 任务）
   registerSchedulerIpc(broadcast, sessions);
   registerWorkIntegrationIpc(broadcast);
@@ -866,6 +882,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitCleanupStarted) return;
   quitCleanupStarted = true;
+  shutdownComputerUse();
   cancelAllAgentPreparations();
   // Stop producers first; will-quit does not wait for promises and can orphan detached commands.
   remote.shutdown();

@@ -126,6 +126,7 @@ export function rewriteSubAgentPanelEvent(
 const PLAN_READ_TOOLS = new Set([
   "readFile", "listDir", "searchFiles", "viewImage", "loadSkill", "readMemory", "askUser", "listManagedServices", "listManagedServiceInstances", "listTeams",
   "browserStatus", "browserSnapshot", "browserExtract", "browserConsole", "browserPerformance",
+  "cuaStatus", "cuaScreenSize", "cuaScreenshot", "cuaApps", "cuaObserve", "cuaStop",
   // 派发/汇总本身不写盘：子 Agent 继承 planReadOnly，读写工具在子会话里同样被拦
   "spawnAgent", "waitForAgents", "collectAgentResults",
 ]);

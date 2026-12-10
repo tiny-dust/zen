@@ -6,6 +6,9 @@ import type {
   TtsSpeakOptions,
   VoiceStartResult,
   VoiceTranscribeResult,
+  ComputerUseProbe,
+  ComputerUseState,
+  CuaActionResult,
 } from "@zen/shared";
 
 /** 系统能力四件套：语音输入 / TTS 播报 / OCR / CUA probe（不支持时 UI 隐藏入口） */
@@ -60,8 +63,15 @@ export const systemAbilitiesApi = {
     },
   },
   cua: {
-    probe(): Promise<AbilityProbe> {
+    probe(): Promise<ComputerUseProbe> {
       return ipcRenderer.invoke("cua:probe");
+    },
+    state(): Promise<ComputerUseState> { return ipcRenderer.invoke("cua:state"); },
+    stop(id?: string): Promise<CuaActionResult> { return ipcRenderer.invoke("cua:stop", id); },
+    onChanged(handler: (state: ComputerUseState) => void): () => void {
+      const listener = (_event: Electron.IpcRendererEvent, state: ComputerUseState) => handler(state);
+      ipcRenderer.on("cua:changed", listener);
+      return () => ipcRenderer.removeListener("cua:changed", listener);
     },
   },
 };

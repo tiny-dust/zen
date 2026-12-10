@@ -1182,8 +1182,12 @@ async function runAgentSinglePhase(
     const startingMutation = automaticMutation;
     await preparation.wait(() => startingMutation.activate(() => preparation.assertCurrent()));
     preparation.assertCurrent();
-    agentSettings.permissionMode = (await preparation.wait(() => loadAgentSettings())).permissionMode;
+    const latestAgentSettings = await preparation.wait(() => loadAgentSettings());
+    agentSettings.permissionMode = latestAgentSettings.permissionMode;
+    agentSettings.cuaEnabled = latestAgentSettings.cuaEnabled;
     preparation.endPreparation();
+    const cua = getCuaService();
+    let cuaSession: AgentSession | null = null;
     const session = new ProcessAgentSession({
       sessionId: request.sessionId,
       workspaceRoot,
@@ -1249,7 +1253,9 @@ async function runAgentSinglePhase(
       // CUA 桌面自动化桥：agent settings cuaEnabled 总开关（默认 off）开启才注册 cua.* 工具；
       // 权限系统把鼠标/键盘类 cua 工具按 exec 风险逐次确认
       cuaBridge: !request.background && agentSettings.cuaEnabled === true
-        ? getCuaService().bridge()
+        ? cua.bridge({ sessionId: request.sessionId, runId: preparation.runId,
+            title: loadSessionRecord(request.sessionId)?.session.title || request.userMessage,
+            onStop: async () => { await cuaSession?.cancel(); } })
         : undefined,
       // runTerminal 进程组跟踪：settle 后存活的 dev server 等收集为长驻服务（右栏「服务」）
       servicesBridge: getAgentServicesRegistry()?.bridge(),
@@ -1320,6 +1326,7 @@ async function runAgentSinglePhase(
             },
       emit: emitTo,
     });
+    cuaSession = session;
     sessions.set(request.sessionId, session);
     petSession = session;
     activeSession = session;

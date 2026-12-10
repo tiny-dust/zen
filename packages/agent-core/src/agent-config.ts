@@ -415,11 +415,15 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
   }
   if (config.cuaBridge) {
     parts.push(
-      `CUA 桌面自动化已启用：cuaStatus/cuaScreenshot/cuaScreenSize/cuaMouseMove/cuaMouseClick/cuaKeyboardType/cuaKey 可控制桌面（鼠标/键盘）。` +
-        `先用 cuaStatus 确认权限与环境，再用 cuaScreenshot 看清目标后选择坐标；截图像素与鼠标工具均用主显示器 DIP 坐标。` +
-        `每次动作后重新截图确认效果；组合键写法 "ctrl+c"/"cmd+shift+3"。` +
+      `Computer Use 已启用。优先使用目标应用的结构化连接器或内置浏览器。` +
+        `应用控制流程：cuaStatus 检查权限 → cuaApps 查应用标识 → cuaSelectApp 绑定明确目标 → cuaObserve 读取控件树与窗口截图 → cuaAct 操作。` +
+        `cuaSelectApp 可能启动应用，计划阶段不可调用；cuaApps/cuaObserve 为只读。每个 cuaAct 必须带最近观察返回的 snapshotId，元素 id 仅对该快照有效。` +
+        `优先按 elementId 语义点击/输入；坐标以目标窗口左上角为原点、单位 DIP。每次动作后读取返回的新状态确认效果，不能复用旧快照。` +
+        `type 带 elementId 会替换控件的完整 value；不带 elementId 则在已聚焦控件模拟键盘输入，文字最多 16000 个 UTF-16 编码单元。` +
+        `macOS 语义操作尽量后台完成；background/semantic capability 为 false 或坐标回退时可能使用前台，不能声称不影响用户。组合键写法 "ctrl+c"/"cmd+shift+3"。` +
+        `旧 cuaScreenshot/cuaScreenSize/cuaMouseMove/cuaMouseClick/cuaKeyboardType/cuaKey 仍受同一目标应用约束，不能借它们越过停止或应用范围。` +
         `如果截图失败、模型不能看图或协议不支持工具图片，停止依赖视觉的操作并说明原因，不能凭路径声称已看过截图，也不能盲点。` +
-        `桌面操作影响系统全局状态，失败时读 error 原因，再按授权指引恢复。`,
+        `用户可从系统菜单栏或应用状态入口随时停止；cuaStop 释放本轮控制。用户停止后不得自动重开控制。失败时读 error 原因，再按授权指引恢复。`,
     );
   }
   return parts.join("\n\n");

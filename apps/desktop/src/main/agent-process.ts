@@ -174,6 +174,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
   async start(...args: Parameters<AgentSession["start"]>): Promise<void> {
     this.state = { ...IDLE_SESSION_STATE, runActive: true };
     await this.config.managedServicesBridge?.beginRun?.();
+    await this.config.cuaBridge?.beginRun?.();
     await this.ready;
     this.initialization = this.rpc.call("session.init", [this.wireConfig]);
     await this.initialization;
@@ -183,6 +184,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
     await this.rpc.call("session.start", args, { timeoutMs: 0 });
   }
   async pause(): Promise<void> {
+    await this.config.cuaBridge?.endRun?.();
     await this.config.managedServicesBridge?.endRun?.("pause");
     await this.config.discussionBridge?.endRun?.();
     await this.control("pause", []);
@@ -192,6 +194,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
     this.state.runActive = true;
     this.terminal = false;
     await this.config.managedServicesBridge?.beginRun?.();
+    await this.config.cuaBridge?.beginRun?.();
     await this.control("resume", [], 0);
   }
   async approve(...args: Parameters<AgentSession["approve"]>): Promise<void> { await this.control("approve", args, 0); }
@@ -221,8 +224,10 @@ export class ProcessAgentSession implements AgentSessionHandle {
     this.state.runActive = true;
     this.terminal = false;
     await this.config.managedServicesBridge?.beginRun?.();
+    await this.config.cuaBridge?.beginRun?.();
     const result = await this.control<boolean>("retrySubAgent", args);
     if (!result) {
+      await this.config.cuaBridge?.endRun?.();
       this.state = { ...IDLE_SESSION_STATE };
       await this.config.managedServicesBridge?.endRun?.("done");
     }
@@ -235,6 +240,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
   async cancel(): Promise<void> {
     if (this.closed) return this.cleanup;
     this.cancelRequested = true;
+    await this.config.cuaBridge?.endRun?.();
     await this.config.managedServicesBridge?.endRun?.("cancel");
     await this.config.discussionBridge?.endRun?.();
     try {
@@ -271,6 +277,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
       const event = value.event as AgentStreamEvent;
       // Nested sessions are normalized by agent-core; only this parent gets a terminal lifecycle.
       if (event.sessionId === this.sessionId && event.type === "done" && event.phase !== "insert") {
+        void this.config.cuaBridge?.endRun?.();
         void this.config.managedServicesBridge?.endRun?.(event.reason === "error" ? "failure" : "done");
         void this.config.discussionBridge?.endRun?.().catch(() => this.fail("团队讨论停止未确认，请稍后重试"));
         this.terminal = true;
@@ -330,6 +337,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
   private close(reason: string, validationReason: "cancel" | "failure" | "dispose"): void {
     if (this.closed) return;
     this.closed = true;
+    void this.config.cuaBridge?.endRun?.();
     const validationRelease = Promise.all([
       this.config.managedServicesBridge?.endRun?.(validationReason), this.config.discussionBridge?.endRun?.(),
     ]);

@@ -15,6 +15,7 @@ import SessionSwitcher from "@/components/topbar/SessionSwitcher.vue";
 import TitlebarLeftControls from "@/components/topbar/TitlebarLeftControls.vue";
 import TranscriptViewMenu from "@/components/topbar/TranscriptViewMenu.vue";
 import WindowControls from "@/components/topbar/WindowControls.vue";
+import ComputerUseStatus from "@/components/topbar/ComputerUseStatus.vue";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat";
@@ -127,6 +128,7 @@ function iconBtnClass(active = false) {
         <span v-else class="min-w-0 truncate px-1 text-[13px] font-medium text-[var(--color-txt)]">
           {{ pageTitle }}
         </span>
+        <ComputerUseStatus />
       </div>
 
       <div v-if="chatMode" class="flex flex-none items-center gap-1" data-zone="center-actions">

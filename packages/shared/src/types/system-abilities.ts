@@ -66,6 +66,14 @@ export type CuaMouseButton = "left" | "right" | "middle";
  * 与 BrowserAgentBridge 同构：agent-tools 按 bridge 是否存在决定注册 cua.* 工具。
  */
 export interface CuaAgentBridge {
+  listApps?(): Promise<import("./computer-use").CuaAppsResult>;
+  selectApp?(appId: string): Promise<import("./computer-use").CuaAppState>;
+  observe?(): Promise<import("./computer-use").CuaAppState>;
+  act?(action: import("./computer-use").CuaAppAction): Promise<import("./computer-use").CuaAppState>;
+  stop?(): Promise<CuaActionResult>;
+  /** Host lifecycle hooks; not exposed to the worker as callable tools. */
+  beginRun?(): Promise<void> | void;
+  endRun?(): Promise<void> | void;
   /** 后端可用性（macOS Swift CGEvent / Windows PowerShell / Linux xdotool） */
   status(): Promise<AbilityProbe>;
   /** 主显示器尺寸 */

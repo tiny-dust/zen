@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { IconDevices as MonitorSmartphone, IconAlertTriangle as TriangleAlert } from "@tabler/icons-vue";
-import { computed, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import type { ComputerUseProbe } from "@zen/shared";
+import { Switch } from "@/components/ui/switch";
 import { useAgentStore } from "@/stores/agent";
 
 /** 桌面自动化（CUA）总开关：agent 工具域 cua.* 的注册前提，默认关闭（高风险） */
@@ -17,36 +18,51 @@ const isMac = computed(() => navigator.userAgent.includes("Mac"));
 const openError = ref("");
 const availabilityError = ref("");
 const probing = ref(false);
+const probeResult = ref<ComputerUseProbe | null>(null);
+let probeRevision = 0;
 
 async function checkAvailability() {
   if (!settings.value.cuaEnabled || !window.zen?.cua?.probe) return;
+  const revision = ++probeRevision;
   probing.value = true;
   try {
     const result = await window.zen.cua.probe();
+    if (revision !== probeRevision) return;
+    probeResult.value = result;
     availabilityError.value = result.supported ? "" : result.reason ?? t("settings.agent.cuaOpenFailed");
   } catch (error) {
-    availabilityError.value = error instanceof Error ? error.message : String(error);
+    if (revision === probeRevision) availabilityError.value = error instanceof Error ? error.message : String(error);
   } finally {
-    probing.value = false;
+    if (revision === probeRevision) probing.value = false;
   }
 }
 
-watch(() => settings.value.cuaEnabled, () => { void checkAvailability(); }, { immediate: true });
+watch(() => settings.value.cuaEnabled, enabled => {
+  probeRevision++; probeResult.value = null; availabilityError.value = ""; probing.value = false;
+  if (enabled) void checkAvailability();
+}, { immediate: true });
+onUnmounted(() => { probeRevision++; });
 
 function toggle() {
-  void agentStore.updateSettings({ cuaEnabled: !settings.value.cuaEnabled });
+  openError.value = "";
+  void agentStore.updateSettings({ cuaEnabled: !settings.value.cuaEnabled }).catch(cause => {
+    openError.value = cause instanceof Error ? cause.message : t("computerUse.unavailable");
+  });
 }
 
 /** macOS 辅助功能授权面板深链（TCC Privacy_Accessibility） */
 async function openAccessibilitySettings() {
+  await openPrivacySettings("Privacy_Accessibility");
+}
+async function openPrivacySettings(pane: "Privacy_Accessibility" | "Privacy_ScreenCapture") {
   openError.value = "";
   try {
     const result = await window.zen?.app.openExternal(
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      `x-apple.systempreferences:com.apple.preference.security?${pane}`,
     );
-    if (!result?.ok) openError.value = result?.error || t("settings.agent.cuaOpenFailed");
+    if (!result?.ok) openError.value = result?.error || t("computerUse.openSettingsFailed");
   } catch {
-    openError.value = t("settings.agent.cuaOpenFailed");
+    openError.value = t("computerUse.openSettingsFailed");
   }
 }
 </script>
@@ -59,28 +75,29 @@ async function openAccessibilitySettings() {
     </div>
     <div class="flex flex-col gap-2 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3">
       <div class="flex items-center justify-between gap-2">
-        <div class="text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.agent.cuaEnable") }}</div>
-        <label class="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--color-mut)]">
-          <Checkbox
-            :model-value="settings.cuaEnabled"
-            :aria-label="t('settings.agent.cuaEnable')"
-            @update:model-value="toggle"
-          />
-          {{ t("settings.agent.cuaEnable") }}
-        </label>
+        <div class="text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("computerUse.enabled") }}</div>
+        <Switch
+          :model-value="settings.cuaEnabled"
+          :aria-label="t('settings.agent.cuaEnable')"
+          @update:model-value="toggle"
+        />
       </div>
       <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
-        {{ t("settings.agent.cuaDesc") }}
+        {{ t("computerUse.description") }}
       </p>
       <div
         v-if="settings.cuaEnabled"
-        class="flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--color-warn,#d97709)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-mut)]"
+        class="flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--color-warn)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-mut)]"
       >
-        <TriangleAlert :size="14" class="mt-0.5 flex-none text-[var(--color-warn,#d97709)]" />
-        {{ t("settings.agent.cuaWarning") }}
+        <TriangleAlert :size="14" class="mt-0.5 flex-none text-[var(--color-warn)]" />
+        {{ t("computerUse.policy") }}
       </div>
     </div>
     <template v-if="settings.cuaEnabled">
+      <div v-if="isMac" class="flex flex-col gap-1 text-[12px] text-[var(--color-mut)]" data-testid="computer-use-permissions">
+        <div class="flex items-center justify-between gap-3"><span>{{ t('computerUse.accessibility') }}</span><span>{{ t(`computerUse.permission.${probeResult?.accessibility || 'unknown'}`) }}</span></div>
+        <div class="flex items-center justify-between gap-3"><span>{{ t('computerUse.screenRecording') }}</span><span>{{ t(`computerUse.permission.${probeResult?.screenRecording || 'unknown'}`) }}</span></div>
+      </div>
       <p v-if="availabilityError" role="alert" class="m-0 text-[11px] text-[var(--color-warn)]">{{ availabilityError }}</p>
       <Button variant="outline" size="sm" class="self-start" :disabled="probing" @click="checkAvailability">
         {{ t("settings.skills.rescan") }}
@@ -96,6 +113,7 @@ async function openAccessibilitySettings() {
     >
       {{ t("settings.agent.cuaOpenAccessibility") }}
     </Button>
+    <Button v-if="settings.cuaEnabled && isMac" variant="outline" size="sm" class="self-start" @click="openPrivacySettings('Privacy_ScreenCapture')">{{ t('computerUse.openScreenRecording') }}</Button>
     <p v-if="openError" role="alert" class="m-0 text-[11px] text-[var(--color-warn)]">{{ openError }}</p>
   </section>
 </template>

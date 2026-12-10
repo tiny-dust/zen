@@ -1,6 +1,9 @@
 import type { CustomTheme, CustomThemePack, ThemeImagePickResult } from "@zen/shared";
 import type {
   AbilityProbe,
+  ComputerUseProbe,
+  ComputerUseState,
+  CuaActionResult,
   AddModelInput,
   AddModelsInput,
   AgentRunRequest,
@@ -1051,7 +1054,10 @@ export interface ZenApi {
   };
   /** CUA 桌面自动化：agent 工具域（cuaEnabled 总开关控制），此处仅 probe */
   cua: {
-    probe(): Promise<AbilityProbe>;
+    probe(): Promise<ComputerUseProbe>;
+    state(): Promise<ComputerUseState>;
+    stop(id?: string): Promise<CuaActionResult>;
+    onChanged(handler: (state: ComputerUseState) => void): () => void;
   };
   /** 异常中心：主进程 + 渲染层运行时报错的统一收集（errors:* IPC） */
   errors: {

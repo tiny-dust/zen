@@ -75,7 +75,10 @@ export function riskForTool(toolName: string): ToolRisk {
     toolName === "browserStatus" ||
     toolName === "cuaScreenshot" ||
     toolName === "cuaStatus" ||
-    toolName === "cuaScreenSize"
+    toolName === "cuaScreenSize" ||
+    toolName === "cuaApps" ||
+    toolName === "cuaObserve" ||
+    toolName === "cuaStop"
   ) {
     return "read";
   }

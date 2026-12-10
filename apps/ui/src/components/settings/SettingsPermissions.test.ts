@@ -86,7 +86,7 @@ describe("SettingsPermissions 命令规则与自动核准冒烟", () => {
     // 原有小节仍在
     expect(wrapper.text()).toContain("权限管理");
     expect(wrapper.text()).toContain("项目隔离区");
-    expect(wrapper.text()).toContain("桌面自动化（CUA）");
+    expect(wrapper.text()).toContain("Computer Use（桌面控制）");
     // 新小节
     expect(wrapper.text()).toContain("命令规则与自动核准");
     expect(wrapper.text()).toContain("命令前缀规则");

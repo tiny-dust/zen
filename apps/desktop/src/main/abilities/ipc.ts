@@ -1,7 +1,7 @@
 import { ipcMain } from "electron";
 
 import { registerFeatureProbe } from "../feature-catalog";
-import { getCuaService } from "./cua";
+import { getCuaService, shutdownCuaService } from "./cua";
 import { getOcrService } from "./ocr";
 import { shutdownTtsService, getTtsService } from "./tts";
 import { shutdownVoiceService, getVoiceService } from "./voice";
@@ -43,11 +43,12 @@ export function registerSystemAbilitiesIpc(): void {
   ipcMain.handle("ocr:probe", () => ocr.probe());
   ipcMain.handle("ocr:recognize", (_event, imagePath: string) => ocr.recognize(imagePath));
 
-  ipcMain.handle("cua:probe", () => cua.status());
+  ipcMain.handle("cua:probe", () => cua.probe());
 }
 
 /** 应用退出：停掉遗留的录音/播报子进程 */
 export function shutdownSystemAbilities(): void {
+  shutdownCuaService();
   shutdownVoiceService();
   shutdownTtsService();
 }

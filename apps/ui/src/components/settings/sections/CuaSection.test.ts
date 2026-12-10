@@ -25,6 +25,17 @@ afterEach(() => {
 });
 
 describe("CuaSection Accessibility settings", () => {
+  it("shows Accessibility and Screen Recording permissions independently", async () => {
+    probe.mockResolvedValue({ supported: false, reason: "需要录屏授权", accessibility: "granted", screenRecording: "denied" });
+    const wrapper = mount(CuaSection, { global: { plugins: [pinia] } });
+    await flushPromises();
+    const permissions = wrapper.get('[data-testid="computer-use-permissions"]');
+    expect(permissions.text()).toContain("辅助功能已授权"); expect(permissions.text()).toContain("屏幕录制未授权");
+    openExternal.mockResolvedValue({ ok: true });
+    await wrapper.findAll("button").find(button => button.text().includes("打开系统屏幕录制授权"))?.trigger("click");
+    expect(openExternal).toHaveBeenCalledWith("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+    wrapper.unmount();
+  });
   it("displays backend availability errors and allows rechecking", async () => {
     probe.mockResolvedValue({ supported: false, reason: "请开启辅助功能后重试" });
     const wrapper = mount(CuaSection, { global: { plugins: [pinia] } });

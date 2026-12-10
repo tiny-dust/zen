@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionConfig } from "@zen/agent-core";
-import type { AgentNodeState, AgentStreamEvent } from "@zen/shared";
+import type { AgentNodeState, AgentStreamEvent, CuaAgentBridge, CuaAppAction } from "@zen/shared";
 import { AgentRpc } from "./agent-rpc";
 
 vi.mock("electron", () => ({ utilityProcess: { fork: vi.fn() } }));
@@ -37,6 +37,107 @@ function setup(overrides: Partial<AgentSessionConfig> = {}, options: Omit<NonNul
   active.push(session);
   return { session, child, emit };
 }
+
+function computerUseBridge() {
+  const app = { id: "fixture.editor", name: "Editor" };
+  const state = { ok: true, app, snapshotId: "snapshot-1", text: "0 AXButton Save" };
+  return {
+    status: vi.fn(async () => ({ supported: true })),
+    screenSize: vi.fn(async () => ({ ok: true, width: 800, height: 600 })),
+    screenshot: vi.fn(async () => state),
+    mouseMove: vi.fn(async () => ({ ok: true })), mouseClick: vi.fn(async () => ({ ok: true })),
+    keyboardType: vi.fn(async () => ({ ok: true })), keyboardKey: vi.fn(async () => ({ ok: true })),
+    listApps: vi.fn(async () => ({ ok: true, apps: [app] })),
+    selectApp: vi.fn(async (_appId: string) => state), observe: vi.fn(async () => state),
+    act: vi.fn(async (_action: CuaAppAction) => ({ ...state, snapshotId: "snapshot-2" })),
+    stop: vi.fn(async () => ({ ok: true })), beginRun: vi.fn(), endRun: vi.fn(),
+  } satisfies CuaAgentBridge;
+}
+
+describe("Computer Use across the Agent process boundary", () => {
+  it("registers scoped app tools but keeps run lifecycle hooks inaccessible to its worker", async () => {
+    const bridge = computerUseBridge();
+    const { session, child } = setup({ cuaBridge: bridge }, { startupMs: 2000, heartbeatMs: 2000 });
+    const initialized = vi.fn();
+    child.rpc.handle("session.init", ([config]) => initialized(config));
+    const start = session.start("control the editor").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+    const config = initialized.mock.calls[0]?.[0];
+    expect(config.bridges.cuaBridge).toEqual([
+      "status", "screenSize", "screenshot", "mouseMove", "mouseClick", "keyboardType", "keyboardKey",
+      "listApps", "selectApp", "observe", "act", "stop",
+    ]);
+    expect(config).not.toHaveProperty("cuaBridge");
+    await expect(child.rpc.call("cuaBridge.listApps", [])).resolves.toMatchObject({ apps: [{ id: "fixture.editor" }] });
+    await expect(child.rpc.call("cuaBridge.selectApp", ["fixture.editor"])).resolves.toMatchObject({ snapshotId: "snapshot-1" });
+    await expect(child.rpc.call("cuaBridge.observe", [])).resolves.toMatchObject({ text: "0 AXButton Save" });
+    const action: CuaAppAction = { type: "click", snapshotId: "snapshot-1", elementId: 0 };
+    await expect(child.rpc.call("cuaBridge.act", [action])).resolves.toMatchObject({ snapshotId: "snapshot-2" });
+    await expect(child.rpc.call("cuaBridge.stop", [])).resolves.toEqual({ ok: true });
+    expect(bridge.selectApp).toHaveBeenCalledWith("fixture.editor");
+    expect(bridge.act).toHaveBeenCalledWith(action);
+    expect(bridge.stop).toHaveBeenCalledOnce();
+    await expect(child.rpc.call("cuaBridge.beginRun", [])).rejects.toThrow("Unknown Agent RPC method");
+    await expect(child.rpc.call("cuaBridge.endRun", [])).rejects.toThrow("Unknown Agent RPC method");
+    expect(bridge.beginRun).toHaveBeenCalledOnce();
+    expect(bridge.endRun).not.toHaveBeenCalled();
+    session.dispose();
+    await start;
+  });
+
+  it("revokes input before pause and completion, and renews control before resume", async () => {
+    const bridge = computerUseBridge();
+    const calls: string[] = [];
+    bridge.beginRun.mockImplementation(() => { calls.push("host.begin"); });
+    bridge.endRun.mockImplementation(() => { calls.push("host.end"); });
+    const { session, child } = setup({ cuaBridge: bridge, emit: event => { if (event.type === "done") calls.push("event.done"); } }, { startupMs: 2000, heartbeatMs: 2000 });
+    child.rpc.handle("session.start", () => { calls.push("worker.start"); return new Promise(() => undefined); });
+    child.rpc.handle("session.pause", () => { calls.push("worker.pause"); });
+    child.rpc.handle("session.resume", () => { calls.push("worker.resume"); });
+    const start = session.start("work").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(calls).toEqual(["host.begin", "worker.start"]));
+    child.emit("message", { agent: 1, kind: "event", event: { type: "done", sessionId: "child", reason: "stop" } });
+    child.emit("message", { agent: 1, kind: "event", event: { type: "done", sessionId: "s1", phase: "insert", reason: "stop" } });
+    expect(bridge.endRun).not.toHaveBeenCalled();
+    calls.length = 0;
+    await session.pause();
+    expect(calls).toEqual(["host.end", "worker.pause"]);
+    calls.length = 0;
+    await session.resume();
+    expect(calls).toEqual(["host.begin", "worker.resume"]);
+    calls.length = 0;
+    child.emit("message", { agent: 1, kind: "event", event: { type: "done", sessionId: "s1", reason: "stop" } });
+    expect(calls).toEqual(["host.end", "event.done"]);
+    expect(bridge.beginRun).toHaveBeenCalledTimes(2);
+    expect(bridge.endRun).toHaveBeenCalledTimes(2);
+    session.dispose();
+    await start;
+  });
+
+  it.each(["cancel", "dispose", "failure"] as const)("revokes control before %s kills or reports the worker", async outcome => {
+    const bridge = computerUseBridge();
+    const calls: string[] = [];
+    bridge.endRun.mockImplementation(() => { calls.push("host.end"); });
+    const { session, child } = setup({ cuaBridge: bridge, emit: event => { if (event.type === "done" || event.type === "error") calls.push(`event.${event.type}`); } }, { startupMs: 2000, heartbeatMs: 2000 });
+    const started = vi.fn();
+    child.rpc.handle("session.start", () => { started(); return new Promise(() => undefined); });
+    child.rpc.handle("session.cancel", () => { calls.push("worker.cancel"); });
+    child.kill.mockImplementation(() => { calls.push("worker.kill"); child.rpc.close("child exited"); child.emit("exit", 1); return true; });
+    const start = session.start("work").catch(() => undefined);
+    child.ready();
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    if (outcome === "cancel") await session.cancel();
+    else if (outcome === "dispose") session.dispose();
+    else child.emit("message", { agent: 1, kind: "fatal", message: "fixture worker failure" });
+    await start;
+    expect(calls[0]).toBe("host.end");
+    expect(calls).toContain("worker.kill");
+    if (outcome === "cancel") expect(calls.indexOf("host.end")).toBeLessThan(calls.indexOf("worker.cancel"));
+    if (outcome === "failure") expect(calls.indexOf("host.end")).toBeLessThan(calls.indexOf("event.error"));
+  });
+});
 
 it("discussion host cleanup runs on worker exit and lifecycle hooks never cross RPC", async () => {
   const endRun = vi.fn(async () => undefined);

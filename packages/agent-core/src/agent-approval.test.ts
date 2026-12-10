@@ -87,6 +87,16 @@ describe("riskForTool", () => {
 });
 
 describe("evaluateApproval", () => {
+  it("application observation and stopping are read-only while selection and actions require execution approval", () => {
+    for (const name of ["cuaApps", "cuaObserve", "cuaStop"]) {
+      expect(riskForTool(name)).toBe("read");
+      expect(evaluateApproval(name, "default", { remembered: false })).toBe("allow");
+    }
+    for (const name of ["cuaSelectApp", "cuaAct"]) {
+      expect(riskForTool(name)).toBe("exec");
+      expect(evaluateApproval(name, "default", { remembered: false })).toBe("confirm");
+    }
+  });
   it("桌面截图只读放行，鼠标键盘仍按执行风险确认", () => {
     expect(evaluateApproval("cuaScreenshot", "default", { remembered: false })).toBe("allow");
     expect(evaluateApproval("cuaMouseClick", "default", { remembered: false })).toBe("confirm");

@@ -28,6 +28,7 @@ export * from "./session-goal-runtime";
 export * from "./session-export";
 export * from "./feature";
 export * from "./system-abilities";
+export * from "./computer-use";
 export * from "./error-reports";
 export * from "./external-agent";
 export * from "./side-chat";

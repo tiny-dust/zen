@@ -518,7 +518,7 @@ export default {
       rebuildFailed: "重建失败",
       sandboxTip: "提示：隔离区不会复制 node_modules、.git 等生成物；需要时在会话里让 Agent 重新安装依赖。",
       sandboxLimits: "边界说明：隔离区是目录副本，不是操作系统级沙箱——Agents 仍可访问副本之外的绝对路径（如你的主目录）；外部 CLI（claude / codex）在默认权限下会被直接拒绝，因为无法对它逐次审批。",
-      cuaTitle: "桌面自动化（CUA）",
+      cuaTitle: "Computer Use（桌面控制）",
       cuaEnable: "允许 Agent 控制鼠标键盘",
       cuaDesc:
         "开启后 Agent 可注册 cua.* 工具（移动/点击鼠标、敲击键盘、读取屏幕），用于操作无 API 的桌面软件。默认关闭。",
@@ -1329,7 +1329,7 @@ export default {
         "Tip: the sandbox doesn't copy node_modules, .git, and other generated files; ask the Agent in chat to reinstall dependencies if needed.",
       sandboxLimits:
         "Limits: the sandbox is a directory copy, not OS-level isolation — the agent can still reach absolute paths outside the copy (such as your home directory). External CLIs (claude / codex) are refused at the default permission level because per-call approval is impossible for them.",
-      cuaTitle: "Desktop Automation (CUA)",
+      cuaTitle: "Computer Use",
       cuaEnable: "Allow the Agent to control mouse & keyboard",
       cuaDesc:
         "When enabled, the Agent registers cua.* tools (move/click the mouse, type keys, read the screen) to operate desktop apps without APIs. Off by default.",
