@@ -7,7 +7,9 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import WorkspaceServices from "./WorkspaceServices.vue";
+import { visibleManagedServiceInstances } from "@/lib/managed-services";
 import { useChatStore } from "@/stores/chat";
+import { useManagedServicesStore } from "@/stores/managed-services";
 import { useWorkbenchPageStore } from "@/stores/workbench-page";
 import { useWorkspaceManagementStore } from "@/stores/workspace-management";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -17,6 +19,7 @@ const store = useWorkspaceManagementStore();
 const pages = useWorkbenchPageStore();
 const chat = useChatStore();
 const workspaces = useWorkspaceStore();
+const managedServices = useManagedServicesStore();
 const { overview, loading, refreshing, pending, error, diff, diffPath, diffLoading, diffError } = storeToRefs(store);
 const { t } = useI18n();
 const tab = ref<"services" | "changes">("services");
@@ -24,6 +27,8 @@ const session = ref("");
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 const workspace = computed(() => workspaces.groups.find((item) => item.id === props.workspaceId));
 const sessions = computed(() => overview.value?.sessions ?? workspace.value?.sessions ?? []);
+const runningCount = computed(() => visibleManagedServiceInstances(managedServices.instancesForWorkspace(props.workspaceId))
+  .filter(item => ["ready", "unhealthy", "starting"].includes(item.status)).length);
 const changes = computed(() => session.value ? overview.value?.changes.filter((item) => item.sessionId === session.value) ?? [] : []);
 function normalizePath(path: string) { return path.replace(/\\/g, "/").replace(/\/+$/, ""); }
 const repositories = computed(() => {
@@ -64,11 +69,13 @@ onBeforeUnmount(() => { clearInterval(refreshTimer); store.dispose(); });
   <section class="wm-page" :class="{ 'wm-embedded': embedded }" data-testid="workspace-management-page">
     <header class="wm-header">
       <Button v-if="!embedded" variant="ghost" size="icon-sm" :aria-label="t('workspaceManagement.back')" @click="pages.close()"><ArrowLeft class="size-4" /></Button>
+      <span v-if="embedded" class="wm-workspace-mark" aria-hidden="true" />
       <div class="min-w-0 flex-1"><h2>{{ embedded ? workspace?.name || t('workspaceManagement.title') : t('workspaceManagement.title') }}</h2><p class="wm-path">{{ workspace?.path || overview?.root || workspaceId }}</p></div>
       <Button variant="ghost" :size="embedded ? 'icon-sm' : 'sm'" :aria-label="t('workspaceManagement.refresh')" :disabled="refreshing || pending" @click="refresh()"><RefreshCw class="size-3.5" /><span v-if="!embedded">{{ t('workspaceManagement.refresh') }}</span></Button>
     </header>
     <nav class="wm-tabs" :aria-label="t('workspaceManagement.title')">
-      <Button v-for="item in (['services', 'changes'] as const)" :key="item" variant="ghost" size="sm" :aria-pressed="tab === item" :data-testid="`tab-${item}`" :class="{ 'wm-selected': tab === item }" @click="tab = item">{{ t(`workspaceManagement.${item}`) }}</Button>
+      <div class="wm-tab-group"><Button v-for="item in (['services', 'changes'] as const)" :key="item" variant="ghost" size="sm" :aria-pressed="tab === item" :data-testid="`tab-${item}`" :class="{ 'wm-selected': tab === item }" @click="tab = item">{{ t(`workspaceManagement.${item}`) }}</Button></div>
+      <span class="wm-running" role="status"><span class="wm-running-dot" aria-hidden="true" />{{ t('workspaceManagement.runningInstances', { count: runningCount }) }}</span>
     </nav>
     <p v-if="error" class="wm-error" role="alert">{{ error }}</p>
     <div class="wm-body">
@@ -105,16 +112,23 @@ onBeforeUnmount(() => { clearInterval(refreshTimer); store.dispose(); });
 </template>
 
 <style scoped>
-.wm-embedded .wm-header { gap:8px; padding:12px 12px 10px; }
+.wm-embedded { border:1px solid var(--color-line-soft); border-radius:var(--radius-lg); background:var(--color-panel); overflow:hidden; }
+.wm-embedded .wm-header { gap:10px; padding:16px 16px 10px; }
 .wm-embedded .wm-header h2 { font-size:14px; }
-.wm-embedded .wm-tabs { padding-inline:12px; }
-.wm-embedded .wm-body { padding-inline:12px; }
-.wm-embedded > .wm-error { padding-inline:12px; }
+.wm-embedded .wm-tabs { padding-inline:16px; }
+.wm-embedded .wm-body { padding-inline:16px; }
+.wm-embedded > .wm-error { padding-inline:16px; }
 .wm-page { display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; color:var(--color-txt); }
 .wm-header { display:flex; align-items:center; gap:12px; padding:20px 24px 12px; }
+.wm-workspace-mark { display:inline-flex; align-items:center; justify-content:center; flex:none; width:34px; height:34px; border:1px dashed color-mix(in srgb,var(--color-ok) 45%,transparent); border-radius:50%; }
+.wm-workspace-mark::after { content:""; width:18px; height:18px; border-radius:var(--radius-sm); background:radial-gradient(circle at 50% 45%,color-mix(in srgb,var(--color-ok) 20%,white),var(--color-ok) 75%); box-shadow:0 0 12px color-mix(in srgb,var(--color-ok) 35%,transparent); }
 h2 { margin:0; font-size:16px; font-weight:600; color:var(--color-txt-strong); } h3 { margin:0; font-size:13px; font-weight:600; }
-p { margin:0; } .wm-tabs { display:flex; flex-wrap:wrap; gap:4px; padding:0 24px 12px; border-bottom:1px solid var(--color-line-soft); }
-.wm-selected { background:var(--color-menu-active); color:var(--color-txt-strong); }
+p { margin:0; } .wm-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:0 24px 12px; border-bottom:1px solid var(--color-line-soft); }
+.wm-tab-group { display:inline-flex; align-items:center; gap:2px; padding:3px; border:1px solid var(--color-line-soft); border-radius:var(--radius-sm); background:var(--color-sunken); }
+.wm-tabs :deep(button) { border:1px solid transparent; }
+.wm-selected { border-color:color-mix(in srgb,var(--color-ok) 35%,var(--color-line-soft)) !important; background:color-mix(in srgb,var(--color-ok) 10%,transparent); color:var(--color-ok); }
+.wm-running { display:inline-flex; align-items:center; gap:6px; margin-left:auto; padding:3px 9px; border:1px solid color-mix(in srgb,var(--color-ok) 28%,var(--color-line-soft)); border-radius:999px; background:color-mix(in srgb,var(--color-ok) 10%,transparent); color:var(--color-ok); font-size:11px; line-height:16px; white-space:nowrap; }
+.wm-running-dot { width:6px; height:6px; border-radius:50%; background:currentColor; box-shadow:0 0 8px currentColor; }
 .wm-body { flex:1; min-height:0; overflow:auto; padding:0 24px 24px; }
 .wm-repository { padding:16px 0; border-bottom:1px solid var(--color-line-soft); }
 .wm-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }

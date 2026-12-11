@@ -98,6 +98,25 @@ function pickedOptionsOf(answer: string, options: AskUserOption[]): AskUserOptio
   return options.filter((option) => tokens.has(option.label));
 }
 
+/** 模型偶尔把任务描述输出成键名、值为空串；仅在字段唯一时恢复为 label。 */
+function normalizeTaskItem(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input) || "label" in input) {
+    return input;
+  }
+  const entries = Object.entries(input);
+  if (entries.length !== 3) {
+    return input;
+  }
+  const id = entries.find(([key]) => key === "id")?.[1];
+  const done = entries.find(([key]) => key === "done")?.[1];
+  const description = entries.find(([key]) => key !== "id" && key !== "done");
+  if (typeof id !== "string" || typeof done !== "boolean" ||
+      !description || !description[0].trim() || description[1] !== "") {
+    return input;
+  }
+  return { id, label: description[0], done };
+}
+
 export function buildToolSet(
   workspaceRoot: string,
   emit: (event: AgentStreamEvent) => void,
@@ -829,11 +848,11 @@ export function buildToolSet(
           .describe("Set true to start a new task-list version instead of updating the current one."),
         tasks: z
           .array(
-            z.object({
+            z.preprocess(normalizeTaskItem, z.object({
               id: z.string().describe("Stable task id, e.g. t1"),
-              label: z.string().describe("Short task description"),
+              label: z.string().describe("Required short task description. Always use the literal key label, never the description as a key."),
               done: z.boolean().describe("Whether the task is complete"),
-            }),
+            })),
           )
           .describe("Full list of tasks for this version."),
       }),

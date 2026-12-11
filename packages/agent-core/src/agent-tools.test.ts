@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { asSchema } from "ai";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AgentStreamEvent, BrowserAgentBridge, CuaScreenshotResult, ProviderProtocol } from "@zen/shared";
@@ -742,6 +743,50 @@ describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
     expect(updates.map((event) => (event.type === "tasks_updated" ? event.version : null))).toEqual([
       -1, 0,
     ]);
+  });
+
+  it("updateTasks 恢复模型将任务描述误写为字段名的输入", async () => {
+    const tools = build();
+    const updateTasks = tools.updateTasks;
+    if (!updateTasks) throw new Error("updateTasks unavailable");
+    const malformed = {
+      startNew: true,
+      tasks: [
+        { id: "t1", label: "定位问题", done: false },
+        { id: "t2", "修复会话报错并改进语音输入": "", done: false },
+      ],
+    };
+    const parsed = await asSchema(updateTasks.inputSchema).validate?.(malformed);
+    expect(parsed).toEqual({
+      success: true,
+      value: {
+        startNew: true,
+        tasks: [
+          { id: "t1", label: "定位问题", done: false },
+          { id: "t2", label: "修复会话报错并改进语音输入", done: false },
+        ],
+      },
+    });
+    if (parsed?.success) {
+      await execTool(updateTasks, parsed.value);
+    }
+    expect(events.find((event) => event.type === "tasks_updated")).toMatchObject({
+      items: [
+        { id: "t1", label: "定位问题", done: false },
+        { id: "t2", label: "修复会话报错并改进语音输入", done: false },
+      ],
+    });
+  });
+
+  it("updateTasks 继续拒绝无法判定任务描述的输入", async () => {
+    const tools = build();
+    const updateTasks = tools.updateTasks;
+    if (!updateTasks) throw new Error("updateTasks unavailable");
+    const validate = asSchema(updateTasks.inputSchema).validate;
+    expect(await validate?.({ tasks: [{ id: "t1", missing: "", done: false, other: "" }] }))
+      .toMatchObject({ success: false });
+    expect(await validate?.({ tasks: [{ id: "t1", "任务描述": "非空值", done: false }] }))
+      .toMatchObject({ success: false });
   });
 
   it("webSearch 发出 reference_found 并返回结果", async () => {

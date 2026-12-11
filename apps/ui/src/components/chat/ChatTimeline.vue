@@ -9,7 +9,6 @@ import ApprovalCard from "@/components/chat/ApprovalCard.vue";
 import DiscussionCard from "@/components/chat/DiscussionCard.vue";
 import {
   collectDiscussionCards,
-  isDiscussionCard,
   mergeTimelineRows,
 } from "@/components/chat/discussion-cards";
 import ExportSessionDialog from "@/components/session/ExportSessionDialog.vue";
@@ -57,7 +56,6 @@ const timelineItems = computed(() => groupTimelineMessages(messages.value.slice(
 /* ------------------------------------------------------------------ */
 
 const discussionCards = ref<DiscussionSummary[]>([]);
-const liveDiscussions = ref<DiscussionSummary[]>([]);
 let discussionsUnsub: (() => void) | null = null;
 
 /** 卡片与消息按时间归并；卡片不带 data-mid/data-role，不参与刻度与定位 */
@@ -83,29 +81,11 @@ function replaceDiscussionCards(list: DiscussionSummary[], sessionId: string) {
     }
   }
   discussionCards.value = [...merged.values()];
-  const live = new Map(liveDiscussions.value.map(item => [item.id, item]));
-  for (const item of list) {
-    if (item.sessionId !== sessionId) continue;
-    const existing = live.get(item.id);
-    if (!existing || item.updatedAt >= existing.updatedAt) live.set(item.id, item);
-  }
-  liveDiscussions.value = [...live.values()].filter(item => item.status === "running" || item.status === "summarizing");
 }
 
 /** 实时摘要按 id upsert：跨会话事件丢弃，旧于现有条目的更新丢弃 */
 function upsertDiscussionCard(summary: DiscussionSummary) {
   if (summary.sessionId !== chatStore.sessionId) {
-    return;
-  }
-  const previousLive = liveDiscussions.value.find(item => item.id === summary.id);
-  if (!previousLive || summary.updatedAt >= previousLive.updatedAt) {
-    liveDiscussions.value = [
-      ...liveDiscussions.value.filter(item => item.id !== summary.id),
-      ...(summary.status === "running" || summary.status === "summarizing" ? [summary] : []),
-    ];
-  }
-  if (!isDiscussionCard(summary)) {
-    discussionCards.value = discussionCards.value.filter((item) => item.id !== summary.id);
     return;
   }
   const existing = discussionCards.value.find((item) => item.id === summary.id);
@@ -122,7 +102,6 @@ async function loadDiscussionCards() {
   const sessionId = chatStore.sessionId;
   if (!bridge || !sessionId) {
     discussionCards.value = [];
-    liveDiscussions.value = [];
     return;
   }
   try {
@@ -175,7 +154,6 @@ watch(() => chatStore.sessionId, () => {
   showJump.value = false;
   // 讨论卡按会话隔离：先清空，再按新会话重取（旧会话的迟到结果由 sessionId 校验丢弃）
   discussionCards.value = [];
-  liveDiscussions.value = [];
   void loadDiscussionCards();
   scrollToBottom();
 });
@@ -513,8 +491,8 @@ onMounted(() => {
   }
   window.addEventListener("resize", scheduleTicksUpdate);
   void nextTick(scheduleTicksUpdate);
-  void loadDiscussionCards();
   discussionsUnsub = window.zen?.discussions?.onUpdated?.(upsertDiscussionCard) ?? null;
+  void loadDiscussionCards();
 });
 onUnmounted(() => {
   computerUseDisconnect?.();
@@ -608,14 +586,13 @@ onUnmounted(() => {
         ref="contentEl"
         class="chat-thread mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col"
       >
-        <div v-if="timelineRows.length === 0 && !showThinkingHint && !liveDiscussions.length" class="m-auto text-center text-[var(--color-mut)]">
+        <div v-if="timelineRows.length === 0 && !showThinkingHint" class="m-auto text-center text-[var(--color-mut)]">
           <p class="m-0">{{ t("chat.startConversation") }}</p>
           <p class="mt-2 text-[12px] text-[var(--color-dim)]">
             {{ t("chat.startConversationHint") }}
           </p>
         </div>
         <template v-else>
-          <DiscussionCard v-for="item in liveDiscussions" :key="`live-${item.id}`" :summary="item" :pending-asks="chatStore.pendingAsks?.length ?? 0" live @to-task="openTaskFromDiscussion" />
           <Button
             v-if="hiddenMessageCount > 0"
             data-testid="load-earlier-messages"
@@ -639,6 +616,7 @@ onUnmounted(() => {
               v-if="row.type === 'discussion'"
               :summary="row.summary"
               :pending-asks="chatStore.pendingAsks?.length ?? 0"
+              :live="row.summary.status === 'running' || row.summary.status === 'summarizing'"
               @to-task="openTaskFromDiscussion"
             />
             <div

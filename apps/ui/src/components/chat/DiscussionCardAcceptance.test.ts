@@ -220,7 +220,7 @@ async function mountTimeline() {
 /** 渲染顺序：讨论卡（data-discussion-id）与时间线项（data-mid）按 DOM 顺序 */
 function rowOrder(w: VueWrapper): string[] {
   return w
-    .findAll('[data-testid="discussion-card"], .chat-item')
+    .findAll('[data-discussion-id], .chat-item')
     .map((el) => el.attributes("data-discussion-id") ?? el.attributes("data-mid") ?? "");
 }
 
@@ -247,8 +247,8 @@ afterEach(() => {
 /* ---------------------------------- A1 ---------------------------------- */
 
 describe("A1 出卡条件", () => {
-  it("只有 completed / summarized_early 且 finishedAt 非空才出卡", async () => {
-    const nonCardStatuses: DiscussionStatus[] = [
+  it("所有状态出卡，发起与失败也有可回看的入口", async () => {
+    const statuses: DiscussionStatus[] = [
       "running",
       "summarizing",
       "summary_failed",
@@ -256,8 +256,7 @@ describe("A1 出卡条件", () => {
       "cancelled",
       "interrupted",
     ];
-    const list: DiscussionSummary[] = nonCardStatuses.map((status, index) =>
-      // 故意都带上 finishedAt：仅有完成时间不足以出卡
+    const list: DiscussionSummary[] = statuses.map((status, index) =>
       summary({ id: `no-${status}`, status, finishedAt: 9_000 + index, updatedAt: 1 }),
     );
     list.push(
@@ -269,21 +268,23 @@ describe("A1 出卡条件", () => {
 
     const w = await mountTimeline();
 
-    expect(cardIds(w)).toEqual(["yes-completed", "yes-early"]);
+    expect(cardIds(w)).toHaveLength(9);
+    expect(cardIds(w)).toEqual(expect.arrayContaining(["no-running", "no-cancelled", "no-completed", "yes-completed", "yes-early"]));
   });
 
-  it("实时事件同样按状态过滤：running 不出卡，完成事件才补卡", async () => {
+  it("实时发起立即出现；完成后仍只有同一张卡，取消状态也保留", async () => {
     const bridge = stubBridge();
     const w = await mountTimeline();
 
     bridge.emit(summary({ id: "d-live", status: "running", finishedAt: undefined }));
     bridge.emit(summary({ id: "d-live2", status: "cancelled", finishedAt: 9_000 }));
     await flushPromises();
-    expect(cardIds(w)).toEqual([]);
+    expect(cardIds(w)).toEqual(["d-live", "d-live2"]);
 
     bridge.emit(summary({ id: "d-live", status: "completed", finishedAt: 5_000 }));
     await flushPromises();
-    expect(cardIds(w)).toEqual(["d-live"]);
+    expect(cardIds(w)).toEqual(["d-live", "d-live2"]);
+    expect(w.findAll('[data-discussion-id="d-live"]')).toHaveLength(1);
   });
 });
 
@@ -350,17 +351,31 @@ describe("A2 同 id 去重与更新方向", () => {
 
     expect(cardIds(w)).toEqual(["d-late"]);
   });
+
+  it("列表请求期间发起的讨论不会错过首次状态事件", async () => {
+    const bridge = stubBridge({
+      list: async () => {
+        bridge.emit(summary({ id: "d-start", status: "running", conclusion: null, finishedAt: undefined }));
+        return [];
+      },
+    });
+
+    const w = await mountTimeline();
+
+    expect(cardIds(w)).toEqual(["d-start"]);
+    expect(w.find('[data-testid="team-live-card"]').exists()).toBe(true);
+  });
 });
 
 /* ---------------------------------- A3 ---------------------------------- */
 
 describe("A3 与消息归并排序", () => {
-  it("按 finishedAt / createdAt 升序归并，同毫秒卡片排在该消息之后", async () => {
+  it("按 createdAt 升序归并，同毫秒卡片排在该消息之后", async () => {
     chatState.messages.value = [userMsg("u-1000", 1_000), userMsg("u-2000", 2_000), userMsg("u-4000", 4_000)];
     stubBridge({
       list: async () => [
-        summary({ id: "d-1000", finishedAt: 1_000 }),
-        summary({ id: "d-3000", finishedAt: 3_000 }),
+        summary({ id: "d-1000", createdAt: 1_000, finishedAt: 5_000 }),
+        summary({ id: "d-3000", createdAt: 3_000, finishedAt: 6_000 }),
       ],
     });
 
@@ -375,7 +390,7 @@ describe("A3 与消息归并排序", () => {
       toolMsg("tool-1500", 1_500),
       userMsg("u-2500", 2_500),
     ];
-    stubBridge({ list: async () => [summary({ id: "d-2000", finishedAt: 2_000 })] });
+    stubBridge({ list: async () => [summary({ id: "d-2000", createdAt: 2_000, finishedAt: 4_000 })] });
 
     const w = await mountTimeline();
 
@@ -386,7 +401,7 @@ describe("A3 与消息归并排序", () => {
 
   it("早于首条可见消息的卡片排在最前（不参与更早消息分页）", async () => {
     chatState.messages.value = [userMsg("u-5000", 5_000)];
-    stubBridge({ list: async () => [summary({ id: "d-100", finishedAt: 100 })] });
+    stubBridge({ list: async () => [summary({ id: "d-100", createdAt: 100, finishedAt: 6_000 })] });
 
     const w = await mountTimeline();
 
@@ -487,7 +502,7 @@ describe("A6 不破坏现有时间线", () => {
       toolMsg("tool-2000", 2_000),
       { id: "a-3000", role: "assistant", content: "done", createdAt: 3_000 } as ChatMessage,
     ];
-    stubBridge({ list: async () => [summary({ id: "d-1500", finishedAt: 1_500 })] });
+    stubBridge({ list: async () => [summary({ id: "d-1500", createdAt: 1_500, finishedAt: 6_000 })] });
 
     const w = await mountTimeline();
 
@@ -503,7 +518,7 @@ describe("A6 不破坏现有时间线", () => {
           el.attributes("data-mid") ??
           (el.classes().includes("stub-approval") ? "approval" : ""),
       );
-    // 工具组按「上一条消息」的时间参与归并，故 1500 完成的卡落在工具组之后、下一条消息之前
+    // 工具组按「上一条消息」的时间参与归并，故 1500 发起的卡落在工具组之后、下一条消息之前
     expect(order).toEqual(["approval", "u-1000", "tool-2000", "d-1500", "a-3000"]);
   });
 });

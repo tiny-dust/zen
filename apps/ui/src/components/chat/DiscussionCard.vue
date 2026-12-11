@@ -5,6 +5,7 @@ import { useI18n } from "vue-i18n";
 
 import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
 import TeamDiscussionBoard from "@/components/chat/TeamDiscussionBoard.vue";
+import { Tag } from "@/components/ui/tag";
 import {
   DISCUSSION_STATUS_META,
   conclusionToTaskPrefill,
@@ -110,10 +111,11 @@ function onToTask() {
 
 <template>
   <div
-    class="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-code-bg)] px-2.5 py-2"
+    class="flex flex-col gap-1.5"
     :data-testid="live ? 'team-live-card' : 'discussion-card'"
-    :data-discussion-id="live ? undefined : summary.id"
+    :data-discussion-id="summary.id"
   >
+    <TeamDiscussionBoard :summary="summary" :pending-asks="pendingAsks" />
     <button
       type="button"
       class="flex w-full min-w-0 items-center gap-1.5 text-left"
@@ -147,8 +149,6 @@ function onToTask() {
       {{ metaLine }}
     </p>
 
-    <TeamDiscussionBoard :summary="summary" :pending-asks="pendingAsks" />
-
     <div v-if="preview" class="flex flex-col gap-0.5">
       <p class="m-0 text-[10px] font-medium text-[var(--color-dim)]">
         {{ t(`shell.discussion.conclusion.${preview.key}`) }}
@@ -165,7 +165,7 @@ function onToTask() {
         {{ t("chat.discussionCard.more", { n: preview.extra }) }}
       </p>
     </div>
-    <p v-else class="m-0 text-[10px] text-[var(--color-dim)]">
+    <p v-else-if="!live" class="m-0 text-[10px] text-[var(--color-dim)]">
       {{ t("chat.discussionCard.emptyConsensus") }}
     </p>
 

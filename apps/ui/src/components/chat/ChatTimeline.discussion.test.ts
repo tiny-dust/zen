@@ -1,4 +1,4 @@
-// 群聊讨论摘要卡接入聊天流：出卡条件、按完成时间归并、按 id 去重、
+// 群聊讨论摘要卡接入聊天流：发起即出卡、按创建时间归并、按 id 去重、
 // 会话隔离、展开拉详情与转任务只预填表单。
 import { flushPromises, mount } from "@vue/test-utils";
 import { ref } from "vue";
@@ -202,20 +202,19 @@ afterEach(() => {
 });
 
 describe("ChatTimeline 讨论摘要卡出卡条件", () => {
-  it("只给已完成 / 提前结束且带完成时间的讨论出卡，其余状态不出卡", async () => {
-    const statuses: Array<[DiscussionStatus, boolean]> = [
-      ["running", false],
-      ["summarizing", false],
-      ["summary_failed", false],
-      ["failed", false],
-      ["cancelled", false],
-      ["interrupted", false],
+  it("所有状态从发起到结束都保留卡片，完成时间缺失也不影响", async () => {
+    const statuses: DiscussionStatus[] = [
+      "running",
+      "summarizing",
+      "summary_failed",
+      "failed",
+      "cancelled",
+      "interrupted",
     ];
-    const list: DiscussionSummary[] = statuses.map(([status], index) =>
+    const list: DiscussionSummary[] = statuses.map((status, index) =>
       summary({ id: `d-${status}`, status, createdAt: index + 1, updatedAt: index + 1 }),
     );
     list.push(
-      // 已完成但没有完成时间：仍不出卡
       summary({ id: "d-completed-no-time", finishedAt: undefined }),
       summary({ id: "d-completed", finishedAt: 5_000 }),
       summary({ id: "d-early", status: "summarized_early", finishedAt: 6_000 }),
@@ -225,7 +224,8 @@ describe("ChatTimeline 讨论摘要卡出卡条件", () => {
     const w = await mountTimeline();
 
     const ids = w.findAll("[data-discussion-id]").map((card) => card.attributes("data-discussion-id"));
-    expect(ids).toEqual(["d-completed", "d-early"]);
+    expect(ids).toHaveLength(9);
+    expect(ids).toEqual(expect.arrayContaining(["d-running", "d-cancelled", "d-completed-no-time", "d-completed", "d-early"]));
   });
 
   it("卡片不带 data-mid / data-role，不参与时间线刻度与定位", async () => {
@@ -240,13 +240,13 @@ describe("ChatTimeline 讨论摘要卡出卡条件", () => {
 });
 
 describe("ChatTimeline 讨论卡与消息归并", () => {
-  it("按 finishedAt / createdAt 升序归并，同毫秒时卡片排在消息之后", async () => {
+  it("按 createdAt 升序归并，同毫秒时卡片排在消息之后", async () => {
     chatState.messages.value = [userMsg("u-1000", 1_000), userMsg("u-3000", 3_000)];
     stubZen({
       list: async () => [
-        summary({ id: "d-500", finishedAt: 500 }),
-        summary({ id: "d-2000", finishedAt: 2_000 }),
-        summary({ id: "d-same", finishedAt: 3_000 }),
+        summary({ id: "d-500", createdAt: 500, finishedAt: 5_000 }),
+        summary({ id: "d-2000", createdAt: 2_000, finishedAt: 6_000 }),
+        summary({ id: "d-same", createdAt: 3_000, finishedAt: 7_000 }),
       ],
     });
 
@@ -273,18 +273,21 @@ describe("ChatTimeline 讨论卡去重与会话隔离", () => {
     expect(cards[0]!.text()).toContain("新议题");
   });
 
-  it("实时完成事件补出新卡片；运行中的事件不出卡", async () => {
+  it("发起事件立即出卡，完成事件更新同一张卡", async () => {
     const zen = stubZen({ list: async () => [] });
     const w = await mountTimeline();
 
     zen.emit(summary({ id: "d-live", status: "running", finishedAt: undefined }));
     await flushPromises();
-    expect(w.findAll("[data-discussion-id]")).toHaveLength(0);
+    expect(w.findAll("[data-discussion-id]")).toHaveLength(1);
+    expect(w.find('[data-testid="team-live-card"]').exists()).toBe(true);
 
     zen.emit(summary({ id: "d-live", finishedAt: 5_000 }));
     await flushPromises();
     const ids = w.findAll("[data-discussion-id]").map((card) => card.attributes("data-discussion-id"));
     expect(ids).toEqual(["d-live"]);
+    expect(w.find('[data-testid="team-live-card"]').exists()).toBe(false);
+    expect(w.find('[data-testid="discussion-card"]').exists()).toBe(true);
   });
 
   it("卸载时退订讨论状态事件", async () => {
