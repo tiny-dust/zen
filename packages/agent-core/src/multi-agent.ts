@@ -91,6 +91,9 @@ export interface MultiAgentDeps {
   concurrencyLimit?: number;
   /** 当前会话可用专家（含停用项，spawn 时按 id/名称解析并校验 enabled） */
   experts?: () => ExpertProfile[];
+  /** Team mode needs a discussion or a user-approved reason to skip it. */
+  requireTeamDecision?: boolean;
+  requestTeamSkipDecision?: (reason: string, toolCallId: string) => Promise<"direct" | "discuss">;
   /** 空闲超时（毫秒），缺省 SUB_AGENT_IDLE_TIMEOUT_MS */
   subAgentIdleTimeoutMs?: number;
   /** @deprecated 兼容旧字段：等价于 subAgentIdleTimeoutMs */
@@ -187,6 +190,8 @@ export class MultiAgentOrchestrator {
   private disposed = false;
   private discussionState: "idle" | "running" | "awaiting_answers" | "completed" | "failed" = "idle";
   private readonly discussionQuestions = new Set<string>();
+  private teamDecision: "undecided" | "skip-approved" | "discuss-required" = "undecided";
+  private pendingTeamDecision: Promise<"direct" | "discuss"> | null = null;
 
   constructor(deps: MultiAgentDeps) {
     this.deps = deps;
@@ -218,6 +223,14 @@ export class MultiAgentOrchestrator {
     for (const question of openQuestions) this.discussionQuestions.add(question.trim());
   }
 
+  /** A new user request must make its own team decision; existing agent nodes remain available for review. */
+  beginUserTurn(): void {
+    if (this.pendingTeamDecision) throw new Error("上一轮团队讨论决策仍在等待用户回答");
+    this.discussionState = "idle";
+    this.discussionQuestions.clear();
+    this.teamDecision = "undecided";
+  }
+
   answerDiscussionQuestion(question: string, fallbackQuestion?: string): { matched: boolean; pending: string[] } {
     if (this.discussionState !== "awaiting_answers") return { matched: true, pending: [] };
     const normalize = (value: string) => value.replace(/[\s？?。！!，,：:；;]/g, "").trim();
@@ -226,6 +239,25 @@ export class MultiAgentOrchestrator {
     if (match) this.discussionQuestions.delete(match);
     if (this.discussionQuestions.size === 0) this.discussionState = "completed";
     return { matched: Boolean(match), pending: [...this.discussionQuestions] };
+  }
+
+  private async decideBeforeDelegation(reason: string | undefined, toolCallId: string): Promise<"direct" | "discuss" | "need-reason" | "blocked"> {
+    if (!this.deps.requireTeamDecision || this.discussionState === "completed") return "direct";
+    if (this.discussionState !== "idle") return "blocked";
+    if (this.teamDecision === "skip-approved") return "direct";
+    if (this.teamDecision === "discuss-required") return "discuss";
+    if (this.pendingTeamDecision) return this.pendingTeamDecision;
+    const explanation = reason?.trim();
+    if (!explanation) return "need-reason";
+    const request = this.deps.requestTeamSkipDecision;
+    if (!request) throw new Error("团队讨论跳过问询不可用，无法派发专家");
+    const pending = Promise.resolve().then(() => request(explanation, toolCallId)).then((choice) => {
+      this.teamDecision = choice === "direct" ? "skip-approved" : "discuss-required";
+      return choice;
+    });
+    this.pendingTeamDecision = pending;
+    try { return await pending; }
+    finally { if (this.pendingTeamDecision === pending) this.pendingTeamDecision = null; }
   }
 
   /** 占用并发槽：running 与 waiting_user 都算 */
@@ -295,6 +327,12 @@ export class MultiAgentOrchestrator {
     /** 已解析好的专家（工具层校验通过后才传；spawn 本身不再查配置） */
     expert?: ExpertProfile;
   }): AgentNodeState {
+    if (this.deps.requireTeamDecision) {
+      if (this.discussionState === "idle" && this.teamDecision !== "skip-approved")
+        throw new Error("团队模式需要先讨论，或说明跳过原因并取得用户同意");
+      if (this.discussionState === "running" || this.discussionState === "awaiting_answers" || this.discussionState === "failed")
+        throw new Error("团队讨论尚无可执行结论，不能派发专家");
+    }
     // Once a team discussion starts, an omitted phase is implementation by default.
     // This keeps older spawnAgent calls from bypassing the discussion decision gate.
     const stage = input.stage ?? (this.discussionState !== "idle" ? "development" : undefined);
@@ -945,12 +983,13 @@ export class MultiAgentOrchestrator {
     const tools: ToolSet = {
       spawnAgent: tool({
         description:
-          "Spawn a sub-agent for a focused subtask. Use dependsOn to sequence work. In team mode, set stage=development/fix/testing; testing automatically waits for active development and fixes. Results appear in the right Agents panel. Concurrent sub-agents are resource-bounded; exclusive resources (write/terminal/browser) are serialized. " +
+          "Spawn a sub-agent for a focused subtask. Use dependsOn to sequence work. In team mode, discuss first; if discussion is unnecessary, give skipDiscussionReason so the user can choose to force discussion or proceed. Set stage=development/fix/testing; testing waits for development and fixes. Results appear in the right Agents panel. Concurrent sub-agents are resource-bounded; exclusive resources (write/terminal/browser) are serialized. " +
           `Sub-agents are cancelled after ~${idleMin}m with no progress (no logs, tool calls, or user answers); there is no wall-clock limit — active work or waiting for a user answer keeps them alive indefinitely. ` +
           "If a sub-agent asks the user a question, answer that ask card; it resumes automatically.",
         inputSchema: z.object({
           name: z.string().describe("Short display name for the sub-agent."),
           task: z.string().describe("Self-contained task description for the sub-agent."),
+          skipDiscussionReason: z.string().min(8).max(400).optional().describe("In team mode without a completed discussion, explain why this task can skip discussion. The user chooses whether to force discussion before any expert starts."),
           stage: z.enum(["analysis", "development", "testing", "fix"]).optional()
             .describe("Team phase. Testing waits for every active development/fix agent in this session."),
           dependsOn: z
@@ -968,7 +1007,17 @@ export class MultiAgentOrchestrator {
               "Expert id or name from the 【专家配置】 list in instructions. Omit for a general sub-agent.",
             ),
         }),
-        execute: async (input) => {
+        execute: async (input, { toolCallId }) => {
+          const decision = await this.decideBeforeDelegation(input.skipDiscussionReason, toolCallId);
+          if (decision === "need-reason") {
+            return { started: false, reason: "团队模式尚未讨论；请先用 discuss，或在 spawnAgent.skipDiscussionReason 中说明为何无需讨论，让用户决定是否强制讨论" };
+          }
+          if (decision === "blocked") {
+            return { started: false, reason: "团队讨论尚无可执行结论；请等待讨论完成、回答待定问题，或在失败后重新讨论" };
+          }
+          if (decision === "discuss") {
+            return { started: false, reason: "用户要求先进行团队讨论；请调用 discuss 取得共同结论后再派发专家" };
+          }
           const experts = this.deps.experts?.() ?? [];
           let expert: ExpertProfile | undefined;
           const wanted = input.expert?.trim();

@@ -214,6 +214,76 @@ describe("MultiAgentOrchestrator 空闲超时与保活", () => {
 });
 
 describe("MultiAgentOrchestrator 多问询并发", () => {
+  it("团队模式首次派发必须先讨论，或解释跳过并取得用户选择", async () => {
+    const decision = vi.fn(async () => "discuss" as const);
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "完成" }), {
+      requireTeamDecision: true,
+      requestTeamSkipDecision: decision,
+    });
+    const tool = orchestrator.buildTools().spawnAgent!;
+    const options = { toolCallId: "team-1", messages: [] } as never;
+    expect(() => orchestrator.spawn({ name: "前端", task: "开发" })).toThrow(/先讨论/);
+    await expect(tool.execute!({ name: "前端", task: "开发" }, options))
+      .resolves.toMatchObject({ started: false, reason: expect.stringContaining("skipDiscussionReason") });
+    expect(decision).not.toHaveBeenCalled();
+    expect(orchestrator.list()).toHaveLength(0);
+
+    const forced = await tool.execute!({ name: "前端", task: "开发", skipDiscussionReason: "仅是单文件样式微调" }, options);
+    expect(forced).toMatchObject({ started: false });
+    expect(decision).toHaveBeenCalledWith("仅是单文件样式微调", "team-1");
+    expect(orchestrator.list()).toHaveLength(0);
+    await expect(tool.execute!({ name: "后端", task: "开发", skipDiscussionReason: "只是单文件小改动" }, options))
+      .resolves.toMatchObject({ started: false });
+    expect(decision).toHaveBeenCalledTimes(1);
+
+    orchestrator.setDiscussionState("running");
+    expect(() => orchestrator.spawn({ name: "分析", task: "先看代码", stage: "analysis" })).toThrow(/尚无可执行结论/);
+    await expect(tool.execute!({ name: "分析", task: "先看代码" }, options))
+      .resolves.toMatchObject({ started: false, reason: expect.stringContaining("尚无可执行结论") });
+    orchestrator.setDiscussionState("completed");
+    const afterDiscussion = await tool.execute!({ name: "前端", task: "开发" }, options) as { id: string };
+    expect((await orchestrator.waitForAgents([afterDiscussion.id]))[0]?.status).toBe("done");
+    orchestrator.beginUserTurn();
+    expect(() => orchestrator.spawn({ name: "后端", task: "新一轮开发" })).toThrow(/先讨论/);
+  });
+
+  it("并发派发共用一张跳过问询；同意后两项继续，问询取消后可重试", async () => {
+    let answer: ((choice: "direct" | "discuss") => void) | undefined;
+    const request = vi.fn(() => new Promise<"direct" | "discuss">((resolve) => { answer = resolve; }));
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "完成" }), {
+      requireTeamDecision: true,
+      requestTeamSkipDecision: request,
+    });
+    const tool = orchestrator.buildTools().spawnAgent!;
+    const options = { toolCallId: "team-2", messages: [] } as never;
+    const first = tool.execute!({ name: "前端", task: "UI", skipDiscussionReason: "两个互不依赖的机械改动" }, options);
+    const second = tool.execute!({ name: "后端", task: "API", skipDiscussionReason: "两个互不依赖的机械改动" }, options);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(orchestrator.list()).toHaveLength(0);
+    answer?.("direct");
+    const started = await Promise.all([first, second]) as Array<{ id: string }>;
+    expect(started).toHaveLength(2);
+    expect(orchestrator.list()).toHaveLength(2);
+    await orchestrator.waitForAgents(started.map((item) => item.id));
+
+    let reject: ((error: Error) => void) | undefined;
+    const cancelledRequest = vi.fn(() => new Promise<"direct" | "discuss">((_, fail) => { reject = fail; }));
+    const cancelled = createOrchestrator(async () => ({ ok: true, text: "完成" }), {
+      requireTeamDecision: true,
+      requestTeamSkipDecision: cancelledRequest,
+    });
+    const cancelledTool = cancelled.buildTools().spawnAgent!;
+    const pending = cancelledTool.execute!({ name: "前端", task: "UI", skipDiscussionReason: "只是改一行界面文字" }, options);
+    await vi.waitFor(() => expect(cancelledRequest).toHaveBeenCalledTimes(1));
+    reject?.(new Error("会话已取消"));
+    await expect(pending).rejects.toThrow("会话已取消");
+    expect(cancelled.list()).toHaveLength(0);
+    const retry = cancelledTool.execute!({ name: "前端", task: "UI", skipDiscussionReason: "只是改一行界面文字" }, options);
+    await vi.waitFor(() => expect(cancelledRequest).toHaveBeenCalledTimes(2));
+    reject?.(new Error("会话已取消"));
+    await expect(retry).rejects.toThrow("会话已取消");
+  });
+
   it("已发起团队讨论时，实施阶段等到有效结论才允许派发", async () => {
     const orchestrator = createOrchestrator(async () => ({ ok: true, text: "完成" }));
     orchestrator.setDiscussionState("running");

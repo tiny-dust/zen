@@ -6,6 +6,7 @@ import type {
   AgentNodeState,
   AgentStreamEvent,
   AgentTranscriptEntry,
+  AskUserQuestionEvent,
   ChatTurn,
   ExpertProfile,
   PermissionMode,
@@ -25,7 +26,7 @@ import type { ToolHooks } from "./agent-tools";
 import { evaluateApproval, requiresManualFileWriteApproval, riskForTool } from "./agent-approval";
 import { buildInstructions } from "./agent-config";
 import type { AgentProviderCredentials, AgentSessionConfig } from "./agent-config";
-import { errorMessage, outputFromPart, toolNameFromPart } from "./agent-parts";
+import { errorMessage, outputFromPart, toolNameFromPart, uuidLike } from "./agent-parts";
 import type { PendingApproval, PendingAsk } from "./agent-parts";
 import {
   AUTO_COMPACT_RATIO,
@@ -429,6 +430,28 @@ export class AgentSession {
             getParentSignal: () => this.controller?.signal ?? null,
             // 专家配置按派发时快照读取：run 开始后改配置只影响之后的 run
             experts: () => config.experts ?? [],
+            requireTeamDecision: config.collaborationEnabled === true && Boolean(config.discussionBridge),
+            requestTeamSkipDecision: async (reason, toolCallId) => {
+              const askId = uuidLike();
+              const question: AskUserQuestionEvent = {
+                askId,
+                toolCallId,
+                question: `主 Agent 认为本任务可以跳过团队讨论：${reason}\n是否仍要先让专家讨论并形成共同结论？`,
+                options: [
+                  { label: "先讨论", priority: "recommended" },
+                  { label: "直接执行", priority: "neutral" },
+                ],
+                multiSelect: false,
+                allowFreeText: false,
+                // 与主 Agent 的其他问询分组隔离，避免批量回答阻塞这次决策。
+                sourceSessionId: `${config.sessionId}::team-decision`,
+              };
+              const answerPromise = hooks.waitForUserAnswer(question, toolCallId);
+              hooks.emitAskEvent(question);
+              const answer = await answerPromise;
+              hooks.emitAskResolved(askId, toolCallId, answer);
+              return answer === "直接执行" ? "direct" : "discuss";
+            },
             runChild: (spec) => this.runSubAgent(spec),
           });
 
@@ -971,6 +994,7 @@ export class AgentSession {
     images?: AgentImageAttachment[],
     modelHistory?: PersistedModelHistory,
   ): Promise<void> {
+    this.orchestrator?.beginUserTurn();
     // 跨轮回放优先：全量 ModelMessage（含工具调用/结果）与上一轮字节一致，
     // 前缀命中服务商 prompt 缓存；ChatTurn 仅作无持久化历史时的兜底（旧会话/分叉重发）。
     if (modelHistory && modelHistory.messages.length) {

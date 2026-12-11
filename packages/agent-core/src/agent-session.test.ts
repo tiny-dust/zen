@@ -182,6 +182,7 @@ type Behavior =
   | "spawn-error"
   | "spawn-retry"
   | "spawn-expert"
+  | "spawn-team-skip"
   | "overflow-retry"
   | "auto-compact"
   | "compact-reinject"
@@ -602,6 +603,15 @@ function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] 
           { name: "helper", task: "领域任务", expert: "tpl-frontend" },
           "call_spawn_expert",
         )
+      : textBlocks("父完成");
+  }
+  if (behavior === "spawn-team-skip") {
+    return isChild ? textBlocks("专家完成") : seq === 1
+      ? toolCall("spawnAgent", {
+          name: "helper",
+          task: "简单任务",
+          skipDiscussionReason: "只需修改一处明确的文案",
+        }, "call_spawn_team_skip")
       : textBlocks("父完成");
   }
   // spawn-error
@@ -1336,6 +1346,44 @@ describe("AgentSession 子 Agent 派生", () => {
     await pollUntil(() => events.some(event => event.type === "done"));
     expect(events.filter(event => event.type === "done")).toMatchObject([{ reason: "stop" }]);
     expect(session.resolveAsk("unknown-ask", "x")).toBe(false);
+  });
+
+  it("团队跳过讨论先独立问询，用户同意后才派发专家", async () => {
+    const events: AgentStreamEvent[] = [];
+    const session = createSession(events, "sess-team-skip", "spawn-team-skip", {
+      collaborationEnabled: true,
+      discussionBridge: { run: async () => ({
+        topic: "", status: "completed", rounds: 0, completedRounds: 0,
+        members: [], conclusion: null, absent: [],
+      }) },
+    });
+    const running = session.start("执行简单任务");
+    try {
+      await pollUntil(() => events.some((event) => event.type === "ask_user"));
+      const ask = events.find((event) => event.type === "ask_user");
+      expect(ask?.type).toBe("ask_user");
+      if (ask?.type !== "ask_user") throw new Error("缺少团队讨论问询");
+      expect(ask.question.sourceSessionId).toBe(`${session.sessionId}::team-decision`);
+      expect(ask.question.question).toContain("只需修改一处明确的文案");
+      expect(ask.question.options?.map((item) => typeof item === "string" ? item : item.label))
+        .toEqual(["先讨论", "直接执行"]);
+      expect(session.agentTree?.agents).toHaveLength(0);
+      expect(session.resolveAsk(ask.question.askId, "直接执行")).toBe(true);
+      await running;
+      await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+      expect(events.some((event) => event.type === "ask_resolved" && event.askId === ask.question.askId)).toBe(true);
+
+      parentSeq.set("/sess-team-skip/v1/chat/completions", 0);
+      const second = session.start("下一项简单任务");
+      await pollUntil(() => events.filter((event) => event.type === "ask_user").length === 2);
+      const nextAsk = events.filter((event) => event.type === "ask_user")[1];
+      if (nextAsk?.type !== "ask_user") throw new Error("下一轮缺少团队讨论问询");
+      expect(nextAsk.question.askId).not.toBe(ask.question.askId);
+      expect(session.resolveAsk(nextAsk.question.askId, "直接执行")).toBe(true);
+      await second;
+    } finally {
+      await session.cancel();
+    }
   });
 
   it("主会话结束后手动重试子 Agent：结果唤醒主会话并再次正常收尾", async () => {

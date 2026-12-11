@@ -357,6 +357,8 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
     parts.push(
       "【专家讨论】需要多方判断（方案取舍、架构分歧、风险与验收口径）时，可用 discuss 工具让多位专家并行讨论并拿回结论：\n" +
         "- 复杂跨领域任务：先从已有专家选择需要的领域，必要时 createTeam；用 discuss 进行 3–5 轮分析与交换意见，再动手；简单或纯机械任务不必讨论。\n" +
+        "- 团队模式下首次派发前必须先完成讨论。若判断任务简单到不必讨论，在 spawnAgent.skipDiscussionReason 中写明具体原因；用户会选择“先讨论”或“直接执行”。用户要求讨论时先调用 discuss，不能继续派发。\n" +
+        "- 若本轮确实无需派发专家且由你直接完成，也要在最终回复中简要说明为什么没有开启团队讨论。\n" +
         "- 成员从「专家配置」里选 2–5 位（传 id 或名称），hostId 为其中一位主持人，rounds 默认 3、最多 5；每轮所有专家能看到之前各轮同伴观点。\n" +
         "- 讨论只提出需求范围内的方案，不执行工具、不改文件；把 openQuestions 每一项用 askUser 询问用户，并把该项原文放进 discussionQuestion 参数。全部回答前开发阶段会被调度器阻止。多个专家的问题可并存，按 askId 分别处理。\n" +
         "- 结论确定后按领域派发：前端专家只改前端、后端专家只改后端；spawnAgent 请填 stage=development，可能修改同一文件的工作用 dependsOn 排序。测试专家填 stage=testing，调度器会自动等待所有仍在运行的开发/修复任务；已完成任务可用 dependsOn 明确关联。\n" +
