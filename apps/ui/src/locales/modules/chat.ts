@@ -27,6 +27,13 @@ export default {
       open: "展开讨论：{topic}",
       collapse: "收起讨论：{topic}",
     },
+    teamBoard: {
+      title: "专家讨论", panelTitle: "专家讨论详情", experts: "专家及当前状态", rounds: "讨论轮次",
+      roundProgress: "第 {done}/{total} 轮", roundLabel: "第 {round} 轮", roundFinished: "本轮讨论结束", awaitingRound: "等待本轮发言",
+      posts: "{count} 条意见", pendingAsks: "{count} 个问题待回答", allDetails: "查看完整讨论", showAll: "返回完整讨论", trace: "查看运行轨迹",
+      openExpert: "查看{name}的讨论，状态：{status}", openRound: "查看第 {round} 轮结论",
+      state: { thinking: "思考中", done: "思考结束", exchanging: "交换意见", failed: "思考异常", waiting: "等待中" },
+    },
 
     /* 输入框 */
     placeholderIdle:
@@ -551,6 +558,13 @@ export default {
       loadingDetail: "Loading discussion…",
       open: "Expand discussion: {topic}",
       collapse: "Collapse discussion: {topic}",
+    },
+    teamBoard: {
+      title: "Expert discussion", panelTitle: "Expert discussion details", experts: "Experts and status", rounds: "Discussion rounds",
+      roundProgress: "Round {done}/{total}", roundLabel: "Round {round}", roundFinished: "Round complete", awaitingRound: "Waiting for contributions",
+      posts: "{count} contributions", pendingAsks: "{count} questions need answers", allDetails: "View full discussion", showAll: "Back to full discussion", trace: "View run trace",
+      openExpert: "View {name}, status: {status}", openRound: "View round {round} conclusion",
+      state: { thinking: "Thinking", done: "Done", exchanging: "Exchanging ideas", failed: "Failed", waiting: "Waiting" },
     },
 
     /* Composer */

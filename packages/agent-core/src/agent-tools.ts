@@ -67,6 +67,8 @@ export interface ToolSetRuntime {
   resourceLock?: ResourceLock;
   ownerLabel?: string;
   multiAgentTools?: ToolSet;
+  onDiscussionState?: (state: "running" | "awaiting_answers" | "completed" | "failed", openQuestions?: string[]) => void;
+  onDiscussionAnswer?: (question: string, fallbackQuestion?: string) => { matched: boolean; pending: string[] };
   /** 测试注入：shell 环境快照（默认用进程内缓存的真实快照） */
   shellEnv?: () => Promise<Record<string, string>>;
 }
@@ -614,8 +616,11 @@ export function buildToolSet(
           .optional()
           .describe("Set true when several options may be chosen at once; default single-select."),
         allowFreeText: z.boolean().optional().describe("Whether free text is allowed (default true)."),
+        discussionQuestion: z.string().optional().describe(
+          "When answering a discussion openQuestions item, copy that item exactly here. The development gate opens after every listed question has been answered.",
+        ),
       }),
-      execute: async ({ question, options, multiSelect, allowFreeText }, { toolCallId }) => {
+      execute: async ({ question, options, multiSelect, allowFreeText, discussionQuestion }, { toolCallId }) => {
         const askId = uuidLike();
         // 个别供应商不按 schema 校验参数：等级缺失/非法时按 neutral 兜底，空文案选项丢弃
         const resolvedOptions: AskUserOption[] = (options ?? [])
@@ -633,11 +638,19 @@ export function buildToolSet(
           multiSelect: multiSelect === true,
           allowFreeText: allowFreeText !== false,
         };
+        // 先登记 askId 再通知界面；用户立刻点击答案时也必须能路由到等待者。
+        const answerPromise = hooks.waitForUserAnswer(event, toolCallId);
         hooks.emitAskEvent(event);
-        const answer = await hooks.waitForUserAnswer(event, toolCallId);
+        const answer = await answerPromise;
+        const discussionGate = runtime?.onDiscussionAnswer?.(discussionQuestion?.trim() || question, question);
+        if (discussionGate && !discussionGate.matched && discussionGate.pending.length) {
+          emit({ type: "tool_progress", sessionId, event: { toolCallId, toolName: "askUser",
+            message: `已收到回答，但未匹配讨论待定问题；仍有 ${discussionGate.pending.length} 个待确认问题` } });
+        }
         hooks.emitAskResolved(askId, toolCallId, answer);
         // 结果把选中选项的等级回给模型：方便它接着按用户的选择走（多选答案按「、」拼接）
-        return { answer, picked: pickedOptionsOf(answer, resolvedOptions) };
+        return { answer, picked: pickedOptionsOf(answer, resolvedOptions),
+          ...(discussionGate?.pending.length ? { discussionQuestionsPending: discussionGate.pending } : {}) };
       },
     }),
     loadSkill: tool({
@@ -682,7 +695,7 @@ export function buildToolSet(
               "risk review, competing approaches). Members only discuss — they cannot run tools or touch files — and " +
               "you get back a structured conclusion (consensus / disagreements / actions / open questions) that you " +
               "must integrate into the current task. Members must be enabled experts from the 【专家配置】 list " +
-              "(ids or names), 2–5 members, 1–3 rounds (default 2). Do not use it for simple or mechanical work; one " +
+              "(ids or names), 2–5 members, 3–5 rounds for complex work (default 3). Do not use it for simple or mechanical work; one " +
               "discussion can run per session at a time, and it can take minutes.",
             inputSchema: z.object({
               topic: z
@@ -701,9 +714,9 @@ export function buildToolSet(
                 .number()
                 .int()
                 .min(1)
-                .max(3)
+                .max(5)
                 .optional()
-                .describe("Discussion rounds, 1–3 (default 2)."),
+                .describe("Discussion rounds, 1–5 (default 3); use 3–5 for complex team work."),
             }),
             execute: async ({ topic, memberIds, teamId, hostId, rounds }, { toolCallId, abortSignal }) => {
               const bridge = config.discussionBridge;
@@ -718,13 +731,26 @@ export function buildToolSet(
               if (!teamId?.trim() && (members.length < 2 || members.length > 5)) {
                 throw new Error("discuss 需要 2–5 位成员");
               }
-              return await runTeamDiscussion(bridge, {
+              runtime?.onDiscussionState?.("running");
+              try {
+                const result = await runTeamDiscussion(bridge, {
                 topic: question,
                 memberIds: members,
                 ...(teamId?.trim() ? { teamId: teamId.trim() } : {}),
                 ...(hostId?.trim() ? { hostId: hostId.trim() } : {}),
                 ...(rounds ? { rounds } : {}),
-              }, abortSignal, (text) => emit({ type: "tool_progress", sessionId, event: { toolCallId, toolName: "discuss", message: text } }));
+                }, abortSignal, (text) => emit({ type: "tool_progress", sessionId, event: { toolCallId, toolName: "discuss", message: text } }));
+                if (result.conclusion && (result.status === "completed" || result.status === "summarized_early")) {
+                  const questions = result.conclusion.openQuestions.filter((item) => item.trim());
+                  runtime?.onDiscussionState?.(questions.length ? "awaiting_answers" : "completed", questions);
+                } else {
+                  runtime?.onDiscussionState?.("failed");
+                }
+                return result;
+              } catch (error) {
+                runtime?.onDiscussionState?.("failed");
+                throw error;
+              }
             },
           }),
         }

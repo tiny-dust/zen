@@ -19,10 +19,10 @@ export type DiscussionStatus =
 /** 成员人数（含主持人） */
 export const DISCUSSION_MIN_MEMBERS = 2;
 export const DISCUSSION_MAX_MEMBERS = 5;
-/** 轮次：默认 2，可选 1–3 */
+/** 轮次：复杂任务默认 3，可选 1–5（简单判断仍允许短讨论） */
 export const DISCUSSION_MIN_ROUNDS = 1;
-export const DISCUSSION_MAX_ROUNDS = 3;
-export const DISCUSSION_DEFAULT_ROUNDS = 2;
+export const DISCUSSION_MAX_ROUNDS = 5;
+export const DISCUSSION_DEFAULT_ROUNDS = 3;
 /** 单条发言的目标长度（字）：提示词按它约束，超出截断并标 truncated */
 export const DISCUSSION_POST_MAX_CHARS = 1200;
 /** 议题长度上限（字） */
@@ -37,6 +37,21 @@ export interface DiscussionMember {
   name: string;
   /** 专家适用范围（角色说明），可为空 */
   role?: string;
+  /** 讨论时使用的专家模型快照；未设置则继承当前默认模型。 */
+  model?: { providerId: string; modelId: string } | null;
+}
+
+export interface DiscussionRoundSummary {
+  round: number;
+  summary: string;
+  createdAt: number;
+}
+
+export interface DiscussionMemberState {
+  memberId: string;
+  status: "thinking" | "done" | "exchanging" | "failed" | "waiting";
+  round: number;
+  error?: string;
 }
 
 /** 单条发言：每轮每成员一条；失败也留痕，便于回看谁缺席 */
@@ -93,6 +108,8 @@ export interface Discussion {
   /** 运行代号：取消/提前结束/重试总结都会自增，迟到结果按它丢弃 */
   generation: number;
   posts: DiscussionPost[];
+  roundSummaries?: DiscussionRoundSummary[];
+  memberStates?: DiscussionMemberState[];
   conclusion: DiscussionConclusion | null;
   /** failed / summary_failed 的原因摘要 */
   error?: string;
@@ -114,6 +131,8 @@ export interface DiscussionSummary {
   completedRounds: number;
   postCount: number;
   failedPostCount: number;
+  roundSummaries?: DiscussionRoundSummary[];
+  memberStates?: DiscussionMemberState[];
   conclusion: DiscussionConclusion | null;
   error?: string;
   createdAt: number;

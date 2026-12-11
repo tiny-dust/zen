@@ -32,8 +32,27 @@ it("matches a Maven application by source main class and classpath or exact jar 
  await writeFile(join(root,"pom.xml"),"<project><parent><artifactId>parent</artifactId></parent><artifactId>test-app</artifactId></project>");
  const recipe={...definition,command:"mvn spring-boot:run"};
  expect(await managedServiceRuntimeIdentity(recipe,root,["/bin/java","-cp",join(root,"target/classes"),"example.AppApplication"],async()=>"")).toMatchObject({identity:expect.any(String)});
+ expect(await managedServiceRuntimeIdentity({...recipe,command:"mvnw.cmd spring-boot:run"},root,["/bin/java","-cp",join(root,"target/classes"),"example.AppApplication"],async()=>"")).toMatchObject({identity:expect.any(String)});
  expect(await managedServiceRuntimeIdentity(recipe,root,["/bin/java","-cp",join(root,"target/classes"),"example.OtherApplication"],async()=>"")).toBeNull();
  const jar=join(root,"target/test-app-1.jar");await writeFile(jar,"");
  expect(await managedServiceRuntimeIdentity(recipe,root,["/bin/java","-jar",jar],async()=>"Start-Class: example.OtherApplication\n")).toBeNull();
  expect(await managedServiceRuntimeIdentity(recipe,root,["/bin/java","-jar",jar],async()=>"Start-Class: example.AppApplication\n")).toMatchObject({version:{error:expect.any(String)}});
+});
+it("matches Gradle wrapper and the exact Spring Boot main class", async () => {
+ const { root, definition } = await setup();
+ await mkdir(join(root,"src/main/java/example"),{recursive:true}); await mkdir(join(root,"build/classes/java/main"),{recursive:true});
+ await writeFile(join(root,"src/main/java/example/AppApplication.java"),"package example; @SpringBootApplication class AppApplication { public static void main(String[] args) {} }");
+ const recipe={...definition,command:process.platform === "win32" ? "gradlew.bat bootRun" : "./gradlew bootRun"};
+ expect(await managedServiceRuntimeIdentity(recipe,root,["/bin/java","-cp",join(root,"build/classes/java/main"),"example.AppApplication"],async()=>"")).toMatchObject({identity:expect.any(String)});
+ expect(await managedServiceRuntimeIdentity({...recipe,command:"gradlew.bat bootRun"},root,["/bin/java","-cp",join(root,"build/classes/java/main"),"example.AppApplication"],async()=>"")).toMatchObject({identity:expect.any(String)});
+ expect(await managedServiceRuntimeIdentity(recipe,root,["/bin/java","-cp",join(root,"build/classes/java/main"),"example.OtherApplication"],async()=>"")).toBeNull();
+});
+it("matches a Python Uvicorn listener only by module, app target, source and port", async () => {
+ const { root, definition } = await setup();
+ await writeFile(join(root,"main.py"),"app = FastAPI()\n");
+ const recipe={...definition,command:process.platform === "win32" ? "py -3 -m uvicorn main:app --port 12345" : "python3 -m uvicorn main:app --port 12345"};
+ expect(await managedServiceRuntimeIdentity(recipe,root,["/usr/bin/python3","-m","uvicorn","main:app","--port","12345"],async()=>"")).toMatchObject({identity:expect.any(String)});
+ expect(await managedServiceRuntimeIdentity({...recipe,command:"py -3 -m uvicorn main:app --port 12345"},root,["/usr/bin/python3","-m","uvicorn","main:app","--port","12345"],async()=>"")).toMatchObject({identity:expect.any(String)});
+ expect(await managedServiceRuntimeIdentity(recipe,root,["/usr/bin/python3","-m","uvicorn","other:app","--port","12345"],async()=>"")).toBeNull();
+ expect(await managedServiceRuntimeIdentity(recipe,root,["/usr/bin/python3","-m","uvicorn","main:app","--port","54321"],async()=>"")).toBeNull();
 });

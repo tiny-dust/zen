@@ -48,6 +48,8 @@ function discussion(overrides: Partial<Discussion> = {}): Discussion {
     completedRounds: 0,
     generation: 1,
     posts: [],
+    roundSummaries: [],
+    memberStates: [],
     conclusion: null,
     createdAt: 1,
     updatedAt: 1,

@@ -9,7 +9,7 @@ import {
   IconX as X,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Tag } from "@/components/ui/tag";
@@ -23,6 +23,8 @@ import { filterTraceDocument, type TraceKindFilter } from "@/lib/trace/queries";
 import { useAgentsStore } from "@/stores/agents";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
+import { useRightPanelStore } from "@/stores/right-panel";
+import type { DiscussionSummary } from "@zen/shared";
 
 import TraceAgentGroups from "./TraceAgentGroups.vue";
 import TraceGraph from "./TraceGraph.vue";
@@ -40,13 +42,36 @@ const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true }
 
 const { t, locale } = useI18n();
 const chatStore = useChatStore();
+const rightPanel = useRightPanelStore();
 const { messages } = storeToRefs(chatStore);
+const discussions = ref<DiscussionSummary[]>([]);
+let discussionUnsub: (() => void) | undefined;
+async function loadDiscussions() {
+  const sessionId = chatStore.sessionId;
+  discussions.value = [];
+  if (!sessionId) return;
+  try {
+    const next = await window.zen?.discussions?.list(sessionId);
+    if (chatStore.sessionId === sessionId) discussions.value = next ?? [];
+  } catch { /* Trace remains available if discussion history cannot be loaded. */ }
+}
+watch(() => chatStore.sessionId, loadDiscussions, { immediate: true });
+onMounted(() => {
+  discussionUnsub = window.zen?.discussions?.onUpdated?.(item => {
+    if (item.sessionId !== chatStore.sessionId) return;
+    discussions.value = [...discussions.value.filter(entry => entry.id !== item.id), item];
+  });
+});
+onUnmounted(() => discussionUnsub?.());
 
-type TraceView = "graph" | "timeline" | "thinking" | "models" | "requests" | "process" | "raw";
+type TraceView = "graph" | "timeline" | "thinking" | "discussion" | "models" | "requests" | "process" | "raw";
 
 const layoutStore = useLayoutStore();
 
 const view = ref<TraceView>("graph");
+watch(() => rightPanel.discussionTarget, target => {
+  if (target && target.sessionId === chatStore.sessionId) view.value = "discussion";
+}, { immediate: true });
 /** 输入框里的即时值 */
 const searchQuery = ref("");
 /** 真正参与过滤 / 高亮的查询：输入防抖 150ms，长轨迹上少跑几轮全量过滤与重绘 */
@@ -140,6 +165,7 @@ const tabs = computed<Array<{ value: TraceView; label: string }>>(() => [
   { value: "graph", label: t("trace.tabGraph") },
   { value: "timeline", label: t("trace.tabTimeline") },
   { value: "thinking", label: t("trace.tabThinking") },
+  ...(discussions.value.length ? [{ value: "discussion" as TraceView, label: t("chat.teamBoard.title") }] : []),
   { value: "models", label: t("trace.tabModels") },
   { value: "requests", label: t("trace.tabRequests") },
   { value: "process", label: t("trace.tabProcess") },
@@ -316,6 +342,13 @@ function onSearchKeydown(event: KeyboardEvent) {
       </span>
     </div>
 
+    <div v-if="discussions.length" class="discussion-trace" data-testid="trace-discussions">
+      <span class="discussion-trace-label">{{ t('chat.teamBoard.title') }}</span>
+      <button v-for="item in discussions" :key="item.id" type="button" class="discussion-trace-link" :class="{ 'discussion-trace-selected': rightPanel.discussionTarget?.discussionId === item.id }" :data-discussion-id="item.id" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id })">
+        {{ item.topic }} · {{ t('chat.teamBoard.roundProgress', { done: item.completedRounds, total: item.rounds }) }}
+      </button>
+    </div>
+
     <div class="nav-bar">
       <Tabs v-model="view">
         <TabsList class="nav-tabs">
@@ -451,6 +484,18 @@ function onSearchKeydown(event: KeyboardEvent) {
           @select="select"
           @locate="locateInGraph"
         />
+        <div v-else-if="view === 'discussion'" class="discussion-trace-view" data-testid="trace-discussion-view">
+          <div v-for="item in discussions" :key="item.id" class="discussion-trace-group" :data-discussion-id="item.id">
+            <p class="m-0 text-[12px] font-semibold text-[var(--color-txt)]">{{ item.topic }}</p>
+            <p class="m-0 text-[10px] text-[var(--color-dim)]">{{ t('chat.teamBoard.roundProgress', { done: item.completedRounds, total: item.rounds }) }}</p>
+            <div class="mt-2 grid gap-1">
+              <button v-for="round in item.rounds" :key="round" type="button" class="discussion-trace-step" :data-round="round" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id, round })">
+                <span>{{ t('chat.teamBoard.roundLabel', { round }) }}</span>
+                <span class="min-w-0 flex-1 truncate text-left text-[var(--color-mut)]">{{ item.roundSummaries?.find(entry => entry.round === round)?.summary || t(round <= item.completedRounds ? 'chat.teamBoard.roundFinished' : 'chat.teamBoard.awaitingRound') }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
         <div v-else-if="view === 'models'" class="empty-view">
           <p class="empty-title">{{ t("trace.emptyModels") }}</p>
           <p class="empty-hint">{{ t("trace.emptyModelsHint") }}</p>
@@ -481,6 +526,14 @@ function onSearchKeydown(event: KeyboardEvent) {
 </template>
 
 <style scoped>
+.discussion-trace { display:flex; align-items:center; gap:6px; min-width:0; overflow-x:auto; padding:6px 10px; border-bottom:1px solid var(--color-line); }
+.discussion-trace-label { flex:none; color:var(--color-dim); font-size:10px; }
+.discussion-trace-link { flex:none; max-width:230px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:1px solid var(--color-line); border-radius:var(--radius-sm); background:var(--color-code-bg); padding:4px 7px; color:var(--color-mut); font-size:10px; cursor:pointer; }
+.discussion-trace-link:hover,.discussion-trace-selected { border-color:var(--color-accent); color:var(--color-accent); }
+.discussion-trace-view { display:flex; flex:1; min-height:0; flex-direction:column; gap:10px; overflow-y:auto; padding:12px; }
+.discussion-trace-group { border:1px solid var(--color-line); border-radius:var(--radius-sm); background:var(--color-code-bg); padding:10px; }
+.discussion-trace-step { display:flex; align-items:center; gap:8px; min-height:30px; border:0; border-radius:var(--radius-sm); background:transparent; padding:4px 7px; color:var(--color-accent); font-size:11px; cursor:pointer; }
+.discussion-trace-step:hover,.discussion-trace-step:focus-visible { background:var(--color-chip-bg); outline:none; }
 .trace-wb {
   display: flex;
   min-height: 0;

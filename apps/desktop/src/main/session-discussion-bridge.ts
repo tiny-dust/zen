@@ -27,7 +27,8 @@ export function createSessionDiscussionBridge(sessionId: string): DiscussionAgen
       if (input.teamId && !team) throw new Error("团队不属于当前会话或已不存在");
       const memberIds = team ? team.members.map((member) => member.id) : input.memberIds.map((item) => item.trim()).filter(Boolean);
       const sessionExperts: ExpertProfile[] = team?.members.map((member) => ({
-        id: member.id, name: member.name, scope: member.role, instructions: member.role, model: null, enabled: true,
+        id: member.id, name: member.name, scope: member.role, instructions: member.role,
+        model: member.model ?? null, enabled: true,
       })) ?? [];
       const created = await discussions.createDiscussion({ sessionId, topic: input.topic, memberIds,
         hostId: input.hostId?.trim() || memberIds[0]!, ...(input.rounds ? { rounds: input.rounds } : {}),

@@ -1,21 +1,23 @@
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentNodeState, ChatMessage, ChatMessagePart } from "@zen/shared";
+import type { AgentNodeState, ChatMessage, ChatMessagePart, DiscussionSummary } from "@zen/shared";
 
 import { useAgentsStore } from "@/stores/agents";
+import { useRightPanelStore } from "@/stores/right-panel";
 
 import TraceWorkbench from "./TraceWorkbench.vue";
 
 /** mock 的 chat store：messages 必须是 ref，storeToRefs 才能取到 */
 const state = vi.hoisted(() => ({
   messages: null as unknown as { value: ChatMessage[] },
+  sessionId: "",
 }));
 
 vi.mock("@/stores/chat", async () => {
   const { ref } = await import("vue");
   state.messages = ref<ChatMessage[]>([]);
-  return { useChatStore: () => ({ messages: state.messages }) };
+  return { useChatStore: () => ({ messages: state.messages, get sessionId() { return state.sessionId; } }) };
 });
 
 function setMessages(messages: ChatMessage[]) {
@@ -156,6 +158,35 @@ describe("TraceWorkbench", () => {
     const names = wrapper.findAll(".group-chip .group-name").map((item) => item.text());
     expect(names).toEqual(["全部", "主 Agent"]);
     wrapper.unmount();
+  });
+});
+
+describe("TraceWorkbench 专家讨论定位", () => {
+  it("从轨迹中选择轮次时，以 discussionId 和 round 打开右侧详情", async () => {
+    state.sessionId = "trace-chat";
+    const discussion: DiscussionSummary = {
+      id: "discussion-1", sessionId: "trace-chat", topic: "协作方案", status: "completed",
+      hostId: "expert-1", hostName: "前端专家", members: [{ id: "expert-1", name: "前端专家" }],
+      rounds: 3, completedRounds: 3, postCount: 3, failedPostCount: 0,
+      roundSummaries: [{ round: 2, summary: "第二轮一致同意分层实现", createdAt: 2 }], memberStates: [],
+      conclusion: null, createdAt: 1, updatedAt: 3, finishedAt: 3,
+    };
+    vi.stubGlobal("zen", { discussions: { list: vi.fn(async () => [discussion]), onUpdated: vi.fn(() => () => undefined) } });
+    const wrapper = mount(TraceWorkbench);
+    try {
+      await flushPromises();
+      const tab = wrapper.findAll('[role="tab"]').find(item => item.text() === "专家讨论");
+      expect(tab).toBeTruthy();
+      await tab!.trigger("mousedown");
+      await tab!.trigger("click");
+      expect(wrapper.get('[data-testid="trace-discussion-view"]').text()).toContain("第二轮一致同意分层实现");
+      await wrapper.get('[data-discussion-id="discussion-1"] [data-round="2"]').trigger("click");
+      expect(useRightPanelStore().discussionTarget).toMatchObject({ sessionId: "trace-chat", discussionId: "discussion-1", round: 2 });
+    } finally {
+      wrapper.unmount();
+      state.sessionId = "";
+      vi.unstubAllGlobals();
+    }
   });
 });
 

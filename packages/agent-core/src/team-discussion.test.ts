@@ -34,12 +34,14 @@ it("取消等待会关闭本次讨论，迟到轮询不会恢复工具", async (
   expect(cancel).toHaveBeenCalledWith("d1");
 });
 
-it("无终态讨论15分钟后终止且保留可回看的记录", async () => {
+it("无终态讨论25分钟后终止且保留可回看的记录", async () => {
   vi.useFakeTimers();
   const cancel = vi.fn(async () => undefined);
   const result = runTeamDiscussion({ start: async () => ({ id: "d1" }), status: async () => ({ done: false, status: "running" }), cancel }, { topic: "方案", memberIds: [] });
-  const rejected = expect(result).rejects.toThrow("超过15分钟");
-  await vi.advanceTimersByTimeAsync(15 * 60_000);
+  const rejected = expect(result).rejects.toThrow("超过25分钟");
+  await vi.advanceTimersByTimeAsync(0);
+  vi.setSystemTime(Date.now() + 25 * 60_000);
+  await vi.advanceTimersByTimeAsync(1000);
   await rejected;
   expect(cancel).toHaveBeenCalledWith("d1");
 });

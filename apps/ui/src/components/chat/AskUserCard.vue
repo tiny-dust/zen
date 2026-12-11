@@ -260,6 +260,7 @@ async function submitAll() {
     v-if="current"
     class="rounded-2xl bg-[var(--color-composer-surface)] p-3 shadow-[var(--shadow-composer)] outline outline-1 -outline-offset-1 outline-[color-mix(in_srgb,var(--color-accent)_30%,transparent)]"
     role="group"
+    data-testid="team-ask-card"
     data-select-text
     :aria-label="t('chat.ask.title')"
   >

@@ -5,6 +5,7 @@ import type {
   Discussion,
   DiscussionConclusion,
   DiscussionMember,
+  DiscussionMemberState,
   DiscussionPost,
   DiscussionStatus,
   DiscussionSummary,
@@ -24,6 +25,7 @@ import { mapWithLimit, raceAbort } from "./discussion-concurrency";
 import {
   buildMemberPrompt,
   buildMemberSystemPrompt,
+  buildRoundSummaryPrompt,
   buildSummaryPrompt,
   buildTranscript,
   charLength,
@@ -55,7 +57,7 @@ import { completeOnce } from "./model-api";
  */
 
 /** 单轮内并行的成员上限（成员最多 5 人，留一点余量给供应商限流） */
-const DEFAULT_MEMBER_CONCURRENCY = 3;
+const DEFAULT_MEMBER_CONCURRENCY = 5;
 /** 单次发言/总结的超时（reasoning 模型偏慢） */
 const MODEL_TIMEOUT_MS = 120_000;
 
@@ -130,6 +132,8 @@ function toSummary(discussion: Discussion): DiscussionSummary {
     completedRounds: discussion.completedRounds,
     postCount: discussion.posts.length,
     failedPostCount: discussion.posts.filter((post) => post.status === "failed").length,
+    roundSummaries: discussion.roundSummaries ?? [],
+    memberStates: discussion.memberStates ?? [],
     conclusion: discussion.conclusion,
     ...(discussion.error ? { error: discussion.error } : {}),
     createdAt: discussion.createdAt,
@@ -145,6 +149,7 @@ function toSummary(discussion: Discussion): DiscussionSummary {
 export class DiscussionService {
   private readonly runs = new Map<string, RunHandle>();
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly states = new Map<string, Map<string, DiscussionMemberState>>();
   private emitFn: (summary: DiscussionSummary) => void;
 
   constructor(private readonly deps: DiscussionServiceDeps) {
@@ -199,17 +204,14 @@ export class DiscussionService {
     const members: DiscussionMember[] = memberIds.map((id) => {
       const expert = enabled.get(id)!;
       const role = expert.scope?.trim();
-      return { id, name: expert.name, ...(role ? { role } : {}) };
+      return { id, name: expert.name, ...(role ? { role } : {}),
+        ...(expert.model ? { model: expert.model } : {}) };
     });
 
-    // 并发闸门：每会话 1 个 + 全局 1 个。此处到 insert 之间没有 await，检查即生效。
+    // 每会话仅一场讨论；其他会话独立运行，不相互占用。
     const active = listActiveDiscussions();
-    if (active.length) {
-      throw new Error(
-        active.some((item) => item.sessionId === sessionId)
-          ? "本会话已有讨论进行中，请等待结束或先取消"
-          : "已有其他讨论进行中（全局同时只允许 1 个），请等待结束或先取消",
-      );
+    if (active.some((item) => item.sessionId === sessionId)) {
+      throw new Error("本会话已有讨论进行中，请等待结束或先取消");
     }
 
     const now = Date.now();
@@ -224,6 +226,8 @@ export class DiscussionService {
       completedRounds: 0,
       generation: 1,
       posts: [],
+      roundSummaries: [],
+      memberStates: [],
       conclusion: null,
       createdAt: now,
       updatedAt: now,
@@ -284,7 +288,8 @@ export class DiscussionService {
   }
 
   getDiscussion(id: string): Discussion | null {
-    return getDiscussion(id) ?? null;
+    const discussion = getDiscussion(id);
+    return discussion ? this.withStates(discussion) : null;
   }
 
   /** 会话内的讨论摘要（新→旧）：面板列表用，不含发言正文 */
@@ -292,7 +297,7 @@ export class DiscussionService {
     if (!sessionId) {
       return [];
     }
-    return listDiscussions(sessionId).map(toSummary);
+    return listDiscussions(sessionId).map((item) => toSummary(this.withStates(item)));
   }
 
   /** 等待某场讨论的后台编排结束（无在途 run 时立刻 resolve） */
@@ -321,6 +326,7 @@ export class DiscussionService {
     handle.active = false;
     handle.controller.abort();
     this.runs.delete(discussionId);
+    this.states.delete(discussionId);
   }
 
   private launch(handle: RunHandle, task: (handle: RunHandle) => Promise<void>): void {
@@ -341,6 +347,35 @@ export class DiscussionService {
 
   private isCurrent(handle: RunHandle): boolean {
     return handle.active && this.runs.get(handle.discussionId) === handle;
+  }
+
+  private withStates(discussion: Discussion): Discussion {
+    const live = this.states.get(discussion.id);
+    const round = Math.min(discussion.completedRounds + 1, discussion.rounds);
+    return { ...discussion, memberStates: discussion.members.map((member) => {
+      if (discussion.status === "cancelled" || discussion.status === "interrupted") {
+        return { memberId: member.id, status: "failed", round,
+          error: discussion.status === "cancelled" ? "讨论已取消" : "讨论因进程重启中断" };
+      }
+      const active = live?.get(member.id);
+      if (active) return active;
+      const post = [...discussion.posts].reverse().find((item) => item.memberId === member.id);
+      if (post?.status === "failed") return { memberId: member.id, status: "failed", round: post.round, error: post.error };
+      if (post && discussion.status === "running") return { memberId: member.id, status: "exchanging", round: post.round };
+      if (post) return { memberId: member.id, status: "done", round: post.round };
+      if (!["running", "summarizing"].includes(discussion.status)) {
+        return { memberId: member.id, status: "failed", round, error: discussion.error ?? "讨论已停止" };
+      }
+      return { memberId: member.id, status: "waiting", round };
+    }) };
+  }
+
+  private markMember(handle: RunHandle, state: DiscussionMemberState): void {
+    if (!this.isCurrent(handle)) return;
+    let states = this.states.get(handle.discussionId);
+    if (!states) { states = new Map(); this.states.set(handle.discussionId, states); }
+    states.set(state.memberId, state);
+    this.emitSummary(handle.discussionId);
   }
 
   /** 轮次循环：每轮并行发言 → 落库 → 下一轮；全轮失败或结束就交给 summarize */
@@ -373,7 +408,24 @@ export class DiscussionService {
         });
         return;
       }
-      updateGuarded(handle.discussionId, handle.generation, { completedRounds: round });
+      const fallbackSummary = posts.filter((post) => post.status === "ok")
+        .map((post) => `${post.memberName}：${truncateChars(post.text.replace(/\s+/g, " "), 150).text}`)
+        .join("；");
+      let roundSummary = fallbackSummary;
+      try {
+        const generated = await raceAbort(this.deps.complete(buildRoundSummaryPrompt(current, round, posts)), handle.controller.signal);
+        if (generated.trim()) roundSummary = truncateChars(generated.trim(), 500).text;
+      } catch {
+        // 阶段总结失败不抹去已经落库的成员观点，保留可回看的摘要。
+      }
+      if (!this.isCurrent(handle)) return;
+      updateGuarded(handle.discussionId, handle.generation, {
+        completedRounds: round,
+        roundSummaries: [...(current.roundSummaries ?? []), { round, summary: roundSummary, createdAt: Date.now() }],
+      });
+      for (const post of posts) if (post.status === "ok") {
+        this.markMember(handle, { memberId: post.memberId, status: round < discussion.rounds ? "exchanging" : "done", round });
+      }
       this.emitSummary(handle.discussionId);
     }
     if (!this.isCurrent(handle)) {
@@ -392,8 +444,10 @@ export class DiscussionService {
     const now = Date.now();
     const limit = this.deps.memberConcurrency ?? DEFAULT_MEMBER_CONCURRENCY;
     const results = await mapWithLimit(discussion.members, limit, async (member) => {
-      const raw = await raceAbort(
-        this.deps.complete({
+      this.markMember(handle, { memberId: member.id, status: "thinking", round });
+      try {
+        const raw = await raceAbort(
+          this.deps.complete({
           system: buildMemberSystemPrompt(member),
           prompt: buildMemberPrompt({
             topic: discussion.topic,
@@ -401,6 +455,7 @@ export class DiscussionService {
             rounds: discussion.rounds,
             transcript,
           }),
+          ...(member.model ? { providerId: member.model.providerId, modelId: member.model.modelId } : {}),
         }),
         handle.controller.signal,
       );
@@ -408,7 +463,12 @@ export class DiscussionService {
       if (!text) {
         throw new Error("模型未返回内容");
       }
+      this.markMember(handle, { memberId: member.id, status: "done", round });
       return text;
+      } catch (error) {
+        this.markMember(handle, { memberId: member.id, status: "failed", round, error: errorText(error) });
+        throw error;
+      }
     });
     return results.map((result, index) => {
       const member = discussion.members[index]!;
@@ -488,12 +548,13 @@ export class DiscussionService {
       updatedAt: now,
     });
     if (updated) {
+      this.states.delete(handle.discussionId);
       this.emitSummary(handle.discussionId);
     }
   }
 
   private emitSummary(discussionId: string): void {
-    const discussion = getDiscussion(discussionId);
+    const discussion = this.getDiscussion(discussionId);
     if (!discussion) {
       return;
     }
@@ -507,8 +568,8 @@ export class DiscussionService {
 
 /** 生产用实例：模型走 completeOnce（无 tools），专家来自 ~/.zen/experts.json */
 export const discussions = new DiscussionService({
-  complete: ({ system, prompt }) =>
-    completeOnce(prompt, { system, timeoutMs: MODEL_TIMEOUT_MS, reasoningEffort: "lowest" }),
+  complete: ({ system, prompt, providerId, modelId }) =>
+    completeOnce(prompt, { system, providerId, modelId, timeoutMs: MODEL_TIMEOUT_MS, reasoningEffort: "lowest" }),
   experts: () => loadExperts(),
   emit: () => {
     // 由 discussion-ipc 注册真实出口（broadcast 到渲染层）

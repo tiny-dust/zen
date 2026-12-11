@@ -3,6 +3,7 @@ import type {
   DiscussionConclusion,
   DiscussionMember,
   DiscussionPost,
+  DiscussionRoundSummary,
   DiscussionStatus,
 } from "@zen/shared";
 
@@ -29,6 +30,7 @@ interface DiscussionRow {
   completed_rounds: number;
   generation: number;
   conclusion_json: string | null;
+  round_summaries_json: string | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -107,6 +109,11 @@ function db(): ReturnType<typeof getDb> {
       CREATE INDEX IF NOT EXISTS discussion_posts_discussion
         ON discussion_posts (discussion_id, round);
     `);
+    // 旧库增量升级：每轮结论须可在重启后重放。
+    const columns = conn.prepare("PRAGMA table_info(session_discussions)").all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "round_summaries_json")) {
+      conn.exec("ALTER TABLE session_discussions ADD COLUMN round_summaries_json TEXT");
+    }
     schemaReady.add(conn);
   }
   return conn;
@@ -137,6 +144,8 @@ function parseMembers(json: string): DiscussionMember[] {
       id: value.id,
       name: value.name,
       ...(typeof value.role === "string" && value.role ? { role: value.role } : {}),
+      ...(value.model && typeof value.model.providerId === "string" && typeof value.model.modelId === "string"
+        ? { model: value.model } : {}),
     });
   }
   return members;
@@ -155,6 +164,16 @@ function parseConclusion(json: string | null): DiscussionConclusion | null {
   } catch {
     return null;
   }
+}
+
+function parseRoundSummaries(json: string | null): DiscussionRoundSummary[] {
+  if (!json) return [];
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is DiscussionRoundSummary =>
+      typeof item?.round === "number" && typeof item?.summary === "string" && typeof item?.createdAt === "number");
+  } catch { return []; }
 }
 
 function toPost(row: PostRow): DiscussionPost {
@@ -183,6 +202,8 @@ function toDiscussion(row: DiscussionRow, posts: DiscussionPost[]): Discussion {
     completedRounds: row.completed_rounds,
     generation: row.generation,
     posts,
+    roundSummaries: parseRoundSummaries(row.round_summaries_json),
+    memberStates: [],
     conclusion: parseConclusion(row.conclusion_json),
     ...(row.error ? { error: row.error } : {}),
     createdAt: row.created_at,
@@ -262,6 +283,7 @@ export interface DiscussionPatch {
   status?: DiscussionStatus;
   completedRounds?: number;
   conclusion?: DiscussionConclusion | null;
+  roundSummaries?: DiscussionRoundSummary[];
   error?: string | null;
   finishedAt?: number | null;
   updatedAt?: number;
@@ -281,6 +303,10 @@ function applyPatch(id: string, patch: DiscussionPatch): void {
   if (patch.conclusion !== undefined) {
     sets.push("conclusion_json = ?");
     params.push(patch.conclusion ? JSON.stringify(patch.conclusion) : null);
+  }
+  if (patch.roundSummaries !== undefined) {
+    sets.push("round_summaries_json = ?");
+    params.push(JSON.stringify(patch.roundSummaries));
   }
   if (patch.error !== undefined) {
     sets.push("error = ?");

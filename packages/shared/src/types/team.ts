@@ -27,7 +27,7 @@ export interface SessionTeam {
   id: string;
   sessionId: string;
   name: string;
-  members: Array<{ id: string; name: string; role: string }>;
+  members: Array<{ id: string; name: string; role: string; model?: { providerId: string; modelId: string } | null }>;
   createdAt: number;
 }
 

@@ -317,7 +317,7 @@ describe("T4 边界：权限 / 并发 / 审批不受团队影响", () => {
       join(REPO_ROOT, "packages/agent-core/src/multi-agent.ts"),
       "utf8",
     );
-    expect(orchestrator).toContain("export const MAX_CONCURRENT_SUBAGENTS = 2;");
+    expect(orchestrator).toContain("export const MAX_CONCURRENT_SUBAGENTS = 8;");
     expect(orchestrator).not.toMatch(/\bteams\b/);
     expect(orchestrator).not.toMatch(/ExpertTeam/);
   });

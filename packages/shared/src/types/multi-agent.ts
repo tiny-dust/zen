@@ -92,6 +92,8 @@ export interface AgentNodeState {
   name: string;
   /** 任务描述 */
   task: string;
+  /** 团队执行阶段；随 agent_tree / agent_status 进入运行轨迹。 */
+  stage?: "analysis" | "development" | "testing" | "fix";
   status: SubAgentStatus;
   /** 依赖的子 Agent id（全部完成后才入队执行） */
   dependsOn: string[];

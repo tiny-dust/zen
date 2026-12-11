@@ -50,7 +50,8 @@ export function createSessionTeam(sessionId: string, input: CreateSessionTeamInp
       : [...new Set(input.memberIds)].map((id) => {
           const expert = enabled.get(id) ?? [...enabled.values()].find((item) => item.name === id);
           if (!expert) throw new Error(`专家不可用：${id}`);
-          return { id: expert.id, name: expert.name, role: expert.scope || expert.instructions.slice(0, 2000) };
+          return { id: expert.id, name: expert.name, role: expert.scope || expert.instructions.slice(0, 2000),
+            ...(expert.model ? { model: expert.model } : {}) };
         });
     if (members.length < 2 || members.length > 5 || new Set(members.map((member) => member.name)).size !== members.length)
       throw new Error("团队需要 2–5 位不同成员");

@@ -1,7 +1,7 @@
 import type { DiscussionAgentBridge, DiscussionAgentInput, DiscussionAgentOutcome } from "./agent-config";
 
-// 3轮 × ceil(5成员/3并发) × 120s + 120s总结，留60s传输余量。所有等待有界。
-const DISCUSSION_DEADLINE_MS = 15 * 60_000;
+// 最多5轮 × 最差两批成员 × 每次模型120s，再留总结与传输余量；所有等待有界。
+const DISCUSSION_DEADLINE_MS = 25 * 60_000;
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -44,7 +44,7 @@ export async function runTeamDiscussion(
       }
       await delay(1000, signal);
     }
-    throw new Error("团队讨论超过15分钟，本次讨论已停止，已有发言保留");
+    throw new Error("团队讨论超过25分钟，本次讨论已停止，已有发言保留");
   } catch (error) {
     failure = error;
     throw error;

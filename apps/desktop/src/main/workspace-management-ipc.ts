@@ -17,6 +17,9 @@ import {
 import { resolveSessionWorktreeRoot } from "./session-worktree";
 import { getAutomaticWorkspaceStates } from "./workspace-auto-isolation";
 import { inside } from "./workspace-repository-state";
+import { installProjectPlugin, listProjectPlugins, removeProjectPlugin, scanWorkspaceProjectCatalog } from "./workspace-project-plugins";
+import { launchWorkspaceProjectCommand } from "./workspace-project-launch";
+import type { WorkspaceProjectPlugin } from "@zen/shared";
 
 async function rootOf(id: string): Promise<string> {
   if (typeof id !== "string") throw new Error("工作区无效");
@@ -115,6 +118,11 @@ export async function readWorkspaceOverview(id: string, sessionId?: string) {
 export function registerWorkspaceManagementIpc(
   isSessionBusy: (id: string) => boolean = () => false,
 ): void {
+  ipcMain.handle("workspace-management:projects", async (_event, id: string) => scanWorkspaceProjectCatalog(await rootOf(id)));
+  ipcMain.handle("workspace-management:project-plugins", () => listProjectPlugins());
+  ipcMain.handle("workspace-management:install-project-plugin", (_event, plugin: WorkspaceProjectPlugin) => result(() => installProjectPlugin(plugin)));
+  ipcMain.handle("workspace-management:remove-project-plugin", (_event, id: string) => result(() => removeProjectPlugin(id)));
+  ipcMain.handle("workspace-management:launch-project-command", (_event, request) => launchWorkspaceProjectCommand(request));
   ipcMain.handle("workspace-management:session-changes", (_event, id: string, sessionId: string) => {
     if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("会话无效");
     return readSessionRepositoryChanges(readWorkspaceOverview, id, sessionId);

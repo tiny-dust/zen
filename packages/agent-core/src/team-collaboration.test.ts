@@ -40,4 +40,33 @@ describe("团队讨论工具门控", () => {
     expect(run).toHaveBeenCalledWith({ topic: "设计取舍", teamId: "team-a", memberIds: [] });
     expect(buildInstructions(config)).toContain("不要要求用户手工创建团队");
   });
+  it("讨论调用向调度器报告开始和结论失败，不能把无结论当作已通过", async () => {
+    const { config } = setup(true);
+    const states: string[] = [];
+    const tools = buildToolSet(".", config.emit, "a", config,
+      { waitForUserAnswer: async () => "", emitAskEvent: () => undefined, emitAskResolved: () => undefined },
+      { onDiscussionState: (state) => states.push(state) });
+    await tools.discuss!.execute!({ topic: "设计取舍", teamId: "team-a" }, { toolCallId: "a", messages: [], context: undefined });
+    expect(states).toEqual(["running", "failed"]);
+  });
+  it("讨论有待定问题时逐项问用户，全部回答后才发放完成状态", async () => {
+    const { config } = setup(true);
+    config.discussionBridge = { run: async () => ({
+      topic: "方案", status: "completed", rounds: 3, completedRounds: 3, members: ["前端", "后端"],
+      conclusion: { consensus: [], disagreements: [], actions: [], openQuestions: ["先做哪一端？", "要兼容旧数据吗？"] }, absent: [],
+    }) };
+    const states: Array<{ state: string; questions?: string[] }> = [];
+    const answered: string[] = [];
+    const tools = buildToolSet(".", config.emit, "a", config,
+      { waitForUserAnswer: async () => "用户决定", emitAskEvent: () => undefined, emitAskResolved: () => undefined },
+      { onDiscussionState: (state, questions) => states.push({ state, questions }),
+        onDiscussionAnswer: (question) => { answered.push(question); return { matched: true, pending: [] }; } });
+    const options = { toolCallId: "a", messages: [], context: undefined };
+    await tools.discuss!.execute!({ topic: "方案", teamId: "team-a" }, options);
+    expect(states).toEqual([{ state: "running", questions: undefined },
+      { state: "awaiting_answers", questions: ["先做哪一端？", "要兼容旧数据吗？"] }]);
+    await tools.askUser!.execute!({ question: "先做哪一端？", discussionQuestion: "先做哪一端？" }, options);
+    await tools.askUser!.execute!({ question: "要兼容旧数据吗？", discussionQuestion: "要兼容旧数据吗？" }, options);
+    expect(answered).toEqual(["先做哪一端？", "要兼容旧数据吗？"]);
+  });
 });

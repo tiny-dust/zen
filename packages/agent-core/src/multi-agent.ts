@@ -43,8 +43,8 @@ import { multiAgentInstructions, subAgentInstructions } from "./multi-agent-inst
  * - 取消期间与清理未完成前禁止 retry。
  */
 
-/** 子 Agent 并发上限，避免模型/API/文件系统资源被并行打爆 */
-export const MAX_CONCURRENT_SUBAGENTS = 2;
+/** 默认允许完整专家团同时工作；仍可按运行环境配置资源上限。 */
+export const MAX_CONCURRENT_SUBAGENTS = 8;
 
 /** 子 Agent 空闲超时：无进展且不在等用户/跑工具时超过该时长取消本轮 */
 export const SUB_AGENT_IDLE_TIMEOUT_MS = 4 * 60_000;
@@ -185,10 +185,14 @@ export class MultiAgentOrchestrator {
   private readonly cancelSettleTimeoutMs: number;
   private pumping = false;
   private disposed = false;
+  private discussionState: "idle" | "running" | "awaiting_answers" | "completed" | "failed" = "idle";
+  private readonly discussionQuestions = new Set<string>();
 
   constructor(deps: MultiAgentDeps) {
     this.deps = deps;
-    this.limit = deps.concurrencyLimit ?? MAX_CONCURRENT_SUBAGENTS;
+    this.limit = Number.isSafeInteger(deps.concurrencyLimit) && deps.concurrencyLimit! > 0
+      ? deps.concurrencyLimit!
+      : MAX_CONCURRENT_SUBAGENTS;
     this.idleTimeoutMs =
       deps.subAgentIdleTimeoutMs ?? deps.subAgentTimeoutMs ?? SUB_AGENT_IDLE_TIMEOUT_MS;
     this.cancelSettleTimeoutMs = deps.cancelSettleTimeoutMs ?? SUB_AGENT_CANCEL_SETTLE_MS;
@@ -202,6 +206,26 @@ export class MultiAgentOrchestrator {
       }
       this.emitTree();
     };
+  }
+
+  /** discuss 工具的运行态闸门：已发起讨论时，实施任务须等有效结论。 */
+  setDiscussionState(
+    state: "idle" | "running" | "awaiting_answers" | "completed" | "failed",
+    openQuestions: string[] = [],
+  ): void {
+    this.discussionState = state;
+    this.discussionQuestions.clear();
+    for (const question of openQuestions) this.discussionQuestions.add(question.trim());
+  }
+
+  answerDiscussionQuestion(question: string, fallbackQuestion?: string): { matched: boolean; pending: string[] } {
+    if (this.discussionState !== "awaiting_answers") return { matched: true, pending: [] };
+    const normalize = (value: string) => value.replace(/[\s？?。！!，,：:；;]/g, "").trim();
+    const candidates = [question, fallbackQuestion ?? ""].map(normalize).filter(Boolean);
+    const match = [...this.discussionQuestions].find((item) => candidates.includes(normalize(item)));
+    if (match) this.discussionQuestions.delete(match);
+    if (this.discussionQuestions.size === 0) this.discussionState = "completed";
+    return { matched: Boolean(match), pending: [...this.discussionQuestions] };
   }
 
   /** 占用并发槽：running 与 waiting_user 都算 */
@@ -266,12 +290,51 @@ export class MultiAgentOrchestrator {
     name: string;
     task: string;
     dependsOn?: string[];
+    stage?: "analysis" | "development" | "testing" | "fix";
     maxAttempts?: number;
     /** 已解析好的专家（工具层校验通过后才传；spawn 本身不再查配置） */
     expert?: ExpertProfile;
   }): AgentNodeState {
+    // Once a team discussion starts, an omitted phase is implementation by default.
+    // This keeps older spawnAgent calls from bypassing the discussion decision gate.
+    const stage = input.stage ?? (this.discussionState !== "idle" ? "development" : undefined);
+    if ((stage === "development" || stage === "fix") &&
+      (this.discussionState === "running" || this.discussionState === "failed" ||
+        this.discussionState === "awaiting_answers")) {
+      throw new Error(this.discussionState === "running"
+        ? "团队讨论仍在进行，得到结论后才能派发开发任务"
+        : this.discussionState === "awaiting_answers"
+          ? `团队讨论还有 ${this.discussionQuestions.size} 个待确认问题，请逐项用 askUser 提问并设置 discussionQuestion 为原问题全文`
+          : "团队讨论未得到有效结论，请先重新讨论或确认待定问题");
+    }
+    const teamNodes = [...this.nodes.values()];
+    if (input.stage === "development" || input.stage === "fix") {
+      if (teamNodes.some((node) => node.stage === "testing" &&
+        (node.status === "queued" || node.status === "waiting_deps" || node.status === "running" || node.status === "waiting_user"))) {
+        throw new Error("测试任务已开始或在等待，请先等测试结束再派发修复任务");
+      }
+    }
+    if (input.stage === "testing") {
+      const development = teamNodes.filter((node) => node.stage === "development" || node.stage === "fix");
+      if (development.length === 0) throw new Error("测试任务需要先派发开发任务");
+      let latestFailure = -1;
+      development.forEach((node, index) => {
+        if (node.status === "error" || node.status === "cancelled") latestFailure = index;
+      });
+      const repaired = development.some((node, index) => index > latestFailure &&
+        node.stage === "fix" && node.status === "done");
+      if (latestFailure >= 0 && !repaired) throw new Error("开发任务失败或已取消，请先修复并成功完成，再派发测试任务");
+    }
     const id = `sub-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const dependsOn = (input.dependsOn ?? []).filter((dep) => this.nodes.has(dep));
+    // 测试必须等当前开发/修复任务结束。显式依赖仍保留，便于后续复验指定修复任务。
+    const developmentIds = stage === "testing"
+      ? [...this.nodes.values()].filter((node) =>
+        (node.stage === "development" || node.stage === "fix") &&
+        (node.status === "queued" || node.status === "waiting_deps" || node.status === "running" || node.status === "waiting_user"),
+      ).map((node) => node.id)
+      : [];
+    const dependsOn = [...new Set([...(input.dependsOn ?? []), ...developmentIds])]
+      .filter((dep) => this.nodes.has(dep));
     // 专家指定的模型记入节点展示，不限同供应商（跨供应商实际是否生效看派发日志）
     const expertModelId = input.expert?.model?.modelId;
     const agent: AgentNodeState = {
@@ -280,6 +343,7 @@ export class MultiAgentOrchestrator {
       parentId: null,
       name: input.name.trim() || `子任务 ${this.nodes.size + 1}`,
       task: input.task.trim(),
+      ...(stage ? { stage } : {}),
       status: dependsOn.length ? "waiting_deps" : "queued",
       dependsOn,
       attempts: 0,
@@ -881,12 +945,14 @@ export class MultiAgentOrchestrator {
     const tools: ToolSet = {
       spawnAgent: tool({
         description:
-          "Spawn a sub-agent for a focused subtask. Use dependsOn to sequence work. Results appear in the right Agents panel. Max concurrent sub-agents is limited; exclusive resources (write/terminal/browser) are serialized. " +
+          "Spawn a sub-agent for a focused subtask. Use dependsOn to sequence work. In team mode, set stage=development/fix/testing; testing automatically waits for active development and fixes. Results appear in the right Agents panel. Concurrent sub-agents are resource-bounded; exclusive resources (write/terminal/browser) are serialized. " +
           `Sub-agents are cancelled after ~${idleMin}m with no progress (no logs, tool calls, or user answers); there is no wall-clock limit — active work or waiting for a user answer keeps them alive indefinitely. ` +
           "If a sub-agent asks the user a question, answer that ask card; it resumes automatically.",
         inputSchema: z.object({
           name: z.string().describe("Short display name for the sub-agent."),
           task: z.string().describe("Self-contained task description for the sub-agent."),
+          stage: z.enum(["analysis", "development", "testing", "fix"]).optional()
+            .describe("Team phase. Testing waits for every active development/fix agent in this session."),
           dependsOn: z
             .array(z.string())
             .optional()
@@ -919,6 +985,7 @@ export class MultiAgentOrchestrator {
           const node = this.spawn({
             name: input.name,
             task: input.task,
+            stage: input.stage,
             dependsOn: input.dependsOn,
             maxAttempts: input.maxAttempts,
             expert,
@@ -927,6 +994,7 @@ export class MultiAgentOrchestrator {
             id: node.id,
             name: node.name,
             status: node.status,
+            ...(node.stage ? { stage: node.stage } : {}),
             dependsOn: node.dependsOn,
             ...(expert ? { expert: { id: expert.id, name: expert.name } } : {}),
           };

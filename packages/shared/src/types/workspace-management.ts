@@ -43,6 +43,52 @@ export interface WorkspaceActionResult {
   ok: boolean;
   error?: string;
 }
+/** Declarative detector; manifests are data and never execute code from a workspace. */
+export interface WorkspaceProjectPlugin {
+  id: string;
+  name: string;
+  language: string;
+  framework: string;
+  icon: "node" | "vue" | "nuxt" | "java" | "spring" | "python" | "code";
+  markers: string[];
+  dependencies?: string[];
+  /** Optional explicit commands for projects without package.json scripts. */
+  commands?: Array<{ name: string; command: string; port?: number }>;
+  builtin?: boolean;
+}
+export interface WorkspaceProject {
+  path: string;
+  relativePath: string;
+  name: string;
+  repositoryPath: string;
+  pluginId: string;
+  language: string;
+  framework: string;
+  icon: WorkspaceProjectPlugin["icon"];
+  /** Detector manifest and marker contents; changes require reviewing a shared runtime again. */
+  fingerprint?: string;
+  commands: Array<{ name: string; command: string; script?: string; port?: number }>;
+}
+export interface WorkspaceProjectScan {
+  projects: WorkspaceProject[];
+  truncated: boolean;
+  scannedDirectories: number;
+}
+export interface WorkspaceProjectLaunchRequest {
+  workspaceId: string;
+  sessionId: string;
+  projectPath: string;
+  command: string;
+  /** No implicit impact on another consumer. */
+  choice?: "reuse" | "new-port";
+  /** Required for unknown/custom commands before granting shared read-only service access. */
+  runtimePolicy?: "conservative" | "confirmed-read-only";
+  /** Explicit local listener port when the scanner cannot infer one. */
+  portOverride?: number;
+}
+export type WorkspaceProjectLaunchResult =
+  | { ok: true; instanceId: string; ports: number[]; reused: boolean }
+  | { ok: false; error: string; code: "choice-required" | "trust-required" | "unsupported-port" | "conflict" | "invalid"; instanceId?: string; ports?: number[]; consumers?: string[] };
 /** A row is tied to the actual checkout and to this chat's recorded paths. */
 export interface SessionRepositoryChange {
   repositoryId: string;
@@ -73,6 +119,11 @@ export interface SessionRepositoryActionResult extends WorkspaceActionResult {
   aiNote?: string;
 }
 export interface WorkspaceManagementApi {
+  launchProjectCommand(request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult>;
+  projects(workspaceId: string): Promise<WorkspaceProjectScan>;
+  projectPlugins(): Promise<WorkspaceProjectPlugin[]>;
+  installProjectPlugin(plugin: WorkspaceProjectPlugin): Promise<WorkspaceActionResult>;
+  removeProjectPlugin(id: string): Promise<WorkspaceActionResult>;
   sessionChanges(workspaceId: string, sessionId: string): Promise<SessionRepositoryChange[]>;
   sessionAction(request: SessionRepositoryAction): Promise<SessionRepositoryActionResult>;
   removeWorkcopy(workspaceId:string,sessionId:string):Promise<WorkspaceActionResult>;

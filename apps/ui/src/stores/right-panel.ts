@@ -18,6 +18,7 @@ export type RightPanelKind =
   | "errors"
   | "external"
   | "trace"
+  | "discussion"
   | "side-chat";
 
 /** 常规面板：每种至多一个实例；侧边对话按记录多开，走 ensureSideChat */
@@ -77,6 +78,9 @@ export const PANEL_TITLES: Record<RightPanelKind, string> = {
   get trace() {
     return i18n.global.t("trace.panelTitle");
   },
+  get discussion() {
+    return i18n.global.t("chat.teamBoard.panelTitle");
+  },
   get "side-chat"() {
     return i18n.global.t("sideChat.tabTitle");
   },
@@ -95,6 +99,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
   const pendingReveal = ref("");
   /** 技能文档面板目标：输入框技能 tag 点击时设置（name 展示、dir 取文件） */
   const skillPreview = ref<{ name: string; dir: string } | null>(null);
+  const discussionTarget = ref<{ sessionId: string; discussionId: string; memberId?: string; round?: number } | null>(null);
 
   /** 单个工作区的右栏 Tab 布局（分桶快照） */
   interface PanelBucketState {
@@ -199,6 +204,11 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     return ensureTab("workspace");
   }
 
+  function openDiscussion(target: { sessionId: string; discussionId: string; memberId?: string; round?: number }) {
+    discussionTarget.value = target;
+    return ensureTab("discussion");
+  }
+
   function closeTab(id: string) {
     if (tabs.value.length <= 1) {
       return;
@@ -266,8 +276,10 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     activeId,
     workspaceTargetId,
     openWorkspace,
+    openDiscussion,
     pendingReveal,
     skillPreview,
+    discussionTarget,
     activeTab,
     kinds,
     sideChatTabIds,

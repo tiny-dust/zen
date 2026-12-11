@@ -458,6 +458,9 @@ export class AgentSession {
           resourceLock: this.resourceLock,
           ownerLabel: config.ownerLabel ?? config.sessionId,
           multiAgentTools,
+          onDiscussionState: (state, questions) => this.orchestrator?.setDiscussionState(state, questions),
+          onDiscussionAnswer: (question, fallback) => this.orchestrator?.answerDiscussionQuestion(question, fallback)
+            ?? { matched: true, pending: [] },
         })).filter(([name]) => !config.planReadOnly || PLAN_READ_TOOLS.has(name))),
         sessionConfig.protocol === "anthropic-messages",
       ),

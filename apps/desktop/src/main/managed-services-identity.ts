@@ -1,4 +1,4 @@
-import { readFile, readdir, realpath } from "node:fs/promises";
+import { readFile, readdir, realpath, lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ManagedServiceDefinition, ManagedServiceInstance } from "@zen/shared";
 
@@ -68,18 +68,19 @@ export async function managedServiceRuntimeIdentity(
   readManifest: (jar: string) => Promise<string>,
 ): Promise<ManagedServiceRuntimeIdentity | null> {
   const expected = await recipeWords(definition, cwd); if (!expected?.length || !processWords.length) return null;
-  const launcher = basename(expected[0]!);
+  const launcher = basename(expected[0]!).replace(/\.(?:cmd|bat)$/i, "");
   const executable = basename(processWords[0]!).replace(/\.exe$/, "");
   const repository = await realpath(definition.repositoryPath);
-  if (launcher === "mvn" || launcher === "mvnw") {
-    if (!expected.includes("spring-boot:run") || executable !== "java") return null;
+  if (["mvn", "mvnw", "gradle", "gradlew"].includes(launcher)) {
+    const maven = launcher === "mvn" || launcher === "mvnw";
+    if (!(maven ? expected.includes("spring-boot:run") : expected.includes("bootRun")) || executable !== "java") return null;
     const application = await springApplication(cwd); if (!application) return null;
     const classpathIndex = processWords.findIndex(word => ["-cp", "-classpath", "--class-path"].includes(word));
     if (classpathIndex >= 0) {
       const classpath = processWords[classpathIndex + 1];
       const main = processWords[classpathIndex + 2];
       if (!classpath || main !== application) return null;
-      const classes = await realpath(resolve(cwd, "target/classes"));
+      const classes = await realpath(resolve(cwd, maven ? "target/classes" : "build/classes/java/main"));
       let found = false;
       for (const path of classpath.split(sep === "\\" ? ";" : ":")) {
         try { if (await realpath(resolve(cwd, path)) === classes) found = true; } catch { /* Missing optional entries do not prove application identity. */ }
@@ -90,12 +91,33 @@ export async function managedServiceRuntimeIdentity(
     const jarIndex = processWords.indexOf("-jar"); const argument = processWords[jarIndex + 1];
     if (jarIndex < 0 || !argument) return null;
     const jar = await realpath(resolve(cwd, argument));
-    const pom = (await readFile(resolve(cwd, "pom.xml"), "utf8")).replace(/<parent>[\s\S]*?<\/parent>/g, "");
-    const artifact = /<artifactId>\s*([^<]+)\s*<\/artifactId>/.exec(pom)?.[1]?.trim();
-    if (!artifact || !basename(jar).startsWith(`${artifact}-`) || !jar.endsWith(".jar")) return null;
+    if (maven) {
+      const pom = (await readFile(resolve(cwd, "pom.xml"), "utf8")).replace(/<parent>[\s\S]*?<\/parent>/g, "");
+      const artifact = /<artifactId>\s*([^<]+)\s*<\/artifactId>/.exec(pom)?.[1]?.trim();
+      if (!artifact || !basename(jar).startsWith(`${artifact}-`) || !jar.endsWith(".jar")) return null;
+    } else if (!within(resolve(cwd, "build/libs"), jar) || !jar.endsWith(".jar")) return null;
     const manifest = (await readManifest(jar)).replace(/\r\n /g, "").replace(/\n /g, "");
     if (!manifest.split(/\r?\n/).some(line => line === `Start-Class: ${application}`)) return null;
     return { identity: JSON.stringify({ application, jar }), version: { error: within(repository, jar) ? "已有进程使用编译产物，无法确认当前源码版本" : "已有进程使用外部构建产物，无法确认当前源码版本" } };
+  }
+  if (launcher === "python3" || launcher === "py") {
+    if (!/^python(?:\d+(?:\.\d+)?)?$/.test(executable) && executable !== "py") return null;
+    const moduleIndex = expected.indexOf("-m");
+    if (moduleIndex < 0 || expected[moduleIndex + 1] !== "uvicorn") return null;
+    const target = expected[moduleIndex + 2];
+    const portIndex = expected.indexOf("--port");
+    const port = expected[portIndex + 1];
+    if (!target || !/^(?:main|app):app$/.test(target) || portIndex < 0 || !port || !/^\d+$/.test(port) || !definition.ports.includes(Number(port))) return null;
+    const actualModule = processWords.indexOf("-m");
+    const actualPort = processWords.indexOf("--port");
+    if (actualModule < 0 || processWords[actualModule + 1] !== "uvicorn" || processWords[actualModule + 2] !== target
+      || actualPort < 0 || processWords[actualPort + 1] !== port) return null;
+    const entry = await realpath(resolve(cwd, `${target.split(":")[0]}.py`));
+    const entryInfo = await lstat(entry);
+    if (!entryInfo.isFile() || entryInfo.size > 64_000) return null;
+    const source = await readFile(entry, "utf8");
+    if (!within(repository, entry) || source.length > 64_000 || !/\bapp\s*=\s*FastAPI\s*\(/.test(source)) return null;
+    return { identity: JSON.stringify({ entry, target, port }) };
   }
   if (!["node", "nodejs"].includes(executable) && await realpath(processWords[0]!).catch(() => "") !== await realpath(process.execPath)) return null;
   const actualEntry = processWords[1]; if (!actualEntry || actualEntry.startsWith("-")) return null;

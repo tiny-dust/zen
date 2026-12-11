@@ -154,7 +154,7 @@ beforeEach(() => {
 });
 
 describe("D1 轮次编排", () => {
-  it("3 轮 × 3 成员 + 1 次总结，同轮互不可见，轮次上限 3 被强制", async () => {
+  it("3 轮 × 3 成员 + 每轮结论 + 1 次总结，同轮互不可见，轮次上限 5 被强制", async () => {
     const h = harness(async (input) => {
       if (isSummaryRequest(input)) {
         return conclusionJson();
@@ -168,7 +168,7 @@ describe("D1 轮次编排", () => {
     });
     await h.service.whenSettled(discussion.id);
 
-    expect(h.calls).toHaveLength(3 * 3 + 1);
+    expect(h.calls).toHaveLength(3 * 3 + 3 + 1);
     expect(summaryCalls(h)).toBe(1);
     const final = store.getDiscussion(discussion.id)!;
     expect(final.status).toBe("completed");
@@ -180,7 +180,7 @@ describe("D1 轮次编排", () => {
     // 同轮成员互相看不到本轮发言：第 N 轮的任何提示都不含本轮的产出
     for (const round of [1, 2, 3]) {
       const roundPrompts = h.calls.filter(
-        (call) => !isSummaryRequest(call) && roundOf(call.prompt) === round,
+        (call) => call.system.includes("正在参加一场多人讨论") && roundOf(call.prompt) === round,
       );
       expect(roundPrompts).toHaveLength(3);
       for (const call of roundPrompts) {
@@ -191,7 +191,7 @@ describe("D1 轮次编排", () => {
     }
     // 第 2 轮输入 = 第 1 轮全员发言
     for (const call of h.calls.filter(
-      (item) => !isSummaryRequest(item) && roundOf(item.prompt) === 2,
+      (item) => item.system.includes("正在参加一场多人讨论") && roundOf(item.prompt) === 2,
     )) {
       for (const name of ["甲", "乙", "丙"]) {
         expect(call.prompt).toContain(`R1-${name}`);
@@ -199,13 +199,13 @@ describe("D1 轮次编排", () => {
     }
     // 第 3 轮输入 = 第 1+2 轮
     for (const call of h.calls.filter(
-      (item) => !isSummaryRequest(item) && roundOf(item.prompt) === 3,
+      (item) => item.system.includes("正在参加一场多人讨论") && roundOf(item.prompt) === 3,
     )) {
       expect(call.prompt).toContain("R1-甲");
       expect(call.prompt).toContain("R2-丙");
     }
-    // 上限：4 轮被拒；1 轮合法（3 发言 + 1 总结）
-    await expect(create(h, { rounds: 4 })).rejects.toThrow(/轮次/);
+    // 上限：6 轮被拒；1 轮仍可用于短讨论。
+    await expect(create(h, { rounds: 6 })).rejects.toThrow(/轮次/);
     await expect(create(h, { rounds: 0 })).rejects.toThrow(/轮次/);
     const single = await create(h, {
       sessionId: SESSION_B,
@@ -380,8 +380,8 @@ describe("D4 提前结束并总结", () => {
     expect(final.conclusion?.coveredRounds).toBe(1);
     expect(h.summaryPrompts).toHaveLength(1);
     expect(h.summaryPrompts[0]).toContain("已完成 1 / 3 轮");
-    // 第 3 轮从未发起（2 首轮 + 2 在途 + 1 总结）
-    expect(h.calls).toHaveLength(5);
+    // 第 3 轮从未发起（2 首轮 + 1 轮次结论 + 2 在途 + 1 总结）
+    expect(h.calls).toHaveLength(6);
     expect(h.calls.some((call) => !isSummaryRequest(call) && roundOf(call.prompt) === 3)).toBe(
       false,
     );
@@ -508,7 +508,7 @@ describe("D7 零工具调用", () => {
     });
     await h.service.whenSettled(discussion.id);
 
-    expect(h.calls).toHaveLength(2 * 3 + 1);
+    expect(h.calls).toHaveLength(2 * 3 + 2 + 1);
     for (const call of h.calls) {
       // 契约上只有提示词：没有 tools / 工具结果 / 会话消息
       expect(Object.keys(call).sort()).toEqual(["prompt", "system"]);

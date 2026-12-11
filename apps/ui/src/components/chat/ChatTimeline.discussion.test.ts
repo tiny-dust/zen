@@ -59,6 +59,8 @@ vi.mock("@/components/tasks/TaskForm.vue", () => ({
 }));
 
 import ChatTimeline from "@/components/chat/ChatTimeline.vue";
+import { useComputerUseStore } from "@/stores/computer-use";
+import { useRightPanelStore } from "@/stores/right-panel";
 
 function userMsg(id: string, createdAt: number): ChatMessage {
   return { id, role: "user", content: id, createdAt };
@@ -423,5 +425,45 @@ describe("ChatTimeline 讨论卡折叠态摘要", () => {
 
     const empty = w.find('[data-discussion-id="d-empty"]');
     expect(empty.text()).toContain("无共识条目");
+  });
+});
+
+describe("实时专家画板与本会话桌面控制", () => {
+  it("运行中的讨论显示专家和轮次；点击专家或轮次在右侧打开稳定目标", async () => {
+    stubZen({ list: async () => [summary({ status: "running", finishedAt: undefined, completedRounds: 1, rounds: 3 })] });
+    const w = await mountTimeline();
+    expect(w.find('[data-testid="discussion-card"]').exists()).toBe(false);
+    expect(w.find('[data-testid="team-live-card"]').exists()).toBe(true);
+    expect(w.findAll(".team-expert")).toHaveLength(2);
+    const panel = useRightPanelStore();
+    await w.find(".team-expert").trigger("click");
+    expect(panel.discussionTarget).toMatchObject({ sessionId: SID, discussionId: "d1", memberId: "e1" });
+    await w.findAll(".team-round")[1]!.trigger("click");
+    expect(panel.discussionTarget).toMatchObject({ sessionId: SID, discussionId: "d1", round: 2 });
+  });
+
+  it("桌面控制仅展示当前会话 lease，并按精确 id 停止", async () => {
+    stubZen();
+    const w = await mountTimeline();
+    const control = useComputerUseStore();
+    control.state = {
+      enabled: true,
+      sessions: [
+        { id: "own-lease", sessionId: SID, runId: "run-a", title: "Vela", app: { id: "app-a", name: "Vela" }, phase: "acting", action: "点击按钮", startedAt: 1, updatedAt: 1 },
+        { id: "other-lease", sessionId: "other", runId: "run-b", title: "Other", phase: "waiting", startedAt: 1, updatedAt: 1 },
+      ],
+    };
+    await flushPromises();
+    expect(w.find('[data-computer-use-id="own-lease"]').text()).toContain("点击按钮");
+    expect(w.find('[data-computer-use-id="other-lease"]').exists()).toBe(false);
+    const stop = vi.spyOn(control, "stop").mockImplementation(async () => { control.error = "停止失败"; });
+    await w.find('[data-control-stop="own-lease"]').trigger("click");
+    expect(stop).toHaveBeenCalledExactlyOnceWith("own-lease");
+    await flushPromises();
+    expect(w.find('[data-testid="chat-computer-use-banner"] [role="alert"]').text()).toContain("停止失败");
+    sessionId.value = "other";
+    await flushPromises();
+    expect(w.find('[data-computer-use-id="own-lease"]').exists()).toBe(false);
+    expect(w.find('[data-computer-use-id="other-lease"]').exists()).toBe(true);
   });
 });

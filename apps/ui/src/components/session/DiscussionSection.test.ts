@@ -415,7 +415,7 @@ describe("讨论草稿校验与派生逻辑", () => {
       validateDiscussionDraft({ topic: "议题", memberIds: ["e1", "e2"], hostId: "e3", rounds: 2 }),
     ).toBe("hostNotMember");
     expect(
-      validateDiscussionDraft({ topic: "议题", memberIds: ["e1", "e2"], hostId: "e1", rounds: 4 }),
+      validateDiscussionDraft({ topic: "议题", memberIds: ["e1", "e2"], hostId: "e1", rounds: 6 }),
     ).toBe("rounds");
     expect(
       validateDiscussionDraft({ topic: "议题", memberIds: ["e1", "e1"], hostId: "e1", rounds: 2 }),

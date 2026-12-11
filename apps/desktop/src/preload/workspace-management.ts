@@ -7,10 +7,19 @@ import type {
   SessionRepositoryAction,
   SessionRepositoryActionResult,
   SessionRepositoryChange,
+  WorkspaceProjectScan,
+  WorkspaceProjectPlugin,
+  WorkspaceProjectLaunchRequest,
+  WorkspaceProjectLaunchResult,
 } from "@zen/shared";
 
 export const workspaceManagementApi = {
   workspaceManagement: {
+    launchProjectCommand: (request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult> => ipcRenderer.invoke("workspace-management:launch-project-command", request),
+    projects: (id: string): Promise<WorkspaceProjectScan> => ipcRenderer.invoke("workspace-management:projects", id),
+    projectPlugins: (): Promise<WorkspaceProjectPlugin[]> => ipcRenderer.invoke("workspace-management:project-plugins"),
+    installProjectPlugin: (plugin: WorkspaceProjectPlugin): Promise<WorkspaceActionResult> => ipcRenderer.invoke("workspace-management:install-project-plugin", plugin),
+    removeProjectPlugin: (id: string): Promise<WorkspaceActionResult> => ipcRenderer.invoke("workspace-management:remove-project-plugin", id),
     sessionChanges: (id: string, sessionId: string): Promise<SessionRepositoryChange[]> =>
       ipcRenderer.invoke("workspace-management:session-changes", id, sessionId),
     sessionAction: (request: SessionRepositoryAction): Promise<SessionRepositoryActionResult> =>

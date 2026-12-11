@@ -12,6 +12,7 @@ import GitPanel from "@/components/right/GitPanel.vue";
 import RightTerminalsPanel from "@/components/right/RightTerminalsPanel.vue";
 import ServicesPanel from "@/components/right/ServicesPanel.vue";
 import SideChatPanel from "@/components/right/SideChatPanel.vue";
+import TeamDiscussionPanel from "@/components/right/TeamDiscussionPanel.vue";
 import SkillPanel from "@/components/right/SkillPanel.vue";
 import TraceWorkbench from "@/components/trace/TraceWorkbench.vue";
 import WorkspaceManagementPanel from "@/components/workspace/WorkspaceManagementPanel.vue";
@@ -95,6 +96,7 @@ watch(
       <ErrorsPanel v-else-if="activeTab?.kind === 'errors'" />
       <ExternalSessionsPanel v-else-if="activeTab?.kind === 'external'" />
       <TraceWorkbench v-else-if="activeTab?.kind === 'trace'" />
+      <TeamDiscussionPanel v-else-if="activeTab?.kind === 'discussion'" />
       <SideChatPanel
         v-else-if="activeTab?.kind === 'side-chat'"
         :key="activeTab.id"

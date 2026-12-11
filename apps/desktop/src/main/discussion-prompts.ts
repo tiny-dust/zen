@@ -13,8 +13,8 @@ import { DISCUSSION_POST_MAX_CHARS } from "@zen/shared";
  * 全部是纯函数，编排与落库不在这里——这样「成员只讨论、不给工具」的约束能被单测直接盯住。
  */
 
-/** 拼进提示词的讨论记录预算（字）：超出保留最近的轮次 */
-const TRANSCRIPT_MAX_CHARS = 8_000;
+/** 5 人 × 5 轮 × 1200 字发言加轮次标签；后续专家能看到所有前轮观点。 */
+const TRANSCRIPT_MAX_CHARS = 36_000;
 /** 失败原因摘要长度上限（字） */
 const ERROR_MAX_CHARS = 200;
 /** 结论里单个条目的长度上限（字） */
@@ -50,6 +50,7 @@ export function buildMemberSystemPrompt(member: DiscussionMember): string {
     "规则：",
     "- 只讨论：不读文件、不运行命令、不调用工具、不请求审批，也不要假设自己已经执行过任何操作。",
     "- 只代表你自己：不复述他人发言，不替他人表态，不下最终结论（结论由主持人裁定）。",
+    "- 仅讨论议题给定的需求与约束；发现无法确定的前提要明确提出问题，不能自行扩大范围或编造用户决定。",
     `- 直接给观点与理由，${DISCUSSION_POST_MAX_CHARS} 字以内；不要客套、不要复述议题。`,
   ].join("\n");
 }
@@ -94,12 +95,33 @@ export function buildTranscript(posts: readonly DiscussionPost[]): string {
   return `（前文过长已截断）\n${tail}`;
 }
 
+/** 每轮主持人给出阶段判断；只依据本轮观点，不把未确认事项当成结论。 */
+export function buildRoundSummaryPrompt(discussion: Discussion, round: number, posts: readonly DiscussionPost[]): {
+  system: string;
+  prompt: string;
+  providerId?: string;
+  modelId?: string;
+} {
+  const host = discussion.members.find((member) => member.id === discussion.hostId);
+  return {
+    system: "你是讨论主持人。只依据本轮所有专家发言，简述本轮共识、分歧和需要询问用户的问题。没有依据时明确说尚未确定；不得新增需求。仅输出正文，400 字以内。",
+    prompt: `议题：${discussion.topic}\n第 ${round} 轮专家发言：\n${buildTranscript(posts)}`,
+    ...(host?.model ? { providerId: host.model.providerId, modelId: host.model.modelId } : {}),
+  };
+}
+
 /** 主持人提示：只输出 JSON，四项结构；参与情况由主进程按实际发言统计 */
-export function buildSummaryPrompt(discussion: Discussion): { system: string; prompt: string } {
+export function buildSummaryPrompt(discussion: Discussion): {
+  system: string;
+  prompt: string;
+  providerId?: string;
+  modelId?: string;
+} {
   const host = discussion.members.find((member) => member.id === discussion.hostId);
   const system = [
     `你是本次讨论的主持人「${host?.name ?? "主持人"}」，负责把讨论整理成结构化结论。`,
     "只依据给定的讨论记录，不编造、不补充记录里没有的事实。",
+    "不得把议题外的额外功能列为 actions；没有依据的决定要放进 openQuestions，供主 Agent 询问用户。",
     "只输出一个 JSON 对象，不要输出解释、前后缀或代码块围栏。",
     '结构：{"consensus": string[], "disagreements": [{"topic": string, "positions": [{"memberName": string, "stance": string}]}], "actions": string[], "openQuestions": string[]}',
     "- consensus：达成一致的要点；",
@@ -115,7 +137,8 @@ export function buildSummaryPrompt(discussion: Discussion): { system: string; pr
     `参与成员：${discussion.members.map((member) => member.name).join("、")}`,
     `讨论记录：\n${transcript || "（无有效发言）"}`,
   ].join("\n\n");
-  return { system, prompt };
+  return { system, prompt,
+    ...(host?.model ? { providerId: host.model.providerId, modelId: host.model.modelId } : {}) };
 }
 
 function stringList(value: unknown): string[] {

@@ -125,14 +125,14 @@ describe("createDiscussion 入参校验", () => {
       service.createDiscussion({ sessionId: SESSION_A, topic: "  ", memberIds: ["a", "b"], hostId: "a" }),
     ).rejects.toThrow(/议题不能为空/);
     await expect(
-      service.createDiscussion({ sessionId: SESSION_A, topic: "议题", memberIds: ["a", "b"], hostId: "a", rounds: 4 }),
+      service.createDiscussion({ sessionId: SESSION_A, topic: "议题", memberIds: ["a", "b"], hostId: "a", rounds: 6 }),
     ).rejects.toThrow(/轮次/);
     await expect(
       service.createDiscussion({ sessionId: "nope", topic: "议题", memberIds: ["a", "b"], hostId: "a" }),
     ).rejects.toThrow(/会话不存在/);
   });
 
-  it("轮次默认 2，成员快照带专家名（历史不受后续改名影响）", async () => {
+  it("轮次默认 3，成员快照带专家名（历史不受后续改名影响）", async () => {
     const { service } = harness(async () => "发言");
     const discussion = await service.createDiscussion({
       sessionId: SESSION_A,
@@ -140,7 +140,7 @@ describe("createDiscussion 入参校验", () => {
       memberIds: ["a", "b"],
       hostId: "a",
     });
-    expect(discussion.rounds).toBe(2);
+    expect(discussion.rounds).toBe(3);
     expect(discussion.members.map((member) => member.name)).toEqual(["甲", "乙"]);
     expect(discussion.status).toBe("running");
     await service.cancelDiscussion(discussion.id);
@@ -148,7 +148,43 @@ describe("createDiscussion 入参校验", () => {
 });
 
 describe("轮次编排", () => {
-  it("3 轮 × 3 成员 + 1 次总结，第 N 轮只看到前 N-1 轮发言", async () => {
+  it("最后一轮专家仍能看到首轮全部成员观点", async () => {
+    const experts = ["a", "b", "c", "d", "e"].map((id) => expert(id, id));
+    const { service, complete } = harness(async (input) =>
+      isSummaryRequest(input) ? conclusionJson() : input.system.includes("你是讨论主持人")
+        ? "阶段结论" : `${input.system.match(/「([^」]+)」/)?.[1]}-${"观点".repeat(400)}`,
+    { experts });
+    const discussion = await service.createDiscussion({ sessionId: SESSION_A, topic: "跨端方案", memberIds: experts.map((item) => item.id), hostId: "a", rounds: 5 });
+    await service.whenSettled(discussion.id);
+    const lastRound = complete.mock.calls.map(([input]) => input as DiscussionCompletion)
+      .filter((input) => input.prompt.includes("现在是第 5 轮"));
+    expect(lastRound).toHaveLength(5);
+    for (const input of lastRound) for (const name of ["a", "b", "c", "d", "e"]) {
+      expect(input.prompt).toContain(`第 1 轮`);
+      expect(input.prompt).toContain(`${name}-`);
+    }
+  });
+
+  it("五轮专家讨论使用各自配置模型，并持久化每轮概览", async () => {
+    const custom = [expert("a", "甲", { model: { providerId: "p-a", modelId: "m-a" } }), expert("b", "乙")];
+    const { service, complete } = harness(async (input) =>
+      isSummaryRequest(input) ? conclusionJson() : input.system.includes("你是讨论主持人") ? "本轮已形成阶段结论" : "明确观点",
+    { experts: custom });
+    const discussion = await service.createDiscussion({ sessionId: SESSION_A, topic: "方案", memberIds: ["a", "b"], hostId: "a", rounds: 5 });
+    await service.whenSettled(discussion.id);
+    const final = service.getDiscussion(discussion.id)!;
+    expect(final.status).toBe("completed");
+    expect(final.roundSummaries).toHaveLength(5);
+    expect(final.roundSummaries?.[0]?.summary).toBe("本轮已形成阶段结论");
+    expect(final.memberStates?.every((item) => item.status === "done")).toBe(true);
+    const calls = complete.mock.calls.map(([input]) => input as DiscussionCompletion);
+    expect(calls.filter((call) => call.system.includes("你是「甲」"))).toHaveLength(5);
+    expect(calls.filter((call) => call.system.includes("你是「甲」")).every((call) => call.providerId === "p-a" && call.modelId === "m-a")).toBe(true);
+    expect(calls.filter((call) => call.system.includes("你是「乙」")).every((call) => !call.providerId && !call.modelId)).toBe(true);
+    expect(calls.filter(isSummaryRequest).every((call) => call.providerId === "p-a" && call.modelId === "m-a")).toBe(true);
+  });
+
+  it("3 轮 × 3 成员 + 每轮阶段结论 + 1 次总结，第 N 轮只看到前 N-1 轮发言", async () => {
     const { service, complete } = harness(async (input) => {
       if (isSummaryRequest(input)) {
         return conclusionJson();
@@ -165,7 +201,7 @@ describe("轮次编排", () => {
     });
     await service.whenSettled(discussion.id);
 
-    expect(complete).toHaveBeenCalledTimes(3 * 3 + 1);
+    expect(complete).toHaveBeenCalledTimes(3 * 3 + 3 + 1);
     const final = store.getDiscussion(discussion.id)!;
     expect(final.status).toBe("completed");
     expect(final.completedRounds).toBe(3);
@@ -244,7 +280,7 @@ describe("轮次编排", () => {
     expect(failed[0]?.error).toContain("429");
     // 每个已排期轮次只调一次，失败不自动重试
     expect(bCalls).toBe(2);
-    expect(complete).toHaveBeenCalledTimes(2 * 2 + 1);
+    expect(complete).toHaveBeenCalledTimes(2 * 2 + 2 + 1);
     // 缺席成员与原因写进结论的参与情况
     expect(final.conclusion?.participation.absent).toEqual([
       expect.objectContaining({ memberName: "乙", reason: expect.stringContaining("429") }),
@@ -451,7 +487,7 @@ describe("总结与重试", () => {
     expect(retried.conclusion?.actions).toEqual(["写迁移脚本"]);
     expect(retried.error).toBeUndefined();
     expect(summaryCalls).toBe(2);
-    expect(complete).toHaveBeenCalledTimes(2 + 2);
+    expect(complete).toHaveBeenCalledTimes(2 + 1 + 2);
   });
 
   it("已完成的讨论重试总结被拒绝", async () => {
@@ -511,7 +547,7 @@ describe("重启与隔离", () => {
     await expect(service.retrySummary(discussion.id)).rejects.toThrow(/只有总结失败/);
   });
 
-  it("会话隔离：列表按会话返回，并发闸门拦住第二个讨论", async () => {
+  it("会话隔离：仅阻止同会话重复讨论，其他会话可并行", async () => {
     // 只挂住首轮的两个成员请求，后续轮次与总结立即返回
     const gates: Array<() => void> = [];
     let held = 0;
@@ -536,9 +572,8 @@ describe("重启与隔离", () => {
     await expect(
       service.createDiscussion({ sessionId: SESSION_A, topic: "又一个", memberIds: ["a", "b"], hostId: "a" }),
     ).rejects.toThrow(/本会话已有讨论进行中/);
-    await expect(
-      service.createDiscussion({ sessionId: SESSION_B, topic: "另一个会话", memberIds: ["a", "b"], hostId: "a" }),
-    ).rejects.toThrow(/全局同时只允许 1 个/);
+    const parallel = await service.createDiscussion({ sessionId: SESSION_B, topic: "另一个会话", memberIds: ["a", "b"], hostId: "a" });
+    await service.whenSettled(parallel.id);
 
     for (const release of gates) {
       release();
@@ -546,7 +581,7 @@ describe("重启与隔离", () => {
     await service.whenSettled(first.id);
 
     expect(service.listDiscussions(SESSION_A).map((item) => item.topic)).toEqual(["A 的议题"]);
-    expect(service.listDiscussions(SESSION_B)).toEqual([]);
+    expect(service.listDiscussions(SESSION_B).map((item) => item.topic)).toEqual(["另一个会话"]);
     // 上一场结束后可以再开一场（换个会话）
     const second = await service.createDiscussion({
       sessionId: SESSION_B,
@@ -556,7 +591,7 @@ describe("重启与隔离", () => {
       rounds: 1,
     });
     await service.whenSettled(second.id);
-    expect(service.listDiscussions(SESSION_B).map((item) => item.topic)).toEqual(["B 的议题"]);
+    expect(service.listDiscussions(SESSION_B).map((item) => item.topic)).toEqual(["B 的议题", "另一个会话"]);
     expect(service.listDiscussions(SESSION_A)).toHaveLength(1);
   });
 

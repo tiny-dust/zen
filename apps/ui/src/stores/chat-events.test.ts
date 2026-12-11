@@ -821,6 +821,15 @@ describe("createChatEventGateway askUser 暂存回答与统一提交", () => {
     expect(ctx.pendingAsks.value).toHaveLength(0);
     expect(ctx.askAnswers.value).toEqual({});
   });
+
+  it("主进程按 askId 拒绝回答时保留问题和答案", async () => {
+    const { ctx, resolveAsk, answerAsk } = setup();
+    ctx.pendingAsks.value = [{ ...askOf("a1"), sourceSessionId: "s1::ui" }];
+    resolveAsk.mockResolvedValueOnce({ ok: false, error: "ask not found" });
+    await expect(answerAsk("a1", "A")).rejects.toThrow("ask not found");
+    expect(ctx.pendingAsks.value.map((item) => item.askId)).toEqual(["a1"]);
+    expect(ctx.askAnswers.value).toEqual({ a1: "A" });
+  });
 });
 
 describe("createChatEventGateway 后台问询状态", () => {

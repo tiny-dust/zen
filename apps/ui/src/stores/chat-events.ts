@@ -1006,7 +1006,8 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       ctx.askAnswers.value = next;
     }
     try {
-      await zen.agent.resolveAsk(ctx.sessionId.value, { askId, answer: trimmed });
+      const result = await zen.agent.resolveAsk(ctx.sessionId.value, { askId, answer: trimmed });
+      if (!result.ok) throw new Error(result.error ?? "回答未送达，请重试");
     } catch (error) {
       // 投递失败：题目与答案放回原处，用户可以重试，答案不静默丢失
       if (ask && !ctx.pendingAsks.value.some((item) => item.askId === askId)) {

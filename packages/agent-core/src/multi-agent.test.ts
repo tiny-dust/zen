@@ -214,6 +214,69 @@ describe("MultiAgentOrchestrator 空闲超时与保活", () => {
 });
 
 describe("MultiAgentOrchestrator 多问询并发", () => {
+  it("已发起团队讨论时，实施阶段等到有效结论才允许派发", async () => {
+    const orchestrator = createOrchestrator(async () => ({ ok: true, text: "完成" }));
+    orchestrator.setDiscussionState("running");
+    expect(() => orchestrator.spawn({ name: "前端", task: "开发", stage: "development" })).toThrow(/仍在进行/);
+    expect(() => orchestrator.spawn({ name: "前端", task: "开发" })).toThrow(/仍在进行/);
+    orchestrator.setDiscussionState("failed");
+    expect(() => orchestrator.spawn({ name: "后端", task: "开发", stage: "development" })).toThrow(/未得到有效结论/);
+    orchestrator.setDiscussionState("awaiting_answers", ["接口字段如何命名？", "是否兼容旧数据？"]);
+    expect(() => orchestrator.spawn({ name: "后端", task: "开发", stage: "development" })).toThrow(/2 个待确认问题/);
+    orchestrator.answerDiscussionQuestion("接口字段如何命名？");
+    expect(() => orchestrator.spawn({ name: "后端", task: "开发", stage: "development" })).toThrow(/1 个待确认问题/);
+    orchestrator.answerDiscussionQuestion("无关问题");
+    expect(() => orchestrator.spawn({ name: "后端", task: "开发", stage: "development" })).toThrow(/1 个待确认问题/);
+    orchestrator.answerDiscussionQuestion("是否兼容旧数据？");
+    expect(orchestrator.spawn({ name: "兼容调用", task: "开发" }).stage).toBe("development");
+    expect(orchestrator.spawn({ name: "后端", task: "开发", stage: "development" }).stage).toBe("development");
+    orchestrator.setDiscussionState("completed");
+    const launched = orchestrator.spawn({ name: "前端", task: "开发", stage: "development" });
+    expect((await orchestrator.waitForAgents([launched.id]))[0]?.status).toBe("done");
+  });
+
+  it("讨论问题可按原问题文本匹配；测试不能早于开发或跳过失败任务", async () => {
+    const orchestrator = createOrchestrator(async (spec) =>
+      spec.name === "失败开发" ? { ok: false, text: "", error: "失败" } : { ok: true, text: "完成" });
+    orchestrator.setDiscussionState("awaiting_answers", ["是否兼容旧数据？"]);
+    expect(orchestrator.answerDiscussionQuestion("  是否兼容旧数据?  ")).toEqual({ matched: true, pending: [] });
+    expect(() => orchestrator.spawn({ name: "测试", task: "验证", stage: "testing" })).toThrow(/先派发开发/);
+    const failed = orchestrator.spawn({ name: "失败开发", task: "开发", stage: "development" });
+    await orchestrator.waitForAgents([failed.id]);
+    expect(() => orchestrator.spawn({ name: "测试", task: "验证", stage: "testing" })).toThrow(/先修复/);
+    const fix = orchestrator.spawn({ name: "修复", task: "修复开发失败", stage: "fix" });
+    await orchestrator.waitForAgents([fix.id]);
+    const tester = orchestrator.spawn({ name: "测试", task: "验证", stage: "testing" });
+    expect((await orchestrator.waitForAgents([tester.id]))[0]?.status).toBe("done");
+  });
+
+  it("团队测试阶段自动等待所有开发与修复任务，轨迹保留阶段", async () => {
+    const releases = new Map<string, () => void>();
+    const started: string[] = [];
+    const events: Array<{ type: string; agents?: Array<{ stage?: string }> }> = [];
+    const orchestrator = createOrchestrator(async (spec) => {
+      started.push(spec.name);
+      if (spec.name === "测试") return { ok: true, text: "通过" };
+      await new Promise<void>((resolve) => { releases.set(spec.name, resolve); });
+      return { ok: true, text: "完成" };
+    }, { emit: (event) => { if (event.type === "agent_tree") events.push(event); } });
+    const frontend = orchestrator.spawn({ name: "前端", task: "开发 UI", stage: "development" });
+    const backend = orchestrator.spawn({ name: "后端", task: "修复 API", stage: "fix" });
+    const tester = orchestrator.spawn({ name: "测试", task: "回归", stage: "testing" });
+    expect(tester.status).toBe("waiting_deps");
+    expect(tester.dependsOn).toEqual([frontend.id, backend.id]);
+    expect(started).not.toContain("测试");
+    expect(events.some((event) => event.agents?.some((agent) => agent.stage === "testing"))).toBe(true);
+    for (let attempt = 0; attempt < 30 && releases.size < 2; attempt++) await new Promise((resolve) => setTimeout(resolve, 1));
+    releases.get("前端")?.();
+    await orchestrator.waitForAgents([frontend.id]);
+    expect(started).not.toContain("测试");
+    releases.get("后端")?.();
+    const result = await orchestrator.waitForAgents([tester.id]);
+    expect(result[0]?.status).toBe("done");
+    expect(started.at(-1)).toBe("测试");
+  });
+
   it("两个子任务同时问询，分别回答后都能完成", async () => {
     type Resolver = (answer: string) => void;
     const resolvers = new Map<string, Resolver>();

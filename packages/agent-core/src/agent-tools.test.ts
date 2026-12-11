@@ -665,6 +665,22 @@ describe("runTerminal 环境准备超时 + 等锁可见性", () => {
 });
 
 describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
+  it("提问必须先登记 askId，界面即时回答也能准确送达", async () => {
+    const waiting = new Map<string, (answer: string) => void>();
+    const hooks: ToolHooks = {
+      waitForUserAnswer: (question) => new Promise((resolve) => { waiting.set(question.askId, resolve); }),
+      emitAskEvent: (question) => {
+        const respond = waiting.get(question.askId);
+        if (!respond) throw new Error("提问尚未登记，回答会丢失");
+        respond("确定");
+      },
+      emitAskResolved: () => undefined,
+    };
+    const tools = build({}, hooks);
+    const answer = await execTool(tools.askUser, { question: "是否执行？" }) as { answer: string };
+    expect(answer.answer).toBe("确定");
+  });
+
   it("askUser 挂起等待并回发 ask_resolved", async () => {
     const asked: string[] = [];
     const resolved: string[] = [];

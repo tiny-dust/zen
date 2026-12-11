@@ -4,6 +4,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
+import TeamDiscussionBoard from "@/components/chat/TeamDiscussionBoard.vue";
 import {
   DISCUSSION_STATUS_META,
   conclusionToTaskPrefill,
@@ -21,6 +22,8 @@ import type { TaskPrefill } from "@/lib/tasks";
  */
 const props = defineProps<{
   summary: DiscussionSummary;
+  pendingAsks?: number;
+  live?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -108,8 +111,8 @@ function onToTask() {
 <template>
   <div
     class="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-code-bg)] px-2.5 py-2"
-    data-testid="discussion-card"
-    :data-discussion-id="summary.id"
+    :data-testid="live ? 'team-live-card' : 'discussion-card'"
+    :data-discussion-id="live ? undefined : summary.id"
   >
     <button
       type="button"
@@ -143,6 +146,8 @@ function onToTask() {
     <p class="m-0 text-[10px] text-[var(--color-dim)]" data-testid="discussion-card-meta">
       {{ metaLine }}
     </p>
+
+    <TeamDiscussionBoard :summary="summary" :pending-asks="pendingAsks" />
 
     <div v-if="preview" class="flex flex-col gap-0.5">
       <p class="m-0 text-[10px] font-medium text-[var(--color-dim)]">

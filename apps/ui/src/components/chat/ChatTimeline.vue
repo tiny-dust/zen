@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconArrowDown as ArrowDown } from "@tabler/icons-vue";
+import { IconArrowDown as ArrowDown, IconDeviceDesktop, IconPlayerStop } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -20,6 +20,7 @@ import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import MessageBubble from "@/components/MessageBubble.vue";
 import { Button } from "@/components/ui/button";
 import { useChatStore } from "@/stores/chat";
+import { useComputerUseStore } from "@/stores/computer-use";
 
 import { getMessageRun } from "@zen/shared";
 import type { DiscussionSummary } from "@zen/shared";
@@ -32,7 +33,18 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const chatStore = useChatStore();
+const computerUse = useComputerUseStore();
 const { messages, lastError } = storeToRefs(chatStore);
+const { sessions: computerUseSessions } = storeToRefs(computerUse);
+const ownComputerUse = computed(() => computerUseSessions.value.filter(item => item.sessionId === chatStore.sessionId));
+const computerUseError = ref("");
+let computerUseDisconnect: (() => void) | undefined;
+watch(() => chatStore.sessionId, () => { computerUseError.value = ""; });
+async function stopComputerUse(id: string) {
+  computerUseError.value = "";
+  await computerUse.stop(id);
+  computerUseError.value = computerUse.error;
+}
 // content-visibility 仅跳过浏览器布局，不阻止 Vue 首次挂载所有历史气泡。
 const INITIAL_HISTORY_SIZE = 20;
 const HISTORY_PAGE_SIZE = 80;
@@ -45,6 +57,7 @@ const timelineItems = computed(() => groupTimelineMessages(messages.value.slice(
 /* ------------------------------------------------------------------ */
 
 const discussionCards = ref<DiscussionSummary[]>([]);
+const liveDiscussions = ref<DiscussionSummary[]>([]);
 let discussionsUnsub: (() => void) | null = null;
 
 /** 卡片与消息按时间归并；卡片不带 data-mid/data-role，不参与刻度与定位 */
@@ -70,12 +83,26 @@ function replaceDiscussionCards(list: DiscussionSummary[], sessionId: string) {
     }
   }
   discussionCards.value = [...merged.values()];
+  const live = new Map(liveDiscussions.value.map(item => [item.id, item]));
+  for (const item of list) {
+    if (item.sessionId !== sessionId) continue;
+    const existing = live.get(item.id);
+    if (!existing || item.updatedAt >= existing.updatedAt) live.set(item.id, item);
+  }
+  liveDiscussions.value = [...live.values()].filter(item => item.status === "running" || item.status === "summarizing");
 }
 
 /** 实时摘要按 id upsert：跨会话事件丢弃，旧于现有条目的更新丢弃 */
 function upsertDiscussionCard(summary: DiscussionSummary) {
   if (summary.sessionId !== chatStore.sessionId) {
     return;
+  }
+  const previousLive = liveDiscussions.value.find(item => item.id === summary.id);
+  if (!previousLive || summary.updatedAt >= previousLive.updatedAt) {
+    liveDiscussions.value = [
+      ...liveDiscussions.value.filter(item => item.id !== summary.id),
+      ...(summary.status === "running" || summary.status === "summarizing" ? [summary] : []),
+    ];
   }
   if (!isDiscussionCard(summary)) {
     discussionCards.value = discussionCards.value.filter((item) => item.id !== summary.id);
@@ -95,6 +122,7 @@ async function loadDiscussionCards() {
   const sessionId = chatStore.sessionId;
   if (!bridge || !sessionId) {
     discussionCards.value = [];
+    liveDiscussions.value = [];
     return;
   }
   try {
@@ -147,6 +175,7 @@ watch(() => chatStore.sessionId, () => {
   showJump.value = false;
   // 讨论卡按会话隔离：先清空，再按新会话重取（旧会话的迟到结果由 sessionId 校验丢弃）
   discussionCards.value = [];
+  liveDiscussions.value = [];
   void loadDiscussionCards();
   scrollToBottom();
 });
@@ -469,6 +498,7 @@ watch(
 // 用 ResizeObserver 兜底：内容长高且贴底时继续跟随，避免最新内容滞留视口外
 let resizeObserver: ResizeObserver | undefined;
 onMounted(() => {
+  computerUseDisconnect = computerUse.connect();
   resizeObserver = new ResizeObserver(() => {
     if (stickToBottom.value) {
       const el = listEl.value;
@@ -487,6 +517,7 @@ onMounted(() => {
   discussionsUnsub = window.zen?.discussions?.onUpdated?.(upsertDiscussionCard) ?? null;
 });
 onUnmounted(() => {
+  computerUseDisconnect?.();
   resizeObserver?.disconnect();
   discussionsUnsub?.();
   discussionsUnsub = null;
@@ -552,13 +583,23 @@ onUnmounted(() => {
       class="flex h-full flex-col overflow-auto pl-[var(--chat-gutter)] pr-4 pb-6 pt-6 [overflow-anchor:none]"
       @scroll.passive="onScroll"
     >
-      <!-- 工具审批固定在对话区顶部，随时可见；Agent 提问卡在输入框上方（见 ChatComposer）。
-           左侧负边距随 --chat-gutter 拉通到容器边缘（覆盖刻度槽） -->
-      <div
-        v-if="chatStore.pendingApproval"
-        class="sticky top-0 z-10 -ml-[var(--chat-gutter)] -mr-4 mb-1 flex flex-col gap-2 bg-[var(--color-main-bg)] pl-[var(--chat-gutter)] pr-4 pb-2 pt-3"
-      >
-        <div class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-col gap-2">
+      <!-- 桌面控制与工具审批共用一个固定层，避免同时出现时互相遮挡。 -->
+      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="sticky top-0 z-20 -ml-[var(--chat-gutter)] -mr-4 mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
+        <div v-if="ownComputerUse.length" class="border-b border-[var(--color-line)] pb-2" data-testid="chat-computer-use-banner">
+          <div class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-col gap-1.5">
+            <div v-for="lease in ownComputerUse" :key="lease.id" class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-chip-bg)] px-2.5 py-2" :data-computer-use-id="lease.id" role="status">
+              <span class="computer-use-live-dot" aria-hidden="true" />
+              <IconDeviceDesktop class="size-4 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
+              <div class="min-w-0 flex-1">
+                <p class="m-0 truncate text-[12px] font-semibold text-[var(--color-txt)]">{{ t('computerUse.active', { app: lease.app?.name || t('computerUse.desktop') }) }}</p>
+                <p class="m-0 truncate text-[11px] text-[var(--color-mut)]">{{ t(`computerUse.phase.${lease.phase}`) }}<span v-if="lease.action"> · {{ lease.action }}</span></p>
+              </div>
+              <Button variant="ghost" size="sm" class="h-7 shrink-0 gap-1 text-[11px] text-[var(--color-err)]" :disabled="computerUse.isStopping(lease.id) || lease.phase === 'stopping'" :data-control-stop="lease.id" @click="stopComputerUse(lease.id)"><IconPlayerStop class="size-3.5" aria-hidden="true" />{{ computerUse.isStopping(lease.id) || lease.phase === 'stopping' ? t('computerUse.stopping') : t('computerUse.stop', { app: lease.app?.name || t('computerUse.desktop') }) }}</Button>
+            </div>
+            <p v-if="computerUseError" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">{{ computerUseError }}</p>
+          </div>
+        </div>
+        <div v-if="chatStore.pendingApproval" class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-col gap-2 pt-2">
           <ApprovalCard />
         </div>
       </div>
@@ -567,13 +608,14 @@ onUnmounted(() => {
         ref="contentEl"
         class="chat-thread mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col"
       >
-        <div v-if="timelineRows.length === 0 && !showThinkingHint" class="m-auto text-center text-[var(--color-mut)]">
+        <div v-if="timelineRows.length === 0 && !showThinkingHint && !liveDiscussions.length" class="m-auto text-center text-[var(--color-mut)]">
           <p class="m-0">{{ t("chat.startConversation") }}</p>
           <p class="mt-2 text-[12px] text-[var(--color-dim)]">
             {{ t("chat.startConversationHint") }}
           </p>
         </div>
         <template v-else>
+          <DiscussionCard v-for="item in liveDiscussions" :key="`live-${item.id}`" :summary="item" :pending-asks="chatStore.pendingAsks?.length ?? 0" live @to-task="openTaskFromDiscussion" />
           <Button
             v-if="hiddenMessageCount > 0"
             data-testid="load-earlier-messages"
@@ -596,6 +638,7 @@ onUnmounted(() => {
             <DiscussionCard
               v-if="row.type === 'discussion'"
               :summary="row.summary"
+              :pending-asks="chatStore.pendingAsks?.length ?? 0"
               @to-task="openTaskFromDiscussion"
             />
             <div
@@ -672,6 +715,9 @@ onUnmounted(() => {
   contain-intrinsic-size: auto 96px;
   min-width: 0;
 }
+.computer-use-live-dot { width:6px; height:6px; flex:none; border-radius:50%; background:var(--color-accent); box-shadow:0 0 0 3px var(--color-chip-bg); animation:computer-use-pulse 1.8s ease-in-out infinite; }
+@keyframes computer-use-pulse { 50% { opacity:.35; transform:scale(.75); } }
+@media (prefers-reduced-motion:reduce) { .computer-use-live-dot { animation:none; } }
 
 /* 引导线轨：刻度簇贴对话区左缘、整体垂直居中（safe center：放不下时退化为顶部对齐可滚动） */
 .chat-ruler {

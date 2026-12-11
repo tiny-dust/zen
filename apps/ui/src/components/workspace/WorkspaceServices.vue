@@ -10,6 +10,7 @@ import { managedServiceSessionConsumers, visibleManagedServiceInstances } from "
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import { Button } from "@/components/ui/button";
 import ServiceDefinitionForm from "./ServiceDefinitionForm.vue";
+import WorkspaceProjectCatalog from "./WorkspaceProjectCatalog.vue";
 import ServiceValidationControls from "./ServiceValidationControls.vue";
 import { useManagedServicesStore } from "@/stores/managed-services";
 
@@ -53,6 +54,7 @@ async function confirm() {
 
 <template>
   <div class="service-workspace">
+    <WorkspaceProjectCatalog :workspace-id="workspaceId" :session-id="consumer" />
     <p class="service-meta">{{ t('workspaceManagement.workspaceServicesHint') }}</p>
     <p v-if="error" class="service-error" role="alert">{{ error }}</p>
     <p v-if="loading" class="service-meta" role="status">{{ t('workspaceManagement.loading') }}</p>
