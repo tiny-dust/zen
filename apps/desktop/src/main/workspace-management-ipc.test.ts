@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   root: "", target: "", unrelated: "",
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   overview: vi.fn(), git: vi.fn(),
+  organizationSaved: vi.fn(), organizationRead: vi.fn(),
   isolations: [] as NonNullable<WorkspaceOverview["isolations"]>,
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => state.handlers.set(name, handler) } }));
@@ -22,6 +23,10 @@ vi.mock("./workspace-workcopies", () => ({
 vi.mock("./session-worktree", () => ({ resolveSessionWorktreeRoot: async () => null }));
 vi.mock("./workspace-auto-isolation", () => ({ getAutomaticWorkspaceStates: () => state.isolations }));
 vi.mock("./git-exec", () => ({ execFileAsync: state.git }));
+vi.mock("./model-db-connection", () => ({ getDb: () => ({}) }));
+vi.mock("./workspace-project-organization", () => ({
+  readProjectOrganization: state.organizationRead, saveProjectOrganization: state.organizationSaved,
+}));
 import { registerWorkspaceManagementIpc } from "./workspace-management-ipc";
 
 let temporary: string;
@@ -49,6 +54,8 @@ beforeEach(async () => {
     return result;
   });
   state.git.mockResolvedValue({ stdout: "diff --git a/index.ts b/index.ts\n+isolated\n" });
+  state.organizationRead.mockReturnValue({ revision: 0, groups: [], pinnedProjectPaths: [], otherCollapsed: true });
+  state.organizationSaved.mockReturnValue({ ok: true, value: { revision: 1, groups: [], pinnedProjectPaths: [], otherCollapsed: true } });
   registerWorkspaceManagementIpc();
 });
 afterEach(async () => { await rm(temporary, { recursive: true, force: true }); vi.clearAllMocks(); });
@@ -111,4 +118,16 @@ it("allows reviewing a registered private repository without permitting arbitrar
   const diff = state.handlers.get("workspace-management:diff");
   await expect(diff?.({}, "workspace", state.target, "index.ts")).resolves.toContain("+isolated");
   await expect(diff?.({}, "workspace", temporary, "index.ts")).rejects.toThrow("仓库不属于");
+});
+
+it("broadcasts a workspace change only after its shared organization is saved", async () => {
+  const broadcast = vi.fn();
+  registerWorkspaceManagementIpc(() => false, broadcast);
+  const input = { revision: 0, groups: [], pinnedProjectPaths: [], otherCollapsed: true };
+  const save = state.handlers.get("workspace-management:save-project-organization");
+  await expect(save?.({}, "workspace", input)).resolves.toMatchObject({ ok: true, value: { revision: 1 } });
+  expect(broadcast).toHaveBeenCalledWith("workspace-management:project-organization-changed", "workspace");
+  state.organizationSaved.mockReturnValue({ ok: false, code: "conflict", error: "stale" });
+  await expect(save?.({}, "workspace", input)).resolves.toMatchObject({ ok: false, code: "conflict" });
+  expect(broadcast).toHaveBeenCalledTimes(1);
 });

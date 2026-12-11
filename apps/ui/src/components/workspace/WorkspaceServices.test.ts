@@ -20,6 +20,8 @@ it("confirms shared impact before restarting an instance and refreshes its outpu
   } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [] }, global: { plugins: [pinia] } });
   await flushPromises();
+  expect(wrapper.find(".service-row").exists()).toBe(false);
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   const restart = wrapper.findAll("button").find((button) => button.text() === "重启实例");
   expect(restart).toBeDefined();
   await restart?.trigger("click");
@@ -44,6 +46,7 @@ it("keeps source version, shared consumers, cleanup failure and logs inspectable
   } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [{ id: "one", title: "First session" }, { id: "two", title: "Second session" }] }, global: { plugins: [pinia] } });
   await flushPromises();
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   expect(wrapper.text()).toContain("auth-branch");
   expect(wrapper.text()).toContain("abcd1234");
   expect(wrapper.text()).toContain("First session, Second session");
@@ -64,6 +67,7 @@ it("requires explicit manual-stop confirmation before acknowledging an unknown r
   } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [] }, global: { plugins: [pinia] } });
   await flushPromises();
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   await wrapper.findAll("button").find((button) => button.text() === "确认已手动停止")!.trigger("click");
   expect(acknowledged).toBe(false);
   expect(wrapper.findComponent(ConfirmDialog).props("description")).toContain("不会终止旧进程");
@@ -85,6 +89,7 @@ it("keeps existing external services inspectable without process controls", asyn
   } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [{ id: "one", title: "First session" }, { id: "two", title: "Second session" }] }, global: { plugins: [pinia] } });
   await flushPromises();
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   expect(wrapper.text()).toContain("已存在的服务");
   expect(wrapper.text()).toContain("外部进程，只读复用");
   expect(wrapper.text()).toContain("First session, Second session");
@@ -103,6 +108,7 @@ it("shows one service row after a restart replaces its exited generation", async
   vi.stubGlobal("zen", { managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [old, { ...old, id: "new", startedAt: 2, status: "ready" }] }), onChange: () => () => {} } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [] }, global: { plugins: [pinia] } });
   await flushPromises();
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   expect(wrapper.findAll("article")).toHaveLength(1);
   expect(wrapper.text()).toContain("就绪"); expect(wrapper.text()).not.toContain("已退出");
   wrapper.unmount();

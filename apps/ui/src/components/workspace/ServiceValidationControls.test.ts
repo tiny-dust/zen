@@ -28,6 +28,7 @@ it("shows another validator and expiry, then restores restart after expiry witho
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
   const validation: ManagedServiceValidation = { id: "guard", instanceId: "shared", ownerSessionId: "two", scope: "session", expiresAt: Date.now() + 1000 };
   const { wrapper, restart, renewValidation } = setup(validation); await flushPromises();
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   expect(wrapper.text()).toContain("Second chat 正在验证，保护至");
   expect(button(wrapper, "重启实例")?.attributes("disabled")).toBeDefined();
   await vi.advanceTimersByTimeAsync(1100); await flushPromises();
@@ -45,6 +46,7 @@ it("shows another validator and expiry, then restores restart after expiry witho
 
 it("protects a verified existing service and exposes explicit extend and end controls", async () => {
   const { wrapper, protect, renewValidation, releaseValidation } = setup(undefined, "external"); await flushPromises();
+  await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   expect(button(wrapper, "重启实例")).toBeDefined();
   await button(wrapper, "保护验证（15 分钟）")?.trigger("click"); await flushPromises();
   expect(protect).toHaveBeenCalledWith({ instanceId: "shared", sessionId: "one", scope: "session" });

@@ -765,7 +765,7 @@ app.whenReady().then(() => {
   });
   registerWorkflowIpc(isSessionBusy);
   registerWorkspaceIpc();
-  registerWorkspaceManagementIpc(isSessionBusy);
+  registerWorkspaceManagementIpc(isSessionBusy, broadcast);
   registerManagedServicesIpc(broadcast);
   registerGitIpc();
   registerShellIpc();

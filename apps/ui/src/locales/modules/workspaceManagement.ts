@@ -1,7 +1,7 @@
 export default {
   "zh-CN": {
     noWorkspace: "当前会话未绑定工作区。", noWorkspaceHint: "切换到项目会话后，可在这里查看共享服务和当前会话改动。",
-    workspaceServicesHint: "此工作区的服务由所有会话共享。验证保护到期后，其他会话可继续重启。", noRunningServices: "此工作区暂无运行中的服务。", configureServices: "配置服务", protectValidation: "保护验证（15 分钟）", extendValidation: "延长 15 分钟", endValidation: "结束验证保护", validationActive: "{name} 正在验证，保护至 {time}", validationExpired: "验证保护已到期，可以重启服务。",
+    workspaceServicesHint: "此工作区的服务由所有会话共享。验证保护到期后，其他会话可继续重启。", noRunningServices: "此工作区暂无运行中的服务。", serviceDetails: "运行详情与控制", configureServices: "配置服务", protectValidation: "保护验证（15 分钟）", extendValidation: "延长 15 分钟", endValidation: "结束验证保护", validationActive: "{name} 正在验证，保护至 {time}", validationExpired: "验证保护已到期，可以重启服务。",
     removeWorkcopy: "移除工作副本", removeWorkcopyTitle: "移除会话工作副本？", removeWorkcopyDescription: "移除 {name} 的独立目录，并恢复原工作区执行目录。未提交、未跟踪或忽略的文件、服务占用和执行中操作会阻止移除。",
     advancedWorkcopies: "高级：手动管理工作副本", automaticWorkcopyHint: "并发改动自动隔离，完成后回写。待处理的改动会显示在对应仓库下。", retainedWorkcopy: "改动保留于 {path}",
     isolationStates: { working: "隔离执行中", pending: "等待回写", conflict: "回写冲突" },
@@ -18,7 +18,7 @@ export default {
   },
   "en-US": {
     noWorkspace: "This session has no workspace.", noWorkspaceHint: "Switch to a project session to see its shared services and current session changes here.",
-    workspaceServicesHint: "Services are shared across this workspace. Other sessions can restart them when validation protection ends.", noRunningServices: "No services are running in this workspace.", configureServices: "Configure services", protectValidation: "Protect validation (15 min)", extendValidation: "Extend 15 min", endValidation: "End validation protection", validationActive: "{name} is validating, protected until {time}", validationExpired: "Validation protection expired. The service can be restarted.",
+    workspaceServicesHint: "Services are shared across this workspace. Other sessions can restart them when validation protection ends.", noRunningServices: "No services are running in this workspace.", serviceDetails: "Running details and controls", configureServices: "Configure services", protectValidation: "Protect validation (15 min)", extendValidation: "Extend 15 min", endValidation: "End validation protection", validationActive: "{name} is validating, protected until {time}", validationExpired: "Validation protection expired. The service can be restarted.",
     removeWorkcopy: "Remove workcopy", removeWorkcopyTitle: "Remove session workcopy?", removeWorkcopyDescription: "Remove the independent directory for {name} and restore the original workspace directory. Uncommitted, untracked or ignored files, service pins and active operations prevent removal.",
     advancedWorkcopies: "Advanced: manage workcopies manually", automaticWorkcopyHint: "Concurrent edits are isolated automatically and written back when complete. Pending changes appear under their repository.", retainedWorkcopy: "Changes retained at {path}",
     isolationStates: { working: "Working in isolation", pending: "Pending writeback", conflict: "Writeback conflict" },

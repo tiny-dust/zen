@@ -1,7 +1,7 @@
 import { ipcMain } from "electron";
 import { realpath, readFile, stat } from "node:fs/promises";
 import { relative, isAbsolute, resolve, sep } from "node:path";
-import type { SessionRepositoryAction, WorkspaceActionResult } from "@zen/shared";
+import type { SessionRepositoryAction, WorkspaceActionResult, WorkspaceProjectOrganization } from "@zen/shared";
 import { readSessionRepositoryChanges, runSessionRepositoryAction } from "./session-repository-actions";
 import {
   getWorkspaceCoordinator,
@@ -19,6 +19,8 @@ import { getAutomaticWorkspaceStates } from "./workspace-auto-isolation";
 import { inside } from "./workspace-repository-state";
 import { installProjectPlugin, listProjectPlugins, removeProjectPlugin, scanWorkspaceProjectCatalog } from "./workspace-project-plugins";
 import { launchWorkspaceProjectCommand } from "./workspace-project-launch";
+import { getDb } from "./model-db-connection";
+import { readProjectOrganization, saveProjectOrganization } from "./workspace-project-organization";
 import type { WorkspaceProjectPlugin } from "@zen/shared";
 
 async function rootOf(id: string): Promise<string> {
@@ -117,7 +119,18 @@ export async function readWorkspaceOverview(id: string, sessionId?: string) {
 
 export function registerWorkspaceManagementIpc(
   isSessionBusy: (id: string) => boolean = () => false,
+  broadcast: (channel: string, payload: unknown) => void = () => {},
 ): void {
+  ipcMain.handle("workspace-management:project-organization", async (_event, id: string) => {
+    await rootOf(id);
+    return readProjectOrganization(getDb(), id);
+  });
+  ipcMain.handle("workspace-management:save-project-organization", async (_event, id: string, organization: WorkspaceProjectOrganization) => {
+    await rootOf(id);
+    const saved = saveProjectOrganization(getDb(), id, organization);
+    if (saved.ok) broadcast("workspace-management:project-organization-changed", id);
+    return saved;
+  });
   ipcMain.handle("workspace-management:projects", async (_event, id: string) => scanWorkspaceProjectCatalog(await rootOf(id)));
   ipcMain.handle("workspace-management:project-plugins", () => listProjectPlugins());
   ipcMain.handle("workspace-management:install-project-plugin", (_event, plugin: WorkspaceProjectPlugin) => result(() => installProjectPlugin(plugin)));

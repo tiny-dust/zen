@@ -22,6 +22,7 @@ const definitions = computed(() => store.definitionsForWorkspace(props.workspace
 const { t } = useI18n();
 const consumer = ref(props.sessionId || "");
 const configuring = ref(false);
+const detailsOpen = ref(false);
 const groups = computed(() => [...new Set(instances.value.map((item) => item.repositoryPath))].map((path) => ({ path, instances: instances.value.filter((item) => item.repositoryPath === path) })));
 const recipeRepositories = computed(() => {
   const paths = [...new Set([...props.repositories.map((item) => item.path), ...definitions.value.map((item) => item.repositoryPath), ...instances.value.map((item) => item.repositoryPath), ...(props.workspaceRoot ? [props.workspaceRoot] : [])])];
@@ -30,7 +31,7 @@ const recipeRepositories = computed(() => {
 const editing = ref<ManagedServiceDefinition | null | undefined>(undefined);
 const expanded = ref("");
 const confirmation = ref<{ action: "stop" | "restart" | "acknowledge"; item: ManagedServiceInstance } | { action: "remove"; item: ManagedServiceDefinition } | null>(null);
-watch(() => props.workspaceId, (id) => { confirmation.value = null; editing.value = undefined; expanded.value = ""; consumer.value = props.sessionId || ""; void store.load(id); store.bindEvents(); }, { immediate: true });
+watch(() => props.workspaceId, (id) => { confirmation.value = null; editing.value = undefined; expanded.value = ""; detailsOpen.value = false; consumer.value = props.sessionId || ""; void store.load(id); store.bindEvents(); }, { immediate: true });
 watch(() => props.sessionId, (id) => { consumer.value = id || ""; confirmation.value = null; });
 function sessionName(id: string) { return props.sessions.find((item) => item.id === id)?.title || id; }
 function dependencyName(id: string) { return definitions.value.find((item) => item.id === id)?.name || id; }
@@ -59,7 +60,8 @@ async function confirm() {
     <p v-if="error" class="service-error" role="alert">{{ error }}</p>
     <p v-if="loading" class="service-meta" role="status">{{ t('workspaceManagement.loading') }}</p>
     <p v-else-if="!instances.length" class="service-empty">{{ t('workspaceManagement.noRunningServices') }}</p>
-    <section v-if="instances.length" class="mt-3" :aria-label="t('workspaceManagement.instances')">
+    <Button v-if="instances.length" variant="ghost" size="sm" class="mt-4" data-testid="service-details-toggle" :aria-expanded="detailsOpen" @click="detailsOpen = !detailsOpen">{{ t('workspaceManagement.serviceDetails') }}</Button>
+    <section v-if="instances.length && detailsOpen" class="mt-3" :aria-label="t('workspaceManagement.instances')">
       <div v-for="group in groups" :key="group.path">
       <h3 class="service-mono">{{ group.path }}</h3>
       <article v-for="instance in group.instances" :key="instance.id" class="service-row">

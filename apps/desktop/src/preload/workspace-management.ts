@@ -11,10 +11,19 @@ import type {
   WorkspaceProjectPlugin,
   WorkspaceProjectLaunchRequest,
   WorkspaceProjectLaunchResult,
+  WorkspaceProjectOrganization,
+  SaveProjectOrganizationResult,
 } from "@zen/shared";
 
 export const workspaceManagementApi = {
   workspaceManagement: {
+    projectOrganization: (id: string): Promise<WorkspaceProjectOrganization> => ipcRenderer.invoke("workspace-management:project-organization", id),
+    saveProjectOrganization: (id: string, organization: WorkspaceProjectOrganization): Promise<SaveProjectOrganizationResult> => ipcRenderer.invoke("workspace-management:save-project-organization", id, organization),
+    onProjectOrganizationChange(handler: (workspaceId: string) => void) {
+      const listener = (_event: Electron.IpcRendererEvent, workspaceId: string) => handler(workspaceId);
+      ipcRenderer.on("workspace-management:project-organization-changed", listener);
+      return () => ipcRenderer.removeListener("workspace-management:project-organization-changed", listener);
+    },
     launchProjectCommand: (request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult> => ipcRenderer.invoke("workspace-management:launch-project-command", request),
     projects: (id: string): Promise<WorkspaceProjectScan> => ipcRenderer.invoke("workspace-management:projects", id),
     projectPlugins: (): Promise<WorkspaceProjectPlugin[]> => ipcRenderer.invoke("workspace-management:project-plugins"),

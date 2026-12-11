@@ -74,6 +74,25 @@ export interface WorkspaceProjectScan {
   truncated: boolean;
   scannedDirectories: number;
 }
+/** A workspace-wide display arrangement; paths are relative to the workspace root. */
+export interface WorkspaceProjectGroup {
+  id: string;
+  name: string;
+  projectPaths: string[];
+  pinned: boolean;
+  collapsed: boolean;
+  /** An explicit user toggle takes precedence over auto-expansion for the current session. */
+  collapseSetByUser?: boolean;
+}
+export interface WorkspaceProjectOrganization {
+  revision: number;
+  groups: WorkspaceProjectGroup[];
+  pinnedProjectPaths: string[];
+  otherCollapsed: boolean;
+}
+export type SaveProjectOrganizationResult =
+  | { ok: true; value: WorkspaceProjectOrganization }
+  | { ok: false; error: string; code: "conflict" | "invalid" };
 export interface WorkspaceProjectLaunchRequest {
   workspaceId: string;
   sessionId: string;
@@ -119,6 +138,9 @@ export interface SessionRepositoryActionResult extends WorkspaceActionResult {
   aiNote?: string;
 }
 export interface WorkspaceManagementApi {
+  projectOrganization(workspaceId: string): Promise<WorkspaceProjectOrganization>;
+  saveProjectOrganization(workspaceId: string, organization: WorkspaceProjectOrganization): Promise<SaveProjectOrganizationResult>;
+  onProjectOrganizationChange(handler: (workspaceId: string) => void): () => void;
   launchProjectCommand(request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult>;
   projects(workspaceId: string): Promise<WorkspaceProjectScan>;
   projectPlugins(): Promise<WorkspaceProjectPlugin[]>;
