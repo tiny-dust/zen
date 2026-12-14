@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { sessionMetrics } from "@/lib/session-metrics";
 
-import type { ChatMessage } from "@zen/shared";
+import type { ChatMessage } from "@vela/shared";
 
 function message(
   role: ChatMessage["role"],

@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron";
 
-import type { BrowserHiddenReason, BrowserViewBounds } from "@zen/shared";
+import type { BrowserHiddenReason, BrowserViewBounds } from "@vela/shared";
 
 /**
  * 每 scope 一份视图意图状态机：谁在要求可见、几何多少、挂哪个窗口，全部收敛到这里。

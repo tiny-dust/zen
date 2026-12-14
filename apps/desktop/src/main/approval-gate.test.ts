@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApprovalGate, commandSegments, matchApprovalRule, parseReviewerVerdict } from "./approval-gate";
 import { completeOnce } from "./model-api";
 
-import type { CommandApprovalRule } from "@zen/shared";
+import type { CommandApprovalRule } from "@vela/shared";
 
 vi.mock("./model-api", () => ({
   completeOnce: vi.fn(),

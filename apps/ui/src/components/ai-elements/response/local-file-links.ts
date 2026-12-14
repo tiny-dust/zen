@@ -29,14 +29,21 @@ export const responseParserOptions: StreamMarkdownParserOptions = {
   plugins: [{
     name: 'zen-local-file-links',
     markdownItPlugins: [(parser) => {
-      const rules: unknown[] = parser.inline.ruler.getRules('')
-      const linkRule = rules.find((rule): rule is (state: unknown, silent: boolean) => boolean =>
-        typeof rule === 'function' && rule.name === 'link')
-      const imageRule = rules.find((rule): rule is (state: unknown, silent: boolean) => boolean =>
-        typeof rule === 'function' && rule.name === 'image')
-      if (!linkRule) throw new Error('Markdown link rule is unavailable')
-      // Scope normalization to links; file:// images retain the parser's rejection.
-      parser.inline.ruler.at('link', (state: { src: string; pos: number }, silent: boolean) => {
+      const ruler = parser.inline.ruler
+      // 生产打包会重命名函数。用注册名暂时移除规则，从启用列表的差集取得原函数。
+      // 缺失或已停用的规则保持原状，本地路径增强不可用时仍能渲染正文。
+      function activeRule(name: string) {
+        const before: unknown[] = ruler.getRules('')
+        ruler.disable(name, true)
+        const after: unknown[] = ruler.getRules('')
+        if (before.length === after.length) return
+        ruler.enable(name)
+        return before.find((rule): rule is (state: unknown, silent: boolean) => boolean =>
+          typeof rule === 'function' && !after.includes(rule))
+      }
+      const linkRule = activeRule('link')
+      const imageRule = activeRule('image')
+      if (linkRule) ruler.at('link', (state: { src: string; pos: number }, silent: boolean) => {
         if (state.pos > 0 && state.src[state.pos - 1] === '!') return linkRule(state, silent)
         const normalizeLink = parser.normalizeLink
         parser.normalizeLink = (url: string) => {
@@ -56,7 +63,7 @@ export const responseParserOptions: StreamMarkdownParserOptions = {
       })
       // 图片：本地路径 / file:// 改写为 data:image 标记，交给 ResponseImage 加载
       if (imageRule) {
-        parser.inline.ruler.at('image', (state: unknown, silent: boolean) => {
+        ruler.at('image', (state: unknown, silent: boolean) => {
           const normalizeLink = parser.normalizeLink
           parser.normalizeLink = (url: string) => {
             const path = localFilePathFromHref(url)

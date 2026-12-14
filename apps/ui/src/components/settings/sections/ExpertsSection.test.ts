@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ExpertsSection from "@/components/settings/sections/ExpertsSection.vue";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertProfile } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 let wrapper: VueWrapper | null = null;
@@ -22,7 +22,7 @@ function profile(patch: Partial<ExpertProfile> = {}): ExpertProfile {
   };
 }
 
-/** window.zen 桩：专家列表 / 模板 / 保存 / AI 配置；models 只需够 ExpertsSection 的 refresh 走通 */
+/** window.vela 桩：专家列表 / 模板 / 保存 / AI 配置；models 只需够 ExpertsSection 的 refresh 走通 */
 function stubZen(
   options: {
     experts?: ExpertProfile[];
@@ -39,7 +39,7 @@ function stubZen(
   const aiAutoConfig = vi.fn(options.aiAutoConfig ?? (async () => []));
   const aiOptimize = vi.fn(options.aiOptimize ?? (async () => ({ instructions: "" })));
   const providers = options.providers ?? [];
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     experts: { list, save, templates, aiAutoConfig, aiOptimize },
     models: {
       list: vi.fn().mockResolvedValue(providers),
@@ -346,6 +346,9 @@ describe("ExpertsSection 样式约束", () => {
     const textarea = document.querySelector<HTMLTextAreaElement>("#expert-instructions");
     expect(textarea?.className).toContain("min-h-[220px]");
     expect(textarea?.className).toContain("break-words");
+    const scrollArea = textarea?.closest(".overflow-y-auto");
+    expect(scrollArea?.querySelector("#expert-name")).toBeTruthy();
+    expect(scrollArea?.querySelector('[data-slot="dialog-footer"]')).toBeNull();
   });
 
   it("长专家名与长模型名不会挤掉开关和操作按钮", async () => {

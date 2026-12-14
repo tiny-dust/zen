@@ -12,7 +12,7 @@ import { useModelsStore } from "@/stores/models";
 const agentRun = vi.fn();
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
@@ -32,7 +32,7 @@ function stubZen() {
         updatedAt: 1,
       })),
       open: vi.fn(),
-      snapshot: vi.fn((id: string) => window.zen?.session.open(id)),
+      snapshot: vi.fn((id: string) => window.vela?.session.open(id)),
       setDraft: vi.fn(),
       rename: vi.fn(),
       setWorkspace: vi.fn(),
@@ -85,12 +85,14 @@ describe("goal 持久化与恢复", () => {
     await chat.newTask();
 
     await chat.setSessionGoal({ text: "完成登录模块", status: "active", tokenBudget: 50000 });
-    const zen = window.zen;
+    const zen = window.vela;
     expect(zen?.session.setGoal).toHaveBeenCalledWith(chat.sessionId, {
       text: "完成登录模块",
       status: "active",
       tokenBudget: 50000,
     });
+    const saved = vi.mocked(zen!.session.setGoal).mock.calls.at(-1)?.[1];
+    expect(structuredClone(saved)).toEqual(chat.sessionGoal);
 
     await chat.setSessionGoal(null);
     expect(zen?.session.setGoal).toHaveBeenLastCalledWith(chat.sessionId, null);
@@ -99,7 +101,7 @@ describe("goal 持久化与恢复", () => {
 
   it("未落库的新会话：设目标立即建库落库，切走再切回仍能恢复", async () => {
     const chat = useChatStore();
-    const zen = window.zen;
+    const zen = window.vela;
     // 启动后的初始会话不在库里（sessionPersisted=false）
     const targetId = chat.sessionId;
 
@@ -140,7 +142,7 @@ describe("goal 持久化与恢复", () => {
 
   it("未持久化会话清除目标（null）不触发建库", async () => {
     const chat = useChatStore();
-    const zen = window.zen;
+    const zen = window.vela;
 
     await chat.setSessionGoal(null);
     expect(zen?.session.create).not.toHaveBeenCalled();
@@ -150,7 +152,7 @@ describe("goal 持久化与恢复", () => {
 
   it("loadSession 恢复 session.open 返回的 goal；newTask 复位为空", async () => {
     const chat = useChatStore();
-    const zen = window.zen;
+    const zen = window.vela;
 
     (zen?.session.open as ReturnType<typeof vi.fn>).mockResolvedValue({
       session: {
@@ -211,7 +213,7 @@ describe("goalBudgetLabel 预算消耗", () => {
 
   it("切换会话后从数据库恢复各自的目标用量，换目标时重置", async () => {
     const chat = useChatStore();
-    const zen = window.zen!;
+    const zen = window.vela!;
     const session = (id: string, goalText: string) => ({
       id, title: id, workspaceId: null, draft: "", pinned: false, archived: false,
       createdAt: 1, updatedAt: 1,
@@ -288,8 +290,8 @@ describe("目标自动续跑", () => {
       archived: false, createdAt: 1, updatedAt: 1,
       goal: { text: "长期目标", status: "active" as const, tokenBudget: 100, autoContinue: true },
     };
-    vi.mocked(window.zen!.session.open).mockResolvedValue({ session: record, messages: [] });
-    vi.mocked(window.zen!.session.getGoalRuntime).mockResolvedValue({ goalText: "长期目标", totalTokens: 100 });
+    vi.mocked(window.vela!.session.open).mockResolvedValue({ session: record, messages: [] });
+    vi.mocked(window.vela!.session.getGoalRuntime).mockResolvedValue({ goalText: "长期目标", totalTokens: 100 });
     await chat.loadSession(record);
     agentRun.mockResolvedValue({ ok: true });
 
@@ -369,7 +371,7 @@ describe("目标自动续跑", () => {
       id: "goal-session-b", title: "B", workspaceId: null, draft: "", pinned: false,
       archived: false, createdAt: 1, updatedAt: 1,
     };
-    vi.mocked(window.zen!.session.open).mockResolvedValueOnce({ session: other, messages: [] });
+    vi.mocked(window.vela!.session.open).mockResolvedValueOnce({ session: other, messages: [] });
     await chat.loadSession(other);
     await new Promise((resolve) => setTimeout(resolve, 450));
 
@@ -391,10 +393,10 @@ describe("目标自动续跑", () => {
       id: "goal-session-b", title: "B", workspaceId: null, draft: "", pinned: false,
       archived: false, createdAt: 1, updatedAt: 1,
     };
-    vi.mocked(window.zen!.session.open).mockImplementation(async (id) => id === b.id
+    vi.mocked(window.vela!.session.open).mockImplementation(async (id) => id === b.id
       ? { session: b, messages: [] }
       : { session: { ...b, id: aId, goal }, messages: [{ id: "a-user", role: "user", content: "开始 A", createdAt: 1 }] });
-    vi.mocked(window.zen!.session.snapshot).mockImplementation(async (id) => id === b.id
+    vi.mocked(window.vela!.session.snapshot).mockImplementation(async (id) => id === b.id
       ? { session: b, messages: [] }
       : {
           session: { ...b, id: aId, goal },
@@ -404,7 +406,7 @@ describe("目标自动续跑", () => {
     chat.handleStreamEvent({ type: "done", sessionId: aId, reason: "max_steps" });
 
     await vi.waitFor(() => expect(agentRun).toHaveBeenCalledTimes(2));
-    expect(window.zen!.session.notify).not.toHaveBeenCalled();
+    expect(window.vela!.session.notify).not.toHaveBeenCalled();
     expect(agentRun.mock.calls[1]?.[0]).toMatchObject({ sessionId: aId, background: true });
     expect(chat.sessionId).toBe(b.id);
     expect(chat.messages).toHaveLength(0);
@@ -419,12 +421,12 @@ describe("目标自动续跑", () => {
       id: "goal-session-b", title: "B", workspaceId: null, draft: "", pinned: false,
       archived: false, createdAt: 1, updatedAt: 1,
     };
-    vi.mocked(window.zen!.session.open).mockResolvedValue({ session: b, messages: [] });
+    vi.mocked(window.vela!.session.open).mockResolvedValue({ session: b, messages: [] });
     await chat.loadSession(b);
 
     chat.handleStreamEvent({ type: "done", sessionId: aId, reason: "stop" });
-    await vi.waitFor(() => expect(window.zen!.session.notify).toHaveBeenCalledTimes(1));
-    expect(window.zen!.session.notify).toHaveBeenCalledWith(aId, expect.stringContaining("后台会话已完成"));
+    await vi.waitFor(() => expect(window.vela!.session.notify).toHaveBeenCalledTimes(1));
+    expect(window.vela!.session.notify).toHaveBeenCalledWith(aId, expect.stringContaining("后台会话已完成"));
     expect(chat.sessionId).toBe(b.id);
   });
 });

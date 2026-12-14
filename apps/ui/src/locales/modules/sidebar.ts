@@ -34,12 +34,14 @@ export default {
     filterFailed: "失败",
     filterEmpty: "没有符合筛选条件的会话",
     // 会话搜索（侧栏）
-    searchSessions: "搜索会话",
+    searchSessions: "搜索项目与会话",
+    searchFailed: "会话搜索失败",
     searchResults: "搜索结果",
     searchNoResults: "未找到匹配会话",
     // 会话行与分组
     newSession: "新建会话",
     running: "进行中",
+    collapsedRunning: "{n} 个会话正在运行",
     activeTerminalServices: "正在运行 {n} 个终端命令或服务",
     collapsedTerminalServices: "目录内有 {n} 个终端命令或服务正在运行",
     awaitingConfirmTitle: "等待确认",
@@ -267,11 +269,13 @@ export default {
     filterFailed: "Failed",
     filterEmpty: "No sessions match this filter",
     // Session search (sidebar)
-    searchSessions: "Search sessions",
+    searchSessions: "Search projects and sessions",
+    searchFailed: "Session search failed",
     searchResults: "Search results",
     searchNoResults: "No matching sessions",
     newSession: "New session",
     running: "Running",
+    collapsedRunning: "Running sessions: {n}",
     activeTerminalServices: "{n} terminal commands or services running",
     collapsedTerminalServices: "{n} terminal commands or services running inside",
     awaitingConfirmTitle: "Waiting for confirmation",
@@ -412,7 +416,7 @@ export default {
     mcp: {
       title: "MCP Servers",
       descA: "Set up local stdio or remote MCP servers; tools attach to the agent as ",
-      toolPattern: "mcp__<server>__<tool>",
+      toolPattern: "mcp__server__tool",
       descB:
         " . Configs are saved to ~/.zen/mcp.json. If a remote server requires OAuth, click \"Sign in\" on its row to authenticate in the system browser.",
       editServer: "Edit server",

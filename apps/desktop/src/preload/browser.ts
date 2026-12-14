@@ -19,7 +19,7 @@ import type {
   ImportedBookmark,
   PasswordImportResult,
   StoredPasswordEntry,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 内嵌浏览器按工作区（workspaceId）隔离。preload 是渲染层全部浏览器 IPC 的必经

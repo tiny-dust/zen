@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useExternalSessionsStore } from "@/stores/external-sessions";
 
-import type { ExternalAgentClient, ExternalResumeBlocked, ExternalTraceEvent } from "@zen/shared";
+import type { ExternalAgentClient, ExternalResumeBlocked, ExternalTraceEvent } from "@vela/shared";
 
 /**
  * 外部 agent 会话：本机 Claude Code / Codex / Gemini / DSH / Grok 的会话文件，
@@ -212,7 +212,7 @@ onUnmounted(() => {
 
 <template>
   <div class="external-panel flex h-full min-h-0 flex-col gap-2" data-testid="external-panel">
-    <header class="flex flex-none items-center gap-2 px-1 text-[var(--font-size-sm)] text-[var(--color-mut)]">
+    <header class="flex flex-none items-center gap-2 px-1 text-[length:var(--font-size-sm)] text-[var(--color-mut)]">
       <VendorLogo v-if="focusVendor" :vendor="focusVendor" :size="16" />
       <Bot v-else class="size-3.5 flex-none" aria-hidden="true" />
       <span class="min-w-0 flex-1 truncate font-medium text-[var(--color-txt-strong)]">
@@ -243,7 +243,7 @@ onUnmounted(() => {
       >
         {{ capabilityBadge }}
       </Tag>
-      <span class="ml-auto flex-none tabular-nums text-[var(--font-size-xs)] text-[var(--color-dim)]">
+      <span class="ml-auto flex-none tabular-nums text-[length:var(--font-size-xs)] text-[var(--color-dim)]">
         {{ filtered.length }}
       </span>
       <Button
@@ -275,7 +275,7 @@ onUnmounted(() => {
         <div class="flex flex-none flex-wrap gap-1" role="group" :aria-label="t('panels.externalFilter')">
           <button
             type="button"
-            class="flex h-6 items-center gap-1 rounded-full px-2 text-[var(--font-size-xs)] transition-colors"
+            class="flex h-6 items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] transition-colors"
             :class="clientFilter === 'all'
               ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
               : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'"
@@ -289,7 +289,7 @@ onUnmounted(() => {
             v-for="client in CLIENTS"
             :key="client"
             type="button"
-            class="flex h-6 items-center gap-1 rounded-full px-2 text-[var(--font-size-xs)] transition-colors disabled:opacity-50"
+            class="flex h-6 items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] transition-colors disabled:opacity-50"
             :class="clientFilter === client
               ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
               : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'"
@@ -470,7 +470,7 @@ onUnmounted(() => {
             </div>
             <label
               v-if="selected.client === 'codex' && !blockedReason"
-              class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--font-size-xs)] text-[var(--color-mut)]"
+              class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--font-size-xs)] text-[var(--color-mut)]"
             >
               <Checkbox
                 :model-value="codexFast"

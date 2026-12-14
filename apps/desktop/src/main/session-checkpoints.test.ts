@@ -23,7 +23,7 @@ import {
   undoTurnCheckpoints,
 } from "./session-checkpoints";
 
-import type { FileCheckpoint } from "@zen/shared";
+import type { FileCheckpoint } from "@vela/shared";
 
 let workspaceRoot = "";
 

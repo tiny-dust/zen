@@ -18,7 +18,7 @@ import type {
   ExternalClientCapability,
   ExternalRunEvent,
   ExternalSessionSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import {
   buildResumeArgs,

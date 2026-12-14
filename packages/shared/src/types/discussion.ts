@@ -19,10 +19,10 @@ export type DiscussionStatus =
 /** 成员人数（含主持人） */
 export const DISCUSSION_MIN_MEMBERS = 2;
 export const DISCUSSION_MAX_MEMBERS = 5;
-/** 轮次：复杂任务默认 3，可选 1–5（简单判断仍允许短讨论） */
+/** 轮次为讨论上限；默认最多5轮，达成明确共识后可提前结束。 */
 export const DISCUSSION_MIN_ROUNDS = 1;
 export const DISCUSSION_MAX_ROUNDS = 5;
-export const DISCUSSION_DEFAULT_ROUNDS = 3;
+export const DISCUSSION_DEFAULT_ROUNDS = 5;
 /** 单条发言的目标长度（字）：提示词按它约束，超出截断并标 truncated */
 export const DISCUSSION_POST_MAX_CHARS = 1200;
 /** 议题长度上限（字） */
@@ -45,6 +45,9 @@ export interface DiscussionRoundSummary {
   round: number;
   summary: string;
   createdAt: number;
+  /** 仅结构化、无未决分歧的阶段判断允许提前收敛；旧记录缺省false。 */
+  consensusReached?: boolean;
+  consensus?: string[];
 }
 
 export interface DiscussionMemberState {

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { ProcessStat } from "@zen/shared";
+import type { ProcessStat } from "@vela/shared";
 
 const execFileAsync = promisify(execFile);
 

@@ -1,12 +1,11 @@
 import { mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { zenRoot } from "../user-paths";
 
 /**
  * 飞书桥接跨进程单实例锁：lark-cli event bus 会把事件广播给所有 consumer，
- * 多个 Zen 实例同时启用飞书桥接会重复处理同一消息，用文件锁保证只有一个实例
- * 拉起 consumer。锁文件 ~/.zen/lark-bridge.lock（与 zen-dir 的 zenRoot 同路径；
- * 此处不引 zen-dir，避免测试链路拉起 electron）。
+ * 多个 Vela 实例同时启用飞书桥接会重复处理同一消息，用文件锁保证只有一个实例
+ * 拉起 consumer。锁文件 ~/.vela/lark-bridge.lock。
  *
  * 跨平台（macOS/Windows/Linux）：
  * - 抢锁用 writeFileSync 的 wx 模式（O_EXCL 语义三平台一致）；
@@ -26,7 +25,7 @@ const STALE_MS = 60_000;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
 function lockFilePath(lockPath?: string): string {
-  return lockPath ?? join(homedir(), ".zen", "lark-bridge.lock");
+  return lockPath ?? join(zenRoot(), "lark-bridge.lock");
 }
 
 function readHolder(path: string): { pid: number; startedAt: number } | null {

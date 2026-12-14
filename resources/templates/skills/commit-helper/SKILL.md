@@ -1,6 +1,6 @@
 ---
 name: commit-helper
-description: 根据当前 git diff 生成规范 commit message 并提交。适用于用户要求「提交代码」「commit」「写 commit message」。
+description: 用户要求起草提交说明或明确要求提交指定改动时使用。仅要求说明时保持只读。
 triggers:
   - 提交代码
   - commit
@@ -9,7 +9,4 @@ triggers:
 
 # Commit Helper
 
-1. 运行 `git status` 与 `git diff`（含 staged 与 unstaged）。
-2. 阅读最近 10 条 commit message，匹配仓库风格。
-3. 起草 1–2 句英文 commit message，侧重「为什么」而不是罗列文件。
-4. 仅在用户明确要求时执行 `git add` / `git commit`。
+根据工作区状态、暂存和未暂存差异确定本次范围，参考仓库提交风格。默认用一至两句英文说明变更原因和结果。仅在用户明确要求时执行对应的暂存或提交，保留无关改动。提交不包含推送授权。

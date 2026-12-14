@@ -17,7 +17,7 @@ function buttonByText(wrapper: VueWrapper, text: string) {
 let workspaceGroups: unknown[] = [];
 
 async function mountForm(open = true): Promise<VueWrapper> {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     workspace: { list: vi.fn().mockResolvedValue(workspaceGroups) },
     task: { create: vi.fn() },
     agent: { setSettings: vi.fn() },
@@ -99,7 +99,7 @@ describe("TaskForm 宽度与分组", () => {
     const wrapper = await mountForm(false);
     await wrapper.setProps({ open: true });
     await flushPromises();
-    const zen = (window as unknown as { zen: { workspace: { list: ReturnType<typeof vi.fn> } } }).zen;
+    const zen = (window as unknown as { vela: { workspace: { list: ReturnType<typeof vi.fn> } } }).vela;
     expect(zen.workspace.list).toHaveBeenCalled();
     wrapper.unmount();
   });

@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from "vue";
 
-import type { ShortcutBinding } from "@zen/shared";
-import { shortcutMatches } from "@zen/shared";
+import type { ShortcutBinding } from "@vela/shared";
+import { shortcutMatches } from "@vela/shared";
 import { isMacPlatform } from "@/lib/shortcut-display";
 
 interface GlobalShortcutsOptions {

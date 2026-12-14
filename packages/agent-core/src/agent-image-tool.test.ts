@@ -8,7 +8,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { ModelMessage, Tool } from "ai";
-import type { AgentStreamEvent, ProviderProtocol } from "@zen/shared";
+import type { AgentStreamEvent, ProviderProtocol } from "@vela/shared";
 
 import { buildToolSet } from "./agent-tools";
 import type { ToolHooks } from "./agent-tools";

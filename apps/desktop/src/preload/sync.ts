@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { SyncResult } from "@zen/shared";
+import type { SyncResult } from "@vela/shared";
 
 export const syncApi = {
   sync: {

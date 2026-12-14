@@ -1,6 +1,6 @@
 import { nativeImage } from "electron";
 
-import type { PetGenerateInput } from "@zen/shared";
+import type { PetGenerateInput } from "@vela/shared";
 
 import {
   decodeBase64,

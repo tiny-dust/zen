@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import SessionPeekCard from "@/components/sidebar/SessionPeekCard.vue";
 import { i18n } from "@/locales";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 const session: SessionRecord = {
   id: "s-1",

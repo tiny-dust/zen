@@ -1,6 +1,6 @@
 # GitHub Device Flow（官方推荐）
 
-Zen 桌面端使用 **GitHub 推荐的 OAuth Device Flow**（RFC 8628），适合 CLI / 桌面应用：
+Vela 桌面端使用 **GitHub 推荐的 OAuth Device Flow**（RFC 8628），适合 CLI / 桌面应用：
 
 - 只需 **Client ID**，**不需要 Client Secret**
 - 应用内展示设备码，并打开 `verification_uri_complete`（多数情况下浏览器会预填 code）
@@ -9,10 +9,10 @@ Zen 桌面端使用 **GitHub 推荐的 OAuth Device Flow**（RFC 8628），适�
 ## 体验流程
 
 1. 点击侧边栏「点击进行 GitHub 授权」
-2. Zen 申请 device code，侧边栏显示 `XXXX-XXXX`
+2. Vela 申请 device code，侧边栏显示 `XXXX-XXXX`
 3. 自动打开浏览器到 GitHub（URL 带完整 code，通常不用手输）
 4. 若页面未预填，手动输入侧边栏里的设备码并确认
-5. Zen 轮询成功后写入登录态
+5. Vela 轮询成功后写入登录态
 
 ## 1. 创建 GitHub App（一次）
 
@@ -20,7 +20,7 @@ Zen 桌面端使用 **GitHub 推荐的 OAuth Device Flow**（RFC 8628），适�
 
 1. 打开 <https://github.com/settings/apps> → **New GitHub App**
 2. 字段建议（离线桌面应用）：
-   - **GitHub App name**：唯一、仅字母数字与 `-`（如 `zen-desktop-dev`）
+   - **GitHub App name**：唯一、仅字母数字与 `-`（如 `vela-desktop-dev`）
    - **Homepage URL**：仓库/个人主页/任意合法 HTTPS URL
    - **User authorization callback URL**：Device Flow **不用**，可留空
    - **Webhook**：留空并取消 Active
@@ -59,7 +59,7 @@ export GITHUB_CLIENT_ID="你的 Client ID"
 # OAuth App 可选 scope，默认 read:user
 # export GITHUB_OAUTH_SCOPES="read:user"
 
-pnpm --filter @zen/desktop dev
+pnpm --filter @vela/desktop dev
 ```
 
 读取顺序：`process.env.GITHUB_CLIENT_ID` → `import.meta.env.MAIN_VITE_GITHUB_CLIENT_ID` → `VITE_GITHUB_CLIENT_ID`。

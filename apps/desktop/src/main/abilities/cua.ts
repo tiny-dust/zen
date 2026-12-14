@@ -17,7 +17,7 @@ import type {
   ComputerUseState,
   CuaAppState,
   CuaAppAction,
-} from "@zen/shared";
+} from "@vela/shared";
 import { ComputerUseController } from "../computer-use-control";
 import type { ComputerUseOwner } from "../computer-use-control";
 import { NativeCuaBackend } from "./cua-native";
@@ -59,7 +59,7 @@ guard args.count >= 2 else {
 // 辅助功能权限预检（合成鼠标事件需要；提示用户到系统设置开启）
 let axOptions = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false] as CFDictionary
 if !AXIsProcessTrustedWithOptions(axOptions) {
-    FileHandle.standardError.write("需要在系统设置中为 Zen 开启辅助功能权限\\n".data(using: .utf8)!)
+    FileHandle.standardError.write("需要在系统设置中为 Vela 开启辅助功能权限\\n".data(using: .utf8)!)
     exit(2)
 }
 

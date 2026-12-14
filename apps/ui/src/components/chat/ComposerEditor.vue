@@ -293,7 +293,7 @@ defineExpose({
        aria-label 跟随 placeholder：建议回复的文本同时作为可访问名称，而不只是视觉提示 -->
   <div
     ref="editorEl"
-    class="composer-editor min-h-[48px] w-full overflow-y-auto text-[14px] leading-relaxed text-[var(--color-txt-strong)]"
+    class="composer-editor w-full overflow-y-auto text-[var(--color-composer-fg)]"
     :contenteditable="disabled ? 'false' : 'true'"
     :data-placeholder="placeholder"
     :data-disabled="disabled ? 'true' : undefined"
@@ -314,12 +314,22 @@ defineExpose({
 <!-- 动态创建的节点拿不到 scoped data-v，这里用 composer- 前缀类做组件级隔离 -->
 <style>
 .composer-editor {
-  max-height: min(25dvh, 240px);
+  min-height: 48px;
+  max-height: clamp(48px, 30cqh, 240px);
+  padding-inline: 4px;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+  caret-color: var(--color-accent);
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   user-select: text;
   outline: none;
   cursor: text;
+}
+
+@container conversation (max-height: 440px) {
+  .composer-editor { min-height: 28px; max-height: 22cqh; }
 }
 
 .composer-editor:empty::before {

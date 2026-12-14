@@ -1,4 +1,4 @@
-import type { SubAgentStatus } from "@zen/shared";
+import type { SubAgentStatus } from "@vela/shared";
 
 /**
  * 单个子 Agent 的取消 / 重试前置（IPC 侧策略，agent-core 提供实际停止能力）：

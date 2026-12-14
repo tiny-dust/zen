@@ -2,7 +2,7 @@ import { open, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 
-import { EXTERNAL_AGENT_CLIENTS } from "@zen/shared";
+import { EXTERNAL_AGENT_CLIENTS } from "@vela/shared";
 import type {
   ExternalAgentClient,
   ExternalClientCapability,
@@ -13,7 +13,7 @@ import type {
   ExternalSessionsResult,
   ExternalTraceEvent,
   ExternalTraceKind,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 外部 agent 会话（只读读取层）。

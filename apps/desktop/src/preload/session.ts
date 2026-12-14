@@ -12,7 +12,7 @@ import type {
   SessionCliBindingMap,
   SessionRecord,
   SessionWorktree,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { syncBrowserScope } from "./browser";
 

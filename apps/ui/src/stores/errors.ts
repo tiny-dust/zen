@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
-import type { ErrorReportAnalysis, ErrorReportKind, ErrorReportRecord, ErrorReportSource } from "@zen/shared";
+import type { ErrorReportAnalysis, ErrorReportKind, ErrorReportRecord, ErrorReportSource } from "@vela/shared";
 import { useChatStore } from "@/stores/chat";
 
 /** 修复提示词里的来源/类型中文标签（发给 Agent 的消息，非界面文案） */
@@ -46,7 +46,7 @@ export function buildFixPrompt(record: ErrorReportRecord, analysis: ErrorReportA
 
 /**
  * 右栏异常中心：主进程 + 渲染层运行时报错的列表 / 分析 / 一键修复。
- * 数据源 window.zen.errors（errors:* IPC），变更经 errors:changed 广播重新拉取。
+ * 数据源 window.vela.errors（errors:* IPC），变更经 errors:changed 广播重新拉取。
  */
 export const useErrorsStore = defineStore("errors", () => {
   /** 异常列表（lastSeenAt 降序，最近发生的在前） */
@@ -61,7 +61,7 @@ export const useErrorsStore = defineStore("errors", () => {
   let unlisten: (() => void) | null = null;
 
   async function refresh() {
-    const zen = window.zen?.errors;
+    const zen = window.vela?.errors;
     if (!zen) {
       return;
     }
@@ -76,7 +76,7 @@ export const useErrorsStore = defineStore("errors", () => {
 
   /** 面板挂载时调用：订阅变更广播（无载荷，收到重新 list），幂等 */
   function init() {
-    const zen = window.zen?.errors;
+    const zen = window.vela?.errors;
     if (unlisten || !zen) {
       return;
     }
@@ -91,7 +91,7 @@ export const useErrorsStore = defineStore("errors", () => {
 
   /** 单条分析：结果存入 analysisMap，不可判定（null）不落 map */
   async function analyze(id: string): Promise<ErrorReportAnalysis | null> {
-    const zen = window.zen?.errors;
+    const zen = window.vela?.errors;
     if (!zen) {
       return null;
     }
@@ -113,7 +113,7 @@ export const useErrorsStore = defineStore("errors", () => {
 
   async function clearAll() {
     try {
-      await window.zen?.errors?.clear();
+      await window.vela?.errors?.clear();
       analysisMap.value = {};
       await refresh();
     } catch {
@@ -123,7 +123,7 @@ export const useErrorsStore = defineStore("errors", () => {
 
   async function removeOne(id: string) {
     try {
-      await window.zen?.errors?.clear([id]);
+      await window.vela?.errors?.clear([id]);
       delete analysisMap.value[id];
       await refresh();
     } catch {

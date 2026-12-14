@@ -10,9 +10,9 @@ import {
   MAX_THEME_IMAGE_BYTES,
   THEME_IMAGE_EXTENSIONS,
   isValidThemeImageId,
-} from "@zen/shared";
+} from "@vela/shared";
 
-import type { ThemeImagePickResult } from "@zen/shared";
+import type { ThemeImagePickResult } from "@vela/shared";
 
 /**
  * 图片背景的本地存储：只存 userData/theme-images 下的复制件。

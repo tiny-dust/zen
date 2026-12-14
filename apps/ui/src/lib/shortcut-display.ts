@@ -18,7 +18,7 @@ const COMMON_SYMBOLS: Record<string, string> = {
 
 /** 当前是否 macOS：优先用 preload 的同步平台标识，拿不到时退回 UA 探测 */
 export function isMacPlatform(): boolean {
-  const platform = window.zen?.window.getPlatform?.();
+  const platform = window.vela?.window.getPlatform?.();
   if (platform) {
     return platform === "darwin";
   }

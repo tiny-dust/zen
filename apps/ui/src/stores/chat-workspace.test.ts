@@ -8,7 +8,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 let pinia: ReturnType<typeof createPinia>;
 
 function stubZen(overrides: Record<string, unknown> = {}) {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: { onEvent: vi.fn(() => () => undefined) },
     session: {
@@ -76,7 +76,7 @@ describe("session workspace selection", () => {
     const info = vi.fn(() => new Promise<{ repo: string; branch: string }>((resolve) => {
       release = resolve;
     }));
-    Object.assign(window.zen!.git, { info });
+    Object.assign(window.vela!.git, { info });
 
     const first = chat.refreshGit();
     expect(info).toHaveBeenCalledWith("/tmp/project-a/nested");
@@ -101,11 +101,11 @@ describe("session workspace selection", () => {
     let release: ((value: null) => void) | undefined;
     const worktree = vi.fn(() => new Promise<null>((resolve) => { release = resolve; }));
     const setScope = vi.fn();
-    Object.assign(window.zen!.session, {
+    Object.assign(window.vela!.session, {
       snapshot: vi.fn().mockResolvedValue({ session: target, messages: [] }),
       worktree,
     });
-    Object.assign(window.zen!, { browser: { setScope } });
+    Object.assign(window.vela!, { browser: { setScope } });
 
     const switching = chat.loadSession(target);
     await vi.waitFor(() => expect(worktree).toHaveBeenCalledWith(target.id));
@@ -126,11 +126,11 @@ describe("session workspace selection", () => {
       pinned: false, archived: false, createdAt: 1, updatedAt: 1,
     };
     const setScope = vi.fn();
-    Object.assign(window.zen!.session, {
+    Object.assign(window.vela!.session, {
       snapshot: vi.fn().mockResolvedValue({ session: target, messages: [] }),
       worktree: vi.fn().mockRejectedValue(new Error("工作树读取失败")),
     });
-    Object.assign(window.zen!, { browser: { setScope } });
+    Object.assign(window.vela!, { browser: { setScope } });
 
     await chat.loadSession(target);
     expect(chat.sessionId).toBe(previousId);
@@ -182,11 +182,49 @@ describe("session workspace selection", () => {
     const workspace = useWorkspaceStore();
     await workspace.refresh();
     await chat.newTask("ws-a");
-    vi.mocked(window.zen!.session.setWorkspace).mockRejectedValueOnce(new Error("工作树已绑定"));
+    vi.mocked(window.vela!.session.setWorkspace).mockRejectedValueOnce(new Error("工作树已绑定"));
 
     await expect(chat.setSessionWorkspace("common")).rejects.toThrow("工作树已绑定");
     expect(chat.sessionWorkspaceId).toBe("ws-a");
     expect(workspace.activeId).toBe("ws-a");
+  });
+
+  it("迁移工作区保留置顶、草稿和目标，回执不会修改之后打开的会话", async () => {
+    const chat = useChatStore();
+    const workspace = useWorkspaceStore();
+    await workspace.refresh();
+    await chat.newTask("common");
+    const first = workspace.groups[0]!.sessions[0]!;
+    first.pinned = true;
+    first.draft = "未发草稿";
+    first.goal = { text: "第一阶段", status: "active", tokenBudget: null };
+    let finish!: () => void;
+    vi.mocked(window.vela!.session.setWorkspace).mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    const move = chat.setSessionWorkspace("ws-a");
+    vi.mocked(window.vela!.session.create).mockResolvedValueOnce({ ...first, id: "session-2" });
+    await chat.newTask("common");
+    finish();
+    await move;
+    expect(chat.sessionWorkspaceId).toBe("common");
+    expect(workspace.activeId).toBe("common");
+    expect(workspace.groups[0]!.sessions.map((item) => item.id)).toEqual(["session-2"]);
+    expect(workspace.groups[1]!.sessions).toEqual([{ ...first, workspaceId: "ws-a" }]);
+  });
+
+  it("旧会话的阶段模型保存回执不会改写新会话", async () => {
+    const chat = useChatStore();
+    await chat.newTask("common");
+    let finish!: () => void;
+    Object.assign(window.vela!.session, {
+      setPhaseModel: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })),
+    });
+    const save = chat.setPhaseModel("act", "provider", "a-model");
+    await chat.newTask("common", false);
+    finish();
+    await save;
+    expect(chat.actModel).toBeNull();
   });
 
   it("newTask without arg lands in the currently selected workspace", async () => {

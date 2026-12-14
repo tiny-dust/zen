@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { withAttachmentManifest } from "./agent-attachments";
 
-import type { AttachmentRef } from "@zen/shared";
+import type { AttachmentRef } from "@vela/shared";
 
 describe("withAttachmentManifest 模型侧附件清单", () => {
   it("无附件时原样返回", () => {

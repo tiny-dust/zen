@@ -1,6 +1,6 @@
 import type { ComponentInternalInstance, ComponentPublicInstance, App } from "vue";
 
-import type { ErrorReportPayload } from "@zen/shared";
+import type { ErrorReportPayload } from "@vela/shared";
 
 /** 进程内节流窗口：相同 message 在窗口内的重复上报丢弃（防止高频刷屏） */
 const THROTTLE_WINDOW_MS = 5000;
@@ -101,7 +101,7 @@ function createReporter() {
       if (!shouldReportMessage(seen, payload.message, Date.now())) {
         return;
       }
-      void window.zen?.errors?.report?.(payload)?.catch(() => undefined);
+      void window.vela?.errors?.report?.(payload)?.catch(() => undefined);
     } catch {
       // 静默：错误上报自身不允许成为新错误源
     }

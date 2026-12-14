@@ -11,8 +11,8 @@
 ```
 <更新源>/
 ├── latest-mac.yml              # 版本清单（版本号 + sha512 + 文件名）
-├── Zen-<ver>-arm64-mac.zip     # 更新包（mac 走 zip）
-└── Zen-<ver>-arm64-mac.zip.blockmap  # 差量下载用
+├── Vela-<ver>-arm64-mac.zip     # 更新包（mac 走 zip）
+└── Vela-<ver>-arm64-mac.zip.blockmap  # 差量下载用
 ```
 
 ## 发布一个新版本
@@ -20,7 +20,7 @@
 ```bash
 # 1. 改版本号（apps/desktop/package.json 的 version）
 # 2. 构建并打包：release/ 下会生成 latest-mac.yml + zip/dmg + blockmap
-pnpm build && pnpm --filter @zen/desktop package
+pnpm build && pnpm --filter @vela/desktop package
 # 3. 启动内置更新源静态服务（apps/desktop/scripts/updates-server.mjs，支持 Range 差量）
 pnpm updates:serve        # 或 PORT=9000 指定端口
 # 4. 客户端设置里填 http://<本机或局域网IP>:8899，点「检查更新」

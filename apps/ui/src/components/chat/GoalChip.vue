@@ -17,7 +17,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useChatStore } from "@/stores/chat";
 
-import type { SessionGoal, SessionGoalStatus } from "@zen/shared";
+import type { SessionGoal, SessionGoalStatus } from "@vela/shared";
 
 /**
  * 输入框底栏的会话目标（Goals 目标模式）入口：

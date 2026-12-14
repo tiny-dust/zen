@@ -23,8 +23,8 @@ import { useSchedulerStore } from "@/stores/scheduler";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { ComponentInstance } from "vue";
-import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskSchedule, ScheduleUnit } from "@zen/shared";
-import { isValidSchedule } from "@zen/shared";
+import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskSchedule, ScheduleUnit } from "@vela/shared";
+import { isValidSchedule } from "@vela/shared";
 
 const schedulerStore = useSchedulerStore();
 const workspaceStore = useWorkspaceStore();

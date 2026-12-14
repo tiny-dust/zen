@@ -11,8 +11,8 @@ import type {
   WorkItemConfirmReason,
   WorkItemKind,
   WorkItemStatus,
-} from "@zen/shared";
-import { WORK_ITEM_STATUSES, isWorkItemConfirmReason, isWorkItemKind } from "@zen/shared";
+} from "@vela/shared";
+import { WORK_ITEM_STATUSES, isWorkItemConfirmReason, isWorkItemKind } from "@vela/shared";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 
 import { remoteCopy } from "./copy";
@@ -157,7 +157,7 @@ function readTaskDetail(value: unknown): RemoteTaskDetail | null {
 }
 
 /* ---------------- 飞书收集 ----------------
- * 类型由 @zen/shared 定义，这里只做字段校验，避免中继/桌面版本不一致时把脏数据渲染出来。
+ * 类型由 @vela/shared 定义，这里只做字段校验，避免中继/桌面版本不一致时把脏数据渲染出来。
  * kind / confirmReason 是后加字段：旧桌面不下发时按 null（待分类 / 无原因）渲染，不按标题猜。
  */
 const WORK_SESSION_STATES: RemoteWorkSessionState[] = [
@@ -565,6 +565,7 @@ export function useRemote(store: PairingStore) {
   const accountScope = shallowRef<string | null>(null);
   /** 用户看过飞书收集后为 true：重连/状态刷新时据此回读，没打开过就不后台空转请求。 */
   let workTracking = false;
+  let workFeedVersion = 0;
 
   let socket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -574,7 +575,6 @@ export function useRemote(store: PairingStore) {
   let pendingEvents: { sessionId: string; event: BrowserEvent }[] | null = null;
   let syncing = false;
   let syncAgain: WebSocket | null = null;
-  let olderLoading = false;
   // 归档会话中继仍会下发（桌面列表不过滤），手机侧必须先剔除，否则归档后刷新/重连会重现
   const visibleSessions = computed(() => {
     const id = workspaceId.value;
@@ -586,13 +586,19 @@ export function useRemote(store: PairingStore) {
     );
   });
 
-  function request<T = void>(path: string, body?: object): Promise<T> {
+  async function request<T = void>(path: string, body?: object): Promise<T> {
     const current = pairing.value;
-    if (!current) return Promise.reject(new RequestError(401));
-    return callRelay<T>(current.origin, path, current.token, body).catch((cause: unknown) => {
+    if (!current) throw new RequestError(401);
+    // 解除配对/换设备后，成功和失败响应都不再属于当前页面。
+    function checkPairing() {
       if (current !== pairing.value || disposed) throw new DOMException("配对已变更", "AbortError");
+    }
+    const result = await callRelay<T>(current.origin, path, current.token, body).catch((cause: unknown) => {
+      checkPairing();
       throw cause;
     });
+    checkPairing();
+    return result;
   }
 
   function clearSession() {
@@ -604,16 +610,22 @@ export function useRemote(store: PairingStore) {
     accessSyncState.value = "idle";
     accessNotice.value = "";
     sessions.value = [];
+    drafts.value = {};
+    asks.value = [];
+    catalog.value = { models: [], skills: [], tools: [] };
     workspaces.value = [];
     workspaceId.value = "common";
     selectedId.value = null;
     selectedSession.value = null;
     messages.value = [];
     olderCursor.value = null;
+    loadingOlder.value = false;
     usage.value = null;
     generating.value = false;
     generationStatus.value = "";
     tasks.value = [];
+    tasksLoading.value = false;
+    taskBusy.value = false;
     taskSelectedId.value = null;
     taskDetail.value = null;
     taskError.value = "";
@@ -740,6 +752,7 @@ export function useRemote(store: PairingStore) {
     selectedSession.value = null;
     messages.value = [];
     olderCursor.value = null;
+    loadingOlder.value = false;
     usage.value = null;
     generating.value = false;
     generationStatus.value = "";
@@ -758,9 +771,9 @@ export function useRemote(store: PairingStore) {
     await refreshSession(id);
   }
 
-  async function fetchMessagePage(id: string, initialCursor: string | null, generation: number, existing: Message[]) {
+  async function fetchMessagePage(id: string, initialCursor: string | null, generation: number) {
     let cursor = initialCursor;
-    let loaded = existing;
+    let loaded: Message[] = [];
     const seen = new Set<string>();
     let detail: SessionDetail;
     while (true) {
@@ -777,10 +790,11 @@ export function useRemote(store: PairingStore) {
   }
 
   async function refreshSession(id = selectedId.value) {
-    if (!id) return;
+    if (!id || id !== selectedId.value) return;
     const generation = ++version;
+    loadingOlder.value = false;
     try {
-      const result = await fetchMessagePage(id, null, generation, []);
+      const result = await fetchMessagePage(id, null, generation);
       if (!result) return;
       selectedSession.value = result.detail.session;
       messages.value = result.loaded;
@@ -797,21 +811,20 @@ export function useRemote(store: PairingStore) {
   async function loadOlder() {
     const id = selectedId.value;
     const cursor = olderCursor.value;
-    if (!id || !cursor || olderLoading) return;
-    olderLoading = true;
+    if (!id || !cursor || loadingOlder.value) return;
     loadingOlder.value = true;
     const generation = version;
     try {
-      const result = await fetchMessagePage(id, cursor, generation, messages.value);
+      const result = await fetchMessagePage(id, cursor, generation);
       if (!result) return;
-      messages.value = result.loaded;
+      // 翻页时仍可能收到流式增量，以请求结束时的消息为准。
+      messages.value = mergePage(result.loaded, messages.value);
       olderCursor.value = result.cursor;
       error.value = "";
     } catch (cause) {
       if (generation === version) fail(cause);
     } finally {
-      olderLoading = false;
-      loadingOlder.value = false;
+      if (generation === version) loadingOlder.value = false;
     }
   }
 
@@ -944,7 +957,7 @@ export function useRemote(store: PairingStore) {
     error.value = "";
     try {
       await request(`/api/sessions/${encodeURIComponent(id)}/model`, { providerId, modelId });
-      await refreshSession();
+      await refreshSession(id);
       return true;
     } catch (cause) {
       fail(cause);
@@ -1072,7 +1085,7 @@ export function useRemote(store: PairingStore) {
       // 新建后切到目标工作区，否则会话在当前筛选下不可见。
       workspaceId.value = targetWorkspaceId;
       await selectSession(result.session.id);
-      await refreshSessions();
+      await refreshSessions().catch(fail);
       return true;
     } catch (cause) {
       fail(cause);
@@ -1147,7 +1160,8 @@ export function useRemote(store: PairingStore) {
     try {
       await request(`/api/sessions/${encodeURIComponent(id)}/messages`, { text: text.trim() });
       await refreshSession(id);
-      await refreshSessions();
+      // POST 已成功，回读失败仍需消费已发草稿，避免再次提交同一条消息。
+      await refreshSessions().catch(fail);
       return true;
     } catch (cause) {
       fail(cause);
@@ -1246,6 +1260,7 @@ export function useRemote(store: PairingStore) {
   }
 
   function resetWork() {
+    workFeedVersion++;
     workItems.value = [];
     workItemsLoading.value = false;
     workMoreLoading.value = false;
@@ -1264,6 +1279,7 @@ export function useRemote(store: PairingStore) {
     workMemoryBusy.value = false;
     workMemoryError.value = "";
     workMemoryErrorCode.value = "";
+    workMemorySaved.value = 0;
     workTracking = false;
   }
 
@@ -1319,13 +1335,16 @@ export function useRemote(store: PairingStore) {
 
   async function refreshWorkItems() {
     if (!pairing.value) return;
+    // 切换筛选或重拉首页后，上一轮的列表与后续分页同时失效。
+    const generation = ++workFeedVersion;
+    workMoreLoading.value = false;
     workTracking = true;
     workItemsLoading.value = true;
     workError.value = "";
     workErrorCode.value = "";
     try {
       const data = await request<unknown>(`/api/work-items${workQuery()}`);
-      if (disposed) return;
+      if (generation !== workFeedVersion) return;
       const feed = readWorkFeed(data);
       if (!feed) throw new Error(remoteCopy.tasks.feishu.readFailed);
       applyWorkAccount(feed.accountScope);
@@ -1338,21 +1357,22 @@ export function useRemote(store: PairingStore) {
         workDetail.value = null;
       }
     } catch (cause) {
-      workFail(cause);
+      if (generation === workFeedVersion) workFail(cause);
     } finally {
-      workItemsLoading.value = false;
+      if (generation === workFeedVersion) workItemsLoading.value = false;
     }
   }
 
   async function loadMoreWorkItems() {
     const cursor = workNextCursor.value;
     if (!cursor || workMoreLoading.value || workItemsLoading.value) return;
+    const generation = workFeedVersion;
     workMoreLoading.value = true;
     workError.value = "";
     workErrorCode.value = "";
     try {
       const data = await request<unknown>(`/api/work-items${workQuery(cursor)}`);
-      if (disposed) return;
+      if (generation !== workFeedVersion) return;
       const feed = readWorkFeed(data);
       if (!feed) throw new Error(remoteCopy.tasks.feishu.readFailed);
       if (applyWorkAccount(feed.accountScope)) {
@@ -1365,9 +1385,9 @@ export function useRemote(store: PairingStore) {
       workNextCursor.value = feed.nextCursor;
       workAuto.value = feed.auto;
     } catch (cause) {
-      workFail(cause);
+      if (generation === workFeedVersion) workFail(cause);
     } finally {
-      workMoreLoading.value = false;
+      if (generation === workFeedVersion) workMoreLoading.value = false;
     }
   }
 

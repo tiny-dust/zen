@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { ReferenceItem, TaskItem, TaskListVersion } from "@zen/shared";
+import type { ReferenceItem, TaskItem, TaskListVersion } from "@vela/shared";
 import { useChatStore } from "@/stores/chat";
 import { createSessionBuckets } from "@/stores/session-buckets";
 import { siteKey } from "@/lib/site-url";

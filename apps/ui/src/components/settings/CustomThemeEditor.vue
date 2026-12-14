@@ -10,9 +10,9 @@ import { SliderRange } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useSettingsStore } from "@/stores/settings";
 
-import { BASE_SEEDS, SEED_KEYS, contrastRatio, isHexColor, resolvedSeeds } from "@zen/shared";
+import { BASE_SEEDS, SEED_KEYS, contrastRatio, isHexColor, resolvedSeeds } from "@vela/shared";
 
-import type { CustomTheme, SeedKey, ThemeBase } from "@zen/shared";
+import type { CustomTheme, SeedKey, ThemeBase } from "@vela/shared";
 
 /**
  * 自定义主题编辑器：只编辑种子色（accent / background / surface / text）与可选另一套明暗，
@@ -53,7 +53,7 @@ watch(
     dim.value = theme?.background?.dim ?? 0.45;
     backgroundUrl.value = "";
     if (backgroundId.value) {
-      const result = await window.zen?.themeImage.read(backgroundId.value);
+      const result = await window.vela?.themeImage.read(backgroundId.value);
       if (result?.ok && result.dataUrl) backgroundUrl.value = result.dataUrl;
     }
   },
@@ -69,13 +69,13 @@ const contrast = computed(() => {
 const invalidSeeds = computed(() => SEED_KEYS.filter((key) => !isHexColor(seeds.value[key])));
 
 async function pickBackground(): Promise<void> {
-  const result = await window.zen?.themeImage.pick();
+  const result = await window.vela?.themeImage.pick();
   if (!result?.ok || !result.id) {
     if (result && !result.canceled) error.value = t("settings.general.imagePickFailed");
     return;
   }
   backgroundId.value = result.id;
-  const read = await window.zen?.themeImage.read(result.id);
+  const read = await window.vela?.themeImage.read(result.id);
   backgroundUrl.value = read?.ok ? read.dataUrl ?? "" : "";
 }
 
@@ -154,7 +154,7 @@ async function save(): Promise<void> {
           </label>
         </div>
 
-        <p class="m-0 text-[11px]" :class="contrast >= 4.5 ? 'text-[var(--color-dim)]' : 'text-[var(--color-danger)]'" data-testid="custom-theme-contrast">
+        <p class="m-0 text-[11px]" :class="contrast >= 4.5 ? 'text-[var(--color-dim)]' : 'text-[var(--color-err)]'" data-testid="custom-theme-contrast">
           {{ t("settings.general.customContrast", { ratio: contrast }) }}
         </p>
 
@@ -201,7 +201,7 @@ async function save(): Promise<void> {
           </template>
         </div>
 
-        <p v-if="error" class="m-0 text-[11px] text-[var(--color-danger)]">{{ error }}</p>
+        <p v-if="error" class="m-0 text-[11px] text-[var(--color-err)]">{{ error }}</p>
       </div>
 
       <DialogFooter>

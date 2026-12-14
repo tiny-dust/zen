@@ -82,7 +82,7 @@ describe("payloadFromVueError 组装", () => {
 
 describe("installErrorReporter 上报链路静默", () => {
   it("window error 事件 fire-and-forget 上报，zen 缺失不抛错", async () => {
-    vi.stubGlobal("zen", { errors: { report: vi.fn(async () => ({ ok: true })) } });
+    vi.stubGlobal("vela", { errors: { report: vi.fn(async () => ({ ok: true })) } });
     const { installErrorReporter } = await import("@/lib/error-reporter");
     const app = { config: {} } as never;
     expect(() => installErrorReporter(app)).not.toThrow();
@@ -90,7 +90,7 @@ describe("installErrorReporter 上报链路静默", () => {
     window.dispatchEvent(
       new ErrorEvent("error", { message: "Uncaught Error: dispatch boom", error }),
     );
-    expect(window.zen?.errors?.report).toHaveBeenCalledWith({
+    expect(window.vela?.errors?.report).toHaveBeenCalledWith({
       kind: "window-error",
       message: "Uncaught Error: dispatch boom",
       stack: error.stack,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { probeAgentCommandPids } from "@zen/tools-terminal";
+import { probeAgentCommandPids } from "@vela/tools-terminal";
 
 const snapshot = (...entries: [number, number][]) => JSON.stringify(entries.map(([ProcessId, ParentProcessId]) => ({ ProcessId, ParentProcessId })));
 

@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeImage } from "electron";
 
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
-import type { AgentStreamEvent, PetActivity, PetCollectionState, PetGenerateInput, PetState } from "@zen/shared";
+import type { AgentStreamEvent, PetActivity, PetCollectionState, PetGenerateInput, PetState } from "@vela/shared";
 import { generatePetSprite } from "./pet-image";
 import { createPetWindow, isPetWindow, type PetWindow } from "./pet-window";
 import { isPetTrayWindow, PetTrayWindow, type PetTrayAction, type PetTraySession } from "./pet-tray-window";

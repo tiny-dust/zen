@@ -11,7 +11,7 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 /**
  * 会话操作菜单：会话行的「更多」按钮与右键共用同一个实例（父级按坐标挂一份）。

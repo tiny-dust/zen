@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("./cli", () => ({ resolveLarkCliPath: () => null }));
 vi.mock("./auth", () => ({ readLarkAuthSnapshot: vi.fn(async () => ({ available: false })) }));
 
-import type { LarkChannelMessage } from "@zen/shared";
+import type { LarkChannelMessage } from "@vela/shared";
 
 import {
   buildChannelMessage,

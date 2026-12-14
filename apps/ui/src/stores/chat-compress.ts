@@ -1,7 +1,7 @@
 import { uuid } from "rattail";
 import type { Ref } from "vue";
 
-import type { ChatMessage, ChatTurn } from "@zen/shared";
+import type { ChatMessage, ChatTurn } from "@vela/shared";
 
 import { toPlain } from "@/lib/utils";
 import { buildHistory, collectTouchedFiles, collectUploads, compressHistory } from "@/stores/chat-types";
@@ -50,7 +50,7 @@ export function createCompressionDomain(options: CompressionDomainOptions) {
    * 压缩摘要卡：滚动压缩时更新同一张卡（不每轮插新卡）；首次折叠插到本轮问询之前并落库。
    */
   function insertCompactCard(summary: string, compactedCount: number): void {
-    const zen = window.zen;
+    const zen = window.vela;
     const label = i18n.global.t("app.compress.compactedLabel", { n: compactedCount });
     const lastCard = findCompactCard();
     if (lastCard) {

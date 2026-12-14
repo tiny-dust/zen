@@ -3,8 +3,8 @@
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ExpertProfile } from "@zen/shared";
-import { DISCUSSION_POST_MAX_CHARS } from "@zen/shared";
+import type { ExpertProfile } from "@vela/shared";
+import { DISCUSSION_POST_MAX_CHARS } from "@vela/shared";
 
 const testDb = new Database(":memory:");
 testDb.pragma("foreign_keys = ON");
@@ -132,7 +132,7 @@ describe("createDiscussion 入参校验", () => {
     ).rejects.toThrow(/会话不存在/);
   });
 
-  it("轮次默认 3，成员快照带专家名（历史不受后续改名影响）", async () => {
+  it("默认最多5轮，成员快照带专家名（历史不受后续改名影响）", async () => {
     const { service } = harness(async () => "发言");
     const discussion = await service.createDiscussion({
       sessionId: SESSION_A,
@@ -140,7 +140,7 @@ describe("createDiscussion 入参校验", () => {
       memberIds: ["a", "b"],
       hostId: "a",
     });
-    expect(discussion.rounds).toBe(3);
+    expect(discussion.rounds).toBe(5);
     expect(discussion.members.map((member) => member.name)).toEqual(["甲", "乙"]);
     expect(discussion.status).toBe("running");
     await service.cancelDiscussion(discussion.id);

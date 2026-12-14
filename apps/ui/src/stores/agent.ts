@@ -13,8 +13,8 @@ import type {
   SkillPanelInfo,
   SkillSummary,
   SyncResult,
-} from "@zen/shared";
-import { DEFAULT_AGENT_SETTINGS, PERMISSION_MODES } from "@zen/shared";
+} from "@vela/shared";
+import { DEFAULT_AGENT_SETTINGS, PERMISSION_MODES } from "@vela/shared";
 import { useUserStore } from "@/stores/user";
 import { i18n } from "@/locales";
 
@@ -35,7 +35,7 @@ export const useAgentStore = defineStore("agent", () => {
   );
 
   function bootstrap(): () => void {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent) {
       return () => undefined;
     }
@@ -64,7 +64,7 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function updateSettings(partial: Partial<AgentSettings>): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent) {
       return;
     }
@@ -77,7 +77,7 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function refreshSkills(): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent) {
       return;
     }
@@ -86,7 +86,7 @@ export const useAgentStore = defineStore("agent", () => {
 
   /** 技能面板：读取技能目录里的 panel.json（旧 preload 无此方法时返回 null） */
   async function skillPanel(dir: string): Promise<SkillPanelInfo | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent?.skillPanel) {
       return null;
     }
@@ -95,7 +95,7 @@ export const useAgentStore = defineStore("agent", () => {
 
   /** 技能调用 tag 弹窗：技能目录文件枚举（旧 preload 无此方法时返回空） */
   async function skillFiles(dir: string): Promise<SkillFileInfo[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent?.skillFiles) {
       return [];
     }
@@ -104,7 +104,7 @@ export const useAgentStore = defineStore("agent", () => {
 
   /** 技能调用 tag 弹窗：读取技能目录内单个文件（主进程做越权/二进制/大小校验） */
   async function readSkillFile(dir: string, path: string): Promise<SkillFileContent | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent?.readSkillFile) {
       return null;
     }
@@ -112,7 +112,7 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function refreshMcp(): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.mcp) {
       return;
     }
@@ -121,7 +121,7 @@ export const useAgentStore = defineStore("agent", () => {
 
   /** needs-auth 服务走 OAuth：主进程跳系统浏览器认证，完成后返回最新状态列表 */
   async function authorizeMcp(serverId: string): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.mcp) {
       return;
     }
@@ -130,7 +130,7 @@ export const useAgentStore = defineStore("agent", () => {
 
   /** 飞书桥接状态（lark:status 快照；旧 preload 无 lark 段时保持 null） */
   async function refreshLark(): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.lark) {
       return;
     }
@@ -139,7 +139,7 @@ export const useAgentStore = defineStore("agent", () => {
 
   /** 扫描当前仓库与系统里已有的 MCP 配置（Claude Code / Desktop / Cursor 等） */
   async function scanMcp(workspaceRoot?: string): Promise<McpDiscoveredServer[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.mcp) {
       return [];
     }
@@ -147,7 +147,7 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function saveMcpServers(servers: McpServerConfig[]): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.mcp) {
       return;
     }
@@ -158,12 +158,12 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function pickDirectory(): Promise<string | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     return zen?.agent ? zen.agent.pickDirectory() : null;
   }
 
   async function rebuildSandbox(projectPath: string): Promise<{ ok: boolean; error?: string }> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.agent) {
       return { ok: false };
     }
@@ -171,7 +171,7 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function syncUpload(): Promise<SyncResult> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.sync) {
       return { ok: false, error: i18n.global.t("app.agent.bridgeNotReady") };
     }
@@ -188,7 +188,7 @@ export const useAgentStore = defineStore("agent", () => {
   }
 
   async function syncDownload(): Promise<SyncResult> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.sync) {
       return { ok: false, error: i18n.global.t("app.agent.bridgeNotReady") };
     }

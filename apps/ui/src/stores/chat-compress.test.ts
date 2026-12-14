@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
-import type { ChatMessage } from "@zen/shared";
+import type { ChatMessage } from "@vela/shared";
 
 import { COMPRESS_THRESHOLD, createCompressionDomain } from "@/stores/chat-compress";
 
@@ -50,7 +50,7 @@ function domainOf(
 beforeEach(() => {
   setActivePinia(createPinia());
   appendMessage.mockClear();
-  vi.stubGlobal("zen", { session: { appendMessage } });
+  vi.stubGlobal("vela", { session: { appendMessage } });
 });
 
 afterEach(() => {
@@ -177,7 +177,7 @@ describe("createCompressionDomain.prepareCompression", () => {
     expect(appendMessage.mock.calls[0]?.[1].id).toBe("card");
   });
 
-  it("window.zen 缺失时只改本地状态，不落库", () => {
+  it("window.vela 缺失时只改本地状态，不落库", () => {
     vi.unstubAllGlobals();
     const list = conversation();
     const { domain } = domainOf(list, { forceCompress: true });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ExpertProfile, ExpertTeam } from "@zen/shared";
+import type { ExpertProfile, ExpertTeam } from "@vela/shared";
 
 import {
   expertInstructions,
@@ -20,7 +20,7 @@ describe("multiAgent-instructions", () => {
     expect(text).toContain("dependsOn");
     expect(text).toContain("空闲）超时");
     expect(text).toContain("askUser");
-    expect(text).toContain(".zen/cache");
+    expect(text).toContain(".vela/cache");
     // 没有已启用专家时整段不注入
     expect(text).not.toContain("【专家配置】");
   });

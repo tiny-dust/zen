@@ -5,7 +5,7 @@ import CapabilityLine from "@/components/settings/CapabilityLine.vue";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 
-import type { ModelCapabilities } from "@zen/shared";
+import type { ModelCapabilities } from "@vela/shared";
 
 const props = defineProps<{
   rows: Array<{ id: string; name: string; capabilities?: ModelCapabilities }>;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick, ref } from "vue";
 
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 
 import { useSessionDraft } from "@/composables/useSessionDraft";
 import { parseSessionDraft } from "@/lib/session-draft";
@@ -12,7 +12,7 @@ const setDraft = vi.fn(async (_id: string, _draft: string) => undefined);
 beforeEach(() => {
   vi.useFakeTimers();
   setDraft.mockClear();
-  vi.stubGlobal("zen", { session: { setDraft } });
+  vi.stubGlobal("vela", { session: { setDraft } });
 });
 
 afterEach(() => {
@@ -157,7 +157,7 @@ describe("useSessionDraft", () => {
     expect(setDraft).not.toHaveBeenCalled();
   });
 
-  it("window.zen 缺失时不抛错", async () => {
+  it("window.vela 缺失时不抛错", async () => {
     vi.unstubAllGlobals();
     const { input, flushDraft } = setup();
     input.value = "无桥";

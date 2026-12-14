@@ -26,7 +26,7 @@ function marker(rawRef: string): string {
 beforeEach(() => {
   setActivePinia(createPinia());
   previewFile.mockClear();
-  vi.stubGlobal("zen", { workspace: { previewFile } });
+  vi.stubGlobal("vela", { workspace: { previewFile } });
 });
 
 afterEach(() => {
@@ -70,7 +70,7 @@ describe("ensureLocalImage", () => {
     expect(ensureLocalImage("/img/c.png", "/w/one")).toBe("data:image/png;base64,BBB");
   });
 
-  it("window.zen 缺失时不抛错，缓存占位 null", () => {
+  it("window.vela 缺失时不抛错，缓存占位 null", () => {
     vi.unstubAllGlobals();
     expect(ensureLocalImage("/img/d.png", "/w/root")).toBeNull();
     expect(ensureLocalImage("/img/d.png", "/w/root")).toBeNull();

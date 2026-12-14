@@ -6,12 +6,13 @@ import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
+import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useAgentStore } from "@/stores/agent";
 
-import type { LarkQuickCommand } from "@zen/shared";
+import type { LarkQuickCommand } from "@vela/shared";
 
 /**
  * 飞书桥接：开关走 AgentSettings.larkBridge，状态来自 lark:status / lark:changed
@@ -36,13 +37,13 @@ onMounted(() => {
 });
 
 async function refreshStatus() {
-  if (!window.zen?.lark) {
+  if (!window.vela?.lark) {
     return;
   }
   checking.value = true;
   actionError.value = null;
   try {
-    larkStatus.value = await window.zen.lark.status(true);
+    larkStatus.value = await window.vela.lark.status(true);
   } catch (error) {
     actionError.value = error instanceof Error ? error.message : t("settings.lark.checkFailed");
   } finally {
@@ -51,13 +52,13 @@ async function refreshStatus() {
 }
 
 async function installCli() {
-  if (!window.zen?.lark) {
+  if (!window.vela?.lark) {
     return;
   }
   installing.value = true;
   actionError.value = null;
   try {
-    const result = await window.zen.lark.installCli();
+    const result = await window.vela.lark.installCli();
     if (!result.ok) {
       actionError.value = result.error ?? t("settings.lark.installFailed");
       return;
@@ -75,13 +76,13 @@ function setLarkEnabled(enabled: boolean) {
 }
 
 async function sendTestAskCard() {
-  if (!window.zen?.lark) {
+  if (!window.vela?.lark) {
     return;
   }
   testing.value = true;
   testHint.value = null;
   try {
-    const result = await window.zen.lark.testAskCard();
+    const result = await window.vela.lark.testAskCard();
     testHint.value = result.ok
       ? t("settings.lark.testCardOk")
       : (result.error ?? t("settings.lark.testCardFailed"));
@@ -173,20 +174,14 @@ async function removeQuickCommand() {
 
 <template>
   <!-- 飞书桥接：本机 lark-cli 网关（启停与 allowedOpenId 由主进程托管） -->
-  <section id="set-lark-bridge" class="flex flex-col gap-2.5 scroll-mt-2">
-    <div class="flex items-center gap-2">
-      <Bot :size="15" class="text-[var(--color-mut)]" />
-      <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.lark.bridgeTitle") }}</h3>
-    </div>
-    <p class="m-0 text-[12px] text-[var(--color-mut)]">
-      {{ t("settings.lark.bridgeDesc") }}
-    </p>
+  <section id="set-lark-bridge" class="flex flex-col gap-3 scroll-mt-2">
+    <SectionHeader :icon="Bot" :title="t('settings.lark.bridgeTitle')" :desc="t('settings.lark.bridgeDesc')" />
     <div
       class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] px-3 py-2.5"
     >
       <div class="flex flex-col gap-0.5">
-        <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.enableTitle") }}</span>
-        <span class="text-[11px] text-[var(--color-mut)]">
+        <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.enableTitle") }}</span>
+        <span class="text-[12px] text-[var(--color-mut)]">
           {{ t("settings.lark.enableDesc") }}
         </span>
       </div>
@@ -198,8 +193,8 @@ async function removeQuickCommand() {
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-line)] p-3">
       <div class="flex flex-col gap-0.5">
-        <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.checkTitle") }}</span>
-        <span class="text-[11px] text-[var(--color-mut)]">{{ t("settings.lark.checkDesc") }}</span>
+        <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.checkTitle") }}</span>
+        <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.lark.checkDesc") }}</span>
       </div>
       <div class="flex flex-wrap gap-1.5">
         <Button variant="outline" size="xs" :disabled="checking || installing" @click="refreshStatus">
@@ -219,7 +214,7 @@ async function removeQuickCommand() {
       </div>
     </div>
     <div v-if="larkStatus" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
-      <div class="grid gap-1.5 text-[11px] sm:grid-cols-2">
+      <div class="grid gap-1.5 text-[12px] @[460px]/settings:grid-cols-2">
         <div class="flex items-center gap-1.5">
           <Check v-if="larkStatus.auth.cliInstalled" :size="13" class="text-[var(--color-ok)]" />
           <CircleAlert v-else :size="13" class="text-[var(--color-err)]" />
@@ -248,7 +243,7 @@ async function removeQuickCommand() {
           <span>{{ t("settings.lark.gatewayLabel", { value: gatewayLabel }) }}</span>
         </div>
       </div>
-      <div v-if="larkStatus.auth.appId || larkStatus.settings.allowedOpenId" class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--color-mut)]">
+      <div v-if="larkStatus.auth.appId || larkStatus.settings.allowedOpenId" class="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[var(--color-mut)]">
         <span v-if="larkStatus.auth.appId" class="min-w-0 truncate font-[family-name:var(--font-mono)]" :title="larkStatus.auth.appId">
           {{ t("settings.lark.appIdLabel", { value: larkStatus.auth.appId }) }}
         </span>
@@ -256,18 +251,18 @@ async function removeQuickCommand() {
           {{ t("settings.lark.allowedOpenIdLabel", { value: larkStatus.settings.allowedOpenId }) }}
         </span>
       </div>
-      <p v-if="larkStatus.auth.error" class="m-0 text-[11px] text-[var(--color-err)]">
+      <p v-if="larkStatus.auth.error" class="m-0 text-[12px] text-[var(--color-err)]">
         {{ larkStatus.auth.error }}
       </p>
-      <p v-if="larkStatus.gatewayError" class="m-0 text-[11px] text-[var(--color-err)]">
+      <p v-if="larkStatus.gatewayError" class="m-0 text-[12px] text-[var(--color-err)]">
         {{ larkStatus.gatewayError }}
       </p>
     </div>
     <!-- 自定义快捷命令：/别名 触发 + 菜单卡片按钮一键点选 -->
     <div class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
       <div class="flex flex-col gap-0.5">
-        <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.quickTitle") }}</span>
-        <span class="text-[11px] text-[var(--color-mut)]">
+        <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.quickTitle") }}</span>
+        <span class="text-[12px] text-[var(--color-mut)]">
           {{ t("settings.lark.quickDesc") }}
         </span>
       </div>
@@ -277,11 +272,11 @@ async function removeQuickCommand() {
         class="flex items-center justify-between gap-2 rounded-lg border border-[var(--color-line-soft)] px-2.5 py-1.5"
       >
         <div class="flex min-w-0 flex-col">
-          <span class="truncate text-[11px] text-[var(--color-txt-strong)]">
+          <span class="truncate text-[12px] text-[var(--color-txt-strong)]">
             /{{ item.alias }}
             <span v-if="item.label && item.label !== item.alias" class="text-[var(--color-mut)]">· {{ item.label }}</span>
           </span>
-          <span class="truncate text-[11px] text-[var(--color-mut)]" :title="item.prompt">{{ item.prompt }}</span>
+          <span class="truncate text-[12px] text-[var(--color-mut)]" :title="item.prompt">{{ item.prompt }}</span>
         </div>
         <div class="flex shrink-0 gap-1">
           <Button variant="ghost" size="icon" class="size-6" :aria-label="t('settings.lark.editQuickAria')" @click="startEditQuick(item)">
@@ -293,10 +288,10 @@ async function removeQuickCommand() {
         </div>
       </div>
       <div class="flex flex-col gap-1.5">
-        <div class="grid gap-1.5 sm:grid-cols-3">
-          <Input v-model="quickForm.alias" :placeholder="t('settings.lark.aliasPlaceholder')" class="h-7 text-[11px]" />
-          <Input v-model="quickForm.label" :placeholder="t('settings.lark.labelPlaceholder')" class="h-7 text-[11px]" />
-          <Input v-model="quickForm.prompt" :placeholder="t('settings.lark.promptPlaceholder')" class="h-7 text-[11px]" />
+        <div class="grid gap-1.5 @[540px]/settings:grid-cols-3">
+          <Input v-model="quickForm.alias" :placeholder="t('settings.lark.aliasPlaceholder')" class="h-7 text-[12px]" />
+          <Input v-model="quickForm.label" :placeholder="t('settings.lark.labelPlaceholder')" class="h-7 text-[12px]" />
+          <Input v-model="quickForm.prompt" :placeholder="t('settings.lark.promptPlaceholder')" class="h-7 text-[12px]" />
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <Button size="xs" @click="submitQuickCommand">
@@ -304,11 +299,11 @@ async function removeQuickCommand() {
             {{ editingQuickId ? t("settings.lark.saveChanges") : t("settings.lark.addQuickCommand") }}
           </Button>
           <Button v-if="editingQuickId" variant="outline" size="xs" @click="cancelEditQuick">{{ t("common.cancel") }}</Button>
-          <span v-if="quickHint" class="min-w-0 text-[11px] text-[var(--color-err)]">{{ quickHint }}</span>
+          <span v-if="quickHint" class="min-w-0 text-[12px] text-[var(--color-err)]">{{ quickHint }}</span>
         </div>
       </div>
     </div>
-    <div class="flex flex-col gap-1 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-[11px] leading-relaxed text-[var(--color-mut)]">
+    <div class="flex flex-col gap-1 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-[12px] leading-relaxed text-[var(--color-mut)]">
       <div class="font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.cardCallbackTitle") }}</div>
       <div>
         {{ t("settings.lark.cardCallbackDescA") }}<code>card.action.trigger</code>{{ t("settings.lark.cardCallbackDescB") }}
@@ -317,12 +312,12 @@ async function removeQuickCommand() {
         <Button variant="outline" size="xs" :disabled="testing" @click="sendTestAskCard">
           {{ testing ? t("settings.lark.sending") : t("settings.lark.sendTestCard") }}
         </Button>
-        <span v-if="testHint" class="min-w-0 text-[11px]" :class="testHint.includes('已发送') ? 'text-[var(--color-ok)]' : 'text-[var(--color-err)]'">
+        <span v-if="testHint" class="min-w-0 text-[12px]" :class="testHint.includes('已发送') ? 'text-[var(--color-ok)]' : 'text-[var(--color-err)]'">
           {{ testHint }}
         </span>
       </div>
     </div>
-    <div class="flex flex-col gap-1 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-[11px] leading-relaxed text-[var(--color-mut)]">
+    <div class="flex flex-col gap-1 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-[12px] leading-relaxed text-[var(--color-mut)]">
       <div class="font-medium text-[var(--color-txt-strong)]">{{ t("settings.lark.guideTitle") }}</div>
       <div>{{ t("settings.lark.guide1a") }}<code>npm install -g @larksuite/cli</code>{{ t("settings.lark.guide1b") }}</div>
       <div>{{ t("settings.lark.guide2") }}</div>
@@ -330,7 +325,7 @@ async function removeQuickCommand() {
       <div>{{ t("settings.lark.guide4") }}</div>
       <div>{{ t("settings.lark.guide5") }}</div>
     </div>
-    <p v-if="actionError" class="m-0 text-[11px] text-[var(--color-err)]">{{ actionError }}</p>
+    <p v-if="actionError" class="m-0 text-[12px] text-[var(--color-err)]">{{ actionError }}</p>
     <ConfirmDialog
       :open="!!quickToRemove"
       :title="`${t('settings.lark.deleteQuickAria')} /${quickToRemove?.alias ?? ''}${locale.startsWith('zh') ? '？' : '?'}`"

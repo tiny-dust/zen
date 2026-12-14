@@ -8,7 +8,7 @@ import * as childProcess from "node:child_process";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { AgentStreamEvent, ChatTurn, ExpertProfile } from "@zen/shared";
+import type { AgentStreamEvent, ChatTurn, ExpertProfile } from "@vela/shared";
 
 import {
   AgentSession,
@@ -166,6 +166,8 @@ describe("AgentSession 状态守卫（未启动 run）", () => {
 
 type Behavior =
   | "text"
+  | "manual-skill"
+  | "spawn-manual-skill"
   | "tasks"
   | "approve-write"
   | "permission-repeated-write"
@@ -303,6 +305,16 @@ function textBlocks(text: string): string[] {
 }
 
 function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] {
+  if (behavior === "manual-skill" || behavior === "spawn-manual-skill") {
+    if (behavior === "spawn-manual-skill" && !isChild) {
+      return seq === 1
+        ? toolCall("spawnAgent", { name: "技能检查", task: "执行 /skill:vela-only-test" }, "spawn_skill")
+        : seq === 2 ? toolCall("waitForAgents", {}, "wait_skill") : textBlocks("结束");
+    }
+    return seq === 1
+      ? toolCall("loadSkill", { skillId: "vela-only-test" }, "load_skill")
+      : textBlocks("结束");
+  }
   if (behavior === "spawn-large") {
     if (isChild) return textBlocks(`子任务大结果 ${seq}\n${"x".repeat(16_000)}`);
     return seq <= 3
@@ -800,6 +812,24 @@ describe("AgentSession 消息组装", () => {
 });
 
 describe("AgentSession 工具事件与审批", () => {
+  it.each(["manual-skill", "spawn-manual-skill"] as const)("%s 仅本轮点名生效，历史或子任务标签不能授予手动调用", async (behavior) => {
+    const dir = mkdtempSync(join(workspaceRoot, "manual-"));
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: vela-only-test\ndisable-model-invocation: true\n---\nUSER_SELECTED_SKILL_BODY");
+    for (const explicit of [false, true]) {
+      requestBodies.length = 0;
+      const session = createSession([], behavior + explicit, behavior, {
+        skillExtraPaths: [dir], multiAgent: true, permissionMode: "full",
+      });
+      await session.start(explicit ? "请用/skill:vela-only-test" : "继续", [
+        { role: "user", content: "/skill:vela-only-test" },
+        { role: "assistant", content: "已完成" },
+      ]);
+      const transcript = requestBodies.join("\n");
+      expect(transcript.includes("USER_SELECTED_SKILL_BODY")).toBe(explicit);
+      if (!explicit) expect(transcript).toContain("skill not found or not allowed");
+    }
+  });
+
   it("运行中切换完全访问会放行已挂起的工具审批", async () => {
     const events: AgentStreamEvent[] = [];
     requestBodies.length = 0;
@@ -1078,6 +1108,36 @@ describe("AgentSession 工具事件与审批", () => {
 });
 
 describe("AgentSession 子 Agent 派生", () => {
+  it("宿主未能解析专家模型快照时安全回落父模型，不把陌生模型发到父端点", async () => {
+    const events: AgentStreamEvent[] = [];
+    requestBodies.length = 0;
+    const session = createSession(events, "expert-unresolved", "spawn-expert", {
+      providerId: "p1", modelOverrides: [],
+      experts: [{ id: "tpl-frontend", name: "前端专家", scope: "页面", instructions: "", enabled: true, model: { providerId: "p1", modelId: "unresolved-model" } }],
+    });
+    await session.start("派给专家");
+    await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+    const body = requestBodies.find((value) => value.includes("【专家角色：前端专家】"));
+    expect(JSON.parse(body ?? "{}").model).toBe("zen-test-model");
+    expect(session.agentTree?.agents[0]?.log.some((entry) => entry.text.includes("配置未就绪"))).toBe(true);
+  });
+  it("同供应商专家切换协议时使用确切模型快照，不沿用父模型端点与凭据", async () => {
+    const events: AgentStreamEvent[] = [];
+    requestBodies.length = 0;
+    requestPaths.length = 0;
+    requestAuth.length = 0;
+    const session = createSession(events, "expert-protocol", "spawn-expert", {
+      providerId: "p1",
+      experts: [{ id: "tpl-frontend", name: "前端专家", scope: "页面", instructions: "", enabled: true, model: { providerId: "p1", modelId: "expert-claude" } }],
+      modelOverrides: [{ providerId: "p1", model: "expert-claude", protocol: "anthropic-messages", baseUrl: `${origin}/exact-expert`, apiKey: "exact-key", reasoning: false, contextWindow: 32000 }],
+    });
+    await session.start("派给专家");
+    await pollUntil(() => session.agentTree?.agents[0]?.status === "done");
+    const index = requestPaths.findIndex((path) => path === "/exact-expert/v1/messages");
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(JSON.parse(requestBodies[index] ?? "{}").model).toBe("expert-claude");
+    expect(session.agentTree?.agents[0]?.result).toContain("fable ok");
+  });
   it("子 Agent 等待审批时保持活跃，父会话裁决路由到子会话后正常汇总", async () => {
     const events: AgentStreamEvent[] = [];
     const session = createSession(events, "child-approval", "spawn-approval");

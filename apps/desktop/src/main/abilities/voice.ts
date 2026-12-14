@@ -10,7 +10,7 @@ import type {
   AbilityProbe,
   VoiceStartResult,
   VoiceTranscribeResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import {
   buildArecordCommand,
@@ -220,14 +220,14 @@ const VOICE_SWIFT_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 <dict>
   <key>CFBundleIdentifier</key><string>dev.zen.voice</string>
   <key>CFBundleName</key><string>zen-voice</string>
-  <key>CFBundleDisplayName</key><string>Zen Voice</string>
+  <key>CFBundleDisplayName</key><string>Vela Voice</string>
   <key>CFBundleExecutable</key><string>zen-voice</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Zen 需要使用麦克风进行语音输入识别</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Zen 需要语音识别权限将语音转为文字</string>
+  <key>NSMicrophoneUsageDescription</key><string>Vela 需要使用麦克风进行语音输入识别</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Vela 需要语音识别权限将语音转为文字</string>
 </dict>
 </plist>
 `;

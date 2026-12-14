@@ -25,7 +25,7 @@ const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function relayFor(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), "zen-mobile-task-acceptance-"));
+  const dir = await mkdtemp(join(tmpdir(), "vela-mobile-task-acceptance-"));
   const relay = await createRelay({ stateFile: join(dir, "state.json"), port: 0 });
   const url = `http://127.0.0.1:${await relay.listen()}`;
   t.after(async () => {

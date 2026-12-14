@@ -46,7 +46,7 @@ import type {
   SetModelsEnabledInput,
   UpdateModelInput,
   UsageLedgerFilter,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export function registerModelIpc(): void {
   getDb();

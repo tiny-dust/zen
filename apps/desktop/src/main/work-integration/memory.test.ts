@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_WORK_MEMORY_ENTRIES } from "@zen/shared";
+import { MAX_WORK_MEMORY_ENTRIES } from "@vela/shared";
 
 const state = vi.hoisted(() => ({ db: null as Database.Database | null }));
 

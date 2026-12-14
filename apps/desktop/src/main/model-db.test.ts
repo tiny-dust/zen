@@ -36,6 +36,19 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); vi.clearAllMocks(); });
 
+describe("已启用模型选择", () => {
+  it("供应商或其全部模型停用时，跳过无效选择，不跨供应商复用同名模型", async () => {
+    db.prepare("INSERT INTO model_providers (id, name, protocol, base_url, enabled, created_at) VALUES ('p2', 'Other', 'openai-chat', 'https://example.invalid', 1, 2)").run();
+    await addModels({ providerId: "p1", models: [{ id: "shared", enabled: false }] });
+    await addModels({ providerId: "p2", models: [{ id: "alpha" }, { id: "shared" }] });
+    await expect(setSelection("p1", "shared")).resolves.toMatchObject({ providerId: "p2", modelId: "alpha" });
+    db.exec("UPDATE model_providers SET enabled = 0 WHERE id = 'p2'");
+    await expect(getSelection()).resolves.toMatchObject({ providerId: "p1", modelId: null });
+    db.exec("UPDATE model_providers SET enabled = 0");
+    await expect(getSelection()).resolves.toEqual({ providerId: null, modelId: null });
+  });
+});
+
 describe("addModels 批量导入（中转网关一键导入）", () => {
   it("整批写入并只选中首个新模型", async () => {
     const provider = await addModels({
@@ -59,7 +72,7 @@ describe("addModels 批量导入（中转网关一键导入）", () => {
     expect(provider.models.find((m) => m.id === "VW2TTQCH/deepseek-v4-flash")?.capabilities).toMatchObject({
       matched: "VW2TTQCH/deepseek-v4-flash",
     });
-    // 选中项解析到首个新模型（无显式选中时 getSelection 回退首个启用模型，与 addModel 语义一致）
+    // 选中项解析到首个启用的新模型。
     const selection = await getSelection();
     expect(selection).toMatchObject({ providerId: "p1", modelId: "VW2TTQCH/deepseek-v4-flash" });
   });

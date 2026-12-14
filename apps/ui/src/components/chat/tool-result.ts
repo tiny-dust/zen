@@ -1,6 +1,6 @@
 import type { ToolPart } from "./tool-part";
 
-import { isMcpAppOutput, isMcpToolName } from "@zen/shared";
+import { isMcpAppOutput, isMcpToolName } from "@vela/shared";
 
 import { i18n } from "@/locales";
 

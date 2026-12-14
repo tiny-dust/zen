@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { RemoteWorkMemoryDirectory, RemoteWorkMemoryEntry } from "@zen/shared";
+import type { RemoteWorkMemoryDirectory, RemoteWorkMemoryEntry } from "@vela/shared";
 import { IconPlus as Plus, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { computed, shallowRef, watch } from "vue";
 

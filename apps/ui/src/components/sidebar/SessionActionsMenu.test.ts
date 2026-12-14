@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import SessionActionsMenu from "@/components/sidebar/SessionActionsMenu.vue";
 import { i18n } from "@/locales";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 const base: SessionRecord = {
   id: "s-1",

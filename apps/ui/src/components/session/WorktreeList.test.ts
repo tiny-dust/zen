@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import WorktreeList from "@/components/session/WorktreeList.vue";
 
-import type { RepoWorktree } from "@zen/shared";
+import type { RepoWorktree } from "@vela/shared";
 import type { VueWrapper } from "@vue/test-utils";
 
 const gitStoreMock = vi.hoisted(() => ({
@@ -69,7 +69,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   git.removeWorktree.mockResolvedValue({ ok: true });
   shell.showInFolder.mockResolvedValue({ ok: true });
-  vi.stubGlobal("zen", { git, shell });
+  vi.stubGlobal("vela", { git, shell });
   stubWorktrees([
     wt(),
     wt({

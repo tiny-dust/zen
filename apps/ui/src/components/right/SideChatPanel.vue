@@ -31,7 +31,7 @@ import { useModelsStore } from "@/stores/models";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useSideChatStore } from "@/stores/side-chat";
 
-import type { SideChatMessage, SideChatModelRef } from "@zen/shared";
+import type { SideChatMessage, SideChatModelRef } from "@vela/shared";
 
 /**
  * 侧边对话面板：一条记录一个标签，消息 / 草稿 / 模型都在记录里独立落库。

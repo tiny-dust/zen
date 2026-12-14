@@ -20,6 +20,7 @@ it("saves explicit policy, dependency and health configuration", async () => {
     definition: { id: "auth", workspaceId: "workspace", workspaceRoot: "/workspace", repositoryPath: "/workspace/auth", name: "Auth", command: "node auth.js", ports: [3000], dependencies: ["db"], sourcePolicy: "codegen", trusted: true, health: { type: "tcp", port: 3000, timeoutMs: 1000 } },
   } });
   await wrapper.find("form").trigger("submit");
+  expect(() => structuredClone(wrapper.emitted("save")?.[0]?.[0])).not.toThrow();
   expect(wrapper.emitted("save")?.[0]?.[0]).toMatchObject({ repositoryPath: "/workspace/auth", dependencies: ["db"], sourcePolicy: "codegen", trusted: true, health: { type: "tcp", port: 3000, timeoutMs: 1000 } });
   wrapper.unmount();
 });

@@ -1,4 +1,4 @@
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 /**
  * 自动预规划（P）阶段的无进展上限。

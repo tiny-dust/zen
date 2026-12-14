@@ -1,6 +1,6 @@
-import { AgentSession, registerMcpRuntime } from "@zen/agent-core";
-import type { AgentSessionConfig } from "@zen/agent-core";
-import type { AgentStreamEvent } from "@zen/shared";
+import { AgentSession, registerMcpRuntime } from "@vela/agent-core";
+import type { AgentSessionConfig } from "@vela/agent-core";
+import type { AgentStreamEvent } from "@vela/shared";
 import { AgentRpc } from "./agent-rpc";
 import { createAgentFetch } from "./agent-fetch-bridge";
 import { AgentEventBuffer } from "./agent-event-buffer";

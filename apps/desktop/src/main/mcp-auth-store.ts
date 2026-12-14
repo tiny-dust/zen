@@ -1,8 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { refreshAccessToken } from "@zen/mcp-client";
-import type { McpOAuthRegistration, McpOAuthTokens } from "@zen/mcp-client";
+import { refreshAccessToken } from "@vela/mcp-client";
+import type { McpOAuthRegistration, McpOAuthTokens } from "@vela/mcp-client";
 
 import { decryptSecret, encryptSecret } from "./secret";
 import { zenRoot } from "./zen-dir";

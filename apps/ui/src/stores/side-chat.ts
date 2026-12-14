@@ -1,16 +1,16 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { ZenApi } from "@/types/zen-api";
+import type { VelaApi } from "@/types/zen-api";
 import type {
   SideChatMessage,
   SideChatModelRef,
   SideChatRecord,
   SideChatStreamEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 主进程桥：与 apps/desktop/src/preload/side-chat.ts、zen-api 的 sideChat 段一致 */
-type SideChatBridge = ZenApi["sideChat"];
+type SideChatBridge = VelaApi["sideChat"];
 
 /** 进行中的一轮：用户原文（主进程落库前） + 流式助手文本 + 失败原因 */
 export interface SideChatLive {
@@ -26,7 +26,7 @@ export interface SideChatSendResult {
 }
 
 function bridge(): SideChatBridge | null {
-  return window.zen?.sideChat ?? null;
+  return window.vela?.sideChat ?? null;
 }
 
 function message(err: unknown): string {
@@ -301,7 +301,7 @@ export const useSideChatStore = defineStore("sideChat", () => {
     const api = bridge();
     const body = text.trim();
     if (!api) {
-      return { ok: false, error: "window.zen.sideChat unavailable" };
+      return { ok: false, error: "window.vela.sideChat unavailable" };
     }
     if (!body) {
       return { ok: false };
@@ -386,7 +386,7 @@ export const useSideChatStore = defineStore("sideChat", () => {
   async function remove(id: string): Promise<SideChatSendResult> {
     const api = bridge();
     if (!api) {
-      return { ok: false, error: "window.zen.sideChat unavailable" };
+      return { ok: false, error: "window.vela.sideChat unavailable" };
     }
     try {
       const result = await api.remove(id);

@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ref } from "vue";
 
-import type { BrowserElementRef, SkillSummary } from "@zen/shared";
+import type { BrowserElementRef, SkillSummary } from "@vela/shared";
 
 import { createComposerDomain } from "@/stores/chat-composer";
 import { useAgentStore } from "@/stores/agent";

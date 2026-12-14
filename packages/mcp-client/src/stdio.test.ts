@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { McpStdioClient } from "./stdio";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 /**
  * 本地 stdio 传输（mock child_process）：

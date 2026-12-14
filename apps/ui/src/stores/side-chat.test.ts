@@ -9,7 +9,7 @@ import type {
   SideChatMessage,
   SideChatRecord,
   SideChatStreamEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 function makeRecord(id: string, sessionId = "s1", extra: Partial<SideChatRecord> = {}): SideChatRecord {
   return {
@@ -49,7 +49,7 @@ function stubZen(chats: SideChatRecord[] = []) {
     };
   });
 
-  (window as unknown as { zen: unknown }).zen = {
+  (window as unknown as { vela: unknown }).vela = {
     sideChat: { list, create, save, remove, setModel, send, stop, onStream },
   };
 

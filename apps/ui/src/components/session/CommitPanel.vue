@@ -69,7 +69,7 @@ async function ensureBranches() {
 
 /** 用当前选中模型分析变更并填充 commit message */
 async function generateMessage() {
-  const zen = window.zen;
+  const zen = window.vela;
   const root = gitStore.cwd();
   if (!zen?.git || !root || generating.value) {
     return;

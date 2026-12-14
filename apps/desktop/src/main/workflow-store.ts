@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import { validateWorkflow, workflowEffectKey } from "@zen/agent-core";
-import type { WorkflowEvent, WorkflowGraph, WorkflowJournal } from "@zen/agent-core";
+import { validateWorkflow, workflowEffectKey } from "@vela/agent-core";
+import type { WorkflowEvent, WorkflowGraph, WorkflowJournal } from "@vela/agent-core";
 
 import { getDb } from "./model-db-connection";
 

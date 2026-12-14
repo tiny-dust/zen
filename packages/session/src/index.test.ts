@@ -7,7 +7,7 @@ import { createSessionPlaceholder } from "./index";
  * 后续接入 better-sqlite3 落库时在此扩展。
  */
 
-describe("@zen/session 出口", () => {
+describe("@vela/session 出口", () => {
   it("createSessionPlaceholder 返回稳定占位串", () => {
     expect(createSessionPlaceholder()).toBe("session");
     expect(createSessionPlaceholder()).toBe(createSessionPlaceholder());

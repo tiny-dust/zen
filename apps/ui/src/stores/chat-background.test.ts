@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { AgentStreamEvent, ChatMessage } from "@zen/shared";
+import type { AgentStreamEvent, ChatMessage } from "@vela/shared";
 import { BackgroundTranscripts, mergeBackgroundTranscript } from "@/stores/chat-background";
 
 const SID = "session-a";
@@ -104,7 +104,16 @@ describe("BackgroundTranscripts", () => {
     ]);
   });
 
-  it("approval/ask/status 类事件不改消息", () => {
+  it("切走后后台问答继续写入旧会话，切回时可回看", () => {
+    const transcripts = new BackgroundTranscripts();
+    const question = { askId: "q", toolCallId: "t", question: "哪一端？", agentName: "测试", options: [], allowFreeText: true };
+    transcripts.stash(SID, [userMessage("检查")]);
+    transcripts.apply(SID, { type: "ask_user", sessionId: SID, question });
+    transcripts.apply(SID, { type: "ask_resolved", sessionId: SID, askId: "q", toolCallId: "t", answer: "桌面端" });
+    expect(transcripts.take(SID)?.[1]?.meta?.askHistory).toMatchObject([{ agentName: "测试", question: "哪一端？", answer: "桌面端" }]);
+  });
+
+  it("approval/status 类事件不改消息", () => {
     const transcripts = new BackgroundTranscripts();
     transcripts.stash(SID, [userMessage("等等")]);
     const before = transcripts.take(SID) ?? [];

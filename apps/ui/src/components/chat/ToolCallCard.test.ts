@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ToolCallCard from "@/components/chat/ToolCallCard.vue";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { ToolCallMessageMeta } from "@zen/shared";
+import type { ToolCallMessageMeta } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 

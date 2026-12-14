@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ComputerUseSessionState, ComputerUseState, CuaActionResult, CuaAppAction, CuaAppsResult, CuaAppState } from "@zen/shared";
+import type { ComputerUseSessionState, ComputerUseState, CuaActionResult, CuaAppAction, CuaAppsResult, CuaAppState } from "@vela/shared";
 
 export interface ComputerUseBackend {
   listApps(signal?: AbortSignal): Promise<CuaAppsResult>;

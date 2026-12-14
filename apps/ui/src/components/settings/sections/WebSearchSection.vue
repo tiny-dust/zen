@@ -9,14 +9,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-import type { WebSearchApiProviderId, WebSearchStatus } from "@zen/shared";
+import type { WebSearchApiProviderId, WebSearchStatus } from "@vela/shared";
 
 /** 网络搜索：供应商 API Key（key 只写不读回，未配置时走免登录抓取） */
 const { t } = useI18n();
 
 const WEB_SEARCH_PROVIDERS: WebSearchApiProviderId[] = ["tavily", "bocha", "serper"];
 
-const webSearchApi = window.zen?.agent;
+const webSearchApi = window.vela?.agent;
 const webSearchStatus = ref<WebSearchStatus | null>(null);
 const webSearchKeys = reactive<Record<WebSearchApiProviderId, string>>({
   tavily: "",

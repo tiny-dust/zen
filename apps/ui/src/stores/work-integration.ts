@@ -18,7 +18,7 @@ import type {
   WorkMemorySaveResult,
   WorkProjectSummary,
   WorkSchedule,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export type WorkRange = "today" | "week" | "all";
 
@@ -141,12 +141,12 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function refresh(): Promise<void> {
-    if (!window.zen?.workIntegration) {
+    if (!window.vela?.workIntegration) {
       return;
     }
     loading.value = true;
     try {
-      status.value = await window.zen.workIntegration.status();
+      status.value = await window.vela.workIntegration.status();
       await Promise.all([loadItems(), loadRuns(), loadMemory()]);
     } finally {
       loading.value = false;
@@ -154,27 +154,27 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function loadItems(): Promise<void> {
-    if (!window.zen?.workIntegration) {
+    if (!window.vela?.workIntegration) {
       return;
     }
-    items.value = await window.zen.workIntegration.listItems({
+    items.value = await window.vela.workIntegration.listItems({
       ...rangeBounds(range.value),
       status: itemFilter.value,
     });
   }
 
   async function loadRuns(): Promise<void> {
-    if (!window.zen?.workIntegration) {
+    if (!window.vela?.workIntegration) {
       return;
     }
-    runs.value = await window.zen.workIntegration.listRuns(50);
+    runs.value = await window.vela.workIntegration.listRuns(50);
   }
 
   async function loadMemory(): Promise<void> {
-    if (!window.zen?.workIntegration) {
+    if (!window.vela?.workIntegration) {
       return;
     }
-    memory.value = await window.zen.workIntegration.listMemory();
+    memory.value = await window.vela.workIntegration.listMemory();
   }
 
   async function setRange(next: WorkRange): Promise<void> {
@@ -188,10 +188,10 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function setSettings(patch: Partial<WorkIntegrationSettings>): Promise<void> {
-    if (!window.zen?.workIntegration) {
+    if (!window.vela?.workIntegration) {
       return;
     }
-    const next = await window.zen.workIntegration.setSettings(patch);
+    const next = await window.vela.workIntegration.setSettings(patch);
     if (status.value) {
       status.value = { ...status.value, settings: next };
     }
@@ -206,7 +206,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   async function setDocSources(
     next: WorkLinkSource[],
   ): Promise<{ ok: boolean; error?: DocSourcesError }> {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api) {
       return { ok: false };
     }
@@ -236,7 +236,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     next: WorkSchedule,
     intervalMinutes?: number,
   ): Promise<{ ok: boolean; error?: ScheduleError }> {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api) {
       return { ok: false };
     }
@@ -254,7 +254,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   async function checkExtractModel(
     input?: WorkExtractModelSelection,
   ): Promise<WorkExtractModelCheckResult | null> {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api) {
       return null;
     }
@@ -267,7 +267,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
    * - 失败保留原因码与后端 hint，且不写 loaded，下次进入仍会重试。
    */
   async function loadProjects(force = false): Promise<void> {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api || projectsLoading.value) {
       return;
     }
@@ -297,7 +297,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     nextKey: string | null,
     nextName: string | null = null,
   ): Promise<{ ok: boolean; error?: "invalid_input" | "invalid_url" | "invalid_project_key" }> {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api) {
       return { ok: false };
     }
@@ -309,13 +309,13 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function runNow(): Promise<void> {
-    if (!window.zen?.workIntegration || collecting.value) {
+    if (!window.vela?.workIntegration || collecting.value) {
       return;
     }
     collecting.value = true;
     error.value = "";
     try {
-      const result = await window.zen.workIntegration.runNow();
+      const result = await window.vela.workIntegration.runNow();
       if (!result.ok && result.error) {
         error.value = result.error;
       }
@@ -326,12 +326,12 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function setItemStatus(itemId: string, next: WorkItemStatus): Promise<void> {
-    await window.zen?.workIntegration.setItemStatus(itemId, next);
+    await window.vela?.workIntegration.setItemStatus(itemId, next);
     await Promise.all([loadItems(), refreshStatusOnly()]);
   }
 
   async function assignWorkspace(itemId: string, workspacePath: string): Promise<void> {
-    await window.zen?.workIntegration.assignWorkspace(itemId, workspacePath);
+    await window.vela?.workIntegration.assignWorkspace(itemId, workspacePath);
     await loadItems();
   }
 
@@ -340,26 +340,26 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
    * 页面据此给非阻断提示；失败原因码由页面翻译。
    */
   async function advance(itemId: string): Promise<WorkAdvanceOutcome> {
-    const result = (await window.zen?.workIntegration.advance(itemId)) ?? { ok: false };
+    const result = (await window.vela?.workIntegration.advance(itemId)) ?? { ok: false };
     await loadItems();
     return result;
   }
 
   /** 删除任务项（本地软删除，飞书原消息不动）；ok:false 表示不是本人任务或已失效 */
   async function deleteItem(itemId: string): Promise<boolean> {
-    const result = await window.zen?.workIntegration.deleteItem(itemId);
+    const result = await window.vela?.workIntegration.deleteItem(itemId);
     await Promise.all([loadItems(), refreshStatusOnly()]);
     return result?.ok ?? false;
   }
 
   /** 人工纠正分类：代码 / 日常 */
   async function setItemKind(itemId: string, kind: WorkItemKind): Promise<void> {
-    await window.zen?.workIntegration.setItemKind(itemId, kind);
+    await window.vela?.workIntegration.setItemKind(itemId, kind);
     await loadItems();
   }
 
   async function saveMemory(input: WorkIntegrationMemoryInput): Promise<WorkMemorySaveResult> {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api) {
       return { ok: false, error: "invalid_input" };
     }
@@ -369,7 +369,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function removeMemory(id: string): Promise<void> {
-    await window.zen?.workIntegration.removeMemory(id);
+    await window.vela?.workIntegration.removeMemory(id);
     await loadMemory();
   }
 
@@ -407,15 +407,15 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   }
 
   async function refreshStatusOnly(): Promise<void> {
-    if (!window.zen?.workIntegration) {
+    if (!window.vela?.workIntegration) {
       return;
     }
-    status.value = await window.zen.workIntegration.status();
+    status.value = await window.vela.workIntegration.status();
   }
 
   /** 订阅 main 侧广播；返回取消订阅函数 */
   function subscribe(): () => void {
-    const api = window.zen?.workIntegration;
+    const api = window.vela?.workIntegration;
     if (!api) {
       return () => {};
     }

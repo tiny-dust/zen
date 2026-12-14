@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { AgentDoneReason, AgentStreamEvent } from "@zen/shared";
+import type { AgentDoneReason, AgentStreamEvent } from "@vela/shared";
 
 import { currentLocale } from "./i18n";
 import { completeOnce } from "./model-api";

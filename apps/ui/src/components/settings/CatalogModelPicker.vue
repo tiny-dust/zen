@@ -15,7 +15,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useModelsStore } from "@/stores/models";
 
-import type { CatalogModel } from "@zen/shared";
+import type { CatalogModel } from "@vela/shared";
 
 const props = defineProps<{
   open: boolean;

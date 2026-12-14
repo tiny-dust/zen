@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type Database from "better-sqlite3";
 import { getDb } from "./model-db-connection";
+import { zenWorktreesRoot } from "./user-paths";
 import { getWorkspaceCoordinator, WorkspaceClaimConflict, WorkspaceCoordinator } from "./workspace-control";
 import { canonical, inside, overlaps, repoAt } from "./workspace-repository-state";
 import { discoverGitRepositories } from "./git-discovery";
@@ -479,17 +479,18 @@ export class AutomaticIsolationManager {
 }
 
 let manager: AutomaticIsolationManager | undefined;
+function getIsolationManager(): AutomaticIsolationManager {
+  return manager ??= new AutomaticIsolationManager(getWorkspaceCoordinator(), zenWorktreesRoot(), getDb());
+}
+
 export function createAutomaticMutationBridge(ownerId: string, workspaceRoot: string) {
-  manager ??= new AutomaticIsolationManager(getWorkspaceCoordinator(), join(homedir(), ".zen", "worktrees"), getDb());
-  return manager.bridge(ownerId, workspaceRoot);
+  return getIsolationManager().bridge(ownerId, workspaceRoot);
 }
 
 export function getSessionAutomaticMappings(ownerId: string): Array<{ source: string; target: string }> {
-  manager ??= new AutomaticIsolationManager(getWorkspaceCoordinator(), join(homedir(), ".zen", "worktrees"), getDb());
-  return manager.mappingsForOwner(ownerId);
+  return getIsolationManager().mappingsForOwner(ownerId);
 }
 
 export function getAutomaticWorkspaceStates(root: string): AutomaticWorkspaceState[] {
-  manager ??= new AutomaticIsolationManager(getWorkspaceCoordinator(), join(homedir(), ".zen", "worktrees"), getDb());
-  return manager.states(root);
+  return getIsolationManager().states(root);
 }

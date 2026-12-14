@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { ExpertTeam } from "@zen/shared";
-import { TEAM_MAX_MEMBERS, TEAM_MIN_MEMBERS } from "@zen/shared";
+import type { ExpertTeam } from "@vela/shared";
+import { TEAM_MAX_MEMBERS, TEAM_MIN_MEMBERS } from "@vela/shared";
 
 import { loadExperts } from "./expert-store";
 import { zenRoot } from "./zen-dir";

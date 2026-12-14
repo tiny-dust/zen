@@ -1,7 +1,7 @@
-import { ipcMain } from "electron";
-import { realpath, readFile, stat } from "node:fs/promises";
+import { BrowserWindow, ipcMain } from "electron";
+import { access, constants, realpath, readFile, stat } from "node:fs/promises";
 import { relative, isAbsolute, resolve, sep } from "node:path";
-import type { SessionRepositoryAction, WorkspaceActionResult, WorkspaceProjectOrganization } from "@zen/shared";
+import type { SessionRepositoryAction, WorkspaceActionResult, WorkspaceLocalService, WorkspaceOverview, WorkspaceProject, WorkspaceProjectOrganization, WorkspaceProjectPlugin } from "@vela/shared";
 import { readSessionRepositoryChanges, runSessionRepositoryAction } from "./session-repository-actions";
 import {
   getWorkspaceCoordinator,
@@ -18,16 +18,29 @@ import { resolveSessionWorktreeRoot } from "./session-worktree";
 import { getAutomaticWorkspaceStates } from "./workspace-auto-isolation";
 import { inside } from "./workspace-repository-state";
 import { installProjectPlugin, listProjectPlugins, removeProjectPlugin, scanWorkspaceProjectCatalog } from "./workspace-project-plugins";
+import { discoverWorkspaceLocalServices } from "./workspace-local-services";
 import { launchWorkspaceProjectCommand } from "./workspace-project-launch";
 import { getDb } from "./model-db-connection";
 import { readProjectOrganization, saveProjectOrganization } from "./workspace-project-organization";
-import type { WorkspaceProjectPlugin } from "@zen/shared";
+import { reconnectWorkspace } from "./workspace-reconnect";
+import { showOpenDialogSafe } from "./dialog-safe";
 
 async function rootOf(id: string): Promise<string> {
   if (typeof id !== "string") throw new Error("工作区无效");
   const root = getWorkspace(id)?.path;
   if (!root) throw new Error("工作区不存在或没有绑定目录");
-  return realpath(root);
+  try {
+    const path = await realpath(root);
+    if (!(await stat(path)).isDirectory()) throw new Error("WORKSPACE_DIRECTORY_MISSING");
+    // POSIX directory traversal also requires execute permission. Windows checks read access.
+    await access(path, process.platform === "win32" ? constants.R_OK : constants.R_OK | constants.X_OK);
+    return path;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") throw new Error("WORKSPACE_DIRECTORY_MISSING");
+    if (code === "EACCES" || code === "EPERM") throw new Error("WORKSPACE_DIRECTORY_DENIED");
+    throw error;
+  }
 }
 async function repoOf(workspaceId: string, path: string): Promise<string> {
   const canonical = await realpath(path);
@@ -58,23 +71,20 @@ async function result(
     };
   }
 }
-export async function readWorkspaceOverview(id: string, sessionId?: string) {
+export async function readWorkspaceOverview(id: string, sessionId?: string): Promise<WorkspaceOverview> {
   const root = await rootOf(id);
   const group = listWorkspaceGroups().find((item) => item.id === id);
-  if (
-    sessionId &&
-    !group?.sessions.some((session) => session.id === sessionId)
-  )
-    throw new Error("会话不属于工作区");
-  const executionRoot = sessionId
-    ? await resolveSessionWorktreeRoot(sessionId, root)
-    : null;
+  const sessions = (group?.sessions ?? []).map(({ id, title }) => ({ id, title }));
+  // Opening a draft or recovering from a stale selection only needs the session picker.
+  if (!sessionId) return { workspaceId: id, root, sessions, repositories: [], changes: [], isolations: [] };
+  if (!sessions.some(session => session.id === sessionId)) throw new Error("WORKSPACE_SESSION_UNAVAILABLE");
+  const executionRoot = await resolveSessionWorktreeRoot(sessionId, root);
   const overview = await getWorkspaceCoordinator().overview(
     id,
     executionRoot ?? root,
     sessionId,
   );
-  const isolations = getAutomaticWorkspaceStates(overview.root).filter(item => !sessionId || item.sessionId === sessionId);
+  const isolations = getAutomaticWorkspaceStates(overview.root).filter(item => item.sessionId === sessionId);
   overview.isolations = [];
   const changeIds = new Set(overview.changes.map(change => change.id));
   for (const isolation of isolations) {
@@ -105,15 +115,10 @@ export async function readWorkspaceOverview(id: string, sessionId?: string) {
     }
     if (hasChanges) overview.isolations.push(isolation);
   }
-  if (sessionId) {
-    const touched = new Set(overview.changes.map(change => change.repositoryId));
-    overview.repositories = overview.repositories.filter(repo => touched.has(repo.id));
-  }
+  const touched = new Set(overview.changes.map(change => change.repositoryId));
+  overview.repositories = overview.repositories.filter(repo => touched.has(repo.id));
   overview.changes.sort((a, b) => b.at - a.at);
-  overview.sessions = (group?.sessions ?? []).map(({ id, title }) => ({
-    id,
-    title,
-  }));
+  overview.sessions = sessions;
   return overview;
 }
 
@@ -121,6 +126,16 @@ export function registerWorkspaceManagementIpc(
   isSessionBusy: (id: string) => boolean = () => false,
   broadcast: (channel: string, payload: unknown) => void = () => {},
 ): void {
+  ipcMain.handle("workspace-management:directory", (_event, id: string) => rootOf(id));
+  ipcMain.handle("workspace-management:reconnect", (event, id: string, expectedPath: string) =>
+    reconnectWorkspace(id, expectedPath, async () => {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      const result = await showOpenDialogSafe(parent, {
+        title: "重新选择工作区所在目录",
+        properties: ["openDirectory"],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    }, isSessionBusy));
   ipcMain.handle("workspace-management:project-organization", async (_event, id: string) => {
     await rootOf(id);
     return readProjectOrganization(getDb(), id);
@@ -131,7 +146,25 @@ export function registerWorkspaceManagementIpc(
     if (saved.ok) broadcast("workspace-management:project-organization-changed", id);
     return saved;
   });
-  ipcMain.handle("workspace-management:projects", async (_event, id: string) => scanWorkspaceProjectCatalog(await rootOf(id)));
+  // Poll only listeners. Project paths must come from the host catalog for the current canonical root.
+  const catalogs = new Map<string, { root: string; projects: WorkspaceProject[]; pending?: Promise<WorkspaceLocalService[]> }>();
+  async function readCatalog(id: string, root: string) {
+    const scan = await scanWorkspaceProjectCatalog(root);
+    catalogs.delete(id);
+    if (catalogs.size >= 12) catalogs.delete(catalogs.keys().next().value!);
+    catalogs.set(id, { root, projects: scan.projects });
+    return scan;
+  }
+  ipcMain.handle("workspace-management:projects", async (_event, id: string) => readCatalog(id, await rootOf(id)));
+  ipcMain.handle("workspace-management:local-services", async (_event, id: string) => {
+    const root = await rootOf(id);
+    if (catalogs.get(id)?.root !== root) await readCatalog(id, root);
+    const catalog = catalogs.get(id);
+    if (!catalog || catalog.root !== root) return [];
+    catalog.pending ??= discoverWorkspaceLocalServices(catalog.projects).finally(() => { catalog.pending = undefined; });
+    const snapshot = await catalog.pending;
+    return catalogs.get(id) === catalog && await rootOf(id) === root ? snapshot : [];
+  });
   ipcMain.handle("workspace-management:project-plugins", () => listProjectPlugins());
   ipcMain.handle("workspace-management:install-project-plugin", (_event, plugin: WorkspaceProjectPlugin) => result(() => installProjectPlugin(plugin)));
   ipcMain.handle("workspace-management:remove-project-plugin", (_event, id: string) => result(() => removeProjectPlugin(id)));

@@ -1,5 +1,5 @@
 // chat store 的附属类型与纯函数：与 store 分离以控制单文件规模
-import type { ChatMessage, ChatTurn, ToolCallMessageMeta, ToolCallState } from "@zen/shared";
+import type { ChatMessage, ChatTurn, ToolCallMessageMeta, ToolCallState } from "@vela/shared";
 import { expandBrowserElementTokens } from "@/lib/browser-element";
 import type { ComposerElementMark } from "@/lib/browser-element";
 

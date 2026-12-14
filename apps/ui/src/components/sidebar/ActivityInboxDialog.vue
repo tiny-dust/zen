@@ -13,7 +13,7 @@ import { useSchedulerStore } from "@/stores/scheduler";
 import { useSessionStatusStore } from "@/stores/session-status";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { ScheduledTask, SessionRecord } from "@zen/shared";
+import type { ScheduledTask, SessionRecord } from "@vela/shared";
 
 const inbox = useActivityInboxStore();
 const scheduler = useSchedulerStore();

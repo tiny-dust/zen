@@ -1,4 +1,4 @@
-import type { ErrorReportKind } from "@zen/shared";
+import type { ErrorReportKind } from "@vela/shared";
 
 import { recordErrorReport } from "../error-reports";
 

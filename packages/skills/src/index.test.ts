@@ -8,6 +8,7 @@ import {
   builtinSkillDirs,
   listSkillFiles,
   listSkills,
+  prepareSkillContext,
   readSkillById,
   readSkillFile,
   readSkillPanel,
@@ -17,7 +18,7 @@ import {
 /**
  * 技能加载器（hermetic：mock homedir 指向临时 HOME）：
  * - scanSkillDir：根即技能 / 子目录技能 / dot 目录与文件跳过 / frontmatter 兜底与坏解析
- * - listSkills：按名去重（~/.zen > ~/.claude > ~/.agents > 自定义）、source/removable 标记
+ * - listSkills：按名去重（~/.vela > ~/.claude > ~/.agents > 自定义）、source/removable 标记
  * - readSkillById：绝对路径需在允许根内，按名/目录名解析，找不到返回 null
  */
 
@@ -36,11 +37,11 @@ function writeSkill(dir: string, frontmatter: string, body = "技能正文"): vo
 let extraRoot = "";
 
 beforeAll(() => {
-  fakeHome.path = mkdtempSync(join(tmpdir(), "zen-skills-home-"));
-  extraRoot = mkdtempSync(join(tmpdir(), "zen-skills-extra-"));
+  fakeHome.path = mkdtempSync(join(tmpdir(), "vela-skills-home-"));
+  extraRoot = mkdtempSync(join(tmpdir(), "vela-skills-extra-"));
 
-  // 三级内置目录：同名技能只保留 ~/.zen 的那个
-  writeSkill(join(fakeHome.path, ".zen", "skills", "zen-alpha"), "name: alpha\ndescription: 来自 zen");
+  // 三级内置目录：同名技能只保留 ~/.vela 的那个
+  writeSkill(join(fakeHome.path, ".vela", "skills", "vela-alpha"), "name: alpha\ndescription: 来自 vela");
   writeSkill(join(fakeHome.path, ".claude", "skills", "claude-alpha"), "name: alpha\ndescription: 来自 claude");
   writeSkill(join(fakeHome.path, ".agents", "skills", "agents-beta"), "name: beta\ndescription: 来自 agents");
   // 兼容目录根混入根级 SKILL.md（旧版 CLI 会这么落）时，子目录技能仍必须可见
@@ -66,7 +67,7 @@ afterAll(() => {
 describe("builtinSkillDirs", () => {
   it("返回 HOME 下的三个技能根目录", () => {
     expect(builtinSkillDirs()).toEqual([
-      join(fakeHome.path, ".zen", "skills"),
+      join(fakeHome.path, ".vela", "skills"),
       join(fakeHome.path, ".claude", "skills"),
       join(fakeHome.path, ".agents", "skills"),
     ]);
@@ -75,13 +76,14 @@ describe("builtinSkillDirs", () => {
 
 describe("scanSkillDir", () => {
   it("扫描 CLI 安装的目录链接，忽略断链", async () => {
-    const root = mkdtempSync(join(tmpdir(), "zen-skills-links-"));
+    const root = mkdtempSync(join(tmpdir(), "vela-skills-links-"));
     try {
       symlinkSync(join(extraRoot, "extra-gamma"), join(root, "linked"), "junction");
       symlinkSync(join(root, "missing"), join(root, "broken"), "junction");
       const skills = await scanSkillDir(root);
       expect(skills.map((skill) => skill.name)).toEqual(["gamma"]);
       expect(skills[0]?.dir).toBe(join(root, "linked"));
+      expect((await readSkillFile(join(root, "linked"), "SKILL.md", [root])).ok).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -93,7 +95,7 @@ describe("scanSkillDir", () => {
     expect((await readSkillFile(dir, "SKILL.md", [dir])).ok).toBe(true);
   });
   it("不存在或不是目录时返回 []", async () => {
-    await expect(scanSkillDir(join(tmpdir(), "zen-no-such-dir-xyz"))).resolves.toEqual([]);
+    await expect(scanSkillDir(join(tmpdir(), "vela-no-such-dir-xyz"))).resolves.toEqual([]);
     await expect(scanSkillDir(join(extraRoot, "plain.txt"))).resolves.toEqual([]);
   });
 
@@ -125,6 +127,19 @@ describe("scanSkillDir", () => {
     const skills = await scanSkillDir("~/.agents/skills");
     expect(skills.some((skill) => skill.name === "beta")).toBe(true);
   });
+
+  it("重复扫描只解析声明式元数据，忽略脚本格式和损坏的技能", async () => {
+    const root = join(fakeHome.path, "metadata");
+    writeSkill(join(root, "bad"), "name: [broken");
+    for (const language of ["js", "javascript", "json"]) {
+      const dir = join(root, language);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "SKILL.md"), `---${language}\n{"name":"${language}"}\n---\n# Body\n`);
+    }
+    for (let i = 0; i < 2; i++) {
+      expect((await scanSkillDir(root)).map(({ name }) => name)).toEqual(["json"]);
+    }
+  });
 });
 
 describe("listSkills", () => {
@@ -132,7 +147,7 @@ describe("listSkills", () => {
     const skills = await listSkills([extraRoot]);
     const alpha = skills.filter((skill) => skill.name === "alpha");
     expect(alpha).toHaveLength(1);
-    expect(alpha[0]?.id).toBe(join(fakeHome.path, ".zen", "skills", "zen-alpha"));
+    expect(alpha[0]?.id).toBe(join(fakeHome.path, ".vela", "skills", "vela-alpha"));
     expect(alpha[0]?.source).toBe("user");
     expect(alpha[0]?.removable).toBe(true);
     expect(alpha[0]?.disabled).toBe(false);
@@ -155,6 +170,37 @@ describe("listSkills", () => {
     expect(root?.dir).toBe(join(fakeHome.path, ".claude", "skills"));
     expect(root?.removable).toBe(false);
     expect(skills.some((skill) => skill.name === "delta")).toBe(true);
+  });
+});
+
+describe("prepareSkillContext", () => {
+  it("按明确的技能名匹配路由，目录别名不能抢占它", async () => {
+    const root = join(fakeHome.path, "router-test");
+    writeSkill(join(root, "skill-router"), "name: another", "目录别名");
+    writeSkill(join(root, "z-router"), "name: skill-router", "显式路由");
+    const { skillRouter, skills } = await prepareSkillContext([root, root]);
+    expect(skillRouter).toBe("显式路由");
+    expect(skills.filter((item) => item.name === "skill-router")).toEqual([
+      { id: join(root, "z-router"), name: "skill-router", description: "" },
+    ]);
+    expect((await readSkillById("skill-router", [root]))?.body).toBe("显式路由");
+  });
+
+  it("只允许手动点名的技能保留在选择器中，不注入自动清单或路由正文", async () => {
+    const root = join(fakeHome.path, "manual-test");
+    writeSkill(join(root, "router"), "name: skill-router\ndisable-model-invocation: true", "手动路由");
+    writeSkill(join(root, "manual"), 'name: only-me\ndisable-model-invocation: "true"');
+    writeSkill(join(root, "normal"), "name: normal\ndisable-model-invocation: false");
+    const { skillRouter, skills } = await prepareSkillContext([root]);
+    expect(skillRouter).toBe("");
+    expect(skills.map((item) => item.name)).not.toContain("skill-router");
+    expect(skills.map((item) => item.name)).not.toContain("only-me");
+    expect(skills.map((item) => item.name)).toContain("normal");
+    expect((await listSkills([root])).map((item) => item.name)).toContain("only-me");
+    expect((await readSkillById("only-me", [root]))?.body).toBe("技能正文");
+    const explicit = await prepareSkillContext([root], "请用 /skill:only-me，/skill:only-me 和 https://example.test/skill:other");
+    expect(explicit.explicitSkillNames).toEqual(["only-me"]);
+    expect((await readSkillById("only-me", [root], new Set(explicit.explicitSkillNames)))?.body).toBe("技能正文");
   });
 });
 
@@ -190,8 +236,30 @@ describe("readSkillById", () => {
 });
 
 describe("listSkillFiles", () => {
+  it("内部引用不跟随循环或越界的目录链接，面板也不读取越界内容", async () => {
+    const root = join(fakeHome.path, "links-test");
+    const dir = join(root, "demo");
+    const other = join(fakeHome.path, "other");
+    writeSkill(dir, "name: demo");
+    writeSkill(other, "name: other");
+    writeFileSync(join(other, "outside.html"), "<p>outside</p>");
+    writeFileSync(join(dir, "panel.json"), JSON.stringify({ version: 1, ui: "outside/outside.html" }));
+    symlinkSync(other, join(dir, "outside"), "junction");
+    symlinkSync(dir, join(dir, "loop"), "junction");
+    const paths = (await listSkillFiles(dir, [root])).map((file) => file.path);
+    expect(paths).toEqual(["SKILL.md", "panel.json"]);
+    expect((await readSkillFile(dir, "outside/outside.html", [root])).ok).toBe(false);
+    expect((await readSkillPanel(dir, [root]))?.html).toBeUndefined();
+    expect(await readSkillById(join(dir, "outside"), [root])).toBeNull();
+  });
+
+  it("空白搜索路径不授权工作目录", async () => {
+    const result = await readSkillFile(process.cwd(), "package.json", [""]);
+    expect(result.ok).toBe(false);
+  });
+
   it("递归枚举技能目录文件，SKILL.md 排最前，dot 目录跳过", async () => {
-    const dir = join(fakeHome.path, ".zen", "skills", "zen-alpha");
+    const dir = join(fakeHome.path, ".vela", "skills", "vela-alpha");
     mkdirSync(join(dir, "references"), { recursive: true });
     writeFileSync(join(dir, "references", "baseline.md"), "# 规范");
     writeFileSync(join(dir, ".gitignore"), "*");
@@ -207,7 +275,7 @@ describe("listSkillFiles", () => {
   it("不在允许根下的目录返回空", async () => {
     const outside = join(fakeHome.path, "root-only");
     await expect(listSkillFiles(outside, [extraRoot])).resolves.toEqual([]);
-    await expect(listSkillFiles(join(tmpdir(), "zen-no-such-dir-xyz"), [])).resolves.toEqual([]);
+    await expect(listSkillFiles(join(tmpdir(), "vela-no-such-dir-xyz"), [])).resolves.toEqual([]);
   });
 });
 
@@ -220,6 +288,15 @@ describe("readSkillFile", () => {
     expect(result.ok).toBe(true);
     expect(result.content).toContain("技能正文");
     expect(result.truncated).toBeFalsy();
+  });
+
+  it("大文件按字节截断，不读取超出预览范围的内容", async () => {
+    const size = 512 * 1024;
+    writeFileSync(join(gammaDir(), "large.md"), "a".repeat(size + 1) + "\0");
+    const result = await readSkillFile(gammaDir(), "large.md", [extraRoot]);
+    expect(result.ok).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.content?.length).toBe(size);
   });
 
   it("目录不在允许根内时拒绝", async () => {
@@ -250,7 +327,7 @@ describe("readSkillPanel", () => {
   let panelRoot = "";
 
   beforeAll(() => {
-    panelRoot = mkdtempSync(join(tmpdir(), "zen-skills-panel-"));
+    panelRoot = mkdtempSync(join(tmpdir(), "vela-skills-panel-"));
   });
 
   afterAll(() => {
@@ -376,6 +453,6 @@ describe("readSkillPanel", () => {
   it("目录不在白名单（或不存在）返回 null", async () => {
     const dir = writePanelDir("outside", { version: 1 });
     await expect(readSkillPanel(dir, [])).resolves.toBeNull();
-    await expect(readSkillPanel(join(tmpdir(), "zen-no-such-dir-xyz"), [panelRoot])).resolves.toBeNull();
+    await expect(readSkillPanel(join(tmpdir(), "vela-no-such-dir-xyz"), [panelRoot])).resolves.toBeNull();
   });
 });

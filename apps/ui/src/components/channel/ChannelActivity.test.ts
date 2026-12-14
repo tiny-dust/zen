@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { LarkChannelMessage } from "@zen/shared";
+import type { LarkChannelMessage } from "@vela/shared";
 
 import ChannelActivity from "./ChannelActivity.vue";
 import { channelActivity } from "./useChannelActivity";
@@ -23,7 +23,7 @@ function messageOf(chatId: string, text = "@Zen 看下这条构建失败"): Lark
 beforeEach(() => {
   channelActivity.dismissAll();
   handler = undefined;
-  (window as unknown as { zen: unknown }).zen = {
+  (window as unknown as { vela: unknown }).vela = {
     lark: {
       onChannelMessage: (next: (message: LarkChannelMessage) => void) => {
         handler = next;
@@ -37,7 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   channelActivity.dismissAll();
-  delete (window as unknown as { zen?: unknown }).zen;
+  delete (window as unknown as { vela?: unknown }).vela;
 });
 
 describe("ChannelActivity", () => {

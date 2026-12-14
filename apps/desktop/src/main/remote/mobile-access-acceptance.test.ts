@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentStreamEvent, WorkspaceGroup } from "@zen/shared";
+import type { AgentStreamEvent, WorkspaceGroup } from "@vela/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RemoteBridge, type RemoteCatalog, type RemoteDeps } from "./bridge";

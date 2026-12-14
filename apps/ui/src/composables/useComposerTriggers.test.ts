@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerTriggers } from "@/composables/useComposerTriggers";
 import { useAgentStore } from "@/stores/agent";
 
-import type { McpServerStatus } from "@zen/shared";
+import type { McpServerStatus } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 let value: string;
@@ -63,7 +63,7 @@ beforeEach(() => {
   });
   focus = vi.fn();
   listFiles = vi.fn().mockResolvedValue([]);
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     agent: { listSkills: vi.fn().mockResolvedValue([]) },
     mcp: { list: vi.fn().mockResolvedValue([]) },
     workspace: { listFiles, list: vi.fn().mockResolvedValue([]), readDir: vi.fn().mockResolvedValue([]) },
@@ -223,7 +223,7 @@ describe("useComposerTriggers # MCP 工具菜单", () => {
 describe("useComposerTriggers @ 菜单分类", () => {
   /** 覆盖 zen 上的 workspace / experts 桩：分类计数要真实数据 */
   function stubZen(patch: Record<string, unknown>) {
-    Object.assign(window.zen as unknown as Record<string, unknown>, patch);
+    Object.assign(window.vela as unknown as Record<string, unknown>, patch);
   }
 
   function press(key: string) {

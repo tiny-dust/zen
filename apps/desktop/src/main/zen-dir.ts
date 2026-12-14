@@ -1,20 +1,19 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { app } from "electron";
 
-import type { AgentSettings, BrowserSettings, CommandApprovalRule, McpServerConfig } from "@zen/shared";
-import { DEFAULT_AGENT_SETTINGS, DEFAULT_BROWSER_SETTINGS } from "@zen/shared";
+import type { AgentSettings, BrowserSettings, CommandApprovalRule, McpServerConfig } from "@vela/shared";
+import { DEFAULT_AGENT_SETTINGS, DEFAULT_BROWSER_SETTINGS, PERMISSION_MODES } from "@vela/shared";
+import { zenCacheRoot, zenRoot, zenSkillsRoot, zenWorktreesRoot } from "./user-paths";
+import { settingsWriteQueue, writeSettingsJson } from "./settings-storage";
 
 /**
- * ~/.zen 用户域目录（ADR-004）：技能、MCP、隔离区、agent 设置、本地加密密钥。
- * 凭据密文落 userData / SQLite，加密密钥为 ~/.zen/db/.secret-key（aes:v1，见 secret.ts）。
+ * ~/.vela 用户域目录（ADR-004）：技能、MCP、隔离区、agent 设置、本地加密密钥。
+ * 凭据密文落 userData / SQLite，加密密钥为 ~/.vela/db/.secret-key（aes:v1，见 secret.ts）。
  */
 
-export function zenRoot(): string {
-  return join(homedir(), ".zen");
-}
+export { zenCacheRoot, zenRoot, zenSkillsRoot, zenWorktreesRoot };
 
 export function zenConfigFile(): string {
   return join(zenRoot(), "config.json");
@@ -28,22 +27,9 @@ export function zenSandboxRoot(): string {
   return join(zenRoot(), "sandbox");
 }
 
-/** Git 会话工作树统一放在用户目录下，三平台均由 homedir/path 解析。 */
-export function zenWorktreesRoot(): string {
-  return join(zenRoot(), "worktrees");
-}
-
-export function zenCacheRoot(): string {
-  return join(zenRoot(), "cache");
-}
-
-/** 无项目会话的 Agent 工作目录：~/.zen/cache/sessions/<sessionId>（按会话隔离，不污染主目录） */
+/** 无项目会话的 Agent 工作目录：~/.vela/cache/sessions/<sessionId>（按会话隔离，不污染主目录） */
 export function sessionCacheDir(sessionId: string): string {
   return join(zenCacheRoot(), "sessions", sessionId);
-}
-
-export function zenSkillsRoot(): string {
-  return join(zenRoot(), "skills");
 }
 
 export function zenMemoryDir(): string {
@@ -55,7 +41,7 @@ export function zenImagesDir(): string {
   return join(zenRoot(), "images");
 }
 
-/** 应用域 userData（auth/settings/db），与 ~/.zen 分离 */
+/** 应用域 userData（auth/settings/db），与 ~/.vela 分离 */
 export function appDataDir(): string {
   return app.getPath("userData");
 }
@@ -64,12 +50,17 @@ async function ensureDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
 }
 
-async function readJson<T>(file: string, fallback: T): Promise<T> {
+const saveConfig = settingsWriteQueue();
+
+async function readConfig(forUpdate = false): Promise<Record<string, unknown>> {
+  await ensureDir(zenRoot());
   try {
-    const raw = await readFile(file, "utf8");
-    return { ...fallback, ...(JSON.parse(raw) as T) };
-  } catch {
-    return fallback;
+    const raw: unknown = JSON.parse(await readFile(zenConfigFile(), "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("无效配置");
+    return raw as Record<string, unknown>;
+  } catch (error) {
+    if (!forUpdate || (error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error("无法读取 config.json，已保留原文件。请检查格式和访问权限。", { cause: error });
   }
 }
 
@@ -85,11 +76,10 @@ export async function readMcpConfig(): Promise<{ servers: McpServerConfig[] }> {
 }
 
 export async function writeMcpConfig(servers: McpServerConfig[]): Promise<void> {
-  await ensureDir(zenRoot());
-  await writeFile(zenMcpFile(), JSON.stringify({ servers }, null, 2), "utf8");
+  await writeSettingsJson(zenMcpFile(), { servers });
 }
 
-/** ~/.zen 布局初始化；返回缺省 agent 配置（不覆盖已有 config.json） */
+/** 初始化 ~/.vela 目录，仅在 config.json 不存在时创建默认配置。 */
 export async function initZenDir(): Promise<void> {
   await Promise.all([
     ensureDir(zenRoot()),
@@ -99,9 +89,10 @@ export async function initZenDir(): Promise<void> {
     ensureDir(zenCacheRoot()),
     ensureDir(zenMemoryDir()),
   ]);
-  const existing = await readJson<Partial<AgentSettings>>(zenConfigFile(), {});
-  if (Object.keys(existing).length === 0) {
-    await writeFile(zenConfigFile(), JSON.stringify(DEFAULT_AGENT_SETTINGS, null, 2), "utf8");
+  try {
+    await writeFile(zenConfigFile(), JSON.stringify(DEFAULT_AGENT_SETTINGS, null, 2), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
 }
 
@@ -123,12 +114,18 @@ function sanitizeApprovalRules(rules: unknown): CommandApprovalRule[] {
     .map((item) => ({ pattern: item.pattern.trim(), decision: item.decision }));
 }
 
-export async function loadAgentSettings(): Promise<AgentSettings> {
-  await ensureDir(zenRoot());
-  const stored = await readJson<Partial<AgentSettings>>(zenConfigFile(), DEFAULT_AGENT_SETTINGS);
+function agentSettings(raw: Record<string, unknown>): AgentSettings {
+  // 只返回 Agent 字段。旧窗口保存快照时不能把 browser 或未来版本的数据带回写入。
+  const stored = Object.fromEntries(
+    Object.keys(DEFAULT_AGENT_SETTINGS).filter((key) => Object.hasOwn(raw, key)).map((key) => [key, raw[key]]),
+  ) as Partial<AgentSettings>;
   return {
     ...DEFAULT_AGENT_SETTINGS,
     ...stored,
+    permissionMode: PERMISSION_MODES.find((item) => item.id === stored.permissionMode)?.id ?? DEFAULT_AGENT_SETTINGS.permissionMode,
+    skillExtraPaths: Array.isArray(stored.skillExtraPaths)
+      ? stored.skillExtraPaths.filter((path) => typeof path === "string")
+      : [],
     prompt: { ...DEFAULT_AGENT_SETTINGS.prompt, ...stored.prompt },
     // 旧配置缺 quickCommands 等新字段时按默认补齐，避免 undefined 进网关
     larkBridge: { ...DEFAULT_AGENT_SETTINGS.larkBridge, ...stored.larkBridge },
@@ -138,46 +135,56 @@ export async function loadAgentSettings(): Promise<AgentSettings> {
   };
 }
 
-export async function saveAgentSettings(partial: Partial<AgentSettings>): Promise<AgentSettings> {
-  const current = await loadAgentSettings();
-  const next: AgentSettings = { ...current, ...partial };
-  await ensureDir(dirname(zenConfigFile()));
-  await writeFile(zenConfigFile(), JSON.stringify(next, null, 2), "utf8");
-  return next;
+export async function loadAgentSettings(): Promise<AgentSettings> {
+  return agentSettings(await readConfig());
+}
+
+export function saveAgentSettings(partial: Partial<AgentSettings>): Promise<AgentSettings> {
+  return saveConfig(async () => {
+    const raw = await readConfig(true);
+    const next = agentSettings({ ...raw, ...partial });
+    await writeSettingsJson(zenConfigFile(), { ...raw, ...next });
+    return next;
+  });
 }
 
 /** 读取内嵌浏览器设置（config.json 顶层 browser 字段，与 AgentSettings 互不影响） */
-export async function loadBrowserSettings(): Promise<BrowserSettings> {
-  await ensureDir(zenRoot());
-  const raw = await readJson<Record<string, unknown>>(zenConfigFile(), {});
+function browserSettings(raw: Record<string, unknown>): BrowserSettings {
   const browser = (raw["browser"] ?? {}) as Partial<BrowserSettings>;
   return {
     ...DEFAULT_BROWSER_SETTINGS,
     ...browser,
+    userAgent: typeof browser.userAgent === "string" ? browser.userAgent : DEFAULT_BROWSER_SETTINGS.userAgent,
+    zoomPercent: typeof browser.zoomPercent === "number" && Number.isFinite(browser.zoomPercent)
+      ? Math.min(300, Math.max(50, Math.round(browser.zoomPercent)))
+      : DEFAULT_BROWSER_SETTINGS.zoomPercent,
     autoFillPasswords: typeof browser.autoFillPasswords === "boolean"
       ? browser.autoFillPasswords
       : DEFAULT_BROWSER_SETTINGS.autoFillPasswords,
     // pipBounds 只接受合法几何，脏数据回退缺省（悬浮窗居中由主进程兜底）
     pipBounds:
       browser.pipBounds &&
-      typeof browser.pipBounds.x === "number" &&
-      typeof browser.pipBounds.y === "number" &&
-      (browser.pipBounds.width ?? 0) > 40 &&
-      (browser.pipBounds.height ?? 0) > 40
+      Number.isFinite(browser.pipBounds.x) &&
+      Number.isFinite(browser.pipBounds.y) &&
+      Number.isFinite(browser.pipBounds.width) && browser.pipBounds.width > 40 &&
+      Number.isFinite(browser.pipBounds.height) && browser.pipBounds.height > 40
         ? browser.pipBounds
         : null,
   };
 }
 
+export async function loadBrowserSettings(): Promise<BrowserSettings> {
+  return browserSettings(await readConfig());
+}
+
 /** 保存内嵌浏览器设置（合并写入，不影响 config.json 其它字段） */
-export async function saveBrowserSettings(
+export function saveBrowserSettings(
   partial: Partial<BrowserSettings>,
 ): Promise<BrowserSettings> {
-  const current = await loadBrowserSettings();
-  const next: BrowserSettings = { ...current, ...partial };
-  await ensureDir(dirname(zenConfigFile()));
-  const raw = await readJson<Record<string, unknown>>(zenConfigFile(), {});
-  raw["browser"] = next;
-  await writeFile(zenConfigFile(), JSON.stringify(raw, null, 2), "utf8");
-  return next;
+  return saveConfig(async () => {
+    const raw = await readConfig(true);
+    const next = browserSettings({ browser: { ...browserSettings(raw), ...partial } });
+    await writeSettingsJson(zenConfigFile(), { ...raw, browser: next });
+    return next;
+  });
 }

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useTerminalPanes } from "@/composables/useTerminalPanes";
 import { useTerminalStore } from "@/stores/terminal";
 
-import type { TerminalSessionInfo } from "@zen/shared";
+import type { TerminalSessionInfo } from "@vela/shared";
 
 /** 右侧终端与底部共享 PTY，各自持有独立的 xterm 画面。 */
 const terminalStore = useTerminalStore();
@@ -58,8 +58,8 @@ onMounted(async () => {
   terminalStore.bindEvents();
   await terminalStore.loadFont();
   if (unmounted) return;
-  if (window.zen?.terminal) {
-    ipcDataOff = window.zen.terminal.onData((event) => {
+  if (window.vela?.terminal) {
+    ipcDataOff = window.vela.terminal.onData((event) => {
       entries.get(event.sessionId)?.term.write(event.data);
     });
   }

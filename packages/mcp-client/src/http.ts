@@ -1,6 +1,6 @@
 import { consumeSseStream, McpBaseClient } from "./base";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 const ENDPOINT_TIMEOUT_MS = 10_000;
 
@@ -68,13 +68,13 @@ export class McpHttpClient extends McpBaseClient {
       await this.request("initialize", {
         protocolVersion: "2024-11-05",
         capabilities: {},
-        clientInfo: { name: "zen-desktop", version: "0.1.0" },
+        clientInfo: { name: "vela-desktop", version: "0.1.0" },
       });
     } else {
       await this.request("initialize", {
         protocolVersion: "2025-03-26",
         capabilities: {},
-        clientInfo: { name: "zen-desktop", version: "0.1.0" },
+        clientInfo: { name: "vela-desktop", version: "0.1.0" },
       });
     }
     this.notify("notifications/initialized", {});

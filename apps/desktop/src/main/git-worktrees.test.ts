@@ -48,7 +48,7 @@ import { registerGitQueryIpc } from "./git-ipc-query";
 import { registerGitWriteIpc } from "./git-ipc-write";
 import { findSessionIdByWorktreePath } from "./session-worktree";
 
-import type { RepoWorktree, WorktreeListResult } from "@zen/shared";
+import type { RepoWorktree, WorktreeListResult } from "@vela/shared";
 
 registerGitQueryIpc();
 registerGitWriteIpc();

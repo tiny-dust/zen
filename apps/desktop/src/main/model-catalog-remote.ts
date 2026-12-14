@@ -1,7 +1,7 @@
 import { CATALOG_VENDORS } from "./model-catalog-data";
 import { httpFetch } from "./http-fetch";
 
-import type { CatalogModel, ModelCapabilities } from "@zen/shared";
+import type { CatalogModel, ModelCapabilities } from "@vela/shared";
 
 /** models.dev 公开目录（https://models.dev/api.json），社区维护、实时反映上下文/能力/下架状态 */
 const MODELS_DEV_API = "https://models.dev/api.json";

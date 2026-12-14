@@ -10,7 +10,7 @@ import {
   repositoryId,
 } from "./workspace-repository-state";
 import type { RepoSnapshot } from "./workspace-repository-state";
-import type { WorkspaceOverview, WorkspaceChangeRecord } from "@zen/shared";
+import type { WorkspaceOverview, WorkspaceChangeRecord } from "@vela/shared";
 import { discoverGitRepositories } from "./git-discovery";
 import { execFileAsync } from "./git-exec";
 import type {
@@ -211,7 +211,7 @@ export class WorkspaceCoordinator {
       const poll = async () => {
         if (!this.tickets.has(token)) return;
         try {
-          const { probeAgentCommandPids } = await import("@zen/tools-terminal");
+          const { probeAgentCommandPids } = await import("@vela/tools-terminal");
           if (!(await probeAgentCommandPids(pendingPid, known)).length) {
             await this.finish(token, success);
             return;

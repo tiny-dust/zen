@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 async function makeRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "zen-fs-"));
+  const root = await mkdtemp(join(tmpdir(), "vela-fs-"));
   roots.push(root);
   return root;
 }
@@ -138,7 +138,7 @@ describe("workspace file snapshots", () => {
   it("allows paths outside the workspace via absolute form and ~ expansion", async () => {
     const root = await makeRoot();
     // 工作区外绝对路径：读/写/编辑/列目录全部放行
-    const outside = await mkdtemp(join(tmpdir(), "zen-fs-outside-"));
+    const outside = await mkdtemp(join(tmpdir(), "vela-fs-outside-"));
     roots.push(outside);
     await writeFile(join(outside, "notes.txt"), "outside content");
     const read = await readWorkspaceFile(root, join(outside, "notes.txt"));

@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import type { ManagedServiceDefinition } from "@vela/shared";
 import { managedServiceRuntimeIdentity } from "./managed-services-identity";
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });

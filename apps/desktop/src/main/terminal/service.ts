@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import type { IPty } from "@lydell/node-pty";
 import * as pty from "@lydell/node-pty";
 
-import { resolveDefaultShell } from "@zen/tools-terminal";
+import { resolveDefaultShell } from "@vela/tools-terminal";
 
 import type {
   PtyDataEvent,
@@ -17,7 +17,7 @@ import type {
   TerminalCreateResult,
   TerminalSessionInfo,
   TerminalShellInfo,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { resolveSessionWorktreeRoot } from "../session-worktree";
 import { getSession, getWorkspace } from "../workspace-db";

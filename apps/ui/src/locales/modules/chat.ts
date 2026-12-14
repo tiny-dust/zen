@@ -13,8 +13,10 @@ export default {
     kindAssistant: "回复",
     kindTools: "工具记录",
     locateMessage: "定位到消息：{label}",
-    startConversation: "开始一段对话",
-    startConversationHint: "在下方输入并发送，Agent 将流式回复。",
+    startConversation: "这次想做什么？",
+    startConversationHint: "可以从一个问题、一段代码或工作区里的文件开始。",
+    lineBreak: "Shift + Enter 换行",
+    acceptSuggestion: "Tab 填入建议",
     scrollToBottom: "滚到底部",
     loadEarlierMessages: "查看更早消息（还有 {n} 条）",
     /* 群聊讨论摘要卡（时间线内；状态/结论小节复用 shell.discussion.*） */
@@ -28,6 +30,7 @@ export default {
       collapse: "收起讨论：{topic}",
     },
     teamBoard: {
+      details: "详情", missing: "这场讨论暂时无法读取",
       title: "专家讨论", panelTitle: "专家讨论详情", experts: "专家及当前状态", rounds: "讨论轮次",
       meeting: "圆桌会议", collaboration: "Agent 团队协同画板", memberCount: "{count} 人", hubMeta: "{members} 名成员围桌讨论 · {posts} 条意见", history: "历史讨论记录", historyHint: "点击卡片在右侧打开详情",
       roundProgress: "第 {done}/{total} 轮", roundLabel: "第 {round} 轮", roundFinished: "本轮讨论结束", awaitingRound: "等待本轮发言",
@@ -150,6 +153,9 @@ export default {
     /* Agent 提问卡 */
     ask: {
       title: "Agent 提问",
+      yourAnswer: "你的答复",
+      deliveryFailed: "回答未送达，请重试",
+      unanswered: "未答复",
       prevQuestion: "上一问",
       nextQuestion: "下一问",
       progress: "问询进度",
@@ -418,7 +424,7 @@ export default {
       cache: "缓存命中 {rate}%",
       expand: "展开看板",
       collapse: "收起看板",
-      hint: "面板数据来自本会话实时统计；zen 没有模型价格表，不算 cost，也不判定代码复用率",
+      hint: "面板数据来自本会话实时统计；Vela 没有模型价格表，不算 cost，也不判定代码复用率",
       hide: "隐藏面板",
     },
 
@@ -435,6 +441,12 @@ export default {
     bubble: {
       running: "运行中",
       thinking: "正在思考",
+      activity: "思考与工具",
+      thoughts: "思考过程",
+      toolActivity: "工具记录",
+      toolCount: "{n} 次调用",
+      elapsed: "用时 {time}",
+      paused: "已暂停",
       pause: "暂停",
       pauseRun: "暂停运行",
       resumeRun: "继续运行",
@@ -497,19 +509,6 @@ export default {
       },
     },
 
-    /* 输入框上方的派发汇总条：当前会话所有子 Agent 的折叠/展开总览 */
-    delegationSummary: {
-      title: "已派发 {n}",
-      expand: "展开",
-      collapse: "收起",
-      counts: {
-        running: "执行中",
-        waiting: "待你回答",
-        done: "已完成",
-        failed: "失败",
-      },
-    },
-
     /* 思考块 / 本地图片（ai-elements） */
     reasoning: {
       thinking: "思考中…",
@@ -546,8 +545,10 @@ export default {
     kindAssistant: "Reply",
     kindTools: "Tools",
     locateMessage: "Go to message: {label}",
-    startConversation: "Start a conversation",
-    startConversationHint: "Type below and send — the agent will reply as it streams.",
+    startConversation: "What would you like to work on?",
+    startConversationHint: "Start with a question, a code snippet or a file from your workspace.",
+    lineBreak: "Shift + Enter for a new line",
+    acceptSuggestion: "Tab to accept the suggestion",
     scrollToBottom: "Scroll to bottom",
     loadEarlierMessages: "Show earlier messages ({n} remaining)",
     /* Discussion summary card in the timeline (status/conclusion labels reuse shell.discussion.*) */
@@ -561,6 +562,7 @@ export default {
       collapse: "Collapse discussion: {topic}",
     },
     teamBoard: {
+      details: "Details", missing: "This discussion is unavailable.",
       title: "Expert discussion", panelTitle: "Expert discussion details", experts: "Experts and status", rounds: "Discussion rounds",
       meeting: "Roundtable", collaboration: "Agent team collaboration", memberCount: "{count} members", hubMeta: "{members} members · {posts} contributions", history: "Discussion rounds", historyHint: "Open details in the side panel",
       roundProgress: "Round {done}/{total}", roundLabel: "Round {round}", roundFinished: "Round complete", awaitingRound: "Waiting for contributions",
@@ -683,6 +685,9 @@ export default {
     /* Ask user card */
     ask: {
       title: "Agent question",
+      yourAnswer: "Your reply",
+      deliveryFailed: "Could not send your reply. Try again.",
+      unanswered: "No reply",
       prevQuestion: "Previous question",
       nextQuestion: "Next question",
       progress: "Question progress",
@@ -954,7 +959,7 @@ export default {
       cache: "cache hit {rate}%",
       expand: "Expand band",
       collapse: "Collapse band",
-      hint: "Live stats for this session; zen has no price table, so no cost — and no code-reuse rate",
+      hint: "Live stats for this session; Vela has no price table, so no cost — and no code-reuse rate",
       hide: "Hide panel",
     },
 
@@ -971,6 +976,12 @@ export default {
     bubble: {
       running: "Running",
       thinking: "Thinking",
+      activity: "Reasoning and tools",
+      thoughts: "Reasoning",
+      toolActivity: "Tools",
+      toolCount: "1 call | {n} calls",
+      elapsed: "Worked for {time}",
+      paused: "Paused",
       pause: "Pause",
       pauseRun: "Pause run",
       resumeRun: "Resume run",
@@ -1032,19 +1043,6 @@ export default {
         done: "Completed",
         error: "Failed",
         cancelled: "Cancelled",
-      },
-    },
-
-    /* Dispatch summary above the composer: collapsed/expanded overview of this session's sub-agents */
-    delegationSummary: {
-      title: "{n} dispatched",
-      expand: "Expand",
-      collapse: "Collapse",
-      counts: {
-        running: "Running",
-        waiting: "Awaiting answer",
-        done: "Completed",
-        failed: "Failed",
       },
     },
 

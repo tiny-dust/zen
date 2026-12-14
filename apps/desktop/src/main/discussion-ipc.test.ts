@@ -2,8 +2,8 @@
 // 服务层整体 mock（这里只验证装配与穿透，编排行为见 discussion-service.test.ts）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DISCUSSION_UPDATED_CHANNEL } from "@zen/shared";
-import type { DiscussionSummary } from "@zen/shared";
+import { DISCUSSION_UPDATED_CHANNEL } from "@vela/shared";
+import type { DiscussionSummary } from "@vela/shared";
 
 const state = vi.hoisted(() => ({
   handlers: [] as Array<{ channel: string; fn: (...args: unknown[]) => unknown }>,

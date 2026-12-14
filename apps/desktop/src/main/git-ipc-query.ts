@@ -15,7 +15,7 @@ import type {
   GitPullRequest,
   GitStatus,
   WorktreeListResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const DIFF_LIMIT = 200 * 1024;
 const COMMIT_HASH_RE = /^[0-9a-f]{4,40}$/i;

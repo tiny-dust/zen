@@ -21,7 +21,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-async function makeRoot(prefix = "zen-img-"): Promise<string> {
+async function makeRoot(prefix = "vela-img-"): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix));
   roots.push(root);
   return root;
@@ -47,23 +47,23 @@ describe("inspectImageFile", () => {
     assert.equal(await readImageBase64(info.absolutePath), PNG.toString("base64"));
   });
 
-  it("allowedDirs 注入：截图缓存目录（默认 ~/.zen/cache/screenshots）内的图片放行", async () => {
+  it("allowedDirs 注入：截图缓存目录（默认 ~/.vela/cache/screenshots）内的图片放行", async () => {
     const root = await makeRoot();
     // 默认白名单只含工作区与真实截图目录；用注入目录模拟后者，避免写用户 cache
-    const screenshots = await makeRoot("zen-shots-");
-    await writeFile(join(screenshots, "zen-browser-1.png"), PNG);
+    const screenshots = await makeRoot("vela-shots-");
+    await writeFile(join(screenshots, "vela-browser-1.png"), PNG);
 
     await assert.rejects(
-      inspectImageFile(root, join(screenshots, "zen-browser-1.png")),
+      inspectImageFile(root, join(screenshots, "vela-browser-1.png")),
       /not_allowed_path/,
     );
-    const info = await inspectImageFile(root, join(screenshots, "zen-browser-1.png"), {
+    const info = await inspectImageFile(root, join(screenshots, "vela-browser-1.png"), {
       allowedDirs: [screenshots],
     });
     assert.equal(info.mediaType, "image/png");
     assert.equal(
       screenshotCacheDir(),
-      toSlashPath(join(homedir(), ".zen", "cache", "screenshots")),
+      toSlashPath(join(homedir(), ".vela", "cache", "screenshots")),
     );
   });
 
@@ -86,7 +86,7 @@ describe("inspectImageFile", () => {
 
   it("工作区外的绝对路径按 not_allowed_path 拒绝；缺失文件报 file not found", async () => {
     const root = await makeRoot();
-    const outside = await makeRoot("zen-img-outside-");
+    const outside = await makeRoot("vela-img-outside-");
     await writeFile(join(outside, "pic.png"), PNG);
     await assert.rejects(inspectImageFile(root, join(outside, "pic.png")), /not_allowed_path/);
     await assert.rejects(inspectImageFile(root, "missing.png"), /file not found/);

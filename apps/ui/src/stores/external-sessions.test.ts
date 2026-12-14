@@ -10,7 +10,7 @@ import type {
   ExternalRunRequest,
   ExternalSessionSummary,
   ExternalSessionTrace,
-} from "@zen/shared";
+} from "@vela/shared";
 
 function summary(id: string, client: ExternalSessionSummary["client"] = "claude"): ExternalSessionSummary {
   return {
@@ -72,7 +72,7 @@ function stubZen(options: StubOptions = {}) {
       return () => off(handler);
     },
   };
-  (window as unknown as { zen: unknown }).zen = { externalSessions: api };
+  (window as unknown as { vela: unknown }).vela = { externalSessions: api };
   function emit(event: ExternalRunEvent) {
     for (const handler of [...handlers]) {
       handler(event);

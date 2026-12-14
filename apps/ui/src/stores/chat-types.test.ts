@@ -7,7 +7,7 @@ import {
   estimateHistoryTokens,
   estimateTokens,
 } from "./chat-types";
-import type { BrowserElementRef, ChatMessage, ChatTurn } from "@zen/shared";
+import type { BrowserElementRef, ChatMessage, ChatTurn } from "@vela/shared";
 
 function turns(n: number): ChatTurn[] {
   const list: ChatTurn[] = [];

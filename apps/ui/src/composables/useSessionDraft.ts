@@ -22,7 +22,7 @@ export function useSessionDraft(state: SessionDraftSources, sessionId: Ref<strin
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function persistDraft() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || !sessionId.value) {
       return;
     }

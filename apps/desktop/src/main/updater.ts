@@ -5,7 +5,7 @@ import { loadAppSettings } from "./user-ipc";
 import { currentLocale, mainT } from "./i18n";
 import type { MainLocale } from "./i18n";
 
-import type { UpdateStatusInfo } from "@zen/shared";
+import type { UpdateStatusInfo } from "@vela/shared";
 
 const { autoUpdater } = electronUpdater;
 

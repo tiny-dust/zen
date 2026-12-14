@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 
-import type { WorkProjectSummary } from "@zen/shared";
+import type { WorkProjectSummary } from "@vela/shared";
 
 /**
  * 飞书项目（Meegle）CLI 调用层：只负责「怎么把 meegle 跑起来」与「失败怎么归因」。

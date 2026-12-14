@@ -1,7 +1,7 @@
 import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, relative, resolve } from "node:path";
 
-import type { GitRepository } from "@zen/shared";
+import type { GitRepository } from "@vela/shared";
 
 import { git } from "./git-exec";
 

@@ -1,7 +1,7 @@
 import { BrowserWindow } from "electron";
 import { join } from "node:path";
 
-import type { BrowserStatus } from "@zen/shared";
+import type { BrowserStatus } from "@vela/shared";
 
 import { saveBrowserSettings } from "../zen-dir";
 import { BrowserContentApi } from "./browser-content";
@@ -103,7 +103,7 @@ export class BrowserPipApi extends BrowserContentApi {
       backgroundColor: "#181818",
       title: "Vela 画中画",
       webPreferences: {
-        // 复用主窗口 preload：顶栏按钮经 window.zen.browser.pipExit/pipHide 走既有 IPC 通道
+        // 复用主窗口 preload：顶栏按钮经 window.vela.browser.pipExit/pipHide 走既有 IPC 通道
         preload: join(__dirname, "../preload/index.js"),
         sandbox: true,
         contextIsolation: true,
@@ -171,6 +171,6 @@ button:hover{background:#2e2e2e;color:#fff}
 <div id="spacer"></div>
 <button id="close" title="关闭悬浮窗，页面转入后台运行">关闭</button>
 </div><script>
-document.getElementById("back").addEventListener("click", function () { window.zen.browser.pipExit(); });
-document.getElementById("close").addEventListener("click", function () { window.zen.browser.pipHide(); });
+document.getElementById("back").addEventListener("click", function () { window.vela.browser.pipExit(); });
+document.getElementById("close").addEventListener("click", function () { window.vela.browser.pipHide(); });
 </script></body></html>`;

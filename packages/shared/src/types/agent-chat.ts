@@ -36,6 +36,26 @@ export interface ChatMessage {
   parts?: ChatMessagePart[];
 }
 
+/** 子 Agent 的问询没有对应的主会话工具分段。只将展示所需的问答随本轮保存。 */
+export interface ChatQuestion {
+  askId: string;
+  toolCallId: string;
+  question: string;
+  agentName?: string;
+  answer?: string;
+  partIndex: number;
+}
+
+export function getMessageQuestions(message: ChatMessage): ChatQuestion[] {
+  const records = message.meta?.askHistory;
+  if (!Array.isArray(records)) return [];
+  return records.filter((item): item is ChatQuestion => item != null &&
+    typeof item.askId === "string" && typeof item.toolCallId === "string" &&
+    typeof item.question === "string" && Number.isInteger(item.partIndex) && item.partIndex >= 0 &&
+    (item.agentName === undefined || typeof item.agentName === "string") &&
+    (item.answer === undefined || typeof item.answer === "string"));
+}
+
 /** 消息分段：思考块与正文按流式到达顺序交错，工具调用以行为呈现 */
 export type ChatMessagePart =
   | { type: "reasoning"; text: string; ms?: number; done?: boolean }
@@ -183,7 +203,7 @@ export function decodeChatMessageMeta(metaJson: string | null | undefined): Pick
 
 /** 空正文但有 run summary 时也要落库 */
 export function shouldPersistAssistantMessage(message: ChatMessage): boolean {
-  return Boolean(message.content || message.reasoning || message.parts?.length || getMessageRun(message));
+  return Boolean(message.content || message.reasoning || message.parts?.length || getMessageRun(message) || getMessageQuestions(message).length);
 }
 
 /** 从历史消息恢复最后一条 assistant 的 run summary */
@@ -212,6 +232,22 @@ export function applyStreamToMessage(message: ChatMessage, event: AgentStreamEve
     if (event.type === "delta") message.content += event.text;
     if (event.type === "reasoning_delta") message.reasoning = `${message.reasoning ?? ""}${event.text}`;
     if (event.type === "reasoning_end") message.reasoningMs = event.durationMs;
+  } else if (event.type === "ask_user") {
+    const history = getMessageQuestions(message);
+    const { askId, toolCallId, question, agentName } = event.question;
+    if (history.some(item => item.askId === askId)) return;
+    const tail = message.parts?.at(-1);
+    // 问询到达时切开正在输出的正文，让后续增量留在问答之后。
+    if (tail?.type === "text") tail.done = true;
+    history.push({ askId, toolCallId, question, agentName, partIndex: message.parts?.length ?? 0 });
+    message.meta = { ...message.meta, askHistory: history };
+  } else if (event.type === "ask_resolved") {
+    const history = getMessageQuestions(message);
+    const index = history.findIndex(item => item.askId === event.askId && item.toolCallId === event.toolCallId);
+    const record = history[index];
+    if (!record || record.answer !== undefined) return;
+    history[index] = { ...record, answer: event.answer };
+    message.meta = { ...message.meta, askHistory: history };
   } else if (event.type === "status") {
     run.status = event.status;
   } else if (event.type === "approval_request") {

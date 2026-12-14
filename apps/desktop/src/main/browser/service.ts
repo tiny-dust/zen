@@ -8,7 +8,7 @@ import type {
   BrowserSettings,
   BrowserStatus,
   BrowserViewBounds,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { BrowserAutofillApi } from "./browser-autofill";
 import { kernelLabels, withTimeout } from "./browser-utils";

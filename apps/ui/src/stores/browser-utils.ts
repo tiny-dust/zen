@@ -1,4 +1,4 @@
-import type { BrowserExtractResult, BrowserStatus } from "@zen/shared";
+import type { BrowserExtractResult, BrowserStatus } from "@vela/shared";
 
 export const emptyStatus = (): BrowserStatus => ({
   state: "stopped",

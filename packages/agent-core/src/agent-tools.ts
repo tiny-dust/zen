@@ -5,13 +5,13 @@ import { existsSync } from "node:fs";
 import { relative, isAbsolute, sep } from "node:path";
 import { z } from "zod";
 
-import { readSkillById } from "@zen/skills";
+import { readSkillById } from "@vela/skills";
 import {
   formatConsoleForPrompt,
   formatExtractForPrompt,
   formatPerformanceForPrompt,
   formatSnapshotForPrompt,
-} from "@zen/tools-browser";
+} from "@vela/tools-browser";
 import {
   editWorkspaceFile,
   listWorkspaceDir,
@@ -19,8 +19,8 @@ import {
   resolveWorkspacePath,
   searchWorkspaceFiles,
   writeWorkspaceFile,
-} from "@zen/tools-fs";
-import { resolveDefaultShell, terminateAgentCommands } from "@zen/tools-terminal";
+} from "@vela/tools-fs";
+import { resolveDefaultShell, terminateAgentCommands } from "@vela/tools-terminal";
 
 import type { ToolSet } from "ai";
 import type {
@@ -29,8 +29,8 @@ import type {
   AskUserQuestionEvent,
   McpAppToolOutput,
   TaskItem,
-} from "@zen/shared";
-import { isAskUserOptionPriority, MCP_TOOL_NAME_MAX, mcpToolWireName } from "@zen/shared";
+} from "@vela/shared";
+import { isAskUserOptionPriority, MCP_TOOL_NAME_MAX, mcpToolWireName } from "@vela/shared";
 import type { LockLabel, ResourceLock } from "./resource-lock";
 import type { AgentSessionConfig } from "./agent-config";
 import { createViewImageTool, protocolCarriesToolImages } from "./agent-image-tool";
@@ -64,6 +64,7 @@ export interface ToolHooks {
 }
 
 export interface ToolSetRuntime {
+  explicitSkillNames?: ReadonlySet<string>;
   resourceLock?: ResourceLock;
   ownerLabel?: string;
   multiAgentTools?: ToolSet;
@@ -127,6 +128,7 @@ export function buildToolSet(
 ): ToolSet {
   /** shell 环境快照来源：默认进程内缓存的真实快照，测试可注入（模拟永不 resolve） */
   const resolveShellEnv = runtime?.shellEnv ?? getShellEnvSnapshot;
+  const requestedSkills = runtime?.explicitSkillNames ?? new Set(config.explicitSkillNames);
 
   /**
    * 等锁可见性：排队时把工具进度写成 waiting-lock:<label>（带 waitingLock 字段），
@@ -674,14 +676,16 @@ export function buildToolSet(
     }),
     loadSkill: tool({
       description:
-        "Load the full instructions (SKILL.md body) of one listed skill. Call before following a skill's workflow.",
+        "Load SKILL.md for a matching listed skill or one explicitly requested by the user (e.g. /skill:name).",
       inputSchema: z.object({
         skillId: z
           .string()
           .describe('Skill name (e.g. "coder") or skill directory id from the available-skills list.'),
       }),
       execute: async ({ skillId }) => {
-        const found = await readSkillById(skillId, config.skillExtraPaths ?? []);
+        // 已列出的技能按目录直接读取，避免每次按名称调用都重扫全部技能。
+        const listed = config.skills?.find((skill) => skill.name === skillId.trim());
+        const found = await readSkillById(listed?.id ?? skillId, config.skillExtraPaths ?? [], requestedSkills);
         if (!found) {
           throw new Error(`skill not found or not allowed: ${skillId}`);
         }
@@ -714,7 +718,7 @@ export function buildToolSet(
               "risk review, competing approaches). Members only discuss — they cannot run tools or touch files — and " +
               "you get back a structured conclusion (consensus / disagreements / actions / open questions) that you " +
               "must integrate into the current task. Members must be enabled experts from the 【专家配置】 list " +
-              "(ids or names), 2–5 members, 3–5 rounds for complex work (default 3). Do not use it for simple or mechanical work; one " +
+              "(ids or names), 2–5 members, up to 5 adaptive rounds; stop early on clear consensus. Do not use it for simple or mechanical work; one " +
               "discussion can run per session at a time, and it can take minutes.",
             inputSchema: z.object({
               topic: z
@@ -735,7 +739,7 @@ export function buildToolSet(
                 .min(1)
                 .max(5)
                 .optional()
-                .describe("Discussion rounds, 1–5 (default 3); use 3–5 for complex team work."),
+                .describe("Maximum discussion rounds, 1–5 (default 5); clear consensus ends the discussion early."),
             }),
             execute: async ({ topic, memberIds, teamId, hostId, rounds }, { toolCallId, abortSignal }) => {
               const bridge = config.discussionBridge;
@@ -759,11 +763,12 @@ export function buildToolSet(
                 ...(hostId?.trim() ? { hostId: hostId.trim() } : {}),
                 ...(rounds ? { rounds } : {}),
                 }, abortSignal, (text) => emit({ type: "tool_progress", sessionId, event: { toolCallId, toolName: "discuss", message: text } }));
-                if (result.conclusion && (result.status === "completed" || result.status === "summarized_early")) {
+                if (result.conclusion?.consensus.some((item) => item.trim()) && (result.status === "completed" || result.status === "summarized_early")) {
                   const questions = result.conclusion.openQuestions.filter((item) => item.trim());
                   runtime?.onDiscussionState?.(questions.length ? "awaiting_answers" : "completed", questions);
                 } else {
                   runtime?.onDiscussionState?.("failed");
+                  return { ...result, ok: false, output: result.error || "团队讨论未形成有效共同结论；已有发言已保留，请重新总结或明确待确认问题" };
                 }
                 return result;
               } catch (error) {
@@ -781,7 +786,7 @@ export function buildToolSet(
               "Append one durable note to long-term memory (survives across sessions). " +
               "scope=device records device facts worth reusing (paths, tool locations, environment quirks); " +
               "scope=user records stable user preferences and working habits. " +
-              "Only save long-lived information — never one-off task details. " +
+              "Only save long-lived information. Do not store credentials, tokens or one-off task details. " +
               "For user habits, save when the user explicitly asks to remember, or states a clear durable preference.",
             inputSchema: z.object({
               scope: z
@@ -789,13 +794,15 @@ export function buildToolSet(
                 .describe("device = environment facts; user = user preferences/habits."),
               text: z
                 .string()
+                .trim()
+                .min(1)
                 .max(500)
                 .describe("One concise note (a single sentence or bullet)."),
               category: z
                 .enum(["project", "hardware", "env", "tool", "other"])
                 .optional()
                 .describe(
-                  "device scope only: group the note (project/hardware/env/tool/other). Omit to let Zen infer it.",
+                  "device scope only: group the note (project/hardware/env/tool/other). Omit to let Vela infer it.",
                 ),
             }),
             execute: async ({ scope, text, category }) => {
@@ -1013,7 +1020,7 @@ export function buildToolSet(
   if (browserBridge) {
     toolSet.browserStatus = tool({
       description:
-        "Get the product browser status (Electron WebContentsView + CDP). Shows Chromium version bundled with Zen (updates via app update), URL/title.",
+        "Get the product browser status (Electron WebContentsView + CDP). Shows Chromium version bundled with Vela (updates via app update), URL/title.",
       inputSchema: z.object({}),
       execute: async () => browserBridge.status(),
     });

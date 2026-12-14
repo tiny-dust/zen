@@ -48,7 +48,7 @@ export interface CustomTheme {
 /** 主题包内容 = 主题定义去掉 id */
 export type CustomThemePack = Omit<CustomTheme, "id">;
 
-/** Zen 允许被主题覆盖的 CSS 变量白名单：其它名字一律忽略，避免污染布局变量 */
+/** Vela 允许被主题覆盖的 CSS 变量白名单：其它名字一律忽略，避免污染布局变量 */
 export const ZEN_THEME_TOKENS = [
   "--color-bg",
   "--color-panel",
@@ -268,7 +268,7 @@ const rgbOver = (top: string, alpha: number, base: string): string => {
 };
 
 /**
- * 种子色 → Zen 的 CSS 变量。
+ * 种子色 → Vela 的 CSS 变量。
  * 先定底色，再让文字对会落上去的每种底都达标（正文 4.5:1），避免用户选了浅底浅字后完全读不到。
  */
 export function deriveZenTokens(
@@ -359,7 +359,7 @@ export const themeToPack = (def: CustomTheme): CustomThemePack => {
   return pack;
 };
 
-/** Zen token ↔ nomi token：导出时写成 nomi 的名字，导入时反查回 Zen 的名字 */
+/** Vela token ↔ nomi token：导出时写成 nomi 的名字，导入时反查回 Vela 的名字 */
 export const ZEN_TO_NOMI_TOKENS: Readonly<Record<string, string>> = {
   "--color-bg": "--cd-color-bg",
   "--color-panel": "--cd-color-surface",
@@ -390,7 +390,7 @@ export const ZEN_TO_NOMI_TOKENS: Readonly<Record<string, string>> = {
 };
 
 /**
- * 反向表必须显式写：多个 Zen 变量（panel / main-bg / composer-surface）共用同一个 nomi 名字，
+ * 反向表必须显式写：多个 Vela 变量（panel / main-bg / composer-surface）共用同一个 nomi 名字，
  * 用 Object.fromEntries 反推只会剩下最后一个，导入时就会落到奇怪的变量上。
  */
 const NOMI_TO_ZEN_TOKENS: Readonly<Record<string, string>> = {
@@ -411,7 +411,7 @@ const NOMI_TO_ZEN_TOKENS: Readonly<Record<string, string>> = {
   "--cd-color-accent": "--color-accent",
 };
 
-/** 导出用：Zen token 名换成 nomi 名（nomi 认得的才写出去） */
+/** 导出用：Vela token 名换成 nomi 名（nomi 认得的才写出去） */
 export function tokensToNomi(tokens: Record<string, string> | undefined): Record<string, string> | undefined {
   if (!tokens) {
     return undefined;
@@ -426,7 +426,7 @@ export function tokensToNomi(tokens: Record<string, string> | undefined): Record
   return Object.keys(out).length ? out : undefined;
 }
 
-/** 导入用：nomi 的 --cd-color-* 换回 Zen 的 --color-*；不认识的丢弃 */
+/** 导入用：nomi 的 --cd-color-* 换回 Vela 的 --color-*；不认识的丢弃 */
 export function tokensFromNomi(tokens: Record<string, string> | undefined): Record<string, string> | undefined {
   if (!tokens) {
     return undefined;
@@ -442,8 +442,8 @@ export function tokensFromNomi(tokens: Record<string, string> | undefined): Reco
 }
 
 /**
- * nomi 主题包 → Zen 字段：
- * - tokens / variants[].tokens 的 token 名换回 Zen；
+ * nomi 主题包 → Vela 字段：
+ * - tokens / variants[].tokens 的 token 名换回 Vela；
  * - background.image（包内文件名）→ id 占位，blur 保留，opacity 映射成 dim（0–0.9 遮罩强度）。
  */
 export function packFromNomi(raw: unknown): unknown {
@@ -480,7 +480,7 @@ export function packFromNomi(raw: unknown): unknown {
   return out;
 }
 
-/** Zen 主题包 → nomi 字段（导出用）：token 名换成 --cd-*，背景字段改成 image / opacity */
+/** Vela 主题包 → nomi 字段（导出用）：token 名换成 --cd-*，背景字段改成 image / opacity */
 export function packToNomi(pack: CustomThemePack, backgroundFile?: string): Record<string, unknown> {
   const variants: Record<string, unknown> = {};
   for (const [key, variant] of Object.entries(pack.variants ?? {})) {

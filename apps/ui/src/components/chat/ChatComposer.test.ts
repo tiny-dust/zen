@@ -10,19 +10,18 @@ import ChatComposer from "@/components/chat/ChatComposer.vue";
 import { hasOpenOverlayLayer } from "@/composables/useBrowserOverlayAutoGuard";
 import { setAppLocale } from "@/locales";
 import { useAgentStore } from "@/stores/agent";
-import { useAgentsStore } from "@/stores/agents";
 import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
 import { useSkillUsageStore } from "@/stores/skill-usage";
 
-import type { ProviderSummary } from "@zen/shared";
+import type { ProviderSummary } from "@vela/shared";
 
 const agentRun = vi.fn();
 const chatgptStatus = vi.fn();
 
-function stubZen() {
-  vi.stubGlobal("zen", {
+function stubVela() {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     models: { chatgptStatus: chatgptStatus.mockReset().mockResolvedValue({ loggedIn: false, expiresAt: 0 }) },
     agent: {
@@ -90,7 +89,6 @@ function composer(stubOverrides: Record<string, boolean> = {}) {
         ComposerBranchPicker: true,
         GoalChip: true,
         SkillUsageTags: true,
-        DelegationSummary: true,
         QueuedMessages: true,
         AskUserCard: true,
         ...stubOverrides,
@@ -110,7 +108,7 @@ function type(wrapper: ReturnType<typeof composer>, text: string) {
 
 beforeEach(() => {
   setActivePinia(createPinia());
-  stubZen();
+  stubVela();
   const models = useModelsStore();
   models.selection = { providerId: "p1", modelId: "m1" };
 });
@@ -205,6 +203,52 @@ describe("ChatComposer Fast", () => {
 });
 
 describe("ChatComposer 发送交互", () => {
+  it.each([["reference", "@"], ["skill", "/"], ["mcp", "#"]])("新会话入口 %s 调用真实选择器，保留草稿且不发送", async (action, prefix) => {
+    const wrapper = composer();
+    type(wrapper, "草稿");
+    await wrapper.vm.$nextTick();
+    const editor = wrapper.get(".composer-editor").element as HTMLElement;
+    editor.focus();
+    window.getSelection()?.collapse(editor, editor.childNodes.length);
+    const button = wrapper.get(`[data-quick-action="${action}"]`);
+    await button.trigger("pointerdown");
+    await button.trigger("click");
+    await flushPromises();
+    expect(useChatStore().input).toBe("草稿 " + prefix);
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(editor);
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("最窄工具栏收起团队开关，仍能从加号菜单切换", async () => {
+    let resize: () => void = () => undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: HTMLElement) {
+        if (!target.classList.contains("composer-toolbar")) return;
+        resize = () => this.callback([{
+          target, contentRect: new DOMRect(0, 0, 350, 32),
+          borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+        }], this);
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    const wrapper = composer();
+    await wrapper.vm.$nextTick();
+    resize();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-testid="team-collaboration-toggle"]').exists()).toBe(false);
+    expect(wrapper.get("model-picker-stub").attributes("compact")).toBe("false");
+    await wrapper.get('button[aria-label="添加文件和更多"]').trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    const item = document.body.querySelector<HTMLElement>('[role="menuitemcheckbox"]');
+    expect(item?.textContent).toContain("团队讨论");
+    item?.click();
+    await flushPromises();
+    expect(useChatStore().collaborationEnabled).toBe(true);
+  });
+
   it("加号菜单提供真实的文件、引用、技能与工具入口", async () => {
     const wrapper = composer();
     const plus = wrapper.get('button[aria-label="添加文件和更多"]');
@@ -219,7 +263,7 @@ describe("ChatComposer 发送交互", () => {
   });
 
   it("从加号菜单引用文件保留草稿与原插入位置，打开真实引用列表", async () => {
-    Object.assign(window.zen!.workspace, { listFiles: vi.fn().mockResolvedValue([{ name: "notes.ts", path: "notes.ts", isDir: false }]) });
+    Object.assign(window.vela!.workspace, { listFiles: vi.fn().mockResolvedValue([{ name: "notes.ts", path: "notes.ts", isDir: false }]) });
     const wrapper = composer();
     type(wrapper, "before after");
     const editor = wrapper.get(".composer-editor").element;
@@ -282,7 +326,7 @@ describe("ChatComposer 发送交互", () => {
   });
 
   it("上传文件保留正文，发送时仍携带附件元数据", async () => {
-    Object.assign(window.zen!, { pathForFile: () => "/work/notes.txt" });
+    Object.assign(window.vela!, { pathForFile: () => "/work/notes.txt" });
     const wrapper = composer();
     type(wrapper, "review this");
     const input = wrapper.get('input[type="file"]');
@@ -379,7 +423,7 @@ describe("ChatComposer 发送交互", () => {
       models: [{ id: "m1", name: "Reasoner", enabled: true }],
     };
     useModelsStore().providers = [provider];
-    Object.assign(window.zen!.models, {
+    Object.assign(window.vela!.models, {
       list: vi.fn().mockResolvedValue([provider]),
       selection: vi.fn().mockResolvedValue({ providerId: "p1", modelId: "m1" }),
     });
@@ -559,7 +603,7 @@ describe("ChatComposer 发送交互", () => {
 });
 
 // 计划模式的批准按钮不再是「点了就发送」：只把「批准执行」填进正文（可编辑、保留草稿与附件），
-// 由用户自己回车/点发送。指令字面量与 store/main 判定同源（@zen/shared PLAN_APPROVAL_MESSAGE）。
+// 由用户自己回车/点发送。指令字面量与 store/main 判定同源（@vela/shared PLAN_APPROVAL_MESSAGE）。
 describe("ChatComposer 计划批准填入正文", () => {
   const APPROVE = "批准执行";
   const imageAttachment = {
@@ -754,8 +798,8 @@ describe("ChatComposer 计划批准填入正文", () => {
   });
 });
 
-// 输入区顺序：提问卡 → 派发汇总 → 技能面板 / 语音 → 技能 tag → 输入面（引用 / 附件 / 正文）。
-// 汇总卡与 tag 行都放在输入区容器里（容器本身 flex-none 贴底），消息刷新不会把它们推走。
+// 输入区顺序：提问卡 → 技能面板 / 语音 → 技能 tag → 输入面（引用 / 附件 / 正文）。
+// tag 行放在输入区容器里（容器本身 flex-none 贴底），消息刷新不会把它推走。
 describe("ChatComposer 输入区顺序", () => {
   const TAGS_LABEL = "本会话已调用的技能与 MCP 服务";
   const imageAttachment = {
@@ -796,38 +840,5 @@ describe("ChatComposer 输入区顺序", () => {
     expect(wrapper.find(`[aria-label="${TAGS_LABEL}"]`).exists()).toBe(false);
     const shell = wrapper.get("[data-composer-shell]").element;
     expect(shell.contains(wrapper.get("[data-composer-attachments]").element)).toBe(true);
-  });
-
-  it("派发汇总卡挂在输入区顶部，排在附件区之前", async () => {
-    const wrapper = composer({ DelegationSummary: false });
-    const chat = useChatStore();
-    const agents = useAgentsStore();
-    agents.ensureSession(chat.sessionId);
-    agents.applySnapshot({
-      sessionId: chat.sessionId,
-      agents: [
-        {
-          id: "agent-1",
-          sessionId: chat.sessionId,
-          parentId: null,
-          name: "前端专家",
-          task: "接入派发汇总卡",
-          status: "running" as const,
-          dependsOn: [],
-          attempts: 1,
-          maxAttempts: 1,
-          log: [],
-        },
-      ],
-      concurrency: { limit: 2, running: 1 },
-    });
-    chat.attachments = [imageAttachment];
-    await wrapper.vm.$nextTick();
-
-    const summary = wrapper.get("[data-delegation-summary]").element;
-    const attachments = wrapper.get("[data-composer-attachments]").element;
-    expect(
-      summary.compareDocumentPosition(attachments) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
   });
 });

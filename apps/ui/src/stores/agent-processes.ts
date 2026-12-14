@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { AgentStreamEvent, ToolCallState, ToolProgressEvent } from "@zen/shared";
+import type { AgentStreamEvent, ToolCallState, ToolProgressEvent } from "@vela/shared";
 
 import { createSessionBuckets } from "@/stores/session-buckets";
 import { i18n } from "@/locales";

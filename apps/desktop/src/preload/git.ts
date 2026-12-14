@@ -13,7 +13,7 @@ import type {
   GitSyncResult,
   WorktreeListResult,
   WorktreeRemoveResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 补全类任务（commit message 等）显式指定的模型：优先于全局选中 */
 export interface GitCompletionModel {
@@ -47,7 +47,7 @@ export const gitApi = {
         stagedOnly?: boolean;
         model?: GitCompletionModel;
       },
-    ): Promise<{ ok: boolean; error?: string; output?: string; message?: string; aiNote?: string }> {
+    ): Promise<{ ok: boolean; error?: string; output?: string; message?: string; aiNote?: string; pushError?: string }> {
       return ipcRenderer.invoke("git:commit", cwd, message, files, options);
     },
     log(cwd?: string, ref?: string): Promise<GitLogEntry[]> {

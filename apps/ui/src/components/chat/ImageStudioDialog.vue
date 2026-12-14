@@ -14,8 +14,8 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
-import type { GeneratedImageRecord, ImageSize, ProviderSummary } from "@zen/shared";
-import { IMAGE_SIZES } from "@zen/shared";
+import type { GeneratedImageRecord, ImageSize, ProviderSummary } from "@vela/shared";
+import { IMAGE_SIZES } from "@vela/shared";
 
 /**
  * 生图 + 素材库弹层：
@@ -58,7 +58,7 @@ const selectedRecord = computed(() => records.value.find((item) => item.id === s
 
 async function loadModels() {
   try {
-    providers.value = (await window.zen!.models.list()) as ProviderSummary[];
+    providers.value = (await window.vela!.models.list()) as ProviderSummary[];
     if (!selection.value) {
       selection.value = models.value[0]?.value ?? "";
     }
@@ -71,7 +71,7 @@ async function loadPreview(id: string) {
   if (previews.value[id]) {
     return;
   }
-  const result = await window.zen!.images.read(id).catch(() => null);
+  const result = await window.vela!.images.read(id).catch(() => null);
   if (result?.ok && result.dataUrl) {
     previews.value = { ...previews.value, [id]: result.dataUrl };
   }
@@ -80,7 +80,7 @@ async function loadPreview(id: string) {
 async function loadLibrary() {
   loading.value = true;
   try {
-    records.value = await window.zen!.images.list();
+    records.value = await window.vela!.images.list();
     if (!selectedId.value || !records.value.some((item) => item.id === selectedId.value)) {
       selectedId.value = records.value[0]?.id ?? "";
     }
@@ -110,14 +110,14 @@ watch(
   () => props.open,
   (open) => {
     if (!open && generating.value) {
-      void window.zen!.images.cancel();
+      void window.vela!.images.cancel();
     }
   },
 );
 
 onUnmounted(() => {
   if (generating.value) {
-    void window.zen!.images.cancel();
+    void window.vela!.images.cancel();
   }
 });
 
@@ -133,7 +133,7 @@ async function onGenerate() {
   error.value = "";
   generating.value = true;
   try {
-    const result = await window.zen!.images.generate({ providerId, modelId, prompt: prompt.value, size: size.value });
+    const result = await window.vela!.images.generate({ providerId, modelId, prompt: prompt.value, size: size.value });
     if (!result.ok || !result.record) {
       error.value = result.error || t("chat.imageStudio.generateFailed");
       return;
@@ -150,7 +150,7 @@ async function onGenerate() {
 }
 
 async function onCancel() {
-  await window.zen!.images.cancel();
+  await window.vela!.images.cancel();
 }
 
 function onSelect(record: GeneratedImageRecord) {
@@ -165,7 +165,7 @@ async function onDelete(record: GeneratedImageRecord) {
     return;
   }
   confirmingId.value = "";
-  const result = await window.zen!.images.remove(record.id);
+  const result = await window.vela!.images.remove(record.id);
   if (!result.ok) {
     error.value = result.error || t("chat.imageStudio.deleteFailed");
     return;
@@ -250,7 +250,7 @@ function onInsert(record: GeneratedImageRecord) {
             />
             <span v-else class="text-[11px] text-[var(--color-dim)]">{{ t("chat.imageStudio.previewPending") }}</span>
           </div>
-          <p v-if="selectedRecord" class="m-0 line-clamp-2 text-[var(--font-size-xs)] text-[var(--color-mut)]">
+          <p v-if="selectedRecord" class="m-0 line-clamp-2 text-[length:var(--font-size-xs)] text-[var(--color-mut)]">
             {{ selectedRecord.prompt }}
           </p>
 

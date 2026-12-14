@@ -4,7 +4,7 @@
 
 ## 结论
 
-Zen 底子已在第一梯队：分支会话 / checkpoint / 审批 / 子 Agent / 任务面板 / 多 Provider / MCP+技能 / Lark 集成为独有优势。
+Vela 底子已在第一梯队：分支会话 / checkpoint / 审批 / 子 Agent / 任务面板 / 多 Provider / MCP+技能 / Lark 集成为独有优势。
 
 ## 缺口与规划（按价值排序）
 
@@ -14,7 +14,7 @@ Zen 底子已在第一梯队：分支会话 / checkpoint / 审批 / 子 Agent / 
 | P0 | 计划模式显式化（Interactive/Plan/Autopilot 会话级档位） | Copilot App/DimAgent/MiMo 标配 | ✅ 已实现（session mode 三档 + 批准执行） |
 | P1 | 运行中转向 steer（不打断插话） | 两家都有，成本低价值高 | ✅ 已实现（agent:steer 复用插入机制） |
 | P1 | 会话分享链接 / 手机配对远程接管 | MiMo `share*`、两家 `remote*` | ◐ 已实现单文件 HTML 导出；分享链接/远程接管未做 |
-| P1 | CLI / ACP 协议（终端驱动同一 agent） | DimAgent `dim` CLI | ✅ 已实现（zen-cli TCP 行协议） |
+| P1 | CLI / ACP 协议（终端驱动同一 agent） | DimAgent `dim` CLI | ✅ 已实现（vela-cli TCP 行协议） |
 | P2 | 语音输入（VAD+ASR）/ TTS | MiMo ten_vad.wasm | ✅ 已实现（三平台分支） |
 | P2 | MCP Apps 交互 UI（SEP-1865 已 Final） | 协议层最大增量 | ✅ 已实现（沙箱 iframe + postMessage 桥） |
 | P2 | 功能运行时按需分发（OCR/文档等不进主包） | DimAgent catalog 架构（主包 18MB） | ✅ 已实现（FeatureCatalog + probe） |

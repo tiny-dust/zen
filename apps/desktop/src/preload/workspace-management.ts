@@ -8,15 +8,20 @@ import type {
   SessionRepositoryActionResult,
   SessionRepositoryChange,
   WorkspaceProjectScan,
+  WorkspaceReconnectResult,
+  WorkspaceLocalService,
   WorkspaceProjectPlugin,
   WorkspaceProjectLaunchRequest,
   WorkspaceProjectLaunchResult,
   WorkspaceProjectOrganization,
   SaveProjectOrganizationResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export const workspaceManagementApi = {
   workspaceManagement: {
+    directory: (id: string): Promise<string> => ipcRenderer.invoke("workspace-management:directory", id),
+    reconnect: (id: string, expectedPath: string): Promise<WorkspaceReconnectResult> =>
+      ipcRenderer.invoke("workspace-management:reconnect", id, expectedPath),
     projectOrganization: (id: string): Promise<WorkspaceProjectOrganization> => ipcRenderer.invoke("workspace-management:project-organization", id),
     saveProjectOrganization: (id: string, organization: WorkspaceProjectOrganization): Promise<SaveProjectOrganizationResult> => ipcRenderer.invoke("workspace-management:save-project-organization", id, organization),
     onProjectOrganizationChange(handler: (workspaceId: string) => void) {
@@ -26,6 +31,7 @@ export const workspaceManagementApi = {
     },
     launchProjectCommand: (request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult> => ipcRenderer.invoke("workspace-management:launch-project-command", request),
     projects: (id: string): Promise<WorkspaceProjectScan> => ipcRenderer.invoke("workspace-management:projects", id),
+    localServices: (id: string): Promise<WorkspaceLocalService[]> => ipcRenderer.invoke("workspace-management:local-services", id),
     projectPlugins: (): Promise<WorkspaceProjectPlugin[]> => ipcRenderer.invoke("workspace-management:project-plugins"),
     installProjectPlugin: (plugin: WorkspaceProjectPlugin): Promise<WorkspaceActionResult> => ipcRenderer.invoke("workspace-management:install-project-plugin", plugin),
     removeProjectPlugin: (id: string): Promise<WorkspaceActionResult> => ipcRenderer.invoke("workspace-management:remove-project-plugin", id),

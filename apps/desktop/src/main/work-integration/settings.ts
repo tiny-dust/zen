@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { WorkDocSource, WorkIntegrationSettings } from "@zen/shared";
+import type { WorkDocSource, WorkIntegrationSettings } from "@vela/shared";
 import {
   DEFAULT_WORK_INTEGRATION_SETTINGS,
   DEFAULT_WORK_SCHEDULE,
@@ -18,7 +18,7 @@ import {
   parseWorkSchedule,
   WORK_DOC_SOURCE_MIN_INTERVAL_MINUTES,
   WORK_MIN_INTERVAL_MINUTES,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { zenRoot } from "../zen-dir";
 import { decodeProjectKeyFromUrl } from "./meegle";

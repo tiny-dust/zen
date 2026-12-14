@@ -1,4 +1,4 @@
-import type { AgentStreamEvent, AgentTranscriptEntry } from "@zen/shared";
+import type { AgentStreamEvent, AgentTranscriptEntry } from "@vela/shared";
 
 /**
  * DESIGN — 子 Agent 消息流收集器

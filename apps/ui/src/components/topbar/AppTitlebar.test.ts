@@ -19,7 +19,6 @@ function mountBar() {
         SessionSwitcher: true,
         SystemInfoButton: true,
         OpenWithButton: true,
-        TranscriptViewMenu: true,
         RightPanelTabs: true,
         WindowControls: true,
       },
@@ -81,7 +80,7 @@ describe("AppTitlebar 三段与下方分栏对齐", () => {
     const actions = wrapper.get('[data-zone="center-actions"]');
     // 左组贴内容区左边界：会话名可下拉
     expect(left.find("session-switcher-stub").exists()).toBe(true);
-    // 右组贴内容区右边界：新建/会话信息/在 App 打开/终端/转录视图
+    // 右组贴内容区右边界：新建/会话信息/在 App 打开/终端
     expect(actions.find(`button[aria-label="${t("shell.newChat")}"]`).exists()).toBe(true);
     expect(actions.find(`button[aria-label="${t("shell.terminal")}"]`).exists()).toBe(true);
 

@@ -26,7 +26,7 @@ import {
   MODEL_CHAT_ENDPOINTS,
   PROVIDER_PROTOCOLS,
   REASONING_EFFORTS,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import type {
   CatalogModel,
@@ -34,7 +34,7 @@ import type {
   ModelChatEndpoint,
   ProviderProtocol,
   ReasoningEffort,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const props = defineProps<{
   open: boolean;

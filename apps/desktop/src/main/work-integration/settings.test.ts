@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({ root: "" }));
 
 vi.mock("../zen-dir", () => ({ zenRoot: () => state.root }));
 
-import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
+import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@vela/shared";
 
 import {
   markDocSourceScanned,
@@ -190,12 +190,12 @@ describe("查询日期策略 accessDayPolicy", () => {
   });
 });
 
-import type { WorkDocSource } from "@zen/shared";
+import type { WorkDocSource } from "@vela/shared";
 import {
   MAX_WORK_DOC_SOURCES,
   normalizeWorkLinkUrl,
   normalizeWorkProjectUrl,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const doc = (patch: Partial<WorkDocSource> = {}): WorkDocSource => ({
   id: "l1",

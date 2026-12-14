@@ -19,7 +19,7 @@ vi.mock("./memory-conversations", () => ({
 import { mergeNotesIntoFacts } from "./memory-merge";
 import { readMemoryNotes, readUserMemory, writeDeviceMemory, writeUserMemory } from "./memory";
 
-import type { DeviceMemory } from "@zen/shared";
+import type { DeviceMemory } from "@vela/shared";
 
 beforeAll(() => {
   state.dir = mkdtempSync(join(tmpdir(), "zen-memory-merge-"));

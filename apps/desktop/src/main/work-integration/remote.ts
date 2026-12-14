@@ -1,4 +1,4 @@
-import type { RemoteWorkAutoAdvance } from "@zen/shared";
+import type { RemoteWorkAutoAdvance } from "@vela/shared";
 
 import { isCollecting } from "./collector";
 import { dayPolicyNoteOf } from "./legal-days";

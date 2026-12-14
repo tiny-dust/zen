@@ -5,7 +5,7 @@ import BrowserPanel from "@/components/right/BrowserPanel.vue";
 import { emptyStatus } from "@/stores/browser-utils";
 import { useBrowserStore } from "@/stores/browser";
 
-import type { BrowserStatus } from "@zen/shared";
+import type { BrowserStatus } from "@vela/shared";
 
 describe("BrowserPanel", () => {
   it("有最近标注时不显示底部卡片，仍保留标注入口", () => {
@@ -48,7 +48,7 @@ function diagStatus(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
 async function mountWithStatus(status: BrowserStatus) {
   const setVisible = vi.fn(async () => status);
   const reload = vi.fn(async () => ({ ok: true }));
-  (window as unknown as { zen: unknown }).zen = {
+  (window as unknown as { vela: unknown }).vela = {
     browser: {
       status: async () => status,
       ensureRunning: async () => status,

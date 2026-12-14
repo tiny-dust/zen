@@ -2,7 +2,7 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { DEFAULT_THEME_IMAGE, normalizeThemeImage } from "@zen/shared";
+import { DEFAULT_THEME_IMAGE, normalizeThemeImage } from "@vela/shared";
 
 import ChatBackground from "./ChatBackground.vue";
 

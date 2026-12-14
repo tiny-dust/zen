@@ -1,11 +1,11 @@
 {
-  "name": "@zen/tools-terminal",
+  "name": "@vela/tools-terminal",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
-    "@zen/shared": "workspace:*"
+    "@vela/shared": "workspace:*"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { useGitStore } from "@/stores/git";
 import { cn } from "@/lib/utils";
 
-import type { GitFileChange } from "@zen/shared";
+import type { GitFileChange } from "@vela/shared";
 import type { ChangeNode } from "@/components/right/panel-nodes";
 
 /** Git 面板「变更」分区（VS Code Source Control 语义）：

@@ -33,7 +33,7 @@ function stubZen() {
   sessionSnapshot.mockReset().mockResolvedValue(null);
   listRuns.mockReset().mockResolvedValue([]);
   list.mockReset().mockResolvedValue([]);
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     session: { snapshot: sessionSnapshot, create: vi.fn().mockResolvedValue({}) },
     workflow: {
       list,

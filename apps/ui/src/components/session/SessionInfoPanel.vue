@@ -12,10 +12,13 @@ import ServicesSection from "@/components/session/ServicesSection.vue";
 import TaskListSection from "@/components/session/TaskListSection.vue";
 import TeamDiscussionSection from "@/components/session/TeamDiscussionSection.vue";
 import { Button } from "@/components/ui/button";
+import WorkspaceContext from "@/components/workspace/WorkspaceContext.vue";
 import { countSessionTrace } from "@/lib/trace/document";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useLayoutStore } from "@/stores/layout";
+import { useSessionWorktreeStore } from "@/stores/session-worktree";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 withDefaults(
   defineProps<{
@@ -30,8 +33,11 @@ const { t } = useI18n();
 const chatStore = useChatStore();
 const rightPanel = useRightPanelStore();
 const { messages } = storeToRefs(chatStore);
+const workspaces = useWorkspaceStore();
+const worktrees = useSessionWorktreeStore();
+const workspace = computed(() => workspaces.groups.find(group => group.id === chatStore.sessionWorkspaceId && group.kind !== "common"));
+const executionPath = computed(() => worktrees.cwd(chatStore.sessionId, workspace.value?.path ?? undefined));
 
-/** 入口行：轮次数 · 工具调用数（与 Nomi 的「运行轨迹 N 轮 · M 工具」同构） */
 const traceCount = computed(() => countSessionTrace(messages.value));
 
 function openTrace() {
@@ -39,30 +45,32 @@ function openTrace() {
   useLayoutStore().infoOpen = false;
 }
 
-const listCls = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [scrollbar-width:thin]";
 </script>
 
 <template>
   <aside
-    :class="
-      embedded
-        ? 'flex min-w-0 flex-col bg-[var(--color-set-card)]'
-        : 'flex h-full min-w-0 flex-col overflow-hidden rounded-[var(--radius-lg)] bg-[var(--color-set-card)] p-2'
-    "
+    class="environment flex min-h-0 min-w-0 flex-col"
+    :class="{ 'h-full overflow-hidden': !embedded }"
     :aria-label="t('shell.sessionInfo')"
     data-select-text
   >
-    <div :class="embedded ? 'flex min-w-0 flex-col gap-3' : listCls">
+    <WorkspaceContext
+      v-if="workspace"
+      class="shrink-0 border-b border-[var(--color-line)] px-4 py-3"
+      :name="workspace.name"
+      :path="executionPath"
+    />
+    <div class="environment-sections" :class="{ 'min-h-0 flex-1 overflow-y-auto': !embedded }">
       <SessionChangesSection />
       <section class="flex min-w-0 flex-col" data-environment-section="trace">
         <Button
           variant="ghost"
-          class="h-7 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-1 text-[12px] font-medium leading-4 text-[var(--color-mut)] hover:bg-[var(--color-side-hover)]"
+          class="h-8 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-1 text-[13px] font-medium leading-5 text-[var(--color-txt-strong)] hover:bg-[var(--color-side-hover)]"
           @click="openTrace"
         >
-          <RouteIcon class="size-3.5 shrink-0" aria-hidden="true" />
+          <RouteIcon class="size-4 shrink-0 text-[var(--color-mut)]" aria-hidden="true" />
           <span class="shrink-0">{{ t("trace.sessionTraceRow") }}</span>
-          <span class="min-w-0 flex-1 truncate text-end text-[11px] font-normal text-[var(--color-dim)]">
+          <span class="min-w-0 flex-1 truncate text-end text-[12px] font-normal tabular-nums text-[var(--color-mut)]">
             {{ t("trace.sessionTraceSummary", { turns: traceCount.turns, tools: traceCount.tools }) }}
           </span>
           <IconChevronRight class="size-3.5 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
@@ -73,7 +81,14 @@ const listCls = "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [scrollbar-w
       <ServicesSection />
       <AgentsSection />
       <TeamDiscussionSection />
-      <EnvInfoSection />
     </div>
+    <EnvInfoSection />
   </aside>
 </template>
+
+<style scoped>
+.environment { container: environment / inline-size; }
+.environment-sections { padding-inline: 12px; scrollbar-width: thin; }
+.environment-sections > section { padding-block: 10px; }
+.environment-sections > section + section { border-top: 1px solid var(--color-line-soft); }
+</style>

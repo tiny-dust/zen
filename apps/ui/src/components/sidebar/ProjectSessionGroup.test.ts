@@ -11,7 +11,7 @@ import { useAgentServicesStore } from "@/stores/agent-services";
 import { useSessionStatusStore } from "@/stores/session-status";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { AgentServiceInfo, SessionRecord, WorkspaceGroup } from "@zen/shared";
+import type { AgentServiceInfo, SessionRecord, WorkspaceGroup } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 

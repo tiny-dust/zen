@@ -7,7 +7,7 @@ import { CODEX_CLIENT_VERSION } from "./codex-client-version";
 import { chatGptRequestTarget, completeOnce, completeVisionOnce, fetchModelsFromProvider, mapChatGptModels } from "./model-api";
 import { listProviders } from "./model-db";
 
-import type { ProviderSummary } from "@zen/shared";
+import type { ProviderSummary } from "@vela/shared";
 
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
 vi.mock("./model-catalog", () => ({ matchCatalogModel: () => ({ model: null }) }));

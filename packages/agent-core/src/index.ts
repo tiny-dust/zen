@@ -28,6 +28,7 @@ export type {
   MemoryAgentBridge,
   ServicesAgentBridge,
   AgentProviderCredentials,
+  AgentModelRuntime,
   AgentSessionConfig,
   DiscussionAgentBridge,
   DiscussionAgentInput,

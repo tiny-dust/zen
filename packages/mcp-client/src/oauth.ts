@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 /**
  * 远程 MCP 的 OAuth 2.1 浏览器授权（RFC 6750/8707/9728 + 动态客户端注册 + PKCE）：
@@ -133,7 +133,7 @@ async function registerClient(
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
-      client_name: "Zen",
+      client_name: "Vela",
       redirect_uris: [redirectUri],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
@@ -199,7 +199,7 @@ async function startCallbackServer(
     const page = (message: string): void => {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(
-        `<!doctype html><meta charset="utf-8"><title>Zen 授权</title>` +
+        `<!doctype html><meta charset="utf-8"><title>Vela 授权</title>` +
           `<body style="font-family:system-ui,sans-serif;background:#181818;color:#f4f4f5;` +
           `display:grid;place-items:center;height:100vh;margin:0"><p>${message}</p></body>`,
       );
@@ -211,17 +211,17 @@ async function startCallbackServer(
     }
     const authError = url.searchParams.get("error");
     if (authError) {
-      page("授权未完成，可以关闭此页面回到 Zen。");
+      page("授权未完成，可以关闭此页面回到 Vela。");
       finish(new Error(`授权失败：${authError}${url.searchParams.get("error_description") ?? ""}`));
       return;
     }
     const code = url.searchParams.get("code");
     if (!code || url.searchParams.get("state") !== state) {
-      page("回调参数无效，可以关闭此页面回到 Zen 重试。");
+      page("回调参数无效，可以关闭此页面回到 Vela 重试。");
       finish(new Error("授权回调缺少 code 或 state 校验失败"));
       return;
     }
-    page("授权完成，可以关闭此页面回到 Zen 继续。");
+    page("授权完成，可以关闭此页面回到 Vela 继续。");
     finish({ code });
   });
 

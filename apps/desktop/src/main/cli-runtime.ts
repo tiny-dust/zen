@@ -7,7 +7,7 @@ import { delimiter, join } from "node:path";
  * 只探测已安装的可执行文件，不安装、不读取登录凭据；执行权限显式映射用户选择。
  */
 
-import { isResumableCliRuntime, type CliRuntimeId, type ExternalAgentClient, type PermissionMode } from "@zen/shared";
+import { isResumableCliRuntime, type CliRuntimeId, type ExternalAgentClient, type PermissionMode } from "@vela/shared";
 
 import { startAcpRun, type AcpPermissionRequest } from "./cli-acp";
 import { cliExecutionEnv, cliSearchPath, stripAnsi } from "./cli-env";

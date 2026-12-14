@@ -29,17 +29,17 @@ const emit = defineEmits<{
   <div class="flex min-w-0 items-center gap-1">
     <Button
       variant="ghost"
-      class="flex h-auto min-h-7 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] px-1 text-left text-[12px] font-medium leading-4 text-[var(--color-mut)] hover:bg-transparent hover:text-[var(--color-txt)] dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-[var(--color-mut)]"
+      class="flex h-auto min-h-8 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] px-1 text-left text-[13px] font-medium leading-5 text-[var(--color-txt-strong)] aria-expanded:bg-transparent hover:bg-[var(--color-side-hover)] aria-expanded:hover:bg-[var(--color-side-hover)]"
       :aria-expanded="open"
       @click="emit('toggle')"
     >
-      <component :is="icon" class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-      <span class="min-w-0 flex-1">{{ title }}</span>
+      <component :is="icon" class="size-4 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate" :title="title">{{ title }}</span>
       <Tag
         v-if="count"
         size="compact"
         variant="secondary"
-        class="bg-[var(--color-chip-bg)] text-[var(--color-mut)]"
+        class="bg-[var(--color-sunken)] font-medium tabular-nums text-[var(--color-mut)]"
       >
         {{ count }}
       </Tag>

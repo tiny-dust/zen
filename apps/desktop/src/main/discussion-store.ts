@@ -5,7 +5,7 @@ import type {
   DiscussionPost,
   DiscussionRoundSummary,
   DiscussionStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 

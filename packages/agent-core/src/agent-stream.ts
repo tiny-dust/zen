@@ -1,4 +1,4 @@
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 import type { ToolLoopAgent } from "ai";
 
 import { riskForTool } from "./agent-approval";

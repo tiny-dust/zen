@@ -13,8 +13,9 @@ import type {
   TaskItem,
   ToolApprovalDecision,
   ToolCallState,
-} from "@zen/shared";
-import { readWorkspaceFile } from "@zen/tools-fs";
+} from "@vela/shared";
+import { readWorkspaceFile } from "@vela/tools-fs";
+import { explicitSkillNames } from "@vela/skills";
 import {
   buildProviderOptions,
   buildToolCallRepair,
@@ -287,6 +288,7 @@ export class AgentSession {
   private readonly permissionListeners = new Set<() => void>();
   private readonly agent: ToolLoopAgent;
   private messages: ModelMessage[] = [];
+  private readonly requestedSkills = new Set<string>();
   /**
    * history 里的 system 轮（如压缩摘要）不能进 messages：AI SDK v7 会抛
    * "System messages are not allowed in the prompt or messages fields"。
@@ -479,6 +481,7 @@ export class AgentSession {
       tools: withToolCacheBreakpoint(
         Object.fromEntries(Object.entries(buildToolSet(config.workspaceRoot, emit, config.sessionId, config, hooks, {
           resourceLock: this.resourceLock,
+          explicitSkillNames: this.requestedSkills,
           ownerLabel: config.ownerLabel ?? config.sessionId,
           multiAgentTools,
           onDiscussionState: (state, questions) => this.orchestrator?.setDiscussionState(state, questions),
@@ -754,7 +757,7 @@ export class AgentSession {
     };
   }
 
-  /** 启动并等待一个子 Agent；子会话不启用 multiAgent、不阻塞审批（smart→full） */
+  /** 启动并等待子 Agent；禁止再次派生，权限与审批继承父会话。 */
   private async runSubAgent(spec: {
     agentId: string;
     name: string;
@@ -772,13 +775,22 @@ export class AgentSession {
     if (spec.signal.aborted) {
       return { ok: false, text: "", error: "cancelled" };
     }
-    // 专家模型解析：同供应商只覆盖模型；跨供应商用 run 开始时解析的凭据快照整体切换供应商。
+    // 先按具体模型解析；同供应商的不同模型也可能要求不同协议。
     // 快照缺失（解析失败/未配置）时回落会话模型并留一行日志。
     const expertModel = spec.expert?.model;
+    const expertRuntime = expertModel ? this.config.modelOverrides?.find((runtime) =>
+      runtime.providerId === expertModel.providerId && runtime.model === expertModel.modelId) : undefined;
     let expertModelId: string | undefined;
     let expertProviderOverride: AgentProviderCredentials | undefined;
     if (expertModel) {
-      if (expertModel.providerId === this.config.providerId) {
+      if (expertRuntime) {
+        expertModelId = expertModel.modelId;
+        expertProviderOverride = expertRuntime;
+        spec.onLog(`使用专家模型：${expertModel.modelId}`);
+      } else if (this.config.modelOverrides) {
+        // 新宿主显式给了模型清单但该条未解析成功：不能把陌生模型发到父模型协议。
+        spec.onLog(`专家模型配置未就绪，已使用会话模型：${this.config.model}`);
+      } else if (expertModel.providerId === this.config.providerId) {
         expertModelId = expertModel.modelId;
       } else {
         expertProviderOverride = this.config.providerOverrides?.[expertModel.providerId];
@@ -814,6 +826,8 @@ export class AgentSession {
     const child = new AgentSession({
       ...this.config,
       sessionId: `${this.config.sessionId}::${spec.agentId}`,
+      // 子任务由模型生成，不能通过在任务里写入标签给自己授权。
+      explicitSkillNames: [...this.requestedSkills],
       multiAgent: false,
       // 子 Agent 继承父会话权限：专家能力对齐主 Agent，但不能绕过主 Agent 需要的审批
       permissionMode: this.permissionMode,
@@ -828,7 +842,15 @@ export class AgentSession {
       // 跨供应商：凭据整体切到专家供应商。modelFetch 绑定主供应商端点（worker 侧还会按
       // 主 baseUrl 校验目标），切供应商后必须清掉，否则请求会被桥接层拒掉。
       ...(expertProviderOverride && expertModel
-        ? { ...expertProviderOverride, providerId: expertModel.providerId, modelFetch: undefined }
+        ? { ...expertProviderOverride, providerId: expertModel.providerId,
+            authHeaders: expertProviderOverride.authHeaders,
+            chatgptPlan: expertProviderOverride.chatgptPlan === true,
+            reasoning: expertRuntime?.reasoning ?? false,
+            contextWindow: expertRuntime?.contextWindow,
+            // 同一授权端点仍可使用父侧token刷新桥，切协议/供应商则清掉绑定。
+            modelFetch: expertModel.providerId === this.config.providerId &&
+              expertProviderOverride.protocol === this.config.protocol && expertProviderOverride.baseUrl === this.config.baseUrl
+              ? this.config.modelFetch : undefined }
         : {}),
       // 顺序：子 Agent 职责前缀 → 专家角色段 → 父系统提示
       systemPrompt: [
@@ -995,6 +1017,10 @@ export class AgentSession {
     modelHistory?: PersistedModelHistory,
   ): Promise<void> {
     this.orchestrator?.beginUserTurn();
+    this.requestedSkills.clear();
+    for (const name of this.config.explicitSkillNames ?? explicitSkillNames(userMessage)) {
+      this.requestedSkills.add(name);
+    }
     // 跨轮回放优先：全量 ModelMessage（含工具调用/结果）与上一轮字节一致，
     // 前缀命中服务商 prompt 缓存；ChatTurn 仅作无持久化历史时的兜底（旧会话/分叉重发）。
     if (modelHistory && modelHistory.messages.length) {
@@ -1227,6 +1253,7 @@ export class AgentSession {
       }
     }
     // 2. 追加插入/转向消息（模型侧带最高优先级指令，原始文本保留）
+    for (const name of explicitSkillNames(text)) this.requestedSkills.add(name);
     this.messages.push({
       role: "user",
       content: steer ? steerUserContent(text) : insertUserContent(text),

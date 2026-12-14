@@ -2,13 +2,13 @@ import { ref } from "vue";
 
 import { i18n } from "@/locales";
 
-import type { AbilityProbe } from "@zen/shared";
+import type { AbilityProbe } from "@vela/shared";
 
 /**
  * 系统层能力四件套的渲染层状态（语音输入 / TTS / OCR）。
  * - probe 结果模块级缓存一次：多个组件（Composer 麦克风、消息朗读、附件 OCR）共享；
  * - 平台不支持时 supported=false，对应入口直接隐藏（安全降级，不崩）；
- * - window.zen 缺失（单测 stub）或 IPC 异常一律按「不支持」处理，绝不抛错进组件；
+ * - window.vela 缺失（单测 stub）或 IPC 异常一律按「不支持」处理，绝不抛错进组件；
  * - CUA 是 agent 工具域，无渲染层操作入口，此处不探测。
  */
 
@@ -57,7 +57,7 @@ let voiceInFlight = false;
 export async function cancelVoiceInput(): Promise<void> {
   voicePartialText.value = "";
   try {
-    await window.zen?.voice?.stop();
+    await window.vela?.voice?.stop();
   } catch {
     // 没有进行中的录音时 stop 会报错，忽略
   }
@@ -69,7 +69,7 @@ function ensureVoicePartialSubscription(): void {
     return;
   }
   voicePartialUnsub =
-    window.zen?.voice?.onPartial?.((text) => {
+    window.vela?.voice?.onPartial?.((text) => {
       voicePartialText.value = text;
     }) ?? null;
 }
@@ -79,7 +79,7 @@ export function useVoiceInput() {
   const recording = ref(false);
   const transcribing = ref(false);
 
-  void ensureProbe(voiceState, () => window.zen?.voice?.probe()).then((probe) => {
+  void ensureProbe(voiceState, () => window.vela?.voice?.probe()).then((probe) => {
     supported.value = probe.supported;
   });
 
@@ -99,7 +99,7 @@ export function useVoiceInput() {
   async function runToggle(): Promise<string | null> {
     if (!recording.value) {
       // locale = 当前界面语言：系统默认识别语言与用户口音不匹配时结果为空（macOS）
-      const started = await window.zen?.voice?.start(i18n.global.locale.value);
+      const started = await window.vela?.voice?.start(i18n.global.locale.value);
       if (!started?.ok) {
         throw new Error(started?.error ?? "无法开始录音");
       }
@@ -111,7 +111,7 @@ export function useVoiceInput() {
     recording.value = false;
     transcribing.value = true;
     try {
-      const result = await window.zen?.voice?.stop();
+      const result = await window.vela?.voice?.stop();
       if (!result?.ok) {
         throw new Error(result?.error ?? "语音识别失败");
       }
@@ -139,7 +139,7 @@ function ensureTtsEndSubscription(): void {
   if (ttsEndUnsub) {
     return;
   }
-  ttsEndUnsub = window.zen?.tts?.onEnded?.(() => {
+  ttsEndUnsub = window.vela?.tts?.onEnded?.(() => {
     speakingId.value = null;
   }) ?? null;
 }
@@ -148,7 +148,7 @@ export function useTts() {
   const supported = ref(false);
   ensureTtsEndSubscription();
 
-  void ensureProbe(ttsState, () => window.zen?.tts?.probe()).then((probe) => {
+  void ensureProbe(ttsState, () => window.vela?.tts?.probe()).then((probe) => {
     supported.value = probe.supported;
   });
 
@@ -158,15 +158,15 @@ export function useTts() {
       return;
     }
     if (speakingId.value === messageId) {
-      await window.zen?.tts?.stop();
+      await window.vela?.tts?.stop();
       speakingId.value = null;
       return;
     }
     if (speakingId.value != null) {
       // 切换朗读目标：先打断旧的
-      await window.zen?.tts?.stop();
+      await window.vela?.tts?.stop();
     }
-    const result = await window.zen?.tts?.speak(text);
+    const result = await window.vela?.tts?.speak(text);
     if (result?.ok) {
       speakingId.value = messageId;
     } else {
@@ -176,7 +176,7 @@ export function useTts() {
 
   function stop(): void {
     if (speakingId.value != null) {
-      void window.zen?.tts?.stop();
+      void window.vela?.tts?.stop();
       speakingId.value = null;
     }
   }
@@ -189,7 +189,7 @@ export function useOcr() {
   const supported = ref(false);
   const recognizing = ref(false);
 
-  void ensureProbe(ocrState, () => window.zen?.ocr?.probe()).then((probe) => {
+  void ensureProbe(ocrState, () => window.vela?.ocr?.probe()).then((probe) => {
     supported.value = probe.supported;
   });
 
@@ -197,7 +197,7 @@ export function useOcr() {
   async function recognize(imagePath: string): Promise<string> {
     recognizing.value = true;
     try {
-      const result = await window.zen?.ocr?.recognize(imagePath);
+      const result = await window.vela?.ocr?.recognize(imagePath);
       if (!result?.ok) {
         throw new Error(result?.error ?? "文字识别失败");
       }

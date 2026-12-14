@@ -1,13 +1,13 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TASK_AUTO_ARCHIVE_MS } from "@zen/shared";
+import { TASK_AUTO_ARCHIVE_MS } from "@vela/shared";
 
 import { TaskRuntime } from "./runtime";
 import { TaskStore } from "./store";
 
 import type { TaskExecutionHandle, TaskExecutorAdapter, TaskExecutorResult } from "./runtime";
-import type { Task } from "@zen/shared";
+import type { Task } from "@vela/shared";
 
 /** 让运行时里所有 await 链跑完（fake timers 下 setImmediate 也被替换，只能用微任务） */
 async function flush(): Promise<void> {

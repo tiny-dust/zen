@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSideChatHandlers, shutdownSideChatRuns } from "./side-chat-ipc";
 import { createSession, listWorkspaceGroups, renameSession, searchSessions } from "./workspace-db";
 
-import type { AgentSession } from "@zen/agent-core";
-import type { SideChatStreamEvent } from "@zen/shared";
+import type { AgentSession } from "@vela/agent-core";
+import type { SideChatStreamEvent } from "@vela/shared";
 
 type RunAgent = typeof import("./agent-runner").runAgentRequest;
 

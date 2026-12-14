@@ -11,7 +11,7 @@ it("confirms shared impact before restarting an instance and refreshes its outpu
   let restarted = false;
   let stopped = false;
   const instance = { id: "auth-instance", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace", name: "Auth", command: "node auth.js", status: "ready", ports: [3000], pids: [4], creatorSessionId: "one", consumers: ["one", "two"], output: "Old output", startedAt: 1, configurationKey: "v1" };
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }),
     list: async () => ({ ok: true, value: [{ ...instance, output: restarted ? "Restarted output" : "Old output" }] }),
     onChange: () => () => {},
@@ -40,7 +40,7 @@ it("confirms shared impact before restarting an instance and refreshes its outpu
 });
 it("keeps source version, shared consumers, cleanup failure and logs inspectable", async () => {
   pinia = createPinia(); setActivePinia(pinia);
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }),
     list: async () => ({ ok: true, value: [{ id: "auth-instance", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace/auth", cwd: "/workspace/auth", name: "Auth API", command: "node auth.js", status: "cleanup-unconfirmed", ports: [3000], pids: [4], creatorSessionId: "one", consumers: ["one", "two"], output: "Server log stays available", error: "Cleanup not confirmed", startedAt: 1, configurationKey: "v1", version: { branch: "auth-branch", head: "abcd123456", dirty: true } }] }), onChange: () => () => {},
   } });
@@ -61,7 +61,7 @@ it("requires explicit manual-stop confirmation before acknowledging an unknown r
   pinia = createPinia(); setActivePinia(pinia);
   let acknowledged = false;
   const old = { id: "unknown-instance", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace/auth", cwd: "/workspace/auth", name: "Old auth", command: "node auth.js", status: "unknown", ports: [], pids: [42], creatorSessionId: "one", consumers: [], output: "old log", startedAt: 1, configurationKey: "v1" };
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [{ ...old, status: acknowledged ? "exited" : "unknown" }] }), onChange: () => () => {},
     acknowledge: async ({ instanceId }: { instanceId: string }) => { if (instanceId !== "unknown-instance") throw new Error("Wrong instance"); acknowledged = true; return { ok: true, value: undefined }; },
   } });
@@ -82,7 +82,7 @@ it("keeps existing external services inspectable without process controls", asyn
   pinia = createPinia(); setActivePinia(pinia);
   const stop = vi.fn();
   const restart = vi.fn();
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }),
     list: async () => ({ ok: true, value: [{ id: "external", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace", name: "Auth", command: "node auth.js", ownership: "external", status: "ready", ports: [3000], pids: [4], creatorSessionId: "one", consumers: ["one", "two"], output: "Observed service output", startedAt: 1, configurationKey: "v1" }] }),
     onChange: () => () => {}, stop, restart,
@@ -105,11 +105,49 @@ it("keeps existing external services inspectable without process controls", asyn
 it("shows one service row after a restart replaces its exited generation", async () => {
   pinia = createPinia(); setActivePinia(pinia);
   const old = { id: "old", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace/FE", name: "Auth", command: "pnpm dev", status: "exited", ports: [], pids: [], creatorSessionId: "one", consumers: [], output: "", startedAt: 1, configurationKey: "v1" };
-  vi.stubGlobal("zen", { managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [old, { ...old, id: "new", startedAt: 2, status: "ready" }] }), onChange: () => () => {} } });
+  vi.stubGlobal("vela", { managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [old, { ...old, id: "new", startedAt: 2, status: "ready" }] }), onChange: () => () => {} } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [] }, global: { plugins: [pinia] } });
   await flushPromises();
   await wrapper.get('[data-testid="service-details-toggle"]').trigger("click");
   expect(wrapper.findAll("article")).toHaveLength(1);
   expect(wrapper.text()).toContain("就绪"); expect(wrapper.text()).not.toContain("已退出");
+  wrapper.unmount();
+});
+
+it("keeps managed logs, restart and stop in the matching project with no separate running list", async () => {
+  pinia = createPinia(); setActivePinia(pinia);
+  const project = { path: "/workspace/web", relativePath: "web", repositoryPath: "/workspace", name: "web",
+    pluginId: "vite", language: "TypeScript", framework: "Vite", icon: "node", commands: [{ name: "dev", command: "npm run dev" }] };
+  const instance = { id: "web", definitionId: "dev", workspaceId: "workspace", repositoryPath: "/workspace", cwd: project.path,
+    name: "Web server", command: "npm run dev", status: "ready", ports: [5173], pids: [4], creatorSessionId: "one",
+    consumers: ["one"], output: "App running", startedAt: 1, configurationKey: "v1" };
+  vi.stubGlobal("vela", {
+    workspaceManagement: { projects: async () => ({ projects: [project], truncated: false, scannedDirectories: 1 }), projectPlugins: async () => [] },
+    managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [instance] }) },
+  });
+  const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [] }, global: { plugins: [pinia] } });
+  await flushPromises();
+  expect(wrapper.find(".running-services").exists()).toBe(false);
+  expect(wrapper.findAll("[data-testid=service-details-toggle]")).toHaveLength(1);
+  const app = wrapper.get(".project-active");
+  await app.get("[data-testid=service-details-toggle]").trigger("click");
+  expect(app.text()).toContain("重启实例");
+  expect(app.text()).toContain("停止实例");
+  await app.findAll("button").find(button => button.text() === "实时输出")!.trigger("click");
+  expect(app.get("pre").text()).toBe("App running");
+  wrapper.unmount();
+});
+
+it("forwards a missing directory to the page once without duplicating its raw error", async () => {
+  pinia = createPinia(); setActivePinia(pinia);
+  const message = "Error invoking remote method 'workspace-management:projects': Error: WORKSPACE_DIRECTORY_MISSING";
+  vi.stubGlobal("vela", {
+    workspaceManagement: { projects: async () => { throw new Error(message); }, projectPlugins: async () => [] },
+    managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [] }) },
+  });
+  const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", sessionId: "one", repositories: [], sessions: [] }, global: { plugins: [pinia] } });
+  await flushPromises();
+  expect(wrapper.emitted("directory-error")).toEqual([[message]]);
+  expect(wrapper.text()).not.toContain("WORKSPACE_DIRECTORY_MISSING");
   wrapper.unmount();
 });

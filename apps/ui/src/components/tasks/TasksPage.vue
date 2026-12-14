@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { stageOf } from "@/lib/tasks";
 import { useTasksStore } from "@/stores/tasks";
 
-import type { Task, TaskStage } from "@zen/shared";
+import type { Task, TaskStage } from "@vela/shared";
 
 /**
  * 任务整页宿主（对齐 nomi 的 Tasks）：头部 → 阶段筛选/视图 → 列表或看板。

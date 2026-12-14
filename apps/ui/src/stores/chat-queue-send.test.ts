@@ -15,7 +15,7 @@ const agentInsert = vi.fn();
 const agentSteer = vi.fn();
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
@@ -91,7 +91,7 @@ describe("新会话 P/A 默认", () => {
 
     await chat.newTask();
     expect(chat.pairMode).toBe(true);
-    expect(window.zen?.session.setPairMode).not.toHaveBeenCalled();
+    expect(window.vela?.session.setPairMode).not.toHaveBeenCalled();
 
     await chat.newTask(undefined, false);
     expect(chat.pairMode).toBe(true);
@@ -99,7 +99,7 @@ describe("新会话 P/A 默认", () => {
     agentRun.mockResolvedValueOnce({ ok: true });
     chat.input = "单模型执行";
     await chat.send();
-    expect(window.zen?.session.setPairMode).toHaveBeenCalledWith(chat.sessionId, false);
+    expect(window.vela?.session.setPairMode).toHaveBeenCalledWith(chat.sessionId, false);
   });
 });
 
@@ -181,7 +181,7 @@ describe("运行中发送 = 排队编排", () => {
   it.each(["自动续发", "空闲点发送"])("%s 只发送队列内容，不截断历史或覆盖编辑草稿", async (action) => {
     vi.useFakeTimers();
     const chat = useChatStore();
-    const trimMessages = window.zen?.session.trimMessages;
+    const trimMessages = window.vela?.session.trimMessages;
     agentRun.mockResolvedValue({ ok: true });
 
     chat.input = "历史消息";
@@ -261,7 +261,7 @@ describe("运行中发送 = 排队编排", () => {
 
     chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
     await chat.send();
-    expect(window.zen?.session.trimMessages).not.toHaveBeenCalled();
+    expect(window.vela?.session.trimMessages).not.toHaveBeenCalled();
     expect(chat.messages[0]?.id).toBe(original.id);
     expect(agentRun).toHaveBeenLastCalledWith(expect.objectContaining({ userMessage: "排队的跟进" }));
   });
@@ -355,7 +355,7 @@ describe("运行中发送 = 排队编排", () => {
     chat.handleStreamEvent({ type: "done", sessionId: firstId, reason: "stop" });
 
     // 切回原会话：队列从暂存恢复，会话已不在运行
-    const zen = window.zen;
+    const zen = window.vela;
     (zen?.session.open as ReturnType<typeof vi.fn>).mockResolvedValue({
       session: { id: firstId, title: "T", workspaceId: null, draft: "", mode: "interactive" },
       messages: [],
@@ -586,7 +586,7 @@ describe("计划模式批准编排", () => {
     await chat.setSessionMode("autopilot");
     expect(chat.sessionMode).toBe("autopilot");
 
-    const zen = window.zen;
+    const zen = window.vela;
     expect(zen?.session.setMode).toHaveBeenCalledWith(chat.sessionId, "autopilot");
   });
 });

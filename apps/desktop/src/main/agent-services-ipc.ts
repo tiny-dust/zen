@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
 
-import type { AgentServiceInfo } from "@zen/shared";
+import type { AgentServiceInfo } from "@vela/shared";
 import type { AgentServicesRegistry } from "./agent-services";
 import { readProcessStats } from "./process-stats";
 

@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { AppSettings } from "@zen/shared";
+import type { AppSettings } from "@vela/shared";
 
 export const settingsApi = {
   settings: {

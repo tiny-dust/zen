@@ -21,7 +21,7 @@ import { Tag } from "@/components/ui/tag";
   import { useSessionStatusStore } from "@/stores/session-status";
   import { useWorkspaceStore } from "@/stores/workspace";
 
-  import type { SessionRecord, WorkspaceGroup } from "@zen/shared";
+  import type { SessionRecord, WorkspaceGroup } from "@vela/shared";
 
   const props = defineProps<{
     group: WorkspaceGroup;
@@ -159,7 +159,7 @@ import { Tag } from "@/components/ui/tag";
 </script>
 
 <template>
-  <div class="px-2 pb-0.5">
+  <div class="session-group px-2 pb-0.5">
     <ContextMenu>
       <ContextMenuTrigger as-child>
         <div
@@ -185,7 +185,7 @@ import { Tag } from "@/components/ui/tag";
                 class="size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
                 :class="open ? '' : '-rotate-90'" aria-hidden="true" />
               <Folder class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate text-[12px] font-medium">{{ group.name }}</span>
+              <span class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-mut)]" :title="group.name">{{ group.name }}</span>
             </template>
           </Button>
           <Tag size="compact" variant="secondary" v-if="collapsedServiceCount > 0"
@@ -316,7 +316,7 @@ import { Tag } from "@/components/ui/tag";
           {{ t("sidebar.batchExit") }}
         </Button>
       </div>
-      <div class="flex flex-col gap-0.5" :class="[isZone ? 'pl-3' : 'pl-5', truncated && 'session-list-fade']">
+      <div class="flex flex-col gap-0.5" :class="[isZone ? 'pl-1' : 'pl-2', truncated && 'session-list-fade']">
         <SessionRow v-for="session in shownSessions" :key="session.id" :session="session"
           :active="activeSessionId === session.id" :batch-mode="batchMode"
           :selected="selectedIds.has(session.id)" @open="emit('open', session)" @pin="emit('pin', session)"
@@ -351,4 +351,11 @@ import { Tag } from "@/components/ui/tag";
     mask-image: linear-gradient(to bottom, var(--color-side) calc(100% - 26px), transparent);
     -webkit-mask-image: linear-gradient(to bottom, var(--color-side) calc(100% - 26px), transparent);
   }
+</style>
+
+<style scoped>
+.session-group { container: sessions / inline-size; }
+@container sessions (max-width: 208px) {
+  .session-group :deep(.session-time) { display: none; }
+}
 </style>

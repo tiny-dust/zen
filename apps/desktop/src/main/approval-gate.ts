@@ -1,6 +1,6 @@
 import { completeOnce } from "./model-api";
 
-import type { AgentSettings, CommandApprovalRule } from "@zen/shared";
+import type { AgentSettings, CommandApprovalRule } from "@vela/shared";
 
 /**
  * 自动审批闸（接 agent-core 的 AgentSessionConfig.approvalGate）：
@@ -135,7 +135,7 @@ async function reviewWithAssistant(
   try {
     const text = await completeOnce(prompt, {
       system:
-        "你是 Zen 桌面端的命令安全审查器。判断给定的工具调用能否自动放行执行。保持保守：不确定一律判为不通过。只输出 JSON，不要输出其它内容。",
+        "你是 Vela 桌面端的命令安全审查器。判断给定的工具调用能否自动放行执行。保持保守：不确定一律判为不通过。只输出 JSON，不要输出其它内容。",
       timeoutMs: REVIEWER_TIMEOUT_MS,
       maxTokens: 2048,
       providerId: options.providerId,

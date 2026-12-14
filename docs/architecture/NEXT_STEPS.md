@@ -26,7 +26,7 @@
 - [ ] MCP client v2（stdio 本地 / HTTP 远程）
 - [ ] Agent Skills 加载（含 `.claude/skills` 兼容）
 - [x] GitHub Device Flow + safeStorage（见 `docs/auth/github-oauth-setup.md`）
-- [x] WebContentsView + CDP（产品内浏览器；内核随 Zen 应用更新）
+- [x] WebContentsView + CDP（产品内浏览器；内核随 Vela 应用更新）
 
 ## 5. 发布（P4）
 

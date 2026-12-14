@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 
 import {
   ELEMENT_TOKEN_RE,

@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } fro
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { AgentStreamEvent, ProviderProtocol } from "@zen/shared";
+import type { AgentStreamEvent, ProviderProtocol } from "@vela/shared";
 
 import { AgentSession } from "./index";
 

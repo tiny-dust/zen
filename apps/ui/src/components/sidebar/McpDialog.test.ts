@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import McpDialog from "@/components/sidebar/McpDialog.vue";
 
 import type { DOMWrapper, VueWrapper } from "@vue/test-utils";
-import type { McpDiscoveredServer, McpServerConfig, McpServerStatus, McpToolInfo } from "@zen/shared";
+import type { McpDiscoveredServer, McpServerConfig, McpServerStatus, McpToolInfo } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 
@@ -41,7 +41,7 @@ async function mountWith(
     return current;
   });
   scan.mockResolvedValue(discovered);
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     agent: { setSettings: vi.fn(), listSkills: vi.fn().mockResolvedValue([]) },
     mcp: {
       list: vi.fn().mockImplementation(async () => current),
@@ -399,7 +399,7 @@ describe("McpDialog 编辑表单", () => {
     await wrapper.find('button[aria-label="编辑 filesystem"]').trigger("click");
     // 列表被外部清空后保存 → cancelEdit 而非 setServers
     setServers.mockClear();
-    (window as { zen?: { mcp?: { list?: unknown } } }).zen!.mcp!.list = vi.fn().mockResolvedValue([]);
+    (window as { vela?: { mcp?: { list?: unknown } } }).vela!.mcp!.list = vi.fn().mockResolvedValue([]);
     await buttonByText(wrapper, "刷新状态").trigger("click");
     await flushPromises();
 

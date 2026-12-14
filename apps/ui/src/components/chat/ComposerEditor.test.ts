@@ -230,8 +230,8 @@ describe("ComposerEditor atomic tokens", () => {
   });
 
   it("keeps editor source intact when opening the shared file tag menu", async () => {
-    const previousZen = window.zen;
-    Object.defineProperty(window, "zen", {
+    const previousZen = window.vela;
+    Object.defineProperty(window, "vela", {
       configurable: true,
       value: { shell: { platformInfo: vi.fn().mockResolvedValue({ platform: "darwin", showInFolderLabel: "在 Finder 中显示", openFolderLabel: "打开文件夹" }) } },
     });
@@ -246,7 +246,7 @@ describe("ComposerEditor atomic tokens", () => {
       wrappers.splice(wrappers.indexOf(wrapper), 1);
       expect(document.querySelector('[role="menu"]')).toBeNull();
     } finally {
-      Object.defineProperty(window, "zen", { configurable: true, value: previousZen });
+      Object.defineProperty(window, "vela", { configurable: true, value: previousZen });
     }
   });
 

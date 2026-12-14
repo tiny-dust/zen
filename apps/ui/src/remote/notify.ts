@@ -5,7 +5,7 @@ interface NotifyAction {
   label: string;
 }
 
-interface ZenNotifyPlugin {
+interface VelaNotifyPlugin {
   requestPermission(): Promise<{ granted: boolean }>;
   hasPermission(): Promise<{ granted: boolean }>;
   show(options: {
@@ -40,7 +40,7 @@ export interface NotifyActionResult {
   actionId: string;
 }
 
-const plugin = registerPlugin<ZenNotifyPlugin>("ZenNotify");
+const plugin = registerPlugin<VelaNotifyPlugin>("VelaNotify");
 const supported = Capacitor.getPlatform() !== "web";
 
 /** 通知 id 用字符串问询 id 稳定哈希，保证同一条问询覆盖同一条通知。 */

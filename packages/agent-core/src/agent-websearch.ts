@@ -1,6 +1,6 @@
 import { uuidLike } from "./agent-parts";
 
-import type { ReferenceItem, WebSearchApiProviderId } from "@zen/shared";
+import type { ReferenceItem, WebSearchApiProviderId } from "@vela/shared";
 
 /**
  * 多供应商网络搜索（逆向自 DimAgent provider 注册表 + MiMo 引擎 fallback 思路）：

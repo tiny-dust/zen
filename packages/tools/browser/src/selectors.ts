@@ -1,4 +1,4 @@
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 
 /** 把元素引用格式化进 composer / 系统提示，方便 AI 定位页面位置 */
 export function formatElementForPrompt(ref: BrowserElementRef): string {
@@ -34,20 +34,20 @@ export function formatElementForPrompt(ref: BrowserElementRef): string {
 
 /** 注入页面的拾取脚本源码（由 CDP Runtime.evaluate 执行） */
 export const ELEMENT_PICK_SCRIPT = `(() => {
-  if (window.__zenElementPickInstalled) { return "installed"; }
-  window.__zenElementPickInstalled = true;
+  if (window.__velaElementPickInstalled) { return "installed"; }
+  window.__velaElementPickInstalled = true;
   const style = document.createElement("style");
-  style.id = "zen-pick-style";
+  style.id = "vela-pick-style";
   style.textContent = \`
-    #zen-pick-overlay{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #ff6a2b;background:rgba(255,106,43,.12);box-sizing:border-box;display:none}
-    #zen-pick-tip{position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#181818;color:#f2f2f2;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:4px 8px;border-radius:6px;border:1px solid #333;max-width:360px;word-break:break-all}
+    #vela-pick-overlay{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #ff6a2b;background:rgba(255,106,43,.12);box-sizing:border-box;display:none}
+    #vela-pick-tip{position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#181818;color:#f2f2f2;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:4px 8px;border-radius:6px;border:1px solid #333;max-width:360px;word-break:break-all}
   \`;
   document.documentElement.appendChild(style);
   const box = document.createElement("div");
-  box.id = "zen-pick-overlay";
+  box.id = "vela-pick-overlay";
   document.documentElement.appendChild(box);
   const tip = document.createElement("div");
-  tip.id = "zen-pick-tip";
+  tip.id = "vela-pick-tip";
   document.documentElement.appendChild(tip);
   let tipTimer = null;
 
@@ -208,8 +208,8 @@ export const ELEMENT_PICK_SCRIPT = `(() => {
     }
     const payload = describe(el);
     cleanup();
-    if (typeof window.zenElementPicked === "function") {
-      window.zenElementPicked(JSON.stringify(payload));
+    if (typeof window.velaElementPicked === "function") {
+      window.velaElementPicked(JSON.stringify(payload));
     }
   }
 
@@ -228,12 +228,12 @@ export const ELEMENT_PICK_SCRIPT = `(() => {
     box.remove();
     tip.remove();
     style.remove();
-    window.__zenElementPickInstalled = false;
-    window.__zenElementPickCleanup = null;
+    window.__velaElementPickInstalled = false;
+    window.__velaElementPickCleanup = null;
     document.documentElement.style.cursor = "";
   }
 
-  window.__zenElementPickCleanup = cleanup;
+  window.__velaElementPickCleanup = cleanup;
   document.addEventListener("mousemove", onMove, true);
   document.addEventListener("mouseout", onLeave, true);
   document.addEventListener("click", onClick, true);
@@ -243,8 +243,8 @@ export const ELEMENT_PICK_SCRIPT = `(() => {
 })()`;
 
 export const ELEMENT_PICK_TEARDOWN = `(() => {
-  if (typeof window.__zenElementPickCleanup === "function") {
-    window.__zenElementPickCleanup();
+  if (typeof window.__velaElementPickCleanup === "function") {
+    window.__velaElementPickCleanup();
   }
   return "ok";
 })()`;

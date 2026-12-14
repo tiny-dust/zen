@@ -20,8 +20,8 @@
 import {
   WORK_DISABLED_SOURCE_IDS,
   WORK_SOURCE_DISABLED_REASON,
-} from "@zen/shared";
-import type { WorkSourceId } from "@zen/shared";
+} from "@vela/shared";
+import type { WorkSourceId } from "@vela/shared";
 
 /** 每个来源实际会调用的接口所需的最小 scope 集（已停用来源仅作记录） */
 export const WORK_SOURCE_SCOPES: Record<WorkSourceId, string[]> = {

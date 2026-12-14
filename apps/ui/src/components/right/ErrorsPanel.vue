@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { useErrorsStore } from "@/stores/errors";
 import { cn } from "@/lib/utils";
 
-import type { ErrorReportRecord } from "@zen/shared";
+import type { ErrorReportRecord } from "@vela/shared";
 
 /**
  * 右栏异常中心：列出主进程 + 渲染层自动收集的运行时报错（最近发生在前），

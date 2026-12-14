@@ -27,10 +27,10 @@ watch(
   () => activeCustomBackground.value?.id ?? "",
   async (imageId) => {
     customBackgroundUrl.value = "";
-    if (!imageId || !window.zen) {
+    if (!imageId || !window.vela) {
       return;
     }
-    const result = await window.zen.themeImage.read(imageId);
+    const result = await window.vela.themeImage.read(imageId);
     // 读图期间主题可能又切走了：只接受当前仍然匹配的结果
     if (result.ok && result.dataUrl && activeCustomBackground.value?.id === imageId) {
       customBackgroundUrl.value = result.dataUrl;

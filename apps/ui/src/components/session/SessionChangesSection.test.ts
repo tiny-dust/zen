@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
-import type { SessionRepositoryChange } from "@zen/shared";
+import type { SessionRepositoryChange } from "@vela/shared";
 import SessionChangesSection from "./SessionChangesSection.vue";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -17,7 +17,7 @@ let state: {
   loading: ReturnType<typeof ref<boolean>>; busy: ReturnType<typeof ref<boolean>>;
   refresh: ReturnType<typeof vi.fn>; act: ReturnType<typeof vi.fn>;
 };
-vi.mock("@/composables/useSessionChanges", () => ({ useSessionChanges: () => state }));
+vi.mock("@/composables/useSessionChanges", () => ({ useSessionChanges: () => ({ ...state, notice: ref("") }) }));
 const row = (name: string): SessionRepositoryChange => ({ name, repositoryId: name, repositoryPath: `/workspace/${name}`, executionPath: `/workspace/${name}`, branch: "main", head: "abc", files: ["own.txt"], additions: 2, deletions: 1, binaryFiles: 0 });
 const Slot = { template: "<div><slot /></div>" };
 const stubs = {
@@ -55,6 +55,18 @@ it("keeps the card open and explains why another repository cannot open during a
   wrapper.unmount();
 });
 
+it("commits with one click and does not open a confirmation dialog", async () => {
+  state = { rows: ref([row("A")]), error: ref(""), feedback: ref(""), loading: ref(false), busy: ref(false), refresh: vi.fn(), act: vi.fn(async () => true) };
+  const chat = useChatStore(); chat.sessionId = "A"; chat.sessionWorkspaceId = "workspace";
+  const wrapper = mount(SessionChangesSection, { attachTo: document.body, global: { stubs } });
+  await wrapper.get('[data-repository="/workspace/A"]').trigger("pointerenter"); await flushPromises();
+  const commit = Array.from(document.querySelectorAll("button")).find(item => item.textContent?.trim() === "提交");
+  expect(commit).toBeTruthy(); commit?.click(); await flushPromises();
+  expect(state.act.mock.calls[0]?.slice(0, 3)).toEqual([expect.objectContaining({ name: "A" }), "commit", undefined]);
+  expect(wrapper.find("h2").exists()).toBe(false);
+  wrapper.unmount();
+});
+
 it("does not close a new chat's action dialog when an old chat's commit finishes late", async () => {
   let finish!: (value: boolean) => void;
   state = { rows: ref([row("A")]), error: ref(""), feedback: ref(""), loading: ref(false), busy: ref(false), refresh: vi.fn(), act: vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; })) };
@@ -66,8 +78,7 @@ it("does not close a new chat's action dialog when an old chat's commit finishes
   };
   await wrapper.get('[data-repository="/workspace/A"]').trigger("pointerenter"); await flushPromises();
   await click("提交");
-  expect(wrapper.get("h2").text()).toBe("提交当前会话改动");
-  await click("确认");
+  expect(wrapper.find("h2").exists()).toBe(false);
   chat.sessionId = "B"; state.rows.value = [row("B")]; await flushPromises();
   await wrapper.get('[data-repository="/workspace/B"]').trigger("pointerenter"); await flushPromises();
   await click("推送");

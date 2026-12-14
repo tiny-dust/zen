@@ -10,10 +10,10 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { SESSION_EXPORT_FORMATS } from "@zen/shared";
+import { SESSION_EXPORT_FORMATS } from "@vela/shared";
 import { classes } from "rattail";
 
-import type { SessionExportFormat } from "@zen/shared";
+import type { SessionExportFormat } from "@vela/shared";
 
 /**
  * 导出会话弹窗：选格式 + 是否带上助手思考过程。
@@ -49,7 +49,7 @@ async function confirm() {
   if (pending.value || !props.sessionId) {
     return;
   }
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.session?.exportSession) {
     error.value = t("features.exportUnavailable");
     return;

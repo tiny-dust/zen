@@ -12,7 +12,7 @@ import { useLayoutStore } from "@/stores/layout";
 import { useWorkbenchPageStore } from "@/stores/workbench-page";
 import { useRightPanelStore } from "@/stores/right-panel";
 
-import type { ExternalAgentClient } from "@zen/shared";
+import type { ExternalAgentClient } from "@vela/shared";
 
 /**
  * Agent 整页看板：汇总 Zen 子 Agent 与本机外部 agent 会话。
@@ -112,7 +112,7 @@ onMounted(() => {
         v-for="key in (['all', 'zen', 'external'] as Filter[])"
         :key="key"
         type="button"
-        class="flex h-6 items-center gap-1 rounded-full px-2 text-[var(--font-size-xs)] transition-colors"
+        class="flex h-6 items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] transition-colors"
         :class="filter === key ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'"
         :aria-pressed="filter === key"
         :data-testid="`fleet-filter-${key}`"

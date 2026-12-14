@@ -325,7 +325,7 @@ function parseState(value: unknown): SavedState {
 }
 
 export async function createRelay(options: RelayOptions = {}) {
-  const stateFile = await safeStatePath(options.stateFile ?? process.env.ZEN_RELAY_STATE_FILE ?? join(homedir(), ".zen", "relay", "state.json"));
+  const stateFile = await safeStatePath(options.stateFile ?? process.env.VELA_RELAY_STATE_FILE ?? join(homedir(), ".vela", "relay", "state.json"));
   let state: SavedState = { devices: [] };
   try {
     state = parseState(JSON.parse(await readFile(stateFile, "utf8")));

@@ -3,7 +3,7 @@ import type {
   SessionExportFormat,
   SessionExportOptions,
   SessionRecord,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 会话分享导出：把会话渲染成自包含单文件 HTML（内联 CSS，浏览器直接打开）。
@@ -492,7 +492,7 @@ export interface SessionExportRenderer {
 }
 
 /**
- * 导出格式注册表：新增格式在 @zen/shared 的 SESSION_EXPORT_FORMATS 加一项
+ * 导出格式注册表：新增格式在 @vela/shared 的 SESSION_EXPORT_FORMATS 加一项
  * （渲染层菜单自动出现），并在这里补对应 renderer；Record 约束漏项会编译报错。
  */
 export const SESSION_EXPORT_RENDERERS: Record<SessionExportFormat, SessionExportRenderer> = {

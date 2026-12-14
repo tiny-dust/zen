@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { SideChatMessage, SideChatModelRef, SideChatRecord } from "@zen/shared";
+import type { SideChatMessage, SideChatModelRef, SideChatRecord } from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 

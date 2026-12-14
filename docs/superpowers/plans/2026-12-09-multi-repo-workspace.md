@@ -65,7 +65,7 @@ Produces `registerManagedServicesIpc(broadcast)`, `shutdownManagedServices()`, m
 
 Files: new workspace management page/store/tests, workbench routing, sidebar/context entry, session summary and service scoping; no preload/API declaration edits.
 
-Consumes typed `window.zen.workspaceManagement` and `.managedServices`, root will provide types. Public methods agreed with service/root owners before integration.
+Consumes typed `window.vela.workspaceManagement` and `.managedServices`, root will provide types. Public methods agreed with service/root owners before integration.
 
 - [x] RED: correct workspace/session filtering; late data discarded; shared consumers and errors visible; view selection doesn't change Agent root.
 - [x] GREEN: repositories/session changes/services tabs, safe branch actions, inline diff, service definition form (explicit source policy), acquire/release and dependencies; claims/recovery affordances and workcopy creation.

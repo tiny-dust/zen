@@ -3,7 +3,7 @@
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BrowserElementRef, SessionRecord } from "@zen/shared";
+import type { BrowserElementRef, SessionRecord } from "@vela/shared";
 
 import { parseSessionDraft, serializeSessionDraft } from "@/lib/session-draft";
 import { useChatStore } from "@/stores/chat";
@@ -44,7 +44,7 @@ function recordOf(id: string, draft: string): SessionRecord {
 }
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
@@ -160,7 +160,7 @@ describe("切换会话的 composer 草稿恢复", () => {
     fillComposer(chat);
 
     await chat.loadSession(recordOf("s-b", ""));
-    const setDraft = vi.mocked(window.zen!.session.setDraft!);
+    const setDraft = vi.mocked(window.vela!.session.setDraft!);
     const saved = setDraft.mock.calls.filter(([id]) => id === s0);
     expect(saved.length).toBeGreaterThan(0);
     const parsed = parseSessionDraft(String(saved[saved.length - 1][1]));
@@ -230,7 +230,7 @@ describe("切换会话的 composer 草稿恢复", () => {
 
     expect(chat.sessionId).toBe("s-b");
     expect(chat.input).toBe("B 的草稿");
-    const setDraft = vi.mocked(window.zen!.session.setDraft!);
+    const setDraft = vi.mocked(window.vela!.session.setDraft!);
     for (const [id, payload] of setDraft.mock.calls as Array<[string, string]>) {
       if (typeof payload === "string" && payload.includes("内容X")) {
         expect(id).toBe(s0);

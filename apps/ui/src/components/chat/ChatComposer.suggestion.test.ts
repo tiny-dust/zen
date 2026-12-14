@@ -13,7 +13,7 @@ import { useModelsStore } from "@/stores/models";
 const agentRun = vi.fn();
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     models: { chatgptStatus: vi.fn().mockResolvedValue({ loggedIn: false, expiresAt: 0 }) },
     agent: {

@@ -41,7 +41,7 @@ import {
 } from "@/components/ui/select";
 import { useGitStore } from "@/stores/git";
 
-import type { GitCommitDetail, GitLogEntry } from "@zen/shared";
+import type { GitCommitDetail, GitLogEntry } from "@vela/shared";
 
 /** Git 面板「提交历史」：分支筛选 + 搜索已加载提交 + 泳道图谱 + 行内展开提交详情与文件 diff */
 
@@ -97,7 +97,7 @@ async function toggleFile(hash: string, path: string) {
   }
   loadingFile.value = key;
   try {
-    const zen = window.zen;
+    const zen = window.vela;
     const diff = zen?.git ? await zen.git.commitFileDiff(root, hash, path) : null;
     if (gitStore.cwd() === root) fileDiffs.value.set(key, diff ?? "");
   } finally {
@@ -120,7 +120,7 @@ async function toggle(entry: GitLogEntry) {
   }
   loadingHash.value = entry.hash;
   try {
-    const zen = window.zen;
+    const zen = window.vela;
     const detail = zen?.git
       ? await zen.git.commitDetail(root, entry.hash)
       : null;

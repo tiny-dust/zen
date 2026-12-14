@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { ManagedServiceInstance } from "@zen/shared";
+import type { ManagedServiceInstance } from "@vela/shared";
 
 import { Button } from "@/components/ui/button";
 import { useManagedServicesStore } from "@/stores/managed-services";

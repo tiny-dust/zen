@@ -1,4 +1,4 @@
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 import { formatElementForPrompt } from "./selectors";
 
 /** 把正文里的 `$el:标签` 展开为完整元素描述（main 侧历史构建用；与 ui 侧 expandBrowserElementTokens 同构） */

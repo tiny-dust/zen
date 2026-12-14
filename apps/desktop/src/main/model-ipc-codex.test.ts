@@ -4,7 +4,7 @@ import { resolveChatGptCredentials } from "./chatgpt-auth";
 import { listProviders, syncChatGptModels } from "./model-db";
 import { registerModelIpc } from "./model-ipc";
 
-import type { FetchModelsResult, ProviderSummary } from "@zen/shared";
+import type { FetchModelsResult, ProviderSummary } from "@vela/shared";
 
 const handlers = vi.hoisted(() => new Map<string,
   (event: unknown, providerId: string) => Promise<FetchModelsResult>

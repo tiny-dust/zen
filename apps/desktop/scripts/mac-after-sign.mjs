@@ -23,8 +23,8 @@ export default async function macAfterSign(context) {
   const appOutDir = context.appOutDir;
   const candidates = [
     context.packager?.appInfo?.productFilename,
-    "Zen",
-    "zen",
+    "Vela",
+    "vela",
   ].filter(Boolean);
 
   let appPath = null;
@@ -40,7 +40,7 @@ export default async function macAfterSign(context) {
     return;
   }
 
-  const appId = context.packager?.appInfo?.id ?? "com.zen.desktop";
+  const appId = context.packager?.appInfo?.id ?? "com.vela.desktop";
 
   console.log(`[mac-after-sign] ad-hoc 重签: ${appPath}`);
   execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], {
@@ -52,7 +52,7 @@ export default async function macAfterSign(context) {
 
   // 第二段：仅重签外层（不带 --deep，嵌套已由上一步签好），显式设置 identifier 型 DR。
   // --deep 与 --requirements 同用时嵌套码会被改动导致 strict 校验失败，必须拆两步。
-  const reqsDir = mkdtempSync(join(tmpdir(), "zen-sign-reqs-"));
+  const reqsDir = mkdtempSync(join(tmpdir(), "vela-sign-reqs-"));
   const reqsPath = join(reqsDir, "reqs.txt");
   writeFileSync(reqsPath, `designated => identifier "${appId}"\n`, "utf8");
   try {

@@ -38,7 +38,7 @@ onMounted(() => {
   window.addEventListener("contextmenu", onOutside, true);
   window.addEventListener("resize", close);
   menuEl.value?.focus();
-  void window.zen?.shell
+  void window.vela?.shell
     .platformInfo()
     .then((info) => {
       openFolderLabel.value = info.openFolderLabel || openFolderLabel.value;
@@ -97,7 +97,7 @@ async function absolutePath(): Promise<string> {
 async function run(
   action: (path: string) => Promise<{ ok: boolean; error?: string } | undefined>,
 ) {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) {
     error.value = t("shell.shellUnavailable");
     return;
@@ -114,11 +114,11 @@ async function run(
 }
 
 function openDefault() {
-  void run((path) => window.zen!.shell.openPath(path));
+  void run((path) => window.vela!.shell.openPath(path));
 }
 
 function revealInFolder() {
-  void run((path) => window.zen!.shell.showInFolder(path));
+  void run((path) => window.vela!.shell.showInFolder(path));
 }
 </script>
 

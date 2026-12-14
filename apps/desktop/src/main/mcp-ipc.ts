@@ -1,9 +1,9 @@
 import { ipcMain, shell } from "electron";
 
-import { createMcpClient, runBrowserAuthorization } from "@zen/mcp-client";
+import { createMcpClient, runBrowserAuthorization } from "@vela/mcp-client";
 
-import type { McpDiscoveredServer, McpServerConfig, McpServerStatus, McpToolInfo } from "@zen/shared";
-import type { McpClient } from "@zen/mcp-client";
+import type { McpDiscoveredServer, McpServerConfig, McpServerStatus, McpToolInfo } from "@vela/shared";
+import type { McpClient } from "@vela/mcp-client";
 import { clearMcpAuthExcept, getValidAccessToken, saveMcpAuthEntry } from "./mcp-auth-store";
 import { scanMcpSources } from "./mcp-scan";
 import { currentLocale, mainT } from "./i18n";

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SessionRepositoryAction, WorkspaceOverview } from "@zen/shared";
+import type { SessionRepositoryAction, WorkspaceOverview } from "@vela/shared";
 import { WorkspaceCoordinator } from "./workspace-control";
 import type { MutationRequest } from "./workspace-control";
 import { readSessionRepositoryChanges, runSessionRepositoryAction } from "./session-repository-actions";

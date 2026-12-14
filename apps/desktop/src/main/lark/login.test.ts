@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LarkLoginEvent } from "@zen/shared";
+import type { LarkLoginEvent } from "@vela/shared";
 
 const { spawnMock, cliState, authState } = vi.hoisted(() => ({
   spawnMock: vi.fn(),

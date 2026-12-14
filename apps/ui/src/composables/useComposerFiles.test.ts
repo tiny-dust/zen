@@ -88,7 +88,7 @@ beforeEach(() => {
   previewFile.mockReset();
   createObjectURL.mockClear();
   revokeObjectURL.mockClear();
-  vi.stubGlobal("zen", { workspace: { previewFile }, pathForFile: () => "/cache/photo.png" });
+  vi.stubGlobal("vela", { workspace: { previewFile }, pathForFile: () => "/cache/photo.png" });
   vi.stubGlobal("URL", class extends URL {
     static createObjectURL = createObjectURL;
     static revokeObjectURL = revokeObjectURL;
@@ -196,7 +196,7 @@ it.each(["paste", "drop"] as const)("does not attach or focus a new session when
   const chat = useChatStore(); chat.sessionId = "session-A";
   const { files, attachments, onFilesAdded } = mountFiles();
   let complete: (result: { ok: boolean; path: string }) => void = () => undefined;
-  Object.assign(window.zen!, { pathForFile: () => "", cache: { savePaste: vi.fn(() => new Promise(resolve => { complete = resolve; })) } });
+  Object.assign(window.vela!, { pathForFile: () => "", cache: { savePaste: vi.fn(() => new Promise(resolve => { complete = resolve; })) } });
   const file = fileOf("notes.txt", "text/plain");
   const task = source === "paste"
     ? files.onPaste({ clipboardData: { files: [file] }, preventDefault: vi.fn() } as unknown as ClipboardEvent)
@@ -226,7 +226,7 @@ it("discards a pending file when its workspace changed and came back before IO c
   const chat = useChatStore(); chat.sessionId = "session-A"; chat.sessionWorkspaceId = "workspace-A";
   const { files, attachments, onFilesAdded } = mountFiles();
   let complete: (result: { ok: boolean; path: string }) => void = () => undefined;
-  Object.assign(window.zen!, { pathForFile: () => "", cache: { savePaste: vi.fn(() => new Promise(resolve => { complete = resolve; })) } });
+  Object.assign(window.vela!, { pathForFile: () => "", cache: { savePaste: vi.fn(() => new Promise(resolve => { complete = resolve; })) } });
   const task = files.onPaste({ clipboardData: { files: [fileOf("late.txt", "text/plain")] }, preventDefault: vi.fn() } as unknown as ClipboardEvent);
   await flushPromises();
   chat.sessionWorkspaceId = "workspace-B"; chat.sessionWorkspaceId = "workspace-A";

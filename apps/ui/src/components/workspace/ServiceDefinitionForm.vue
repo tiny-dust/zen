@@ -2,7 +2,7 @@
 import { reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { ManagedServiceDefinition, WorkspaceRepositoryState } from "@zen/shared";
+import type { ManagedServiceDefinition, WorkspaceRepositoryState } from "@vela/shared";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -35,7 +35,7 @@ function save() {
   if (ports.some((port) => !validPort(port)) || (form.healthType === "tcp" && !validPort(Number(form.healthPort)))) { error.value = t("workspaceManagement.portsInvalid"); return; }
   emit("save", {
     id: form.id, workspaceId: props.workspaceId, workspaceRoot: props.workspaceRoot, name: form.name.trim(), command: form.command.trim(),
-    repositoryPath: form.repositoryPath, cwd: form.cwd.trim() || undefined, ports: [...new Set(ports)], dependencies: form.dependencies,
+    repositoryPath: form.repositoryPath, cwd: form.cwd.trim() || undefined, ports: [...new Set(ports)], dependencies: [...form.dependencies],
     sourcePolicy: form.sourcePolicy, trusted: form.trusted, keepAlive: form.keepAlive,
     health: form.healthType === "none" ? undefined : { type: form.healthType === "tcp" ? "tcp" : "http", port: form.healthType === "tcp" ? Number(form.healthPort) : undefined, url: form.healthType === "http" ? form.healthUrl.trim() : undefined, timeoutMs: Number(form.healthTimeout) },
   });
@@ -65,11 +65,12 @@ function save() {
 </template>
 
 <style scoped>
-.service-form { max-width:720px; margin:16px 0; padding:16px; border:1px solid var(--color-line); border-radius:var(--radius-md); }
+.service-form { container-type:inline-size; max-width:720px; margin:16px 0; padding:16px; border:1px solid var(--color-line); border-radius:var(--radius-md); }
 h3 { margin:0 0 12px; font-size:14px; font-weight:600; }
 .service-field { display:grid; grid-template-columns:140px minmax(0,1fr); gap:12px; align-items:center; padding:6px 0; font-size:12px; color:var(--color-mut); }
 .service-check { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-txt); }
 .service-muted { font-size:12px; line-height:1.6; color:var(--color-mut); }
 .service-error { color:var(--color-err); font-size:12px; }
-@media(max-width:540px) { .service-field { grid-template-columns:100px minmax(0,1fr); gap:8px; } .service-form { padding:12px; } }
+@container (max-width:540px) { .service-field { grid-template-columns:100px minmax(0,1fr); gap:8px; } }
+@container (max-width:350px) { .service-field { grid-template-columns:minmax(0,1fr); gap:4px; } }
 </style>

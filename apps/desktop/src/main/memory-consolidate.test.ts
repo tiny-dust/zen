@@ -36,7 +36,8 @@ vi.mock("./model-db", () => ({
   listProviders: state.listProviders,
 }));
 
-import { applyMemoryConsolidation, consolidateMemory } from "./memory";
+import { appendMemoryNote, applyMemoryConsolidation, collectDeviceMemory, consolidateMemory,
+  readMemorySnapshot, removeMemoryNote } from "./memory";
 import { registerMemoryIpc } from "./memory-ipc";
 
 type Note = { id: string; text: string; createdAt: number };
@@ -73,6 +74,39 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(state.dir, { recursive: true, force: true });
+});
+
+describe("长期记忆追加与写入保护", () => {
+  it.each(["user", "device"] as const)("%s 读取失败时聊天可降级，写入不得覆盖损坏原件", async (scope) => {
+    const path = join(state.dir, scope + ".json");
+    for (const raw of ['{"notes":[', '{"notes":"bad"}', '{"notes":[null]}']) {
+      writeFileSync(path, raw);
+      await expect(readMemorySnapshot()).resolves.toBeDefined();
+      await expect(appendMemoryNote(scope, "新备注")).rejects.toThrow();
+      await expect(removeMemoryNote(scope, "n1")).rejects.toThrow();
+      await expect(applyMemoryConsolidation(scope, MERGED)).rejects.toThrow();
+      if (scope === "device") await expect(collectDeviceMemory()).rejects.toThrow();
+      expect(readFileSync(path, "utf8")).toBe(raw);
+    }
+  });
+
+  it("设备快照缺失时初始化并真正保存备注，空内容返回失败", async () => {
+    await expect(appendMemoryNote("user", "  ")).rejects.toThrow();
+    await appendMemoryNote("device", "使用 pnpm", "tool");
+    expect((await readMemorySnapshot()).device?.notes).toMatchObject([{ text: "使用 pnpm", category: "tool" }]);
+  });
+
+  it("并发追加不互相覆盖，写入后无临时文件", async () => {
+    await Promise.all(NOTES.map(note => appendMemoryNote("user", note.text)));
+    expect(readUserNotes().map(note => note.text).sort()).toEqual(NOTES.map(note => note.text).sort());
+    expect(readdirSync(state.dir)).toEqual(["user.json"]);
+  });
+
+  it("旧设备快照尚无 notes 时仍可保留原信息并追加", async () => {
+    writeFileSync(join(state.dir, "device.json"), JSON.stringify({ collectedAt: 123, tools: { node: "/test/node" } }));
+    const result = await appendMemoryNote("device", "环境备注");
+    expect(result.device).toMatchObject({ collectedAt: 123, tools: { node: "/test/node" }, notes: [{ text: "环境备注" }] });
+  });
 });
 
 describe("consolidateMemory 预览与失败安全", () => {

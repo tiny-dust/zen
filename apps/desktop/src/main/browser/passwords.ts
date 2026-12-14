@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { decryptSecret, encryptSecret } from "../secret";
 import { zenRoot } from "../zen-dir";
 
-import type { StoredPasswordEntry } from "@zen/shared";
+import type { StoredPasswordEntry } from "@vela/shared";
 
 import type { ParsedPasswordRow } from "./import";
 

@@ -1,4 +1,4 @@
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 /** 仅解析 npx 的命令与参数，不经 shell 执行粘贴内容。 */
 export function parseNpxCommand(input: string): Pick<McpServerConfig, "name" | "command" | "args"> | null {

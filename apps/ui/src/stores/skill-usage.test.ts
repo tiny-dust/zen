@@ -8,7 +8,7 @@ describe("skill-usage", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.stubGlobal("window", {
-      zen: {
+      vela: {
         agent: {
           listSkills: async () => [
             {

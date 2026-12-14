@@ -16,7 +16,7 @@ import { useTerminalPanes } from "@/composables/useTerminalPanes";
 import { useChatStore } from "@/stores/chat";
 import { useTerminalStore } from "@/stores/terminal";
 
-import type { TerminalSessionInfo } from "@zen/shared";
+import type { TerminalSessionInfo } from "@vela/shared";
 
 const terminalStore = useTerminalStore();
 const chatStore = useChatStore();
@@ -80,7 +80,7 @@ function insertSelectionToChat() {
 onMounted(async () => {
   unbind = terminalStore.bindEvents();
   await terminalStore.loadFont();
-  const zen = window.zen;
+  const zen = window.vela;
   if (zen?.terminal) {
     ipcDataOff = zen.terminal.onData((event) => {
       entries.get(event.sessionId)?.term.write(event.data);

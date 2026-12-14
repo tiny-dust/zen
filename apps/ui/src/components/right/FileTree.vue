@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 import FileLabel from "@/components/files/FileLabel.vue";
 import { Button } from "@/components/ui/button";
 
-import type { DirEntry } from "@zen/shared";
+import type { DirEntry } from "@vela/shared";
 
 const props = defineProps<{
   /** 工作区目录（绝对路径）；空表示未绑定目录 */
@@ -24,7 +24,7 @@ const entries = ref<DirEntry[] | null>(null);
 const expanded = ref(new Set<string>());
 
 onMounted(async () => {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen || !props.root) {
     return;
   }

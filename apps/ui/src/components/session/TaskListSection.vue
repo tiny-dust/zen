@@ -101,6 +101,13 @@ watch(
     />
 
     <div v-if="open" class="mt-1 flex flex-col gap-2 pl-[5px]">
+      <div v-if="tasks.length" class="h-1 overflow-hidden rounded-full bg-[var(--color-chip-bg)]" aria-hidden="true">
+        <div
+          class="h-full rounded-full bg-[var(--color-accent)]"
+          :class="{ 'bg-[var(--color-ok)]!': doneCount === tasks.length }"
+          :style="{ width: `${(doneCount / tasks.length) * 100}%` }"
+        />
+      </div>
       <div
         v-if="versions.length > 1"
         ref="tabsEl"
@@ -135,7 +142,7 @@ watch(
           v-for="task in mainTasks"
           :key="task.id"
           class="flex items-start gap-2 text-[13px] leading-relaxed"
-          :class="task.done ? 'text-[var(--color-mut)]' : 'text-[var(--color-txt)]'"
+          :class="task.done ? 'text-[var(--color-mut)] line-through decoration-[var(--color-line-strong)]' : 'text-[var(--color-txt)]'"
         >
           <TaskCheckIcon :done="task.done" />
           <span class="min-w-0 flex-1 break-words">{{ task.label }}</span>
@@ -146,7 +153,7 @@ watch(
       <div v-for="group in agentGroups" :key="group.name" class="flex flex-col gap-1.5">
         <button
           type="button"
-          class="flex h-6 w-fit cursor-pointer items-center gap-1 rounded px-0.5 text-[12px] leading-none text-[var(--color-mut)] hover:text-[var(--color-txt)]"
+          class="flex h-7 w-fit max-w-full cursor-pointer items-center gap-1 rounded px-0.5 text-[12px] leading-none text-[var(--color-mut)] hover:text-[var(--color-txt)]"
           :aria-expanded="!collapsed.has(group.name)"
           @click="toggleGroup(group.name)"
         >
@@ -163,7 +170,7 @@ watch(
             v-for="task in group.items"
             :key="task.id"
             class="flex items-start gap-2 text-[13px] leading-relaxed"
-            :class="task.done ? 'text-[var(--color-mut)]' : 'text-[var(--color-txt)]'"
+            :class="task.done ? 'text-[var(--color-mut)] line-through decoration-[var(--color-line-strong)]' : 'text-[var(--color-txt)]'"
           >
             <TaskCheckIcon :done="task.done" />
             <span class="min-w-0 flex-1 break-words">{{ task.label }}</span>

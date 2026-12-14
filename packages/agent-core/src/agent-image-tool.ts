@@ -1,9 +1,9 @@
 import { tool } from "ai";
 import { z } from "zod";
 
-import { inspectImageFile, readImageBase64 } from "@zen/tools-fs";
-import type { ImageFileInfo } from "@zen/tools-fs";
-import type { ProviderProtocol } from "@zen/shared";
+import { inspectImageFile, readImageBase64 } from "@vela/tools-fs";
+import type { ImageFileInfo } from "@vela/tools-fs";
+import type { ProviderProtocol } from "@vela/shared";
 
 /**
  * 能否把图片放进**工具结果**：各家 SDK 只在部分协议里把工具结果的 content part
@@ -27,13 +27,13 @@ export function createViewImageTool(workspaceRoot: string) {
     description:
       "View an image file (png/jpg/jpeg/webp) with vision. Text tools cannot read image content, " +
       "so use this when you actually need to see a screenshot or picture (e.g. browser screenshots " +
-      "under ~/.zen/cache/screenshots). Allowed: files inside the workspace or ~/.zen/cache/screenshots, " +
+      "under ~/.vela/cache/screenshots). Allowed: files inside the workspace or ~/.vela/cache/screenshots, " +
       "max 8MB. The image is attached to this tool result; describe or act on it directly.",
     inputSchema: z.object({
       path: z
         .string()
         .describe(
-          "Image path: relative to the workspace root, an absolute path, or ~/... (screenshots live in ~/.zen/cache/screenshots).",
+          "Image path: relative to the workspace root, an absolute path, or ~/... (screenshots live in ~/.vela/cache/screenshots).",
         ),
     }),
     execute: async ({ path }) => inspectImageFile(workspaceRoot, path),

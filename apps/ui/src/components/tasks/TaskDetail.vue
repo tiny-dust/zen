@@ -55,7 +55,7 @@ import { useGitStore } from "@/stores/git";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useTasksStore } from "@/stores/tasks";
 
-import type { Task } from "@zen/shared";
+import type { Task } from "@vela/shared";
 
 /**
  * 任务详情抽屉（右侧 400px，随内容区排布、不盖住列表滚动）。
@@ -412,7 +412,7 @@ async function openWorktree(sessionId: string): Promise<void> {
   useRightPanelStore().ensureTab("git");
   const gitStore = useGitStore();
   try {
-    const worktree = await window.zen?.session?.worktree?.(sessionId);
+    const worktree = await window.vela?.session?.worktree?.(sessionId);
     if (worktree?.path) {
       await gitStore.selectRepository(worktree.path);
     } else {

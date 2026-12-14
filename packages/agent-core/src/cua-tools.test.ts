@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { asSchema } from "ai";
-import type { CuaAgentBridge, CuaAppState } from "@zen/shared";
+import type { CuaAgentBridge, CuaAppState } from "@vela/shared";
 import { createCuaTools } from "./cua-tools";
 import type { AgentSessionConfig } from "./agent-config";
 

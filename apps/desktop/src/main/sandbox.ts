@@ -1,7 +1,7 @@
 import { cp, lstat, mkdir, mkdtemp, open, rename, rm, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import type { SandboxMode } from "@zen/shared";
+import type { SandboxMode } from "@vela/shared";
 import { zenSandboxRoot } from "./zen-dir";
 
 /**

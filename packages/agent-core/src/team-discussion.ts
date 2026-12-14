@@ -1,6 +1,6 @@
 import type { DiscussionAgentBridge, DiscussionAgentInput, DiscussionAgentOutcome } from "./agent-config";
 
-// 最多5轮 × 最差两批成员 × 每次模型120s，再留总结与传输余量；所有等待有界。
+// 生产成员最多5位并行；5轮 × (成员120s + 阶段判断120s) + 最终总结120s，留3分钟余量。
 const DISCUSSION_DEADLINE_MS = 25 * 60_000;
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {

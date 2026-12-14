@@ -29,7 +29,7 @@ function mountRail(pinia = createPinia()) {
 describe("AppRail 分类轨道", () => {
   beforeEach(() => {
     // 直接挂 zen mock：整体 stub window 会丢掉 Event 构造器，trigger 会失败
-    (window as unknown as { zen?: unknown }).zen = zenMock;
+    (window as unknown as { vela?: unknown }).vela = zenMock;
     localStorage.clear();
   });
 

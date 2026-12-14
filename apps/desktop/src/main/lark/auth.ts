@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { LarkAuthSnapshot } from "@zen/shared";
+import type { LarkAuthSnapshot } from "@vela/shared";
 
 import { resolveLarkCliPath } from "./cli";
 

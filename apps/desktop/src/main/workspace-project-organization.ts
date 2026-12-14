@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { SaveProjectOrganizationResult, WorkspaceProjectGroup, WorkspaceProjectOrganization } from "@zen/shared";
+import type { SaveProjectOrganizationResult, WorkspaceProjectGroup, WorkspaceProjectOrganization } from "@vela/shared";
 
 interface OrganizationRow { revision: number; organization_json: string }
 
@@ -45,7 +45,8 @@ function validOrganization(value: unknown): value is WorkspaceProjectOrganizatio
     && organization.groups.every(validGroup)
     && new Set(organization.groups.map(group => group.id)).size === organization.groups.length
     && uniquePaths(organization.pinnedProjectPaths, 500)
-    && typeof organization.otherCollapsed === "boolean";
+    && typeof organization.otherCollapsed === "boolean"
+    && (organization.otherCollapseSetByUser === undefined || typeof organization.otherCollapseSetByUser === "boolean");
 }
 
 export function readProjectOrganization(db: Database.Database, workspaceId: string): WorkspaceProjectOrganization {

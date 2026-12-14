@@ -3,7 +3,7 @@ import { ref } from "vue";
 
 import { useAgentStore } from "@/stores/agent";
 
-import type { SkillPanelInfo } from "@zen/shared";
+import type { SkillPanelInfo } from "@vela/shared";
 
 /** 被用户关掉的面板（跨会话记忆，按技能名） */
 const HIDDEN_KEY = "zen.skillPanels.hidden";

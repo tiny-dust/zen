@@ -172,7 +172,7 @@ describe("S8 超长 / 空文本丢弃，生成失败静默（真实实现）", (
 const agentRun = vi.fn();
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     models: { chatgptStatus: vi.fn().mockResolvedValue({ loggedIn: false, expiresAt: 0 }) },
     agent: {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { MEMORY_FACT_KINDS } from "@zen/shared";
+import { MEMORY_FACT_KINDS } from "@vela/shared";
 import type {
   ConversationMemoryList,
   ConversationMemorySettings,
@@ -19,7 +19,7 @@ import type {
   MemoryRecallHit,
   PersonaConsolidationApplyResult,
   PersonaConsolidationResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { completeOnce } from "./model-api";
 import { getSelection, listProviders } from "./model-db";
@@ -1535,18 +1535,28 @@ export async function consolidatePersona(
     return { ok: true, before, after: before };
   }
   try {
-    const raw = await completeOnce(
-      `以下是用户档案全文，请整理后原样返回整理结果：\n\n${before}`,
-      {
-        maxTokens: CONSOLIDATE_MAX_TOKENS,
-        // 文本改写任务：同样降到最低推理档，避免输出预算被思考吃掉
-        reasoningEffort: "lowest",
-        timeoutMs: 180_000,
-        system: PERSONA_CONSOLIDATE_SYSTEM_PROMPT,
-        providerId: model.providerId,
-        modelId: model.modelId,
-      },
-    );
+    const prompt = `以下是用户档案全文，请整理后原样返回整理结果：\n\n${before}`;
+    const options = {
+      maxTokens: CONSOLIDATE_MAX_TOKENS,
+      // 文本改写任务优先使用最低推理档，避免输出预算被思考吃掉。
+      reasoningEffort: "lowest",
+      timeoutMs: 180_000,
+      system: PERSONA_CONSOLIDATE_SYSTEM_PROMPT,
+      providerId: model.providerId,
+      modelId: model.modelId,
+    };
+    let raw: string;
+    try {
+      raw = await completeOnce(prompt, options);
+    } catch (error) {
+      if ((error as { status?: unknown } | null)?.status !== 400) {
+        throw error;
+      }
+      // 中转站可能声明支持推理档，却拒绝 reasoning_effort 或较大的 max_tokens。
+      // 只在请求格式被拒绝时降级一次；预览始终不写入原档案。
+      const { reasoningEffort: _ignored, ...basicOptions } = options;
+      raw = await completeOnce(prompt, { ...basicOptions, maxTokens: 4096 });
+    }
     const after = cleanPersonaOutput(raw);
     if (!after) {
       return { ok: false, before, after: before, error: "模型未返回整理后的档案" };
@@ -1561,11 +1571,14 @@ export async function consolidatePersona(
     }
     return { ok: true, before, after };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
       before,
       after: before,
-      error: error instanceof Error ? error.message : String(error),
+      error: (error as { status?: unknown } | null)?.status === 401
+        ? `模型凭据无效或已过期，请到模型设置更新登录或 API Key 后重试。${message}`
+        : message,
     };
   }
 }

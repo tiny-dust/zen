@@ -8,7 +8,7 @@ import CollapsibleSection from "@/components/right/CollapsibleSection.vue";
 import { Button } from "@/components/ui/button";
 import { useGitStore } from "@/stores/git";
 
-import type { GitBranchCleanupResult, GitBranchInfo } from "@zen/shared";
+import type { GitBranchCleanupResult, GitBranchInfo } from "@vela/shared";
 
 /** Git 面板「分支」分区：本地/远端分支列表，行内切换与合并；
  *  头部提供「清理已合并分支」（原会话信息里的 RepoPanel 入口，随左栏 Git 面板一并收到这里） */

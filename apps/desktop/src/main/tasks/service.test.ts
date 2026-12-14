@@ -98,7 +98,7 @@ import {
   validateTaskInput,
 } from "./service";
 
-import type { AgentSession } from "@zen/agent-core";
+import type { AgentSession } from "@vela/agent-core";
 
 const sessions = new Map<string, AgentSession>();
 const cwd = process.cwd();

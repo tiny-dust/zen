@@ -2,9 +2,9 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
-import type { ServicesAgentBridge } from "@zen/agent-core";
-import { parseGroupPids, terminateAgentCommands } from "@zen/tools-terminal";
-import type { AgentServiceInfo } from "@zen/shared";
+import type { ServicesAgentBridge } from "@vela/agent-core";
+import { parseGroupPids, terminateAgentCommands } from "@vela/tools-terminal";
+import type { AgentServiceInfo } from "@vela/shared";
 
 const execFileAsync = promisify(execFile);
 
@@ -41,7 +41,7 @@ export function serviceLabel(command: string): string {
   return label || command.trim().slice(0, 40);
 }
 
-export { parseGroupPids } from "@zen/tools-terminal";
+export { parseGroupPids } from "@vela/tools-terminal";
 
 /** Windows CIM 快照：从启动 shell 和已知存活后代沿 ParentProcessId 追踪。 */
 export function parseWindowsDescendantPids(

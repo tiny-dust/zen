@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { IconArrowLeft, IconGitBranch, IconMessageCircle } from "@tabler/icons-vue";
+import { ArrowLeft, GitBranch, MessageCircle } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { discussionRoundCount } from "@/components/chat/discussion-cards";
+import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
+import { DISCUSSION_STATUS_META, isActiveDiscussion } from "@/components/session/discussion-draft";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
-import type { Discussion, DiscussionMember, DiscussionPost } from "@zen/shared";
+
+import type { Discussion } from "@vela/shared";
 
 const { t } = useI18n();
 const chat = useChatStore();
@@ -15,44 +19,52 @@ const panel = useRightPanelStore();
 const detail = ref<Discussion | null>(null);
 const loading = ref(false);
 const error = ref("");
+const body = ref<HTMLElement>();
 let revision = 0;
 let unsubscribe: (() => void) | undefined;
 
-const target = computed(() => panel.discussionTarget);
-const member = computed<DiscussionMember | undefined>(() =>
-  detail.value?.members.find(item => item.id === target.value?.memberId),
-);
-const rounds = computed(() => {
+const target = computed(() => panel.discussionTarget?.sessionId === chat.sessionId ? panel.discussionTarget : null);
+const filtered = computed(() => !!(target.value?.memberId || target.value?.round));
+const member = computed(() => detail.value?.members.find(item => item.id === target.value?.memberId));
+const memberState = computed(() => detail.value?.memberStates?.find(item => item.memberId === target.value?.memberId));
+const roundCount = computed(() => detail.value ? discussionRoundCount(detail.value) : 0);
+const visibleRounds = computed(() => {
   const data = detail.value;
   if (!data) return [];
-  return Array.from({ length: data.rounds }, (_, index) => index + 1);
+  const { memberId, round } = target.value ?? {};
+  const indices = round ? [round] : Array.from({ length: roundCount.value }, (_, index) => index + 1);
+  return indices.map(index => ({
+    round: index,
+    summary: data.roundSummaries?.find(item => item.round === index)?.summary,
+    posts: data.posts.filter(post => post.round === index && (!memberId || post.memberId === memberId)),
+  }));
 });
-const visibleRounds = computed(() => target.value?.round ? rounds.value.filter(round => round === target.value?.round) : rounds.value);
-function posts(round: number): DiscussionPost[] {
-  return (detail.value?.posts ?? []).filter(post => post.round === round && (!target.value?.memberId || post.memberId === target.value.memberId));
-}
-function summary(round: number): string {
-  return detail.value?.roundSummaries?.find(item => item.round === round)?.summary ?? "";
-}
+
 async function load() {
   const selected = target.value;
   const request = ++revision;
-  detail.value = null;
   error.value = "";
-  if (!selected || selected.sessionId !== chat.sessionId) return;
-  loading.value = true;
+  loading.value = !!selected;
+  if (!selected) return;
   try {
-    const next = await window.zen?.discussions?.get(selected.discussionId);
-    if (request === revision) detail.value = next ?? null;
+    const next = await window.vela?.discussions?.get(selected.discussionId);
+    if (request !== revision) return;
+    detail.value = next?.id === selected.discussionId && next.sessionId === selected.sessionId ? next : null;
   } catch (cause) {
     if (request === revision) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (request === revision) loading.value = false;
   }
 }
-watch(() => [target.value?.sessionId, target.value?.discussionId, chat.sessionId], load, { immediate: true });
+
+// 切换同场的轮次和成员只改变筛选。实时刷新时保留原文与阅读位置。
+watch([() => target.value?.sessionId, () => target.value?.discussionId], () => {
+  detail.value = null;
+  void load();
+}, { immediate: true });
+watch(target, () => { if (body.value) body.value.scrollTop = 0; });
 onMounted(() => {
-  unsubscribe = window.zen?.discussions?.onUpdated?.(item => {
+  unsubscribe = window.vela?.discussions?.onUpdated?.(item => {
     if (item.id === target.value?.discussionId && item.sessionId === chat.sessionId) void load();
   });
 });
@@ -62,47 +74,60 @@ function showAll() {
   if (!target.value) return;
   panel.openDiscussion({ sessionId: target.value.sessionId, discussionId: target.value.discussionId });
 }
-function showTrace() {
-  panel.ensureTab("trace");
-}
 </script>
 
 <template>
   <section class="team-detail flex h-full min-h-0 flex-col overflow-hidden" :aria-label="t('chat.teamBoard.panelTitle')">
     <header class="flex shrink-0 items-center gap-2 border-b border-[var(--color-line)] px-2 py-2">
-      <Button v-if="target?.memberId || target?.round" variant="ghost" size="icon" class="size-7" :aria-label="t('chat.teamBoard.showAll')" @click="showAll"><IconArrowLeft class="size-4" /></Button>
+      <Button v-if="filtered" variant="ghost" size="icon-sm" :aria-label="t('chat.teamBoard.showAll')" @click="showAll">
+        <ArrowLeft class="size-4" />
+      </Button>
       <div class="min-w-0 flex-1">
-        <p class="m-0 text-[10px] text-[var(--color-dim)]">{{ t('chat.teamBoard.panelTitle') }}</p>
-        <h2 class="m-0 truncate text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ detail?.topic || t('chat.teamBoard.panelTitle') }}</h2>
+        <p v-if="detail" class="m-0 text-xs text-[var(--color-dim)]">{{ t("chat.teamBoard.panelTitle") }}</p>
+        <h2 class="m-0 truncate text-[13px] font-semibold text-[var(--color-txt-strong)]" :title="detail?.topic">
+          {{ detail?.topic || t("chat.teamBoard.panelTitle") }}
+        </h2>
       </div>
-      <Button variant="ghost" size="icon" class="size-7" :title="t('chat.teamBoard.trace')" :aria-label="t('chat.teamBoard.trace')" @click="showTrace"><IconGitBranch class="size-4" /></Button>
+      <Button variant="ghost" size="icon-sm" :title="t('chat.teamBoard.trace')" :aria-label="t('chat.teamBoard.trace')" @click="panel.ensureTab('trace')">
+        <GitBranch class="size-4" />
+      </Button>
     </header>
-    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-      <p v-if="error" class="text-[12px] text-[var(--color-err)]" role="alert">{{ error }}</p>
-      <p v-else-if="loading" class="text-[12px] text-[var(--color-mut)]" role="status">{{ t('chat.discussionCard.loadingDetail') }}</p>
+    <div ref="body" class="min-h-0 flex-1 overflow-y-auto p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
+      <p v-if="error" class="text-[var(--color-err)]" role="alert">{{ t("shell.discussion.loadFailed", { error }) }}</p>
+      <p v-if="!detail && loading" class="text-[var(--color-mut)]" role="status">{{ t("chat.discussionCard.loadingDetail") }}</p>
+      <p v-else-if="!detail && !error" class="text-[var(--color-mut)]" role="status">{{ t("chat.teamBoard.missing") }}</p>
+      <DiscussionDetail v-else-if="detail && !filtered" :discussion="detail" presentation="panel" pending="" action-error="" />
       <template v-else-if="detail">
         <div class="mb-3 flex flex-wrap items-center gap-2">
-          <Tag size="compact" variant="outline">{{ t(`shell.discussion.status.${detail.status}`) }}</Tag>
-          <span class="text-[11px] text-[var(--color-dim)]">{{ t('chat.teamBoard.roundProgress', { done: detail.completedRounds, total: detail.rounds }) }}</span>
+          <Tag size="compact" variant="outline">{{ t(`shell.discussion.status.${DISCUSSION_STATUS_META[detail.status].key}`) }}</Tag>
+          <span v-if="roundCount" class="text-[var(--color-dim)]">
+            {{ t("chat.teamBoard.roundProgress", { done: roundCount, total: detail.rounds }) }}
+          </span>
         </div>
-        <div v-if="member" class="mb-3 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-code-bg)] p-2">
+        <div v-if="member" class="mb-3 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-sunken)] p-2">
           <p class="m-0 text-[13px] font-semibold text-[var(--color-txt)]">{{ member.name }}</p>
-          <p v-if="member.role" class="m-0 mt-1 text-[11px] leading-5 text-[var(--color-mut)]">{{ member.role }}</p>
-          <p class="m-0 mt-1 text-[11px] text-[var(--color-dim)]">{{ t(`chat.teamBoard.state.${detail.memberStates?.find(item => item.memberId === target?.memberId)?.status ?? 'done'}`) }}</p>
+          <p v-if="member.role" class="m-0 mt-1 text-[var(--color-mut)]">{{ member.role }}</p>
+          <p v-if="memberState" class="m-0 mt-1 text-[var(--color-dim)]">
+            {{ t("chat.teamBoard.state." + memberState.status) }}
+            <span v-if="memberState.error" class="text-[var(--color-err)]">{{ memberState.error }}</span>
+          </p>
         </div>
-        <div v-for="round in visibleRounds" :key="round" class="mb-3 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-code-bg)] p-2">
-          <h3 class="m-0 mb-2 text-[12px] font-semibold text-[var(--color-txt)]">{{ t('chat.teamBoard.roundLabel', { round }) }}</h3>
-          <p v-if="summary(round)" class="m-0 mb-2 whitespace-pre-wrap text-[11px] leading-5 text-[var(--color-accent)]">{{ summary(round) }}</p>
-          <div v-for="post in posts(round)" :key="post.id" class="mb-2 border-l-2 border-[var(--color-line-strong)] pl-2 last:mb-0">
-            <p class="m-0 flex items-center gap-1 text-[11px] font-medium text-[var(--color-txt)]"><IconMessageCircle class="size-3" />{{ post.memberName }}</p>
-            <p class="m-0 whitespace-pre-wrap break-words text-[11px] leading-5" :class="post.status === 'failed' ? 'text-[var(--color-err)]' : 'text-[var(--color-mut)]'">{{ post.status === 'failed' ? post.error : post.text }}</p>
+        <article v-for="item in visibleRounds" :key="item.round" class="mb-4 flex flex-col gap-2">
+          <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt)]">{{ t("chat.teamBoard.roundLabel", { round: item.round }) }}</h3>
+          <p v-if="item.summary" class="m-0 whitespace-pre-wrap text-[var(--color-txt)]">{{ item.summary }}</p>
+          <div v-for="post in item.posts" :key="post.id" class="border-l border-[var(--color-line-strong)] pl-2">
+            <p class="m-0 flex items-center gap-1 font-medium text-[var(--color-txt)]">
+              <MessageCircle class="size-3 shrink-0" />{{ post.memberName }}
+            </p>
+            <p class="m-0 whitespace-pre-wrap" :class="post.status === 'failed' ? 'text-[var(--color-err)]' : 'text-[var(--color-mut)]'">
+              {{ post.status === "failed" ? t("shell.discussion.postFailed", { error: post.error ?? "" }) : post.text }}
+            </p>
+            <span v-if="post.truncated" class="text-[var(--color-dim)]">{{ t("shell.discussion.postTruncated") }}</span>
           </div>
-          <p v-if="!posts(round).length && !summary(round)" class="m-0 text-[11px] text-[var(--color-dim)]">{{ t('chat.teamBoard.awaitingRound') }}</p>
-        </div>
-        <div v-if="detail.conclusion && !target?.memberId && !target?.round" class="rounded-[var(--radius-sm)] border border-[var(--color-line)] p-2">
-          <h3 class="m-0 mb-1 text-[12px] font-semibold text-[var(--color-txt)]">{{ t('shell.discussion.conclusion.title') }}</h3>
-          <p v-for="(line, index) in detail.conclusion.consensus" :key="index" class="m-0 mb-1 text-[11px] leading-5 text-[var(--color-mut)]">{{ line }}</p>
-        </div>
+          <p v-if="!item.posts.length && !item.summary" class="m-0 text-[var(--color-dim)]">
+            {{ isActiveDiscussion(detail.status) ? t("chat.teamBoard.awaitingRound") : detail.error || t("chat.teamBoard.missing") }}
+          </p>
+        </article>
       </template>
     </div>
   </section>

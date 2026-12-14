@@ -6,7 +6,7 @@ import type {
   BrowserExtractResult,
   BrowserPerformanceMetrics,
   BrowserSnapshot,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export function createBrowserToolPlaceholder(): string {
   return "browser";

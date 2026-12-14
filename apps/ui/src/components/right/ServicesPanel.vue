@@ -4,7 +4,7 @@ import { storeToRefs } from "pinia";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { ManagedServiceInstance } from "@zen/shared";
+import type { ManagedServiceInstance } from "@vela/shared";
 
 import { managedServiceSessionConsumers, visibleManagedServiceInstances } from "@/lib/managed-services";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -45,7 +45,7 @@ onMounted(() => {
 
 watch(() => chat.sessionWorkspaceId, (workspaceId) => {
   confirmation.value = null;
-  if (!workspaceId || !window.zen?.managedServices) return;
+  if (!workspaceId || !window.vela?.managedServices) return;
   managed.bindEvents();
   void managed.load(workspaceId);
 }, { immediate: true });

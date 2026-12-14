@@ -15,7 +15,7 @@ import type {
   WorkItem,
   WorkItemKind,
   WorkspaceGroup,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   REMOTE_ACTION_TIERS,
   RemoteBridge,

@@ -24,7 +24,7 @@ import { useSkillUsageStore } from "@/stores/skill-usage";
 
 import { classifySkillFiles } from "@/lib/skill-extras";
 
-import type { SkillFileInfo } from "@zen/shared";
+import type { SkillFileInfo } from "@vela/shared";
 import type { SkillExtraKind, SkillExtras } from "@/lib/skill-extras";
 import type { SkillUsageItem } from "@/stores/skill-usage";
 

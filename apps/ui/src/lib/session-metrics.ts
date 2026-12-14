@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatMessagePart, SkillPanelMetrics } from "@zen/shared";
+import type { ChatMessage, ChatMessagePart, SkillPanelMetrics } from "@vela/shared";
 
 type ToolPart = Extract<ChatMessagePart, { type: "tool" }>;
 
@@ -7,7 +7,7 @@ const TEST_COMMAND =
   /\b(vitest|jest|pytest|go\s+test|cargo\s+test|mvn\s+test|gradle\s+test|npm\s+(run\s+)?test|pnpm\s+(run\s+)?test|yarn\s+test|bun\s+test)\b/i;
 
 /**
- * 技能面板可用的会话指标（纯函数）：只算 zen 真实拿得到的数据。
+ * 技能面板可用的会话指标（纯函数）：只算 Vela 真实拿得到的数据。
  * 没有模型价格表 → 不算 cost；代码复用率没有判定信号 → 不出现。
  */
 export function sessionMetrics(input: {

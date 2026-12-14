@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
-import type { WorkIntegrationMemoryEntry, WorkIntegrationMemoryInput, WorkMemorySaveResult } from "@zen/shared";
-import { MAX_WORK_MEMORY_ENTRIES } from "@zen/shared";
+import type { WorkIntegrationMemoryEntry, WorkIntegrationMemoryInput, WorkMemorySaveResult } from "@vela/shared";
+import { MAX_WORK_MEMORY_ENTRIES } from "@vela/shared";
 
 import { getDb } from "../model-db-connection";
 

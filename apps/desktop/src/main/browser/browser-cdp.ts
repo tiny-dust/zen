@@ -1,4 +1,4 @@
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 
 import { withTimeout } from "./browser-utils";
 import { BrowserViewManager } from "./browser-view";

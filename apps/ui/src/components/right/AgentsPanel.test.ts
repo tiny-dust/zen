@@ -6,7 +6,7 @@ import AgentsPanel from "@/components/right/AgentsPanel.vue";
 import { useAgentsStore } from "@/stores/agents";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { AgentNodeState } from "@zen/shared";
+import type { AgentNodeState } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 let wrapper: VueWrapper | null = null;
@@ -91,7 +91,7 @@ describe("AgentsPanel 子任务取消入口", () => {
     expect(cancelButton(panel).text()).toContain("取消");
 
     let finishCancel: ((value: { ok: boolean }) => void) | undefined;
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       agent: {
         cancelSubAgent: () =>
           new Promise<{ ok: boolean }>((resolve) => {
@@ -114,7 +114,7 @@ describe("AgentsPanel 子任务取消入口", () => {
   it("清理失败展示真实原因，不用成功样式", async () => {
     const panel = await mountPanel([node({ status: "running" })]);
     const store = useAgentsStore();
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       agent: {
         cancelSubAgent: async () => ({
           ok: false,
@@ -134,7 +134,7 @@ describe("AgentsPanel 子任务取消入口", () => {
 
   it("重试被拒时展示原因，不静默", async () => {
     const panel = await mountPanel([node({ status: "cancelled" })]);
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       agent: {
         retrySubAgent: async () => ({
           ok: false,

@@ -7,7 +7,7 @@ import { ipcMain, shell } from "electron";
 import { duplicateName } from "./workspace-copy-name";
 import { IGNORED_DIRS, listWorkspaceFiles } from "./workspace-files";
 
-import type { DirEntry, FilePreview, ReadFileResult, WorkspaceFile } from "@zen/shared";
+import type { DirEntry, FilePreview, ReadFileResult, WorkspaceFile } from "@vela/shared";
 
 /** 常见图片扩展名 → MIME；预览与消息图片共用 */
 const IMAGE_MIME: Record<string, string> = {

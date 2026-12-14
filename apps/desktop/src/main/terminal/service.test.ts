@@ -72,7 +72,7 @@ vi.mock("@lydell/node-pty", () => ({
     return term;
   },
 }));
-vi.mock("@zen/tools-terminal", () => ({
+vi.mock("@vela/tools-terminal", () => ({
   resolveDefaultShell: () => ({ path: "/bin/sh", args: [], label: "sh", source: "fallback" }),
 }));
 

@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { LarkChannelMessage, LarkLoginEvent, LarkStatus } from "@zen/shared";
+import type { LarkChannelMessage, LarkLoginEvent, LarkStatus } from "@vela/shared";
 
 /** 飞书桥接：网关状态查询与变化订阅、device flow 登录（启停由 main 侧设置联动托管） */
 export const larkApi = {

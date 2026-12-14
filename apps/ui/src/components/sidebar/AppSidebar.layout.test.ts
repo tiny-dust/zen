@@ -8,7 +8,7 @@ import { i18n } from "@/locales";
 import { useSessionStatusStore } from "@/stores/session-status";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 /**
  * 左侧导航层级与常显入口（对齐 Antumi）：
@@ -106,7 +106,7 @@ describe("AppSidebar 会话分区头与层级", () => {
     pinia = createPinia();
     setActivePinia(pinia);
     // 直接挂到真实 window 上：整体替换会丢掉 Event 构造函数，trigger 会炸
-    (window as unknown as { zen: unknown }).zen = zenMock;
+    (window as unknown as { vela: unknown }).vela = zenMock;
     localStorage.clear();
   });
 

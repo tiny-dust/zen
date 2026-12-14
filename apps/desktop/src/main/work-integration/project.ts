@@ -1,4 +1,4 @@
-import type { WorkProjectListResult } from "@zen/shared";
+import type { WorkProjectListResult } from "@vela/shared";
 
 import {
   execMeegle,

@@ -12,7 +12,7 @@ beforeEach(() => {
   localStorage.clear();
   pinia = createPinia();
   setActivePinia(pinia);
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     session: { setWorkspace: vi.fn(), create: vi.fn(), setDraft: vi.fn() },
     workspace: {
       list: vi.fn().mockResolvedValue([

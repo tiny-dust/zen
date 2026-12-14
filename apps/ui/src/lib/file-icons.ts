@@ -57,7 +57,7 @@ export function fileIcon(path: string): FileIconSpec {
   const named = namedFiles.get(base);
   if (named) return iconSpec(named);
 
-  // Preserve Zen's config-family matching for names not enumerated upstream.
+  // Preserve Vela's config-family matching for names not enumerated upstream.
   if (base === ".env" || base.startsWith(".env.")) return iconSpec("config");
   if (base.startsWith("tsconfig.")) return iconSpec("typescript-config");
   if (base.startsWith("package-lock")) return iconSpec("npm-lock");

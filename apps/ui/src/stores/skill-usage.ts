@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
-import { parseMcpToolName } from "@zen/shared";
+import { parseMcpToolName } from "@vela/shared";
 
 import { useAgentStore } from "@/stores/agent";
 

@@ -1,4 +1,4 @@
-import type { AgentSession, AgentSessionConfig } from "@zen/agent-core";
+import type { AgentSession, AgentSessionConfig } from "@vela/agent-core";
 
 /** Main-process controls may be local test doubles or remote session proxies. */
 export interface AgentSessionHandle {

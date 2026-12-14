@@ -1,7 +1,7 @@
 import { listConversationMemory, upsertConversationFact } from "./memory-conversations";
 import { readDeviceMemory, readMemoryNotes, readUserMemory, writeDeviceMemory, writeUserMemory } from "./memory";
 
-import type { ConversationMemoryList, MemoryFactKind } from "@zen/shared";
+import type { ConversationMemoryList, MemoryFactKind } from "@vela/shared";
 
 /** 把备注文案归到「关于我」现有的种类：偏好/身份/项目/目标，其余归 note */
 function inferFactKind(text: string): MemoryFactKind {

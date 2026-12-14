@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import GitBranchCard from "./GitBranchCard.vue";
 import { useGitStore } from "@/stores/git";
 
-import type { GitBranchInfo, GitStatus } from "@zen/shared";
+import type { GitBranchInfo, GitStatus } from "@vela/shared";
 
 function mountCard(status: GitStatus, remote: GitBranchInfo[] = []) {
   const pinia = createPinia();

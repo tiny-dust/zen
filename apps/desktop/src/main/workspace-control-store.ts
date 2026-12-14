@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { WorkspaceChangeRecord } from "@zen/shared";
+import type { WorkspaceChangeRecord } from "@vela/shared";
 
 export interface RepositoryClaim {
   path: string;

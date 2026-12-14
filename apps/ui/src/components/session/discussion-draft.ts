@@ -5,14 +5,14 @@ import {
   DISCUSSION_MIN_MEMBERS,
   DISCUSSION_MIN_ROUNDS,
   DISCUSSION_TOPIC_MAX_CHARS,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import type {
   Discussion,
   DiscussionPost,
   DiscussionStatus,
   DiscussionSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 讨论的纯派生逻辑：发起草稿校验、状态徽标、发言分组、结论转任务文案。

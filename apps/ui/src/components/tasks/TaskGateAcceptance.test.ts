@@ -6,7 +6,7 @@ import TaskDetail from "@/components/tasks/TaskDetail.vue";
 import { useTasksStore } from "@/stores/tasks";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { Task, TaskAttempt } from "@zen/shared";
+import type { Task, TaskAttempt } from "@vela/shared";
 
 /**
  * 独立验收（UI）：依赖被删除、依赖成环、已批准计划三种门禁在真实组件上的表现。
@@ -51,7 +51,7 @@ function attemptFixture(patch: Partial<TaskAttempt> = {}): TaskAttempt {
 const get = vi.fn();
 
 function stubZen(): void {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     tasks: {
       list: vi.fn(async () => ({ tasks: [], queue: {} })),
       get,

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import TaskCard from "@/components/tasks/TaskCard.vue";
 
-import type { Task, TaskPlanState } from "@zen/shared";
+import type { Task, TaskPlanState } from "@vela/shared";
 
 /** 卡片上的门禁与计划条：计划条只读后端 planState，批准按钮只在待批准时出现 */
 

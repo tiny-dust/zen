@@ -3,7 +3,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { AgentNodeState } from "@zen/shared";
+import type { AgentNodeState } from "@vela/shared";
 
 import { useAgentProcessesStore } from "@/stores/agent-processes";
 import { useAgentsStore } from "@/stores/agents";

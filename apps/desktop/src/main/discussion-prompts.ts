@@ -5,8 +5,8 @@ import type {
   DiscussionMember,
   DiscussionParticipation,
   DiscussionPost,
-} from "@zen/shared";
-import { DISCUSSION_POST_MAX_CHARS } from "@zen/shared";
+} from "@vela/shared";
+import { DISCUSSION_POST_MAX_CHARS } from "@vela/shared";
 
 /**
  * 讨论的提示词与结论解析：成员/主持人提示、讨论记录渲染、结论 JSON 规范化。
@@ -62,7 +62,7 @@ export function buildMemberPrompt(input: {
   rounds: number;
   transcript: string;
 }): string {
-  const body = [`议题：${input.topic}`, `讨论共 ${input.rounds} 轮，现在是第 ${input.round} 轮。`];
+  const body = [`议题：${input.topic}`, `讨论最多 ${input.rounds} 轮，现在是第 ${input.round} 轮；达成共识可提前结束。`];
   body.push(
     input.transcript
       ? `前几轮已完成发言：\n${input.transcript}`
@@ -104,8 +104,10 @@ export function buildRoundSummaryPrompt(discussion: Discussion, round: number, p
 } {
   const host = discussion.members.find((member) => member.id === discussion.hostId);
   return {
-    system: "你是讨论主持人。只依据本轮所有专家发言，简述本轮共识、分歧和需要询问用户的问题。没有依据时明确说尚未确定；不得新增需求。仅输出正文，400 字以内。",
-    prompt: `议题：${discussion.topic}\n第 ${round} 轮专家发言：\n${buildTranscript(posts)}`,
+    system: "你是讨论主持人，负责阶段判断。只依据已有专家发言，不得新增需求或替缺席者表示同意。" +
+      '仅输出JSON：{"summary":"400字以内的阶段概览","consensusReached":false,"consensus":[],"disagreements":[],"openQuestions":[]}。' +
+      "consensusReached仅在已形成明确共同方案、无未决分歧和必须追问的问题时为true；consensus必须写出具体共同方案。否则继续讨论，分歧和待确认事项不得隐去。",
+    prompt: `议题：${discussion.topic}\n此前阶段概览：${(discussion.roundSummaries ?? []).map((item) => item.summary).join("\n")}\n第 ${round} 轮专家发言：\n${buildTranscript(posts)}`,
     ...(host?.model ? { providerId: host.model.providerId, modelId: host.model.modelId } : {}),
   };
 }
@@ -124,7 +126,7 @@ export function buildSummaryPrompt(discussion: Discussion): {
     "不得把议题外的额外功能列为 actions；没有依据的决定要放进 openQuestions，供主 Agent 询问用户。",
     "只输出一个 JSON 对象，不要输出解释、前后缀或代码块围栏。",
     '结构：{"consensus": string[], "disagreements": [{"topic": string, "positions": [{"memberName": string, "stance": string}]}], "actions": string[], "openQuestions": string[]}',
-    "- consensus：达成一致的要点；",
+    "- consensus：必须给出非空的、基于发言形成的共同结论，明确在现有约束内如何推进；不能只列待办而不给结论。未解决的分歧仍如实保留，不得把主持人裁决伪称全员一致。",
     "- disagreements：未达成一致的分歧，每个立场都要写清属于哪位成员（memberName 用记录里的名字）；",
     "- actions：建议的后续动作（只是建议，不会自动执行）；",
     "- openQuestions：仍待确认的问题。",
@@ -159,6 +161,18 @@ function stringList(value: unknown): string[] {
     }
   }
   return items;
+}
+
+/** 阶段判断兼容旧纯文本，但只有完整结构化判断才能触发提前结束。 */
+export function normalizeRoundSummary(raw: string): { summary: string; consensusReached: boolean; consensus: string[] } {
+  const object = extractJsonObject(raw);
+  if (!object) return { summary: truncateChars(raw.trim(), 500).text, consensusReached: false, consensus: [] };
+  const consensus = stringList(object.consensus);
+  const summary = typeof object.summary === "string" ? truncateChars(object.summary.trim(), 500).text : "";
+  const unresolved = !Array.isArray(object.disagreements) || object.disagreements.length > 0 ||
+    !Array.isArray(object.openQuestions) || object.openQuestions.length > 0;
+  return { summary, consensus,
+    consensusReached: object.consensusReached === true && !!summary && consensus.length > 0 && !unresolved };
 }
 
 function disagreementList(value: unknown): DiscussionDisagreement[] {
@@ -260,6 +274,7 @@ export function normalizeConclusion(raw: string, context: ConclusionContext): Di
   if (!consensus.length && !actions.length && !openQuestions.length && !disagreements.length) {
     throw new Error("总结内容为空");
   }
+  if (!consensus.length) throw new Error("总结缺少共同结论（consensus），不能把待办或未决问题当作共识");
   return {
     consensus,
     disagreements,

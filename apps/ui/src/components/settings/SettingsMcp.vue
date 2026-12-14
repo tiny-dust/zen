@@ -22,9 +22,9 @@ import { useAgentStore } from "@/stores/agent";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import { MCP_SERVER_PRESETS } from "@zen/shared";
+import { MCP_SERVER_PRESETS } from "@vela/shared";
 
-import type { McpDiscoveredServer, McpServerConfig, McpServerPreset, McpTransport } from "@zen/shared";
+import type { McpDiscoveredServer, McpServerConfig, McpServerPreset, McpTransport } from "@vela/shared";
 
 /**
  * MCP 服务：stdio 本地子进程 / SSE 旧版远程 / Streamable HTTP 新版远程。
@@ -378,7 +378,7 @@ function endpointText(config: McpServerConfig): string {
           v-for="preset in MCP_SERVER_PRESETS"
           :key="preset.id"
           variant="outline"
-          class="group text-[var(--color-mut)] hover:border-[var(--color-txt-dim)] hover:text-[var(--color-txt)]"
+          class="group text-[var(--color-mut)] hover:border-[var(--color-dim)] hover:text-[var(--color-txt)]"
           :title="`${preset.description}${preset.requires?.length ? `（${preset.requires.join('；')}）` : ''}`"
           @click="applyPreset(preset)"
         >

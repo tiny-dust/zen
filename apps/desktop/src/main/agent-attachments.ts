@@ -1,4 +1,4 @@
-import type { AttachmentRef } from "@zen/shared";
+import type { AttachmentRef } from "@vela/shared";
 
 /**
  * 模型侧消息的附件路径清单注入：

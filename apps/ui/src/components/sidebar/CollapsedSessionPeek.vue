@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 /**
  * 侧栏收起后仍能进会话：点轨道入口（或键盘 Enter）打开最近会话浮层。
@@ -106,8 +106,8 @@ async function open(record: SessionRecord): Promise<void> {
     <Button
       variant="ghost"
       size="icon"
-      :aria-label="t('sidebar.recentSessions')"
-      :title="t('sidebar.recentSessions')"
+      :aria-label="t('shell.recentSessions')"
+      :title="t('shell.recentSessions')"
       :aria-expanded="peekOpen"
       aria-haspopup="true"
       data-testid="rail-session-peek-trigger"
@@ -120,15 +120,15 @@ async function open(record: SessionRecord): Promise<void> {
       v-if="peekOpen"
       class="fixed z-30 w-[248px] rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-popover)] p-1 shadow-[var(--shadow-pop)]"
       role="group"
-      :aria-label="t('sidebar.recentSessions')"
+      :aria-label="t('shell.recentSessions')"
       :style="panelStyle"
       data-testid="rail-session-peek"
     >
       <p class="m-0 px-1.5 py-1 text-[11px] font-medium text-[var(--color-dim)]">
-        {{ t("sidebar.recentSessions") }}
+        {{ t("shell.recentSessions") }}
       </p>
       <p v-if="!rows.length" class="m-0 px-1.5 py-2 text-[12px] text-[var(--color-dim)]">
-        {{ t("sidebar.noSessions") }}
+        {{ t("shell.noSessions") }}
       </p>
       <ul v-else class="m-0 flex max-h-[60vh] list-none flex-col gap-px overflow-auto p-0">
         <li v-for="row in rows" :key="row.session.id">

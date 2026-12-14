@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
 
-import type { ExpertAiTarget } from "@zen/shared";
+import type { ExpertAiTarget } from "@vela/shared";
 
 import { autoConfigureExperts, optimizeExpertPrompt } from "./expert-ai-config";
 import {

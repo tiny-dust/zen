@@ -16,7 +16,7 @@ import type {
   WorkItemStatus,
   WorkMemorySaveResult,
   WorkProjectListResult,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   MAX_WORK_DOC_SOURCES,
   normalizeWorkLinkUrl,
@@ -25,7 +25,7 @@ import {
   parseWorkSchedule,
   WORK_DOC_SOURCE_MIN_INTERVAL_MINUTES,
   WORK_MIN_INTERVAL_MINUTES,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
 import { advanceItem } from "./advance";

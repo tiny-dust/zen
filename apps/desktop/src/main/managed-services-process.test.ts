@@ -2,7 +2,7 @@ import { createServer } from "node:net";
 import { createSocket } from "node:dgram";
 import { createServer as createHttpServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import type { ManagedServiceDefinition } from "@vela/shared";
 import { observeExistingManagedService, managedServicePortAvailable, probeManagedService, verifyManagedServicePortOwnership } from "./managed-services-process";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -10,6 +10,23 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 const definition = (port: number): ManagedServiceDefinition => ({ id: "server", name: "Server", workspaceId: "w", workspaceRoot: process.cwd(), repositoryPath: process.cwd(), command: "unused", ports: [port], dependencies: [], trusted: true, sourcePolicy: "runtime" });
 
 describe("real local service resource checks", () => {
+  it("finds IPv6-only dev servers without relaxing an explicit IPv4 health check", async context => {
+    const server = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen({ port: 0, host: "::1", ipv6Only: true }, resolve);
+      });
+    } catch (error) {
+      if (["EAFNOSUPPORT", "EADDRNOTAVAIL"].includes((error as NodeJS.ErrnoException).code ?? "")) return context.skip();
+      throw error;
+    }
+    cleanup.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("missing port");
+    const recipe = definition(address.port);
+    expect(await probeManagedService(recipe, 300)).toBe(true);
+    expect(await probeManagedService({ ...recipe, health: { type: "tcp", host: "127.0.0.1" } }, 300)).toBe(false);
+  });
   it("rejects an occupied TCP port without touching its external listener", async () => {
     const server = createServer(); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     cleanup.push(() => new Promise<void>(resolve => server.close(() => resolve())));

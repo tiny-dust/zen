@@ -1,21 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { BrowserWindow, app } from "electron";
 
 import { runAgentRequest } from "./agent-runner";
+import { zenRoot } from "./user-paths";
 import { createCliLineSplitter, encodeCliResponse, isAuthorized, parseCliLine } from "./cli-protocol";
 import { createSession, createWorkspace, getSession, listWorkspaceGroups } from "./workspace-db";
 
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
-import type { AgentRunRequest } from "@zen/shared";
+import type { AgentRunRequest } from "@vela/shared";
 
 /**
  * zen CLI 本地 TCP 服务（竞品 DimAgent 的 dim CLI 本地版）：
- * - 仅监听 127.0.0.1，端口随机；端口 + token 写 ~/.zen/cli-socket.json，退出时删除；
+ * - 仅监听 127.0.0.1，端口随机；端口 + token 写 ~/.vela/cli-socket.json，退出时删除；
  * - 行协议 JSON + 换行（见 cli-protocol.ts），每条命令带 token，不匹配即断开；
  * - 命令集：ping / sessions list / ask <workspacePath> <message> / open <sessionId>。
  * Windows 兼容：TCP + JSON 行协议天然跨平台，用户目录用 os.homedir()。
@@ -42,9 +42,9 @@ interface CliSocketInfo {
 let server: Server | null = null;
 let socketInfo: CliSocketInfo | null = null;
 
-/** socket 信息文件路径：~/.zen/cli-socket.json（CLI 入口读取后连接） */
+/** socket 信息文件路径：~/.vela/cli-socket.json（CLI 入口读取后连接） */
 export function cliSocketFile(): string {
-  return join(homedir(), ".zen", "cli-socket.json");
+  return join(zenRoot(), "cli-socket.json");
 }
 
 function send(socket: Socket, payload: unknown): void {

@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun, ScheduledTaskRunEvent } from "@zen/shared";
+import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun, ScheduledTaskRunEvent } from "@vela/shared";
 
 /**
  * 定时/计划任务：数据源为主进程（scheduler:list + scheduler:changed 推送），
@@ -41,7 +41,7 @@ export const useSchedulerStore = defineStore("scheduler", () => {
 
   /** 首次使用时订阅主进程推送（弹窗打开触发 load，不常驻） */
   function ensureSubscriptions(): void {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || unbindChanged) {
       return;
     }
@@ -71,7 +71,7 @@ export const useSchedulerStore = defineStore("scheduler", () => {
   }
 
   async function load(): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -86,9 +86,9 @@ export const useSchedulerStore = defineStore("scheduler", () => {
   }
 
   async function create(input: ScheduledTaskInput): Promise<ScheduledTask | { error: string }> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
-      return { error: "window.zen unavailable" };
+      return { error: "window.vela unavailable" };
     }
     const result = await zen.scheduler.create(JSON.parse(JSON.stringify(input)) as ScheduledTaskInput);
     if ("error" in result) {
@@ -102,9 +102,9 @@ export const useSchedulerStore = defineStore("scheduler", () => {
     id: string,
     patch: Partial<ScheduledTaskInput>,
   ): Promise<ScheduledTask | null | { error: string }> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
-      return { error: "window.zen unavailable" };
+      return { error: "window.vela unavailable" };
     }
     const result = await zen.scheduler.update(
       id,
@@ -118,7 +118,7 @@ export const useSchedulerStore = defineStore("scheduler", () => {
 
   /** 某任务的运行历史（新→旧）：任务卡展开历史时拉取，重复调用即刷新 */
   async function loadRuns(taskId: string): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -130,7 +130,7 @@ export const useSchedulerStore = defineStore("scheduler", () => {
   }
 
   async function remove(id: string): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -142,7 +142,7 @@ export const useSchedulerStore = defineStore("scheduler", () => {
   }
 
   async function toggle(id: string, enabled: boolean): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -154,9 +154,9 @@ export const useSchedulerStore = defineStore("scheduler", () => {
 
   /** 立即执行一次；主进程立即返回，运行状态经 run-event 更新 */
   async function runNow(id: string): Promise<{ ok: boolean; error?: string }> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
-      return { ok: false, error: "window.zen unavailable" };
+      return { ok: false, error: "window.vela unavailable" };
     }
     const result = await zen.scheduler.runNow(id);
     if (result.ok) {

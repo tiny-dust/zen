@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { afterEach, expect, it } from "vitest";
-import type { WorkspaceProjectOrganization } from "@zen/shared";
+import type { WorkspaceProjectOrganization } from "@vela/shared";
 import { readProjectOrganization, saveProjectOrganization } from "./workspace-project-organization";
 
 const db = new Database(":memory:");
@@ -33,10 +33,14 @@ it("rejects a stale revision so two sessions cannot silently overwrite each othe
 
 it("persists whether a group was explicitly collapsed or expanded", () => {
   const organization = arrangement();
+  organization.otherCollapseSetByUser = true;
   organization.groups[0]!.collapseSetByUser = true;
   organization.groups[0]!.collapsed = true;
   const saved = saveProjectOrganization(db, "workspace", organization);
   expect(saved.ok).toBe(true);
+  expect(readProjectOrganization(db, "workspace").otherCollapseSetByUser).toBe(true);
+  expect(saveProjectOrganization(db, "workspace", { ...organization, otherCollapseSetByUser: "yes" }))
+    .toMatchObject({ ok: false, code: "invalid" });
   expect(readProjectOrganization(db, "workspace").groups[0]).toMatchObject({
     collapsed: true, collapseSetByUser: true,
   });

@@ -5,12 +5,13 @@ import { join } from "node:path";
 
 import { app } from "electron";
 
-import type { AgentSettings, AppSettings, ModelCapabilities, ProviderProtocol } from "@zen/shared";
+import type { AgentSettings, AppSettings, ModelCapabilities, ProviderProtocol, ProviderSummary } from "@vela/shared";
+import { ACCENT_COLORS, DEFAULT_THEME, THEME_MODES } from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 import { listProviders } from "./model-db";
 import { loadAgentSettings, loadBrowserSettings, readMcpConfig, saveAgentSettings, saveBrowserSettings, writeMcpConfig, zenConfigFile } from "./zen-dir";
-import { loadAppSettings } from "./user-ipc";
+import { loadAppSettings, saveAppSettings } from "./user-ipc";
 
 const scrypt = promisify(scryptCallback);
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -101,29 +102,56 @@ function safeModel(value: unknown): value is ModelEntry {
     return false;
   });
 }
-function validPayload(value: unknown): value is PortabilityPayload {
-  if (!record(value) || value.version !== 1 || !Number.isSafeInteger(value.exportedAt) ||
-      !Array.isArray(value.models) || value.models.length > 200 ||
-      !Array.isArray(value.mcp) || value.mcp.length > 200 ||
-      !record(value.agent) || !record(value.browser) || !record(value.ui)) return false;
-  const agent = value.agent;
-  const browser = value.browser;
-  const ui = value.ui;
+export type PortableCatalog = Pick<PortabilityPayload, "models" | "mcp">;
+
+function validCatalog(value: Record<string, unknown>): value is PortableCatalog {
+  if (!Array.isArray(value.models) || value.models.length > 200 ||
+      !Array.isArray(value.mcp) || value.mcp.length > 200) return false;
   return value.models.every((provider: unknown) => record(provider) && safeId(provider.id) &&
     safeText(provider.name) && ["openai-chat", "openai-responses", "anthropic-messages"].includes(String(provider.protocol)) &&
     typeof provider.baseUrl === "string" && (provider.baseUrl === "" || portableBaseUrl(provider.baseUrl) === provider.baseUrl) &&
     Object.keys(provider).every((key) => ["id", "name", "protocol", "baseUrl", "models"].includes(key)) &&
     Array.isArray(provider.models) && provider.models.length <= 1000 && provider.models.every(safeModel)) &&
     value.mcp.every((server: unknown) => record(server) && safeId(server.id) && safeText(server.name) &&
-      ["stdio", "sse", "http"].includes(String(server.transport)) && Object.keys(server).every((key) => ["id", "name", "transport"].includes(key))) &&
+      ["stdio", "sse", "http"].includes(String(server.transport)) && Object.keys(server).every((key) => ["id", "name", "transport"].includes(key)));
+}
+
+/** 云同步和加密备份共用字段白名单，过滤连接凭据与用户自定义请求头。 */
+export function portableCatalog(
+  providers: Pick<ProviderSummary, "id" | "name" | "protocol" | "baseUrl" | "models">[],
+  servers: PortableCatalog["mcp"],
+): PortableCatalog {
+  const catalog = {
+    models: providers.map((provider) => ({
+      id: provider.id, name: provider.name, protocol: provider.protocol,
+      baseUrl: portableBaseUrl(provider.baseUrl),
+      models: provider.models.map((model) => ({
+        id: model.id, name: model.name, enabled: model.enabled, custom: model.custom === true,
+        ...(model.capabilities ? { capabilities: model.capabilities } : {}),
+      })),
+    })),
+    // MCP 连接字段可能含任意密钥：只导出禁用的定义，不导出 command/args/env/url/headers。
+    mcp: servers.map((server) => ({ id: server.id, name: server.name, transport: server.transport })),
+  };
+  if (!validCatalog(catalog)) throw new Error("模型或 MCP 配置包含不支持的字段");
+  return catalog;
+}
+
+function validPayload(value: unknown): value is PortabilityPayload {
+  if (!record(value) || value.version !== 1 || !Number.isSafeInteger(value.exportedAt) ||
+      !record(value.agent) || !record(value.browser) || !record(value.ui)) return false;
+  const agent = value.agent;
+  const browser = value.browser;
+  const ui = value.ui;
+  return validCatalog(value) &&
     ["default", "smart"].includes(String(agent.permissionMode)) &&
     ["direct", "isolated"].includes(String(agent.sandboxMode)) &&
     typeof agent.cuaEnabled === "boolean" && ["off", "assistant"].includes(String(agent.approvalReviewer)) &&
     safeId(agent.promptPresetId) && ["distilled", "zh", "en"].includes(String(agent.promptVersion)) &&
     Number.isInteger(browser.zoomPercent) && Number(browser.zoomPercent) >= 50 && Number(browser.zoomPercent) <= 300 &&
     typeof browser.autoFillPasswords === "boolean" &&
-    ["dark", "light", "system"].includes(String(ui.theme)) &&
-    ["orange", "blue", "purple", "red", "green", "cyan"].includes(String(ui.accentColor)) &&
+    THEME_MODES.some((mode) => mode === ui.theme) &&
+    ACCENT_COLORS.some((color) => color === ui.accentColor) &&
     ["zh-CN", "en-US"].includes(String(ui.locale)) && safeId(ui.codeTheme) &&
     ["auto", "github", "lark"].includes(String(ui.displayAccount)) &&
     Object.keys(value).every((key) => ["version", "exportedAt", ...GROUPS].includes(key)) &&
@@ -139,14 +167,7 @@ async function collectPayload(): Promise<PortabilityPayload> {
   const payload: PortabilityPayload = {
     version: 1,
     exportedAt: Date.now(),
-    models: providers.map((provider) => ({
-      id: provider.id, name: provider.name, protocol: provider.protocol,
-      baseUrl: portableBaseUrl(provider.baseUrl),
-      models: provider.models.map((model) => ({
-        id: model.id, name: model.name, enabled: model.enabled, custom: model.custom === true,
-        ...(model.capabilities ? { capabilities: model.capabilities } : {}),
-      })),
-    })),
+    ...portableCatalog(providers, mcp.servers),
     agent: {
       permissionMode: agent.permissionMode === "default" ? "default" : "smart",
       sandboxMode: agent.sandboxMode,
@@ -156,10 +177,12 @@ async function collectPayload(): Promise<PortabilityPayload> {
       approvalReviewer: agent.approvalReviewer === "assistant" ? "assistant" : "off",
     },
     browser: { zoomPercent: browser.zoomPercent, autoFillPasswords: browser.autoFillPasswords },
-    // MCP 连接字段可能含任意密钥：只导出禁用的定义，不导出 command/args/env/url/headers。
-    mcp: mcp.servers.map((server) => ({ id: server.id, name: server.name, transport: server.transport })),
     ui: {
-      theme: ui.theme, accentColor: ui.accentColor, locale: ui.locale,
+      // 自定义主题和本地图片不会随配置迁移，只导出可在新设备渲染的明暗基底。
+      theme: ui.theme.startsWith("custom:")
+        ? ui.customThemes.find((item) => item.id === ui.theme.slice(7))?.base ?? DEFAULT_THEME
+        : ui.theme,
+      accentColor: ui.accentColor, locale: ui.locale,
       codeTheme: ui.codeTheme, displayAccount: ui.displayAccount,
     },
   };
@@ -245,20 +268,12 @@ export async function previewConfigFile(path: string, password: string): Promise
   };
 }
 
-/** 默认只补充缺失项；overwrite=true 才更新选中分组的现有设置/模型。 */
-export async function importConfigFile(path: string, password: string, options: {
-  groups: PortabilityGroup[];
-  overwrite?: boolean;
-}): Promise<Record<PortabilityGroup, number>> {
-  const payload = await readPayload(path, password);
-  if (!Array.isArray(options?.groups) || options.groups.some((group) => !GROUPS.includes(group))) {
-    throw new Error("导入分组无效");
-  }
-  const selected = new Set(options.groups);
-  const overwrite = options.overwrite === true;
-  const counts = { models: 0, agent: 0, browser: 0, mcp: 0, ui: 0 };
-  const existingGroupsBeforeImport = await existingGroups();
-  if (selected.has("models")) {
+/** 以供应商和模型 ID 合并，保留本机独有的模型、密钥、端点和已配置的 MCP 服务。 */
+export async function mergePortableCatalog(
+  payload: PortableCatalog, selected: ReadonlySet<PortabilityGroup>, overwrite: boolean,
+) {
+  const counts = { models: 0, mcp: 0 };
+  if (selected.has("models") && payload.models.length) {
     const db = getDb();
     const existing = await listProviders();
     const now = Date.now();
@@ -296,6 +311,30 @@ export async function importConfigFile(path: string, password: string, options: 
       }
     })();
   }
+  if (selected.has("mcp") && payload.mcp.length) {
+    const { servers } = await readMcpConfig();
+    const ids = new Set(servers.map((item) => item.id));
+    const additions = payload.mcp.filter((item) => !ids.has(item.id)).map((item) => ({ ...item, enabled: false }));
+    if (additions.length) await writeMcpConfig([...servers, ...additions]);
+    counts.mcp = additions.length;
+  }
+  return counts;
+}
+
+/** 默认只补充缺失项；overwrite=true 才更新选中分组的现有设置/模型。 */
+export async function importConfigFile(path: string, password: string, options: {
+  groups: PortabilityGroup[];
+  overwrite?: boolean;
+}): Promise<Record<PortabilityGroup, number>> {
+  const payload = await readPayload(path, password);
+  if (!Array.isArray(options?.groups) || options.groups.some((group) => !GROUPS.includes(group))) {
+    throw new Error("导入分组无效");
+  }
+  const selected = new Set(options.groups);
+  const overwrite = options.overwrite === true;
+  const counts = { models: 0, agent: 0, browser: 0, mcp: 0, ui: 0 };
+  const existingGroupsBeforeImport = await existingGroups();
+  Object.assign(counts, await mergePortableCatalog(payload, selected, overwrite));
   if (selected.has("agent") && (overwrite || !existingGroupsBeforeImport.agent)) {
     await saveAgentSettings({
       permissionMode: payload.agent.permissionMode,
@@ -310,18 +349,8 @@ export async function importConfigFile(path: string, password: string, options: 
     await saveBrowserSettings(payload.browser);
     counts.browser = 1;
   }
-  if (selected.has("mcp")) {
-    const { servers } = await readMcpConfig();
-    const ids = new Set(servers.map((item) => item.id));
-    const additions = payload.mcp.filter((item) => !ids.has(item.id)).map((item) => ({ ...item, enabled: false }));
-    if (additions.length) await writeMcpConfig([...servers, ...additions]);
-    counts.mcp = additions.length;
-  }
   if (selected.has("ui") && (overwrite || !existingGroupsBeforeImport.ui)) {
-    // user-ipc 的设置缓存在内存中；当前仅写文件，重启后由正常启动流程应用主题和快捷键。
-    const file = join(app.getPath("userData"), "settings.json");
-    const current = await loadAppSettings();
-    await writeFile(file, JSON.stringify({ ...current, ...payload.ui }, null, 2), "utf8");
+    await saveAppSettings(payload.ui);
     counts.ui = 1;
   }
   return counts;

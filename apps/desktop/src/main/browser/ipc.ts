@@ -16,7 +16,7 @@ import type {
   BrowserStatus,
   BrowserViewBounds,
   PasswordImportResult,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   getBrowserRegistry,
   reportScopeBinding,

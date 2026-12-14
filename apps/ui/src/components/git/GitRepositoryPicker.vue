@@ -3,7 +3,7 @@ import { IconExternalLink as ExternalLink, IconFolderRoot as FolderGit, IconRefr
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { GitRepository } from "@zen/shared";
+import type { GitRepository } from "@vela/shared";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -56,7 +56,7 @@ async function openExternally() {
   if (!path) {
     return;
   }
-  const result = await window.zen?.shell.openPath(path);
+  const result = await window.vela?.shell.openPath(path);
   if (result && !result.ok) {
     gitStore.repositoryError = result.error ?? t("panels.openFailed");
   }

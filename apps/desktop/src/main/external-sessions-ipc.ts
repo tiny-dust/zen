@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain } from "electron";
 
-import type { ExternalRunEvent, ExternalSessionTrace } from "@zen/shared";
+import type { ExternalRunEvent, ExternalSessionTrace } from "@vela/shared";
 
 import { detectExternalCapabilities, sendExternalMessage, stopExternalRun } from "./external-resume";
 import { attachResumability, readExternalTrace, scanExternalSessions } from "./external-sessions";

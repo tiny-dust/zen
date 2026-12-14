@@ -21,7 +21,7 @@ export function ensureLocalImage(rawRef: string, cwd: string | undefined): strin
     return cache.get(key) ?? null;
   }
   cache.set(key, null);
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) {
     return null;
   }

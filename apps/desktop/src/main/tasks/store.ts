@@ -12,7 +12,7 @@ import type {
   TaskStatus,
   TaskTrigger,
   TaskWait,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 持续任务持久化（tasks / task_attempts / task_journal 三张表，同一个 zen.sqlite）。

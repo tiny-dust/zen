@@ -1,4 +1,9 @@
-import type { ManagedServiceInstance } from "@zen/shared";
+import type { ManagedServiceInstance, WorkspaceLocalService } from "@vela/shared";
+
+export function serviceCanStop(instance: ManagedServiceInstance) {
+  return (instance.ownership !== "external" || instance.controllable === true)
+    && ["ready", "unhealthy", "cleanup-unconfirmed"].includes(instance.status);
+}
 
 /** Internal retention leases are not session consumers. */
 export function managedServiceSessionConsumers(instance: ManagedServiceInstance): string[] {
@@ -18,4 +23,22 @@ export function visibleManagedServiceInstances(instances: ManagedServiceInstance
     if (previous === undefined || instance.startedAt >= instances[previous].startedAt) latest.set(key(instance), index);
   });
   return instances.filter((instance, index) => !["exited", "failed"].includes(instance.status) || latest.get(key(instance)) === index);
+}
+
+/** Observations are display-only. A live managed generation already represents its listeners. */
+export function visibleLocalServices(listeners: WorkspaceLocalService[], instances: ManagedServiceInstance[]) {
+  const live = instances.filter(item => ["ready", "starting", "unhealthy", "stopping"].includes(item.status));
+  const seenPids = new Set(live.flatMap(item => item.pids ?? []));
+  const portKey = (path: string, port: number) => `${path}\0${port}`;
+  const seenPorts = new Set(live.flatMap(item => item.ports.map(port => portKey(item.cwd, port))));
+  const visible: WorkspaceLocalService[] = [];
+  for (const listener of listeners) {
+    if (listener.pids.some(pid => seenPids.has(pid))) continue;
+    const ports = listener.ports.filter(port => !seenPorts.has(portKey(listener.projectPath, port)));
+    if (!ports.length) continue;
+    listener.pids.forEach(pid => seenPids.add(pid));
+    ports.forEach(port => seenPorts.add(portKey(listener.projectPath, port)));
+    visible.push({ ...listener, ports });
+  }
+  return visible;
 }

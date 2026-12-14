@@ -22,7 +22,7 @@ import {
   triggerLabel,
 } from "@/lib/tasks";
 
-import type { Task, TaskPlanState } from "@zen/shared";
+import type { Task, TaskPlanState } from "@vela/shared";
 
 function taskFixture(patch: Partial<Task> = {}): Task {
   return {

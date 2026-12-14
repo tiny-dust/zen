@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { SubAgentStatus } from "@zen/shared";
+import type { SubAgentStatus } from "@vela/shared";
 
 import {
   assertRetryAllowed,

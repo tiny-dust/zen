@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { groupActivityAt, sortGroupsByActivity, sortSessionsByActivity } from "./workspace-order";
 
-import type { SessionRecord, WorkspaceGroup } from "@zen/shared";
+import type { SessionRecord, WorkspaceGroup } from "@vela/shared";
 
 function session(id: string, updatedAt: number, patch: Partial<SessionRecord> = {}): SessionRecord {
   return {

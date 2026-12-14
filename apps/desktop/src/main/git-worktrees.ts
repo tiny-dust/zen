@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
 
-import type { RepoWorktree, WorktreeListResult, WorktreeRemoveResult } from "@zen/shared";
+import type { RepoWorktree, WorktreeListResult, WorktreeRemoveResult } from "@vela/shared";
 
 import { git } from "./git-exec";
 import { describeGitError } from "./git-remote";

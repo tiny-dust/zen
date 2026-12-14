@@ -38,6 +38,7 @@ function rememberCaret(event: KeyboardEvent) {
       <DropdownMenuItem data-composer-action="skill" class="composer-menu-item" @select="choose('skill')"><Sparkles />{{ t('composerSurface.skills') }}<DropdownMenuShortcut>/</DropdownMenuShortcut></DropdownMenuItem>
       <DropdownMenuItem data-composer-action="mcp" class="composer-menu-item" @select="choose('mcp')"><Wrench />{{ t('composerSurface.tools') }}<DropdownMenuShortcut>#</DropdownMenuShortcut></DropdownMenuItem>
       <DropdownMenuSeparator />
+      <slot name="options" />
       <DropdownMenuItem data-composer-action="context" class="composer-menu-item" @select="choose('context')"><Gauge />{{ t('composerSurface.context') }}</DropdownMenuItem>
       <DropdownMenuItem data-composer-action="permission" class="composer-menu-item" @select="choose('permission')"><Lock />{{ t('composerSurface.permissions') }}</DropdownMenuItem>
       <DropdownMenuItem data-composer-action="help" class="composer-menu-item" @select="choose('help')"><Help />{{ t('composerSurface.help') }}</DropdownMenuItem>
@@ -46,6 +47,7 @@ function rememberCaret(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.composer-add { flex:none; border-radius:var(--radius-full,999px); color:var(--color-txt); }
+.composer-add { flex: none; border-radius: var(--radius-md); border-color: var(--color-line); color: var(--color-txt); }
+.composer-add:hover, .composer-add[aria-expanded="true"] { border-color: var(--color-line-strong); color: var(--color-txt-strong); }
 .composer-menu-item { min-height:36px; padding-inline:10px; gap:10px; }
 </style>

@@ -6,7 +6,7 @@ import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import AppSidebar from "@/components/sidebar/AppSidebar.vue";
 import { i18n } from "@/locales";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 const archivedSession: SessionRecord = {
   id: "s-arch",
@@ -77,7 +77,7 @@ function zenMock() {
 
 async function mountSidebar(zen: ReturnType<typeof zenMock>) {
   // 直接挂到真实 window 上：替换整个 window 会丢掉 Event 构造函数，trigger 会炸
-  (window as unknown as { zen: unknown }).zen = zen;
+  (window as unknown as { vela: unknown }).vela = zen;
   const wrapper = mount(AppSidebar, {
     global: {
       plugins: [createPinia(), i18n],

@@ -1,7 +1,7 @@
 import { ipcRenderer } from "electron";
 
-import type { CreateDiscussionInput, Discussion, DiscussionSummary, SessionTeam } from "@zen/shared";
-import { DISCUSSION_UPDATED_CHANNEL, SESSION_TEAM_UPDATED_CHANNEL } from "@zen/shared";
+import type { CreateDiscussionInput, Discussion, DiscussionSummary, SessionTeam } from "@vela/shared";
+import { DISCUSSION_UPDATED_CHANNEL, SESSION_TEAM_UPDATED_CHANNEL } from "@vela/shared";
 
 export const discussionsApi = {
   discussions: {

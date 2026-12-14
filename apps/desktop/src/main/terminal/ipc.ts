@@ -8,8 +8,8 @@ import type {
   TerminalFontSettings,
   TerminalSessionInfo,
   TerminalShellInfo,
-} from "@zen/shared";
-import { resolveSystemTerminalFont } from "@zen/tools-terminal";
+} from "@vela/shared";
+import { resolveSystemTerminalFont } from "@vela/tools-terminal";
 import { getTerminalService } from "./service";
 
 export function registerTerminalIpc(

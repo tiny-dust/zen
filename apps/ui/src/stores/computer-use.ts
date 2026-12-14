@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import type { ComputerUseState } from "@zen/shared";
+import type { ComputerUseState } from "@vela/shared";
 import { i18n } from "@/locales";
 
 /** Host-owned control leases are shared by all chats; UI never invents a stopped state. */
@@ -15,7 +15,7 @@ export const useComputerUseStore = defineStore("computerUse", () => {
   let unsubscribe: (() => void) | undefined;
 
   async function refresh() {
-    const api = window.zen?.cua;
+    const api = window.vela?.cua;
     if (!api?.state) return;
     const version = revision;
     const current = generation;
@@ -31,7 +31,7 @@ export const useComputerUseStore = defineStore("computerUse", () => {
     consumers++;
     if (consumers === 1) {
       const current = ++generation;
-      unsubscribe = window.zen?.cua?.onChanged?.(next => {
+      unsubscribe = window.vela?.cua?.onChanged?.(next => {
         if (current !== generation) return;
         revision++;
         state.value = next;
@@ -49,7 +49,7 @@ export const useComputerUseStore = defineStore("computerUse", () => {
   async function stop(id?: string) {
     const key = id ?? "*";
     if (stoppingIds.value.includes(key) || stoppingIds.value.includes("*")) return;
-    const api = window.zen?.cua;
+    const api = window.vela?.cua;
     if (!api?.stop) { error.value = i18n.global.t("computerUse.unavailable"); return; }
     stoppingIds.value = [...stoppingIds.value, key];
     error.value = "";

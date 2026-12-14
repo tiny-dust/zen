@@ -61,7 +61,7 @@ const t = i18n.global.t;
 describe("AppSidebar 会话面板", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    vi.stubGlobal("window", { ...window, zen: zenMock });
+    vi.stubGlobal("window", { ...window, vela: zenMock });
     localStorage.clear();
   });
 

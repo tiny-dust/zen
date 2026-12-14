@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { Notification } from "electron";
 
-import { isTaskDue, isValidSchedule } from "@zen/shared";
-import { expandElementTokens } from "@zen/tools-browser";
+import { isTaskDue, isValidSchedule } from "@vela/shared";
+import { expandElementTokens } from "@vela/tools-browser";
 
 import { runAgentRequest } from "./agent-runner";
 import { currentLocale, mainT } from "./i18n";
@@ -25,14 +25,14 @@ import type {
   BrowserElementRef,
   ScheduledTaskRun,
   ScheduledTaskRunEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 定时/计划任务：scheduled_tasks + scheduled_task_runs 表（复用 zen.sqlite 连接）
  * + 每秒 tick 的最小调度器。触发执行走 runAgentRequest（飞书入口同款 headless：
  * 不传 send，流事件只落库），跑完把结果摘要写回任务并 Notification 通知（失败静默降级）。
  * 每次运行同时落一条历史（含复用的会话 id，渲染层据此跳转会话查看完整过程）。
- * 到期判断等纯函数在 @zen/shared 的 scheduler-core（带单测）。
+ * 到期判断等纯函数在 @vela/shared 的 scheduler-core（带单测）。
  */
 
 interface TaskRow {

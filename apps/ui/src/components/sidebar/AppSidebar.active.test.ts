@@ -8,7 +8,7 @@ import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 const sessionA: SessionRecord = {
   id: "s-a",
@@ -85,7 +85,7 @@ describe("AppSidebar 会话激活高亮", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     setActivePinia(createPinia());
-    vi.stubGlobal("window", { ...window, zen: zenMock });
+    vi.stubGlobal("window", { ...window, vela: zenMock });
     localStorage.clear();
   });
 
@@ -145,7 +145,7 @@ describe("AppSidebar 会话激活高亮", () => {
     setActivePinia(pinia);
     const create = vi.spyOn(zenMock.session, "create");
     const remove = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("window", { ...window, zen: { ...zenMock, session: { ...zenMock.session, remove } } });
+    vi.stubGlobal("window", { ...window, vela: { ...zenMock, session: { ...zenMock.session, remove } } });
     const wrapper = mount(AppSidebar, {
       global: {
         plugins: [pinia],

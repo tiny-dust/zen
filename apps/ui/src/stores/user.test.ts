@@ -26,7 +26,7 @@ describe("user bootstrap", () => {
     });
     const list = vi.fn().mockResolvedValue([]);
 
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       auth: {
         state: vi.fn(() => authState),
         refreshProfile: vi.fn().mockResolvedValue({ loggedIn: true, user: { login: "octocat" } }),

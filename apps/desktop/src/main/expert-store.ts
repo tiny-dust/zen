@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertProfile } from "@vela/shared";
 
 import { zenRoot } from "./zen-dir";
 
@@ -169,7 +169,7 @@ export function expertTemplates(): ExpertProfile[] {
         "负责构建/部署/环境侧问题：先只读排查（配置、日志、进程、端口），定位根因再动手。",
         "职责边界：不修改业务逻辑；涉及生产环境、凭据、系统配置或删除操作的命令必须先说明风险并取得确认。",
         "交付物：根因结论、执行的命令与输出摘要、改动文件、回滚方式、验证结果。",
-        "不把凭据写进日志或文件；临时文件只放 ~/.zen/cache。",
+        "不把凭据写进日志或文件；临时文件只放 ~/.vela/cache。",
       ].join("\n"),
       model: null,
       enabled: false,

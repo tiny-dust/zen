@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SkillUsageTags from "@/components/chat/SkillUsageTags.vue";
 import { useSkillUsageStore } from "@/stores/skill-usage";
 
-import type { SkillFileInfo, SkillSummary } from "@zen/shared";
+import type { SkillFileInfo, SkillSummary } from "@vela/shared";
 
 const skillFiles = vi.hoisted(() => vi.fn());
 

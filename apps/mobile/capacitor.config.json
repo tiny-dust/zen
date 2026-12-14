@@ -1,6 +1,6 @@
 {
-  "appId": "com.zen.mobile",
-  "appName": "Zen",
+  "appId": "com.vela.mobile",
+  "appName": "Vela",
   "webDir": "../ui/dist-mobile",
   "loggingBehavior": "none",
   "android": {

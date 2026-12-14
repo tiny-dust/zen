@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 import { processStreamPart } from "./agent-stream";
 import type { StreamPart, StreamPartState } from "./agent-stream";

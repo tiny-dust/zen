@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ProviderSummary } from "@zen/shared";
+import type { ProviderSummary } from "@vela/shared";
 
 import { listProviders, loadProviderApiKey } from "./model-db";
 import { cancelImageGeneration, deleteImage, generateImage, listImages, readImageDataUrl } from "./image-library";

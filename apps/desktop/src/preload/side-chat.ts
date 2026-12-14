@@ -5,7 +5,7 @@ import type {
   SideChatModelRef,
   SideChatRecord,
   SideChatStreamEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 侧边对话：按主会话列出、创建、保存（草稿/消息/模型）、删除，以及续写与停止 */
 export const sideChatApi = {

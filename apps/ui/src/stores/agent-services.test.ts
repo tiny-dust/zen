@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentServiceInfo } from "@zen/shared";
+import type { AgentServiceInfo } from "@vela/shared";
 
 import { i18n } from "@/locales";
 
@@ -41,12 +41,12 @@ describe("useAgentServicesStore 详情展开", () => {
   });
 
   it("展开的服务从清单移除后自动收起（refresh 推送刷新）", async () => {
-    vi.stubGlobal("zen", undefined);
+    vi.stubGlobal("vela", undefined);
     const store = useAgentServicesStore();
     store.items = [service("a"), service("b")];
     store.toggle("a");
 
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       services: {
         onChange: () => () => undefined,
         list: async () => [service("b")],
@@ -59,7 +59,7 @@ describe("useAgentServicesStore 详情展开", () => {
   });
 
   it("kill 无 IPC 桥时返回错误，不影响展开态", async () => {
-    vi.stubGlobal("zen", undefined);
+    vi.stubGlobal("vela", undefined);
     const store = useAgentServicesStore();
     store.items = [service("a")];
     store.toggle("a");
@@ -73,7 +73,7 @@ describe("useAgentServicesStore 详情展开", () => {
   it("进程指标：采样不到时显示不可用，不填 0", () => {
     const store = useAgentServicesStore();
     store.items = [service("a")];
-    expect(store.statLabel(service("a"))).toBe(i18n.global.t("app.services.statsUnavailable"));
+    expect(store.statLabel(service("a"))).toBe(i18n.global.t("shell.statsUnavailable"));
   });
 
   it("进程指标：整组 pid 全部采样到才求和，缺一个都标不可用", () => {
@@ -84,14 +84,14 @@ describe("useAgentServicesStore 详情展开", () => {
     };
     const t = i18n.global.t;
     expect(store.statLabel(service("a"))).toBe(
-      `${t("app.services.cpuPercent", { value: "3.5" })} · ${t("app.services.memoryUsage", { value: "15.0 MB" })}`,
+      `${t("shell.cpuPercent", { value: "3.5" })} · ${t("shell.memoryUsage", { value: "15.0 MB" })}`,
     );
 
     store.stats = {
       "101": { pid: 101, cpuPercent: 1.5, rssBytes: 10 * 1024 * 1024 },
       "102": { pid: 102, cpuPercent: 2, rssBytes: null },
     };
-    expect(store.statLabel(service("a"))).toBe(t("app.services.cpuPercent", { value: "3.5" }));
+    expect(store.statLabel(service("a"))).toBe(t("shell.cpuPercent", { value: "3.5" }));
   });
 
   it("按父会话汇总运行中的 Agent 命令、后台服务和活动 PTY", () => {

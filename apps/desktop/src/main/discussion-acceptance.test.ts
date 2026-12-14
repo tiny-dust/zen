@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertProfile } from "@vela/shared";
 
 const db = new Database(":memory:");
 db.pragma("foreign_keys = ON");
@@ -526,7 +526,7 @@ describe("D7 零工具调用", () => {
 
   it("讨论模块的依赖面被钉死：只能引 shared/自身/专家/模型，不能引工具、终端、审批、任务", () => {
     const allowed = new Set([
-      "@zen/shared",
+      "@vela/shared",
       "node:crypto",
       "electron",
       "./discussion-concurrency",

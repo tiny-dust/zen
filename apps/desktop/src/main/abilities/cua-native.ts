@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
-import type { AbilityProbe, CuaAppAction, CuaApplication, CuaAppsResult, CuaAppState, CuaBounds, CuaElement } from "@zen/shared";
+import type { AbilityProbe, CuaAppAction, CuaApplication, CuaAppsResult, CuaAppState, CuaBounds, CuaElement } from "@vela/shared";
 import { parseKeyCombo } from "./commands";
 import { CUA_NATIVE_MACOS_SOURCE } from "./cua-native-macos";
 import { executePortableCua } from "./cua-native-platforms";

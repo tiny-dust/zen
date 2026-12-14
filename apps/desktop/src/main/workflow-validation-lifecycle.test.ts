@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   release: vi.fn(async (_id: string): Promise<{ ok: true; value: undefined }> => ({ ok: true, value: undefined })),
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => state.handlers.set(name, handler) } }));
-vi.mock("@zen/agent-core", () => ({ runWorkflow: state.engine }));
+vi.mock("@vela/agent-core", () => ({ runWorkflow: state.engine }));
 vi.mock("./model-api", () => ({}));
 vi.mock("./model-db", () => ({ listProviders: async () => [] }));
 vi.mock("./workspace-db", () => ({ getSession: () => ({ session: { id: "session-1" } }) }));

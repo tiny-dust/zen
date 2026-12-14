@@ -16,7 +16,7 @@ import {
 import { useBrowserOverlayGuard } from "@/composables/useBrowserOverlayGuard";
 import { useBrowserStore } from "@/stores/browser";
 
-import type { BrowserImportSource, BrowserImportSourceId, StoredPasswordEntry } from "@zen/shared";
+import type { BrowserImportSource, BrowserImportSourceId, StoredPasswordEntry } from "@vela/shared";
 
 /**
  * 浏览器数据导入弹窗：把系统浏览器（Chrome / Edge / Brave / Firefox / Safari）的
@@ -54,7 +54,7 @@ const visiblePasswords = computed(() => [...passwords.value].sort((a, b) =>
 ));
 
 async function loadSources(): Promise<void> {
-  const zen = window.zen?.browser;
+  const zen = window.vela?.browser;
   if (!zen?.importSources) {
     return;
   }

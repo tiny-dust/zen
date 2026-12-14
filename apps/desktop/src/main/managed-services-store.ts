@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import type { ManagedServiceDefinition } from "@vela/shared";
 import type { ManagedServiceRecord, ManagedServicesSnapshot, ManagedServicesStore } from "./managed-services";
 
 /** Uses the existing host connection; callers inject a temp DB/store during validation. */

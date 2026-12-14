@@ -14,7 +14,7 @@ beforeEach(() => {
   setActivePinia(pinia);
   useAgentStore().settings.cuaEnabled = true;
   probe.mockResolvedValue({ supported: true });
-  vi.stubGlobal("zen", { app: { openExternal }, cua: { probe } });
+  vi.stubGlobal("vela", { app: { openExternal }, cua: { probe } });
   vi.stubGlobal("navigator", { userAgent: "Macintosh" });
 });
 

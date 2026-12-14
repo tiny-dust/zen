@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ModelMessage } from "ai";
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 import {
   clearStaleToolResults,

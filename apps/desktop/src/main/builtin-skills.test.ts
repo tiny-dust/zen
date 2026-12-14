@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,7 +8,13 @@ vi.mock("electron", () => ({
   app: { getAppPath: () => process.cwd() },
 }));
 
-import { syncBuiltinSkills } from "./builtin-skills";
+const user = vi.hoisted(() => ({ home: "" }));
+vi.mock("node:os", async (load) => ({
+  ...await load<typeof import("node:os")>(),
+  homedir: () => user.home,
+}));
+
+import { ensureBuiltinSkills, syncBuiltinSkills } from "./builtin-skills";
 
 async function makeSource(content: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "zen-skills-src-"));
@@ -20,6 +26,7 @@ async function makeSource(content: string): Promise<string> {
 const roots: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -30,6 +37,18 @@ async function makeTarget(): Promise<string> {
 }
 
 describe("syncBuiltinSkills", () => {
+  it("启动时安装到 Vela 技能根，不创建旧版目录", async () => {
+    user.home = await makeTarget();
+    const resourcesPath = await makeTarget();
+    const template = join(resourcesPath, "templates", "skills", "skill-router");
+    await mkdir(template, { recursive: true });
+    await writeFile(join(template, "SKILL.md"), "# Vela");
+    vi.stubGlobal("process", { ...process, resourcesPath });
+    await ensureBuiltinSkills();
+    await expect(readFile(join(user.home, ".vela", "skills", "skill-router", "SKILL.md"), "utf8")).resolves.toBe("# Vela");
+    await expect(stat(join(user.home, ".zen"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("首次同步把内置技能写入目标技能根", async () => {
     const source = await makeSource("# skill router v1\n");
     roots.push(source);
@@ -50,12 +69,13 @@ describe("syncBuiltinSkills", () => {
     await expect(syncBuiltinSkills(source, target)).resolves.toEqual([]);
   });
 
-  it("内置技能内容更新后覆盖目标（zen 拥有该技能）", async () => {
+  it("内置技能更新时替换未修改的旧版本", async () => {
     const source = await makeSource("# skill router v2\n");
     roots.push(source);
     const target = await makeTarget();
-    await mkdir(join(target, "skill-router"), { recursive: true });
-    await writeFile(join(target, "skill-router", "SKILL.md"), "# old\n", "utf8");
+    const previous = await makeSource("# old\n");
+    roots.push(previous);
+    await syncBuiltinSkills(previous, target);
 
     await expect(syncBuiltinSkills(source, target)).resolves.toEqual(["skill-router"]);
     await expect(readFile(join(target, "skill-router", "SKILL.md"), "utf8")).resolves.toBe(
@@ -63,21 +83,49 @@ describe("syncBuiltinSkills", () => {
     );
   });
 
-  it("模板不再带面板时，清掉目标目录里上次同步留下的 panel.json 与 ui", async () => {
+  it.each([true, false])("不覆盖用户自定义路由及面板（曾同步内置版本 %s）", async (installed) => {
+    const source = await makeSource("# Vela");
+    roots.push(source);
+    const target = await makeTarget();
+    if (installed) await syncBuiltinSkills(source, target);
+    const dir = join(target, "skill-router");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), "# personal");
+    await writeFile(join(dir, "panel.json"), "{}");
+    await expect(syncBuiltinSkills(source, target)).resolves.toEqual([]);
+    await expect(readFile(join(dir, "SKILL.md"), "utf8")).resolves.toBe("# personal");
+    await expect(readFile(join(dir, "panel.json"), "utf8")).resolves.toBe("{}");
+  });
+
+  it("不经符号链接改写外部路由或清理面板", async () => {
+    const source = await makeSource("# Vela");
+    roots.push(source);
+    const owner = await makeTarget();
+    const target = await makeTarget();
+    await syncBuiltinSkills(source, owner);
+    const dir = join(owner, "skill-router");
+    await writeFile(join(dir, "panel.json"), "{}");
+    await symlink(dir, join(target, "skill-router"), process.platform === "win32" ? "junction" : "dir");
+    await expect(syncBuiltinSkills(source, target)).resolves.toEqual([]);
+    await expect(readFile(join(dir, "panel.json"), "utf8")).resolves.toBe("{}");
+  });
+
+  it("已安装路由的自定义面板与 UI 文件在重复启动和更新时均保留", async () => {
     const source = await makeSource("# skill router v1\n");
     roots.push(source);
     const target = await makeTarget();
+    await syncBuiltinSkills(source, target);
     await mkdir(join(target, "skill-router", "ui"), { recursive: true });
-    await writeFile(join(target, "skill-router", "SKILL.md"), "# skill router v1\n", "utf8");
     await writeFile(join(target, "skill-router", "panel.json"), '{"version":1}', "utf8");
     await writeFile(join(target, "skill-router", "ui", "panel.html"), "<p>old</p>", "utf8");
 
-    // 内容一致（不写 SKILL.md）也要清掉旧面板
     await expect(syncBuiltinSkills(source, target)).resolves.toEqual([]);
-    await expect(stat(join(target, "skill-router", "panel.json"))).rejects.toThrow();
-    await expect(stat(join(target, "skill-router", "ui"))).rejects.toThrow();
+    await writeFile(join(source, "skill-router", "SKILL.md"), "# skill router v2\n");
+    await expect(syncBuiltinSkills(source, target)).resolves.toEqual(["skill-router"]);
+    await expect(readFile(join(target, "skill-router", "panel.json"), "utf8")).resolves.toBe('{"version":1}');
+    await expect(readFile(join(target, "skill-router", "ui", "panel.html"), "utf8")).resolves.toBe("<p>old</p>");
     await expect(readFile(join(target, "skill-router", "SKILL.md"), "utf8")).resolves.toBe(
-      "# skill router v1\n",
+      "# skill router v2\n",
     );
   });
 

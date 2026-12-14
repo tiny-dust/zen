@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { FilePreview } from "@zen/shared";
+import type { FilePreview } from "@vela/shared";
 
 /**
  * 文件预览面板：悬浮面板「参考」里的用户上传文件/图片直接打开本面板，
@@ -56,7 +56,7 @@ async function load() {
   if (!props.open || !props.path) {
     return;
   }
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) {
     return;
   }

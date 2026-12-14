@@ -3,7 +3,7 @@ import { defineStore } from "pinia";
 import type { Component } from "vue";
 import { computed, ref } from "vue";
 
-import type { AgentNodeState, AgentStreamEvent, SubAgentStatus } from "@zen/shared";
+import type { AgentNodeState, AgentStreamEvent, SubAgentStatus } from "@vela/shared";
 
 import { createSessionBuckets } from "@/stores/session-buckets";
 import { i18n } from "@/locales";
@@ -256,7 +256,7 @@ export const useAgentsStore = defineStore("agents", () => {
     if (cancelStates.value[key]?.phase === "cancelling") {
       return { ok: true };
     }
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return {
         ok: false,
@@ -405,7 +405,7 @@ export const useAgentsStore = defineStore("agents", () => {
         error: i18n.global.t("app.agents.cancelPending"),
       };
     }
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return { ok: false, error: i18n.global.t("app.agents.desktopBridgeUnavailable") };
     }

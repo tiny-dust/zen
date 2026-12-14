@@ -1,7 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 
-import type { WorkspaceFile } from "@zen/shared";
+import type { WorkspaceFile } from "@vela/shared";
 
 /** 目录级忽略：体量大、无浏览价值，且会把条目预算吃光 */
 export const IGNORED_DIRS = new Set([

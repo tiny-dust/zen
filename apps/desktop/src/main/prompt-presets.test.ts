@@ -1,0 +1,18 @@
+import { describe, expect, it } from "vitest";
+import { resolvePromptText } from "./prompt-presets";
+
+describe("Vela 默认预设", () => {
+  it.each(["distilled", "zh", "en"] as const)("保留授权与格式约束，按任务需要规划（%s）", (version) => {
+    const text = resolvePromptText({ prompt: { presetId: "zen-default", customText: "", version } });
+    expect(text).toMatch(/付款|payments/);
+    expect(text).toMatch(/凭据|secrets/);
+    expect(text).toContain("GFM");
+    expect(text).toContain("updateTasks");
+    expect(text).not.toMatch(/≥3|最多重试 3 次|up to 3 times|~\/.zen\//);
+  });
+
+  it("保留用户自定义的工作流", () => {
+    const customText = "只读审查。收到明确确认后再执行。";
+    expect(resolvePromptText({ prompt: { presetId: "custom", customText } })).toBe(customText);
+  });
+});

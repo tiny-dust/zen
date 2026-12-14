@@ -3,8 +3,8 @@ import { CalendarDate, parseDate, today, getLocalTimeZone } from "@international
 
 import type { CalendarDate as CalendarDateValue } from "@internationalized/date";
 import type { DateValue } from "reka-ui";
-import type { MonthlyPattern, ScheduledTaskSchedule, ScheduleUnit } from "@zen/shared";
-import { matchesDate, nextOccurrences } from "@zen/shared";
+import type { MonthlyPattern, ScheduledTaskSchedule, ScheduleUnit } from "@vela/shared";
+import { matchesDate, nextOccurrences } from "@vela/shared";
 import { IconCalendarTime as CalendarClock, IconChevronDown as ChevronDown, IconChevronRight as ChevronRight, IconPlus as Plus, IconX as X } from "@tabler/icons-vue";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";

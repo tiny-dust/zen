@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import type { ZenApi } from "@/types/zen-api";
+import type { VelaApi } from "@/types/zen-api";
 import { useAgentStore } from "@/stores/agent";
 import { useSettingsStore } from "@/stores/settings";
 import { useUserStore } from "@/stores/user";
@@ -48,7 +48,7 @@ const larkIdentity = computed(() => {
 /** 左下角展示身份偏好（auto = GitHub 优先） */
 const displayPref = computed(() => settingsStore.settings.displayAccount ?? "auto");
 
-type ImportSections = NonNullable<Awaited<ReturnType<ZenApi["sync"]["previewImport"]>>["preview"]>;
+type ImportSections = NonNullable<Awaited<ReturnType<VelaApi["sync"]["previewImport"]>>["preview"]>;
 const filePassword = ref("");
 const fileBusy = ref(false);
 const fileError = ref("");
@@ -69,7 +69,7 @@ async function exportLocalFile() {
   fileError.value = "";
   fileNotice.value = "";
   try {
-    const result = await window.zen?.sync?.exportFile(filePassword.value);
+    const result = await window.vela?.sync?.exportFile(filePassword.value);
     if (!result) fileError.value = t("settings.profile.fileUnavailable");
     else if (result.ok) fileNotice.value = t("settings.profile.exportDone");
     else if (!result.canceled) fileError.value = result.error || t("settings.profile.exportFailed");
@@ -88,7 +88,7 @@ async function previewLocalFile() {
   fileError.value = "";
   fileNotice.value = "";
   try {
-    const result = await window.zen?.sync?.previewImport(filePassword.value);
+    const result = await window.vela?.sync?.previewImport(filePassword.value);
     if (!result) fileError.value = t("settings.profile.fileUnavailable");
     else if (result.ok && result.preview) {
       importSections.value = result.preview.sections;
@@ -116,7 +116,7 @@ async function applyLocalFile() {
   fileNotice.value = "";
   try {
     // 跨 contextBridge 仅传普通字符串数组，不传 Vue 响应式 Proxy。
-    const result = await window.zen?.sync?.applyImport([...selectedSections.value]);
+    const result = await window.vela?.sync?.applyImport([...selectedSections.value]);
     if (!result) fileError.value = t("settings.profile.fileUnavailable");
     else if (result.ok) {
       clearImportPreview();
@@ -132,12 +132,12 @@ async function applyLocalFile() {
 let disposeLarkLogin: (() => void) | null = null;
 onMounted(() => {
   disposeLarkLogin =
-    window.zen?.lark?.onLoginEvent((event) => {
+    window.vela?.lark?.onLoginEvent((event) => {
       if (event.status === "url") {
         larkPhase.value = "waiting";
         larkUrl.value = event.url;
         // 授权页走系统浏览器，避免在内置浏览器打开与设置弹窗冲突；按钮仅作手动兜底
-        void window.zen?.app.openSystemExternal(event.url);
+        void window.vela?.app.openSystemExternal(event.url);
       } else if (event.status === "done") {
         larkPhase.value = "done";
         larkUrl.value = null;
@@ -247,7 +247,7 @@ async function chooseLark() {
   larkUrl.value = null;
   larkPhase.value = "starting";
   try {
-    await window.zen?.lark?.login();
+    await window.vela?.lark?.login();
   } catch (error) {
     larkPhase.value = "error";
     larkError.value = error instanceof Error ? error.message : t("settings.profile.larkLoginFailed");
@@ -255,12 +255,12 @@ async function chooseLark() {
 }
 
 async function cancelLark() {
-  await window.zen?.lark?.cancelLogin();
+  await window.vela?.lark?.cancelLogin();
 }
 
 function openLarkUrl() {
   if (larkUrl.value) {
-    void window.zen?.app.openSystemExternal(larkUrl.value);
+    void window.vela?.app.openSystemExternal(larkUrl.value);
   }
 }
 
@@ -429,7 +429,7 @@ function resetLark() {
         <div class="flex items-center gap-2.5">
           <Avatar class="size-10 flex-none rounded-xl">
             <AvatarImage :src="zenAvatar" alt="Vela" />
-            <AvatarFallback>Z</AvatarFallback>
+            <AvatarFallback>V</AvatarFallback>
           </Avatar>
           <div>
             <div class="text-[14px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.profile.zenUser") }}</div>
@@ -499,7 +499,7 @@ function resetLark() {
 
         <!-- 登录方式选择（飞书优先 / GitHub） -->
         <div v-else-if="loginChoiceOpen" class="flex w-full flex-col gap-2">
-          <div class="grid w-full grid-cols-2 gap-2">
+          <div class="grid w-full gap-2 @[460px]/settings:grid-cols-2">
             <Button
               variant="outline"
               class="h-auto w-full flex-col items-start gap-1.5 whitespace-normal rounded-lg border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-left font-normal transition-colors duration-[var(--motion-fast)] hover:border-[var(--color-line)] hover:bg-[var(--color-np-btn-bg)] dark:hover:bg-[var(--color-np-btn-bg)]"
@@ -543,7 +543,7 @@ function resetLark() {
       </CardContent>
     </Card>
 
-    <Card size="sm" class="settings-card mt-3">
+    <Card id="set-profile-backup" size="sm" class="settings-card mt-5">
       <CardContent class="flex flex-col gap-2.5 p-4">
         <div class="text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.profile.fileTitle") }}</div>
         <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">{{ t("settings.profile.fileDesc") }}</p>

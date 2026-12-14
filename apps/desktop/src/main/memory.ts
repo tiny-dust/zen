@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { access, constants, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { MEMORY_CATEGORIES } from "@zen/shared";
+import { MEMORY_CATEGORIES } from "@vela/shared";
 import type {
   DeviceMemory,
   DeviceMemoryIndex,
@@ -15,14 +15,14 @@ import type {
   MemorySnapshot,
   MemoryView,
   UserMemory,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { zenMemoryDir } from "./zen-dir";
 import { completeOnce } from "./model-api";
 import { listProviders } from "./model-db";
 
 /**
- * 记忆域（~/.zen/memory）：设备环境快照（启动自动采集）+ 备注（Agent updateMemory / 用户设置页）。
+ * 记忆域（~/.vela/memory）：设备环境快照（启动自动采集）+ 备注（Agent updateMemory / 用户设置页）。
  * 会话启动时把记忆渲染成文本注入系统提示词，避免 Agent 每次重新探测路径与命令。
  */
 
@@ -227,13 +227,19 @@ async function scanTools(platform: string): Promise<Record<string, string>> {
   );
 }
 
-/** 采集设备环境快照（覆盖旧快照，保留备注） */
-export async function collectDeviceMemory(): Promise<DeviceMemory> {
-  const previous = await readDeviceMemory();
+// 不同会话、子任务可能同时更新同一份记忆，读改写整体串行，某次失败不阻断下一次。
+let pendingMutation = Promise.resolve();
+function mutateMemory<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pendingMutation.then(operation);
+  pendingMutation = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function captureDeviceMemory(notes: MemoryNote[] = []): Promise<DeviceMemory> {
   const platform = process.platform;
   const tools = await scanTools(platform);
   const resolved = Intl.DateTimeFormat().resolvedOptions();
-  const device: DeviceMemory = {
+  return {
     collectedAt: Date.now(),
     platform,
     arch: process.arch,
@@ -243,54 +249,68 @@ export async function collectDeviceMemory(): Promise<DeviceMemory> {
     timezone: resolved.timeZone,
     toolScanVersion: TOOL_SCAN_VERSION,
     tools,
-    notes: previous?.notes ?? [],
+    notes,
   };
-  await writeDeviceMemory(device);
-  return device;
 }
 
-export async function readDeviceMemory(): Promise<DeviceMemory | null> {
+/** 采集设备环境快照（覆盖旧快照，保留备注） */
+export function collectDeviceMemory(): Promise<DeviceMemory> {
+  return mutateMemory(async () => {
+    const previous = await readDeviceMemory(true);
+    const device = await captureDeviceMemory(previous?.notes);
+    await writeDeviceMemory(device);
+    return device;
+  });
+}
+
+/** 聊天读取可降级。写入前仅允许缺失文件按新建处理，解析错误不回显用户内容。 */
+async function readStoredMemory<T extends UserMemory>(file: string, forWrite: boolean): Promise<Partial<T> | null> {
   try {
-    const raw = await readFile(deviceFile(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<DeviceMemory>;
-    if (!parsed || typeof parsed !== "object") {
-      return null;
+    const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<T>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("invalid memory format");
     }
-    return {
-      collectedAt: Number(parsed.collectedAt) || 0,
-      platform: String(parsed.platform ?? process.platform),
-      arch: String(parsed.arch ?? process.arch),
-      home: String(parsed.home ?? homedir()),
-      shell: String(parsed.shell ?? defaultShell(process.platform)),
-      locale: String(parsed.locale ?? ""),
-      timezone: String(parsed.timezone ?? ""),
-      toolScanVersion: typeof parsed.toolScanVersion === "number" ? parsed.toolScanVersion : undefined,
-      tools: parsed.tools && typeof parsed.tools === "object" ? parsed.tools : {},
-      notes: withCategories(normalizeNotes(Array.isArray(parsed.notes) ? parsed.notes : [])),
-    };
-  } catch {
-    return null;
+    // 早期设备快照尚未包含备注字段，升级扫描时可保留原有设备信息。
+    if (file === deviceFile() && parsed.notes === undefined && "collectedAt" in parsed) return parsed;
+    if (!Array.isArray(parsed.notes) ||
+        (forWrite && parsed.notes.some(note => !note || typeof note.text !== "string" || !note.text.trim()))) {
+      throw new Error("invalid memory format");
+    }
+    return parsed;
+  } catch (error) {
+    if (!forWrite || (error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new Error("原记忆文件无法读取或格式异常，未覆盖原件。请检查文件和权限。");
   }
+}
+
+export async function readDeviceMemory(forWrite = false): Promise<DeviceMemory | null> {
+  const parsed = await readStoredMemory<DeviceMemory>(deviceFile(), forWrite);
+  if (!parsed) return null;
+  return {
+    collectedAt: Number(parsed.collectedAt) || 0,
+    platform: String(parsed.platform ?? process.platform),
+    arch: String(parsed.arch ?? process.arch),
+    home: String(parsed.home ?? homedir()),
+    shell: String(parsed.shell ?? defaultShell(process.platform)),
+    locale: String(parsed.locale ?? ""),
+    timezone: String(parsed.timezone ?? ""),
+    toolScanVersion: typeof parsed.toolScanVersion === "number" ? parsed.toolScanVersion : undefined,
+    tools: parsed.tools && typeof parsed.tools === "object" ? parsed.tools : {},
+    notes: withCategories(normalizeNotes(parsed.notes ?? [])),
+  };
 }
 
 export async function writeDeviceMemory(device: DeviceMemory): Promise<void> {
-  await mkdir(zenMemoryDir(), { recursive: true });
-  await writeFile(deviceFile(), JSON.stringify(device, null, 2), "utf8");
+  await writeJsonAtomic(deviceFile(), device);
 }
 
-export async function readUserMemory(): Promise<UserMemory> {
-  try {
-    const raw = await readFile(userFile(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<UserMemory>;
-    return { notes: normalizeNotes(Array.isArray(parsed?.notes) ? parsed.notes : []) };
-  } catch {
-    return { notes: [] };
-  }
+export async function readUserMemory(forWrite = false): Promise<UserMemory> {
+  const parsed = await readStoredMemory<UserMemory>(userFile(), forWrite);
+  return { notes: normalizeNotes(parsed?.notes ?? []) };
 }
 
 export async function writeUserMemory(user: UserMemory): Promise<void> {
-  await mkdir(zenMemoryDir(), { recursive: true });
-  await writeFile(userFile(), JSON.stringify(user, null, 2), "utf8");
+  await writeJsonAtomic(userFile(), user);
 }
 
 /** 启动时调用：缺失快照或扫描清单升级时采集一次；空 PATH 也不重复扫描。 */
@@ -363,43 +383,35 @@ export async function appendMemoryNote(
   category?: MemoryCategory,
 ): Promise<MemorySnapshot> {
   const content = clampText(text);
-  if (!content) {
-    return readMemorySnapshot();
-  }
-  if (scope === "user") {
-    const user = await readUserMemory();
-    const next: UserMemory = {
-      notes: normalizeNotes([{ id: randomUUID(), text: content, createdAt: Date.now() }, ...user.notes]),
-    };
-    await writeUserMemory(next);
-  } else {
-    const device = await readDeviceMemory();
-    if (!device) {
-      return readMemorySnapshot();
+  if (!content) throw new Error("记忆内容不能为空");
+  return mutateMemory(async () => {
+    const note = { id: randomUUID(), text: content, createdAt: Date.now() };
+    if (scope === "user") {
+      const user = await readUserMemory(true);
+      await writeUserMemory({ notes: normalizeNotes([note, ...user.notes]) });
+    } else {
+      const device = await readDeviceMemory(true) ?? await captureDeviceMemory();
+      device.notes = withCategories(normalizeNotes([{ ...note, category }, ...device.notes]));
+      await writeDeviceMemory(device);
     }
-    device.notes = withCategories(
-      normalizeNotes([
-        { id: randomUUID(), text: content, createdAt: Date.now(), category: category ?? inferCategory(content) },
-        ...device.notes,
-      ]),
-    );
-    await writeDeviceMemory(device);
-  }
-  return readMemorySnapshot();
+    return readMemorySnapshot();
+  });
 }
 
 export async function removeMemoryNote(scope: MemoryScope, id: string): Promise<MemorySnapshot> {
-  if (scope === "user") {
-    const user = await readUserMemory();
-    await writeUserMemory({ notes: user.notes.filter((note) => note.id !== id) });
-  } else {
-    const device = await readDeviceMemory();
-    if (device) {
-      device.notes = device.notes.filter((note) => note.id !== id);
-      await writeDeviceMemory(device);
+  return mutateMemory(async () => {
+    if (scope === "user") {
+      const user = await readUserMemory(true);
+      await writeUserMemory({ notes: user.notes.filter((note) => note.id !== id) });
+    } else {
+      const device = await readDeviceMemory(true);
+      if (device) {
+        device.notes = device.notes.filter((note) => note.id !== id);
+        await writeDeviceMemory(device);
+      }
     }
-  }
-  return readMemorySnapshot();
+    return readMemorySnapshot();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -449,8 +461,13 @@ function splitIntoBatches(notes: MemoryNote[]): MemoryNote[][] {
 async function writeJsonAtomic(file: string, data: unknown): Promise<void> {
   await mkdir(zenMemoryDir(), { recursive: true });
   const temp = `${file}.${randomUUID()}.tmp`;
-  await writeFile(temp, JSON.stringify(data, null, 2), "utf8");
-  await rename(temp, file);
+  try {
+    await writeFile(temp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await rename(temp, file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") await unlink(temp).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -671,15 +688,17 @@ export async function applyMemoryConsolidation(
   notes: MemoryNote[],
 ): Promise<MemorySnapshot> {
   const cleaned = normalizeNotes(notes);
-  if (scope === "user") {
-    await writeJsonAtomic(userFile(), { notes: cleaned });
-  } else {
-    const device = await readDeviceMemory();
-    if (device) {
-      await writeJsonAtomic(deviceFile(), { ...device, notes: withCategories(cleaned) });
+  return mutateMemory(async () => {
+    if (scope === "user") {
+      await readUserMemory(true);
+      await writeUserMemory({ notes: cleaned });
+    } else {
+      const device = await readDeviceMemory(true);
+      if (!device) throw new Error("设备记忆不存在，无法应用整固结果");
+      await writeDeviceMemory({ ...device, notes: withCategories(cleaned) });
     }
-  }
-  return readMemorySnapshot();
+    return readMemorySnapshot();
+  });
 }
 
 

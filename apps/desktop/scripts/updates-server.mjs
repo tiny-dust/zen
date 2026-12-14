@@ -3,7 +3,7 @@
  * 更新源静态服务器（临时开放功能）：把 apps/desktop/release 目录暴露成
  * electron-updater 的 generic 更新源（latest-mac.yml + 安装包 + blockmap）。
  *
- * 与应用内默认更新源端口约定一致（@zen/shared DEFAULT_UPDATE_FEED_URL = 8899）。
+ * 与应用内默认更新源端口约定一致（@vela/shared DEFAULT_UPDATE_FEED_URL = 8899）。
  * 支持 Range 请求（blockmap 差量下载需要 206）。
  *
  * 用法：node scripts/updates-server.mjs [port]

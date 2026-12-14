@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
-import type { ExpertTeam } from "@zen/shared";
+import type { ExpertTeam } from "@vela/shared";
 
 import { i18n } from "@/locales";
 
@@ -16,7 +16,7 @@ export const useTeamsStore = defineStore("teams", () => {
   const error = ref("");
 
   function requireZen() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.teams) {
       throw new Error(i18n.global.t("shell.teamsUnavailable"));
     }
@@ -24,7 +24,7 @@ export const useTeamsStore = defineStore("teams", () => {
   }
 
   async function load(force = false): Promise<ExpertTeam[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.teams) {
       return teams.value;
     }

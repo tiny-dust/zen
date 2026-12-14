@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import type { AbilityProbe, OcrResult } from "@zen/shared";
+import type { AbilityProbe, OcrResult } from "@vela/shared";
 
 import { resolveOcrBackend, type ToolAvailability } from "./commands";
 import { checkTools, ps1ScriptPath } from "./tool-probe";

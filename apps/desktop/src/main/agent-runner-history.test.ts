@@ -11,7 +11,7 @@ vi.mock("./workspace-control", () => ({
   createMutationBridge: () => ({ begin: async () => "token", finish: async () => undefined }),
   withWorkspaceMutation: async (_request: unknown, action: () => Promise<unknown>) => action(),
 }));
-vi.mock("./agent-process", async () => ({ ProcessAgentSession: (await import("@zen/agent-core")).AgentSession }));
+vi.mock("./agent-process", async () => ({ ProcessAgentSession: (await import("@vela/agent-core")).AgentSession }));
 
 const state = vi.hoisted(() => ({
   configs: [] as unknown[],
@@ -29,7 +29,7 @@ const state = vi.hoisted(() => ({
   mcpTools: [] as unknown[],
 }));
 
-vi.mock("@zen/agent-core", () => ({
+vi.mock("@vela/agent-core", () => ({
   AgentSession: class {
     constructor(config: unknown) {
       state.configs.push(config);
@@ -44,7 +44,9 @@ vi.mock("@zen/agent-core", () => ({
   },
   runMockAgent: vi.fn(),
 }));
-vi.mock("@zen/skills", () => ({ listSkills: vi.fn(async () => []) }));
+vi.mock("@vela/skills", () => ({ prepareSkillContext: vi.fn(async () => ({ skills: [], skillRouter: "" })) }));
+vi.mock("./user-ipc", () => ({ loadAppSettings: vi.fn(async () => ({})) }));
+vi.mock("./memory-conversations", () => ({ readConversationSettings: vi.fn(async () => ({ enabled: false })) }));
 vi.mock("./agent-images", () => ({
   loadImageAttachments: vi.fn(),
   isImagePath: vi.fn(() => false),
@@ -95,8 +97,12 @@ vi.mock("./workspace-db", () => ({
   setSessionMode: vi.fn(),
 }));
 
+import { prepareSkillContext } from "@vela/skills";
+import { isImagePath, loadImageAttachments, withImageAnalysisText } from "./agent-images";
 import { runAgentRequest } from "./agent-runner";
 import { collectMcpReadiness } from "./mcp-ipc";
+import { listProviders, loadProviderApiKey } from "./model-db";
+import { inspectModelCapabilities } from "./model-capabilities";
 import { loadSessionModelHistory } from "./workspace-db";
 
 describe("runAgentRequest 跨模型历史回放", () => {
@@ -156,9 +162,41 @@ describe("runAgentRequest 跨模型历史回放", () => {
     expect(state.history).toEqual(expect.objectContaining({ instructions: "[上下文已压缩] 上轮摘要" }));
   });
 
-  // TODO(two-phase): 重构出 plan/act 两段编排后，fake timers + 真实 IO 的时序假设失效，
-  // 这两个用例需要单独修（不是产品缺陷：真实环境定时器正常）。
-  it.skip("MCP 工具准备一直挂起时，有界等待后仍启动模型且不注册未就绪工具", async () => {
+  it("每轮只扫描一次技能，将同一份列表和路由传给会话，读取失败时仍可继续", async () => {
+    const context = { skills: [{ id: "coder", name: "coder", description: "编码" }], skillRouter: "按需使用", explicitSkillNames: ["demo"] };
+    vi.mocked(prepareSkillContext).mockResolvedValueOnce(context).mockRejectedValueOnce(new Error("unavailable"));
+    const request = { sessionId: "s1", workspaceId: "w1", workspaceRoot: "", userMessage: "/skill:demo /skill:from-attachment",
+      display: { content: "/skill:demo" }, autoPlan: false };
+    await runAgentRequest(request, { sessions: new Map() });
+    expect(prepareSkillContext).toHaveBeenCalledExactlyOnceWith([], "/skill:demo");
+    expect(state.configs[0]).toMatchObject(context);
+    await runAgentRequest(request, { sessions: new Map() });
+    expect(state.configs[1]).toMatchObject({ skills: [], skillRouter: "" });
+  });
+
+  it("API Key 模型按本机配置决定原生视觉、推理和上下文长度，停用后拒绝旧会话请求", async () => {
+    const provider = {
+      id: "p-anthropic", name: "Example", protocol: "anthropic-messages" as const, baseUrl: "https://example.invalid",
+      hasApiKey: true, apiKeyMask: "", enabled: true, createdAt: 1, updatedAt: 1,
+      models: [{ id: "claude-sonnet-4-6", name: "Manual", enabled: true,
+        capabilities: { vision: true, reasoning: false, contextWindow: 120000 } }],
+    };
+    vi.mocked(listProviders).mockResolvedValueOnce([provider]).mockResolvedValueOnce([{ ...provider, enabled: false }]);
+    vi.mocked(inspectModelCapabilities).mockReturnValueOnce({ vision: false, reasoning: true });
+    vi.mocked(isImagePath).mockReturnValueOnce(true);
+    vi.mocked(loadImageAttachments).mockResolvedValueOnce([]);
+    const request = { sessionId: "s1", workspaceId: "w1", workspaceRoot: "", userMessage: "检查截图", autoPlan: false,
+      attachments: [{ name: "example.png", path: "example.png" }] };
+    await expect(runAgentRequest(request, { sessions: new Map() })).resolves.toMatchObject({ ok: true });
+    expect(state.configs[0]).toMatchObject({ reasoning: false, contextWindow: 120000 });
+    expect(loadImageAttachments).toHaveBeenCalledOnce();
+    expect(withImageAnalysisText).not.toHaveBeenCalled();
+    await expect(runAgentRequest(request, { sessions: new Map() })).resolves.toMatchObject({ ok: false });
+    expect(loadProviderApiKey).toHaveBeenCalledOnce();
+    expect(state.starts).toHaveLength(1);
+  });
+
+  it("MCP 工具准备一直挂起时，有界等待后仍启动模型且不注册未就绪工具", async () => {
     vi.useFakeTimers();
     vi.mocked(collectMcpReadiness).mockImplementationOnce(() => new Promise(() => {}));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -175,24 +213,26 @@ describe("runAgentRequest 跨模型历史回放", () => {
         },
         { sessions },
       );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(collectMcpReadiness).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(collectMcpReadiness).toHaveBeenCalledOnce());
       expect(state.starts).toHaveLength(0);
 
       // 超时定时器在前置 await 之后才创建：推进到 10s 再多跑一轮微任务，确保 MCP 超时回调已执行
       await vi.advanceTimersByTimeAsync(10_000);
+      await expect(run).resolves.toMatchObject({ ok: true });
       expect(state.starts).toHaveLength(1);
-      expect(state.configs[0]).toEqual(expect.objectContaining({ mcpTools: [] }));
+      expect(state.configs[0]).toMatchObject({
+        mcpTools: [],
+        mcpConnectionIssues: [{ serverName: "MCP", requiresAuth: false, message: "连接准备超时，本轮尚未获取工具清单" }],
+      });
       expect(sessions.has("s1")).toBe(true);
       expect(warn).toHaveBeenCalledWith("[mcp] 工具准备超时，本轮不加载 MCP 工具");
-      await expect(run).resolves.toEqual({ ok: true });
     } finally {
       warn.mockRestore();
       vi.useRealTimers();
     }
   });
 
-  it.skip("持久化历史读取失败时仍传入展示层历史兜底", async () => {
+  it("持久化历史读取失败时仍传入展示层历史兜底", async () => {
     vi.mocked(loadSessionModelHistory).mockImplementationOnce(() => {
       throw new Error("history unavailable");
     });

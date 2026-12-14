@@ -1,4 +1,4 @@
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 const MOCK_REPLY_PREFIX =
   "【Mock Agent】已收到你的消息。后续将接入 AI SDK ToolLoopAgent，完成「改文件 → 跑测试 → commit」闭环。\n\n你刚才说：";

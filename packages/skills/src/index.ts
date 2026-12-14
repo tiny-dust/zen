@@ -1,6 +1,7 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 import matter from "gray-matter";
 
@@ -11,12 +12,12 @@ import type {
   SkillPanelManifest,
   SkillPanelMetric,
   SkillSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 技能加载器（ADR-004）：扫描系统技能目录 + 用户自定义路径，
  * 解析 SKILL.md frontmatter（name/description）。
- * 兼容目录：~/.zen/skills（自有）、~/.claude/skills（Claude Code）、~/.agents/skills（通用）。
+ * 兼容目录：~/.vela/skills（自有）、~/.claude/skills（Claude Code）、~/.agents/skills（通用）。
  */
 
 export interface LoadedSkill {
@@ -24,13 +25,15 @@ export interface LoadedSkill {
   name: string;
   description: string;
   dir: string;
+  /** 兼容 Claude 技能的手动调用标志。 */
+  manualOnly?: boolean;
   /** SKILL.md 正文（frontmatter 之外），按需读取 */
   body: string;
 }
 
 export function builtinSkillDirs(): string[] {
   return [
-    join(homedir(), ".zen", "skills"),
+    join(homedir(), ".vela", "skills"),
     join(homedir(), ".claude", "skills"),
     join(homedir(), ".agents", "skills"),
   ];
@@ -42,6 +45,7 @@ function normalizeDir(dir: string): string {
 
 /** 单目录扫描：每个子目录（或目录本身）含 SKILL.md 即为一个技能 */
 export async function scanSkillDir(dir: string): Promise<LoadedSkill[]> {
+  if (!dir.trim()) return [];
   const root = normalizeDir(dir);
   let rootInfo;
   try {
@@ -67,7 +71,7 @@ export async function scanSkillDir(dir: string): Promise<LoadedSkill[]> {
   try {
     entries = await readdir(root, { withFileTypes: true });
   } catch {
-    return [];
+    return results;
   }
   for (const entry of entries) {
     if ((!entry.isDirectory() && !entry.isSymbolicLink()) || entry.name.startsWith(".")) {
@@ -85,23 +89,34 @@ async function tryLoadSkill(dir: string): Promise<LoadedSkill | null> {
   const file = join(dir, "SKILL.md");
   let raw: string;
   try {
-    raw = await readFile(file, "utf8");
+    const info = await lstat(file);
+    if (!info.isFile() && !info.isSymbolicLink()) return null;
+    const target = info.isSymbolicLink() ? await resolveSkillFile(dir, file) : file;
+    if (!target) return null;
+    raw = await readFile(target, "utf8");
   } catch {
     return null;
   }
   try {
-    const parsed = matter(raw);
+    // 扫描仅解析声明式数据。显式配置也避免解析失败的文件进入 gray-matter 全局缓存。
+    const parsed = matter(raw, {
+      engines: {
+        javascript: () => { throw new Error("Unsupported skill metadata format"); },
+      },
+    });
     const name = typeof parsed.data.name === "string" && parsed.data.name.trim()
       ? parsed.data.name.trim()
       : dir.split(/[\\/]/).pop() ?? dir;
     const description =
       typeof parsed.data.description === "string" ? parsed.data.description.trim() : "";
+    const manual = parsed.data["disable-model-invocation"];
     return {
       // id 用稳定路径派生，同一技能跨会话稳定
       id: dir,
       name,
       description,
       dir,
+      ...(manual === true || manual === "true" ? { manualOnly: true } : {}),
       body: parsed.content.trim(),
     };
   } catch {
@@ -109,25 +124,60 @@ async function tryLoadSkill(dir: string): Promise<LoadedSkill | null> {
   }
 }
 
-/** 汇总扫描：系统目录 + 额外路径，按名称去重后返回（禁用列表由调用方叠加） */
-export async function listSkills(extraPaths: string[]): Promise<SkillSummary[]> {
-  const dirs = [...builtinSkillDirs(), ...extraPaths.filter((item) => item.trim())];
-  const removableRoots = builtinSkillDirs();
-  // 同名技能会互相抢触发词，按目录优先级只保留一个（~/.zen > ~/.claude > ~/.agents > 自定义）
+function skillRoots(extraPaths: string[]): Set<string> {
+  return new Set([...builtinSkillDirs(), ...extraPaths.filter((item) => item.trim()).map(normalizeDir)]);
+}
+
+async function collectSkills(extraPaths: string[]): Promise<Map<string, LoadedSkill>> {
+  // 同名技能会互相抢触发词，按目录优先级只保留一个（~/.vela > ~/.claude > ~/.agents > 自定义）
   const byName = new Map<string, LoadedSkill>();
-  for (const dir of dirs) {
+  for (const dir of skillRoots(extraPaths)) {
     for (const skill of await scanSkillDir(dir)) {
       if (!byName.has(skill.name)) {
         byName.set(skill.name, skill);
       }
     }
   }
+  return byName;
+}
+
+/** 目录别名是兼容回退，不能抢占另一个技能声明的名称。 */
+function findSkill(byName: Map<string, LoadedSkill>, key: string): LoadedSkill | undefined {
+  return byName.get(key) ?? [...byName.values()].find((skill) => basename(skill.dir) === key);
+}
+
+/** 只识别用户正文中的技能标签，避免把链接、文件路径中的同名片段当作点名。 */
+export function explicitSkillNames(text: string): string[] {
+  const names = new Set<string>();
+  for (const match of text.matchAll(/(?<![\w./\\~-])\/skill:([^\s/，。,:：、()（）！？!?]+)/gu)) {
+    if (match[1]) names.add(match[1]);
+  }
+  return [...names];
+}
+
+/** 会话启动时从同一次扫描生成可自动调用的清单和路由，不把手动技能注入系统提示。 */
+export async function prepareSkillContext(extraPaths: string[], userText = "") {
+  const byName = await collectSkills(extraPaths);
+  const router = findSkill(byName, "skill-router");
+  return {
+    skills: [...byName.values()]
+      .filter((skill) => !skill.manualOnly)
+      .map(({ id, name, description }) => ({ id, name, description })),
+    skillRouter: router && !router.manualOnly ? router.body : "",
+    explicitSkillNames: explicitSkillNames(userText),
+  };
+}
+
+/** 设置与手动选择器保留全部技能，包括只能由用户点名的技能。 */
+export async function listSkills(extraPaths: string[]): Promise<SkillSummary[]> {
+  const removableRoots = builtinSkillDirs();
+  const byName = await collectSkills(extraPaths);
   return [...byName.values()].map((skill) => ({
     id: skill.id,
     name: skill.name,
     description: skill.description,
     dir: skill.dir,
-    source: skill.dir.startsWith(join(homedir(), ".zen")) ? "user" : "builtin",
+    source: skill.dir.startsWith(join(homedir(), ".vela")) ? "user" : "builtin",
     // 仅内置根的严格子目录可卸载：根目录本身（混入根的 SKILL.md）不可，
     // 否则会 rm -rf 整个 ~/.claude/skills
     removable: removableRoots.some((root) => skill.dir.startsWith(root + sep)),
@@ -139,29 +189,24 @@ export async function listSkills(extraPaths: string[]): Promise<SkillSummary[]> 
 export async function readSkillById(
   idOrName: string,
   extraPaths: string[],
+  /** 模型工具必须传入本轮用户点名集合。设置页面等非模型调用不受此限制。 */
+  explicitNames?: ReadonlySet<string>,
 ): Promise<{ name: string; body: string } | null> {
   const key = idOrName.trim();
   if (!key) {
     return null;
   }
+  let skill: LoadedSkill | undefined | null;
   if (isAbsolute(key)) {
-    const dirs = [...builtinSkillDirs(), ...extraPaths.map(normalizeDir)];
     const normalized = normalizeDir(key);
-    const allowed = dirs.some((dir) => normalized === normalizeDir(dir) || normalized.startsWith(normalizeDir(dir) + sep));
-    if (!allowed) {
+    if (!isAllowedSkillDir(normalized, extraPaths)) {
       return null;
     }
-    const skill = await tryLoadSkill(key);
-    return skill ? { name: skill.name, body: skill.body } : null;
+    skill = await tryLoadSkill(normalized);
+  } else {
+    skill = findSkill(await collectSkills(extraPaths), key);
   }
-  // 按名称解析：与 listSkills 同名去重优先级一致（~/.zen > ~/.claude > ~/.agents > 自定义）
-  const summary = (await listSkills(extraPaths)).find(
-    (item) => item.name === key || item.dir.split(/[\\/]/).pop() === key,
-  );
-  if (!summary) {
-    return null;
-  }
-  const skill = await tryLoadSkill(summary.dir);
+  if (skill?.manualOnly && explicitNames && !explicitNames.has(skill.name)) return null;
   return skill ? { name: skill.name, body: skill.body } : null;
 }
 
@@ -171,11 +216,17 @@ const MAX_SKILL_FILES = 200;
 /** 单文件读取上限（字节）：技能文件都是文本，512KB 足够覆盖最大规范文档 */
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
 
-/** 渲染层传来的 dir 不可信：必须是已知技能根或其子目录。 */
-function isAllowedSkillDir(dir: string, extraPaths: string[]): boolean {
-  const normalized = normalizeDir(dir);
-  const roots = [...builtinSkillDirs(), ...extraPaths.map(normalizeDir)];
-  return roots.some((root) => normalized === normalizeDir(root) || normalized.startsWith(normalizeDir(root) + sep));
+/** 与 scanSkillDir 一致：技能 id 只能是已配置的根或直接子目录，允许 CLI 安装的目录链接。 */
+function isAllowedSkillDir(normalized: string, extraPaths: string[]): boolean {
+  const roots = skillRoots(extraPaths);
+  return roots.has(normalized) || (roots.has(dirname(normalized)) && !basename(normalized).startsWith("."));
+}
+
+/** 允许整个技能目录是链接，目录内的文件和面板仍需限定在实际技能目录内。 */
+async function resolveSkillFile(root: string, file: string): Promise<string | null> {
+  const [base, target] = await Promise.all([realpath(root), realpath(file)]);
+  if (!target.startsWith(base + sep) || !(await stat(target)).isFile()) return null;
+  return target;
 }
 
 /** 技能目录内文件枚举（技能调用 tag 弹窗用）：跳过点开头目录与 node_modules */
@@ -184,10 +235,13 @@ export async function listSkillFiles(
   extraPaths: string[],
 ): Promise<SkillFileInfo[]> {
   const root = normalizeDir(dir);
-  if (!root || !isAllowedSkillDir(root, extraPaths)) {
+  if (!dir.trim() || !isAllowedSkillDir(root, extraPaths)) {
     return [];
   }
+  const base = await realpath(root).catch(() => null);
+  if (!base) return [];
   const files: SkillFileInfo[] = [];
+  const ancestors = new Set<string>();
   const walk = async (current: string, rel: string): Promise<void> => {
     if (files.length >= MAX_SKILL_FILES) {
       return;
@@ -198,17 +252,22 @@ export async function listSkillFiles(
     } catch {
       return;
     }
+    ancestors.add(current);
     for (const entry of entries) {
       if (files.length >= MAX_SKILL_FILES) {
-        return;
+        break;
       }
       if (entry.name.startsWith(".") || entry.name === "node_modules") {
         continue;
       }
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-      const child = join(current, entry.name);
+      let child = join(current, entry.name);
       let info;
       try {
+        if (entry.isSymbolicLink()) {
+          child = await realpath(child);
+          if (!child.startsWith(base + sep) || ancestors.has(child)) continue;
+        }
         info = await stat(child);
       } catch {
         continue; // 断链 symlink 等直接跳过
@@ -219,8 +278,9 @@ export async function listSkillFiles(
         files.push({ path: childRel, size: info.size });
       }
     }
+    ancestors.delete(current);
   };
-  await walk(root, "");
+  await walk(base, "");
   // SKILL.md（实际注入对话的文件）固定排最前，其余按路径排序
   files.sort((a, b) => {
     if (a.path === "SKILL.md") {
@@ -241,7 +301,7 @@ export async function readSkillFile(
   extraPaths: string[],
 ): Promise<SkillFileContent> {
   const root = normalizeDir(dir);
-  if (!root || !isAllowedSkillDir(root, extraPaths)) {
+  if (!dir.trim() || !isAllowedSkillDir(root, extraPaths)) {
     return { ok: false, error: "skill directory not allowed" };
   }
   const rel = String(relPath ?? "").trim();
@@ -258,7 +318,14 @@ export async function readSkillFile(
   }
   let buf: Buffer;
   try {
-    buf = await readFile(file);
+    const target = await resolveSkillFile(root, file);
+    if (!target) return { ok: false, error: "invalid file path" };
+    // end 为包含端点，仅读上限加一个字节判断截断，不把大文件整体载入内存。
+    const chunks: Buffer[] = [];
+    for await (const chunk of createReadStream(target, { end: MAX_SKILL_FILE_BYTES })) {
+      chunks.push(chunk);
+    }
+    buf = Buffer.concat(chunks);
   } catch {
     return { ok: false, error: "file read failed" };
   }
@@ -358,9 +425,10 @@ function toPanelManifest(value: unknown, fallbackTitle: string): SkillPanelManif
 }
 
 async function readPanelManifest(root: string): Promise<SkillPanelManifest | null> {
-  const file = join(root, "panel.json");
   let text: string;
   try {
+    const file = await resolveSkillFile(root, join(root, "panel.json"));
+    if (!file) return null;
     const info = await stat(file);
     if (!info.isFile() || info.size > MAX_SKILL_PANEL_BYTES) {
       return null;
@@ -392,7 +460,7 @@ export async function readSkillPanel(
   extraPaths: string[],
 ): Promise<SkillPanelInfo | null> {
   const root = normalizeDir(dir);
-  if (!root || !isAllowedSkillDir(root, extraPaths)) {
+  if (!dir.trim() || !isAllowedSkillDir(root, extraPaths)) {
     return null;
   }
   const manifest = await readPanelManifest(root);

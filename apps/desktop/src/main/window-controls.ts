@@ -14,14 +14,14 @@ import { BrowserWindow, ipcMain, nativeTheme } from "electron";
  */
 
 /** 叠加键高度：与渲染层 --titlebar-h 一致 */
-const OVERLAY_HEIGHT = 38;
+const OVERLAY_HEIGHT = 40;
 
 /** 按当前主题取叠加键配色（与 styles.css 的 --color-bg / --color-topbar-icon 对齐） */
 export function titleBarOverlayOptions(): Electron.TitleBarOverlay {
   const dark = nativeTheme.shouldUseDarkColors;
   return {
-    color: dark ? "#181818" : "#fffefd",
-    symbolColor: dark ? "#f4f4f5" : "#151c13",
+    color: dark ? "#131620" : "#f7f8fb",
+    symbolColor: dark ? "#e7eaf2" : "#252936",
     height: OVERLAY_HEIGHT,
   };
 }

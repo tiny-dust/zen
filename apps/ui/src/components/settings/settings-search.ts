@@ -7,7 +7,7 @@ import type { SettingsTab } from "@/stores/settings";
 
 export interface SettingsIndexEntry {
   /** 命中后要切换到的设置页 tab */
-  tab: SettingsTab;
+  tab: Exclude<SettingsTab, "skills" | "mcp">;
   /** 小节锚点（面板内 section id）；空表示整页命中，只切 tab */
   sectionId?: string;
   /** 标题文案的 i18n key */
@@ -37,8 +37,32 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   {
     tab: "appearance",
     sectionId: "set-general-appearance",
-    titleKey: "settings.general.appearance",
-    keywords: ["theme appearance dark light 主题 外观 深色 浅色", "language locale 语言 中文 english"],
+    titleKey: "settings.general.theme",
+    keywords: ["theme appearance dark light 主题 深色 浅色 跟随系统"],
+  },
+  {
+    tab: "appearance",
+    sectionId: "set-general-language",
+    titleKey: "settings.general.language",
+    keywords: ["language locale 语言 中文 english 英语"],
+  },
+  {
+    tab: "appearance",
+    sectionId: "set-general-accent",
+    titleKey: "settings.general.accentColor",
+    keywords: ["accent color 颜色 强调色"],
+  },
+  {
+    tab: "appearance",
+    sectionId: "set-general-image",
+    titleKey: "settings.general.imageTitle",
+    keywords: ["image blur dim 背景图片 遮罩 模糊"],
+  },
+  {
+    tab: "appearance",
+    sectionId: "set-general-custom",
+    titleKey: "settings.general.customThemes",
+    keywords: ["custom themes 自定义 导入 导出 主题包"],
   },
   {
     tab: "appearance",
@@ -134,6 +158,12 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     titleKey: "settings.nav.profile",
     keywords: ["profile account github login sync 资料 账号 登录 云同步 identity 身份"],
   },
+  {
+    tab: "profile",
+    sectionId: "set-profile-backup",
+    titleKey: "settings.profile.fileTitle",
+    keywords: ["local backup import export 配置备份 本地 导入 导出 加密"],
+  },
   // 模型
   {
     tab: "models",
@@ -158,22 +188,29 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
   },
 ];
 
-/** 匹配：标题/描述/关键词中包含查询串（大小写不敏感）即命中 */
+/** 同时索引导航名称与可直达小节，完整名称优先，支持中英文空格分词。 */
 export function searchSettings(
   query: string,
   translate: (key: string) => string,
 ): Array<SettingsIndexEntry & { title: string; desc: string }> {
   const q = query.trim().toLowerCase();
-  if (!q) {
-    return [];
-  }
-  return SETTINGS_INDEX.flatMap((entry) => {
+  if (!q) return [];
+  const words = q.split(/\s+/);
+  const hits = new Map<string, SettingsIndexEntry & { title: string; desc: string; score: number }>();
+  for (const entry of SETTINGS_INDEX) {
+    const navKey = `settings.nav.${entry.tab}`;
+    const nav = translate(navKey);
     const title = translate(entry.titleKey);
     const desc = entry.descKey ? translate(entry.descKey) : "";
-    const haystack = [title, desc, ...(entry.keywords ?? [])].join(" ").toLowerCase();
-    if (!haystack.includes(q)) {
-      return [];
+    // 分类名与小节标题相同时只列出一个结果。
+    if (nav !== title && nav.toLowerCase().includes(q)) {
+      hits.set(entry.tab, { tab: entry.tab, titleKey: navKey, title: nav, desc: "", score: nav.toLowerCase() === q ? 0 : 1 });
     }
-    return [{ ...entry, title, desc }];
-  });
+    const fields = [title, desc, ...(entry.keywords ?? [])].join(" ").toLowerCase();
+    const combined = `${nav.toLowerCase()} ${fields}`;
+    if (!words.every((word) => combined.includes(word)) || !words.some((word) => fields.includes(word))) continue;
+    const score = title.toLowerCase() === q ? 0 : title.toLowerCase().includes(q) ? 1 : 2;
+    hits.set(entry.sectionId ?? entry.tab, { ...entry, title, desc, score });
+  }
+  return [...hits.values()].sort((a, b) => a.score - b.score);
 }

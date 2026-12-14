@@ -208,25 +208,25 @@ importers:
       '@mozilla/readability':
         specifier: 0.6.0
         version: 0.6.0
-      '@zen/agent-core':
+      '@vela/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
-      '@zen/mcp-client':
+      '@vela/mcp-client':
         specifier: workspace:*
         version: link:../../packages/mcp-client
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../packages/shared
-      '@zen/skills':
+      '@vela/skills':
         specifier: workspace:*
         version: link:../../packages/skills
-      '@zen/tools-browser':
+      '@vela/tools-browser':
         specifier: workspace:*
         version: link:../../packages/tools/browser
-      '@zen/tools-fs':
+      '@vela/tools-fs':
         specifier: workspace:*
         version: link:../../packages/tools/fs
-      '@zen/tools-terminal':
+      '@vela/tools-terminal':
         specifier: workspace:*
         version: link:../../packages/tools/terminal
       better-sqlite3:
@@ -394,10 +394,10 @@ importers:
       '@xterm/xterm':
         specifier: 6.0.0
         version: 6.0.0
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../packages/shared
-      '@zen/tools-browser':
+      '@vela/tools-browser':
         specifier: workspace:*
         version: link:../../packages/tools/browser
       capacitor-secure-storage-plugin:
@@ -497,34 +497,34 @@ importers:
       '@mozilla/readability':
         specifier: 0.6.0
         version: 0.6.0
-      '@zen/mcp-client':
+      '@vela/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client
-      '@zen/session':
+      '@vela/session':
         specifier: workspace:*
         version: link:../session
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../shared
-      '@zen/skills':
+      '@vela/skills':
         specifier: workspace:*
         version: link:../skills
-      '@zen/tools-browser':
+      '@vela/tools-browser':
         specifier: workspace:*
         version: link:../tools/browser
-      '@zen/tools-fs':
+      '@vela/tools-fs':
         specifier: workspace:*
         version: link:../tools/fs
-      '@zen/tools-git':
+      '@vela/tools-git':
         specifier: workspace:*
         version: link:../tools/git
-      '@zen/tools-github':
+      '@vela/tools-github':
         specifier: workspace:*
         version: link:../tools/github
-      '@zen/tools-system':
+      '@vela/tools-system':
         specifier: workspace:*
         version: link:../tools/system
-      '@zen/tools-terminal':
+      '@vela/tools-terminal':
         specifier: workspace:*
         version: link:../tools/terminal
       ai:
@@ -567,7 +567,7 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.0.0
         version: 2.0.0
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../shared
       zod:
@@ -586,7 +586,7 @@ importers:
 
   packages/session:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../shared
       better-sqlite3:
@@ -617,7 +617,7 @@ importers:
 
   packages/skills:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../shared
       gray-matter:
@@ -636,7 +636,7 @@ importers:
 
   packages/tools/browser:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../shared
       electron:
@@ -649,7 +649,7 @@ importers:
 
   packages/tools/fs:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../shared
       chokidar:
@@ -662,7 +662,7 @@ importers:
 
   packages/tools/git:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../shared
       simple-git:
@@ -675,7 +675,7 @@ importers:
 
   packages/tools/github:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../shared
       octokit:
@@ -688,7 +688,7 @@ importers:
 
   packages/tools/system:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../shared
     devDependencies:
@@ -698,7 +698,7 @@ importers:
 
   packages/tools/terminal:
     dependencies:
-      '@zen/shared':
+      '@vela/shared':
         specifier: workspace:*
         version: link:../../shared
     devDependencies:

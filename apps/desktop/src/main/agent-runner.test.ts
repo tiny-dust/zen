@@ -8,7 +8,7 @@ vi.mock("./workspace-control", () => ({
   createMutationBridge: () => ({ begin: async () => "token", finish: async () => undefined }),
   withWorkspaceMutation: async (_request: unknown, action: () => Promise<unknown>) => action(),
 }));
-vi.mock("./agent-process", async () => ({ ProcessAgentSession: (await import("@zen/agent-core")).AgentSession }));
+vi.mock("./agent-process", async () => ({ ProcessAgentSession: (await import("@vela/agent-core")).AgentSession }));
 
 const state = vi.hoisted(() => ({
   sessionRecord: { session: { id: "s1" }, messages: [], taskLists: [] } as unknown,
@@ -45,7 +45,7 @@ const discussionService = vi.hoisted(() => ({
 vi.mock("./discussion-service", () => ({ discussions: discussionService }));
 
 // 假 AgentSession：构造时拿 emit，start 时直接推一段正文 + done，覆盖两阶段编排
-vi.mock("@zen/agent-core", () => ({
+vi.mock("@vela/agent-core", () => ({
   AgentSession: class {
     private readonly options: {
       sessionId: string;
@@ -155,15 +155,16 @@ vi.mock("./workspace-db", () => ({
 }));
 
 import { cancelAgentPreparation, isAgentPreparing, runAgentRequest } from "./agent-runner";
-import { runMockAgent } from "@zen/agent-core";
+import { runMockAgent } from "@vela/agent-core";
 import { resolveChatGptCredentials } from "./chatgpt-auth";
 import { getSelection, listProviders, isChatGptAuthProvider, loadProviderApiKey } from "./model-db";
 import { readMemorySnapshot } from "./memory";
 import { loadTeams } from "./team-store";
+import { inspectModelCapabilities } from "./model-capabilities";
 import { replySuggestions } from "./reply-suggestion";
 import { appendMessage, recordGoalUsage, setSessionMode } from "./workspace-db";
 
-import type { AgentStreamEvent, ProviderSummary } from "@zen/shared";
+import type { AgentStreamEvent, ProviderSummary } from "@vela/shared";
 
 /** 测试用供应商：一个供应商一个模型，够 resolvePhaseModel 选模 */
 function providerSummary(providerId: string, modelId: string): ProviderSummary {
@@ -868,6 +869,32 @@ describe("建议回复触发", () => {
 });
 
 describe("专家团队注入", () => {
+  it("同一供应商的不同专家模型分别保存协议与能力快照，不能复用首模型配置", async () => {
+    state.sessionRecord = { session: { id: "expert-model-routing", mode: "interactive" }, messages: [], taskLists: [] };
+    state.experts = [
+      { id: "same", name: "同供应商", instructions: "", scope: "", enabled: true, model: { providerId: "p1", modelId: "responses-model" } },
+      { id: "other-a", name: "另一供应商甲", instructions: "", scope: "", enabled: true, model: { providerId: "p2", modelId: "chat-model" } },
+      { id: "other-b", name: "另一供应商乙", instructions: "", scope: "", enabled: true, model: { providerId: "p2", modelId: "responses-model" } },
+    ];
+    const secondProvider = providerSummary("p2", "chat-model");
+    secondProvider.models[0]!.capabilities = { chatEndpoint: "anthropic-messages", contextWindow: 24000 };
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p1", "m1"), secondProvider]);
+    vi.mocked(inspectModelCapabilities).mockImplementation((model) => model === "responses-model"
+      ? { chatEndpoint: "openai-responses", reasoning: true, contextWindow: 128000 }
+      : { chatEndpoint: "openai-chat", reasoning: false, contextWindow: 16000 });
+    try {
+      await runAgentRequest({ sessionId: "expert-model-routing", workspaceId: "common", workspaceRoot: "", userMessage: "模型路由", providerId: "p1", model: "m1" }, { sessions: new Map() });
+      expect(state.sessionConfigs.at(-1)?.modelOverrides).toEqual(expect.arrayContaining([
+        expect.objectContaining({ providerId: "p1", model: "responses-model", protocol: "openai-responses", contextWindow: 128000, reasoning: true }),
+        expect.objectContaining({ providerId: "p2", model: "responses-model", protocol: "openai-responses" }),
+        expect.objectContaining({ providerId: "p2", model: "chat-model", protocol: "anthropic-messages", contextWindow: 24000, reasoning: false }),
+      ]));
+    } finally {
+      state.experts = [];
+      vi.mocked(inspectModelCapabilities).mockReset().mockReturnValue({});
+      vi.mocked(listProviders).mockResolvedValue([]);
+    }
+  });
   const expert = {
     id: "expert-fe",
     name: "前端专家",

@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import type { WebSearchApiProviderId, WebSearchStatus } from "@zen/shared";
+import type { WebSearchApiProviderId, WebSearchStatus } from "@vela/shared";
 
 import { decryptSecret, encryptSecret, maskSecret } from "./secret";
 import { zenRoot } from "./zen-dir";

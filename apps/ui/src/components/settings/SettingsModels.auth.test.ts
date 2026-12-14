@@ -6,7 +6,7 @@ import SettingsModels from "@/components/settings/SettingsModels.vue";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useModelsStore } from "@/stores/models";
 
-import type { FetchModelsResult, ModelCapabilities, ProviderAuthMode, ProviderSummary } from "@zen/shared";
+import type { FetchModelsResult, ModelCapabilities, ProviderAuthMode, ProviderSummary } from "@vela/shared";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -31,7 +31,7 @@ describe("Codex 账号新增入口", () => {
     };
     const addProvider = vi.fn().mockResolvedValue(provider);
     const chatgptLogin = vi.fn();
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       addProvider,
       chatgptLogin,
       list: vi.fn().mockResolvedValue([provider]),
@@ -104,7 +104,7 @@ describe("刷新模型时切换供应商", () => {
       return provider;
     });
     const list = vi.fn(async () => structuredClone(providerList));
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       fetchFromProvider,
       addModels,
       list,

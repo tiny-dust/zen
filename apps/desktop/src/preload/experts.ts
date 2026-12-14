@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { ExpertAiOptimizedPrompt, ExpertAiSuggestion, ExpertAiTarget, ExpertProfile } from "@zen/shared";
+import type { ExpertAiOptimizedPrompt, ExpertAiSuggestion, ExpertAiTarget, ExpertProfile } from "@vela/shared";
 
 export const expertsApi = {
   experts: {

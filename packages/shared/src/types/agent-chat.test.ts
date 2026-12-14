@@ -5,6 +5,7 @@ import {
   applyStreamToParts,
   decodeChatMessageMeta,
   encodeChatMessageMeta,
+  getMessageQuestions,
   getMessageRun,
   restoreRunSummaryFromMessages,
   shouldPersistAssistantMessage,
@@ -28,6 +29,38 @@ function message(overrides: Partial<ChatMessage> = {}): ChatMessage {
     ...overrides,
   };
 }
+
+describe("问答随回复保存", () => {
+  const question = { askId: "q1", toolCallId: "t1", question: "保留草稿吗？", agentName: "前端", options: [], allowFreeText: true };
+  it("支持子任务并发、乱序回答和重放，保留问询位置与原始正文", () => {
+    const msg = message({ meta: { phase: "act" } });
+    applyStreamToMessage(msg, { type: "delta", sessionId: "s", text: "before" });
+    for (const askId of ["q1", "q2", "q1"]) {
+      applyStreamToMessage(msg, { type: "ask_user", sessionId: "s", question: { ...question, askId } });
+    }
+    for (const [askId, answer] of [["q2", "B"], ["q1", "A"], ["q2", "wrong"]] as const) {
+      applyStreamToMessage(msg, { type: "ask_resolved", sessionId: "s", toolCallId: "t1", askId, answer });
+    }
+    applyStreamToMessage(msg, { type: "delta", sessionId: "s", text: "after" });
+    const restored = { ...msg, ...decodeChatMessageMeta(JSON.stringify(encodeChatMessageMeta(msg))) };
+    expect(getMessageQuestions(restored)).toMatchObject([
+      { askId: "q1", partIndex: 1, answer: "A", agentName: "前端" },
+      { askId: "q2", partIndex: 1, answer: "B" },
+    ]);
+    expect(restored.meta?.phase).toBe("act");
+    expect(restored.parts).toHaveLength(2);
+    expect(restored.content).toBe("beforeafter");
+  });
+
+  it("没有正文时保留问题，丢弃无法匹配的回答和损坏记录", () => {
+    const msg = message({ meta: { askHistory: [null, 1, { question: "bad" }] } });
+    expect(getMessageQuestions(msg)).toEqual([]);
+    applyStreamToMessage(msg, { type: "ask_user", sessionId: "s", question });
+    applyStreamToMessage(msg, { type: "ask_resolved", sessionId: "s", toolCallId: "other", askId: "q1", answer: "wrong" });
+    expect(shouldPersistAssistantMessage(msg)).toBe(true);
+    expect(getMessageQuestions(msg)[0]?.answer).toBeUndefined();
+  });
+});
 
 describe("applyStreamToParts", () => {
   it("delta 顺序累积，reasoning_end 回填耗时", () => {

@@ -2,7 +2,7 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GitRepository, GitStatus } from "@zen/shared";
+import type { GitRepository, GitStatus } from "@vela/shared";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useGitStore } from "./git";
@@ -65,7 +65,7 @@ describe("多个 Git 仓库的会话级选择", () => {
     const git = gitApi();
     const discovery = deferred<GitRepository[]>();
     git.discover.mockReturnValueOnce(discovery.promise);
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     const scanned = store.refreshRepositories();
     const copyPath = "/worktrees/session-a/console";
@@ -82,7 +82,7 @@ describe("多个 Git 仓库的会话级选择", () => {
 
   it("刷新保留显式隔离副本，切换会话时副本列表和选择互不串用", async () => {
     const git = gitApi();
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     await store.refreshRepositories();
     const copyPath = "/worktrees/session-a/console";
@@ -108,7 +108,7 @@ describe("多个 Git 仓库的会话级选择", () => {
     const git = gitApi();
     const oldDiscovery = deferred<GitRepository[]>();
     git.discover.mockReturnValueOnce(oldDiscovery.promise);
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     const oldScan = store.refreshRepositories();
     await store.selectRepository("/worktrees/session-a/console");
@@ -128,7 +128,7 @@ describe("多个 Git 仓库的会话级选择", () => {
     const firstA = deferred<GitRepository[]>();
     const nextA = deferred<GitRepository[]>();
     git.discover.mockReturnValueOnce(firstA.promise).mockResolvedValueOnce([rootRepo, nestedRepo]).mockReturnValueOnce(nextA.promise);
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     const oldScan = store.refreshRepositories();
     await store.selectRepository("/worktrees/session-a/console");
@@ -153,7 +153,7 @@ describe("多个 Git 仓库的会话级选择", () => {
 
   it("发现根仓库与子仓库，默认展示根仓库，切换后读取都指向所选仓库", async () => {
     const git = gitApi();
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     await store.refreshRepositories();
     await vi.waitFor(() => expect(store.repositoryBranches[nestedRepo.path]).toBe("feature/ui"));
@@ -178,7 +178,7 @@ describe("多个 Git 仓库的会话级选择", () => {
     const oldStatus = deferred<GitStatus>();
     git.status.mockImplementation((path: string) =>
       path === rootRepo.path ? oldStatus.promise : Promise.resolve(gitStatus("feature/ui")));
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     await store.refreshRepositories();
     await store.selectRepository(nestedRepo.path);
@@ -203,7 +203,7 @@ describe("多个 Git 仓库的会话级选择", () => {
     const delayedNested = deferred<GitStatus>();
     git.status.mockImplementation((path: string) =>
       path === nestedRepo.path ? delayedNested.promise : Promise.resolve(gitStatus("main")));
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     await store.refreshRepositories();
     await vi.waitFor(() => expect(store.branch).toBe("main"));
@@ -233,7 +233,7 @@ describe("多个 Git 仓库的会话级选择", () => {
           ],
         }
       : gitStatus("feature/ui"));
-    vi.stubGlobal("zen", { git });
+    vi.stubGlobal("vela", { git });
     const store = useGitStore();
     await store.refreshRepositories();
     await store.refreshStatus();
@@ -248,7 +248,7 @@ describe("多个 Git 仓库的会话级选择", () => {
 it("cannot restore a source repository selection when execution-root resolution fails", async () => {
   const { useSessionWorktreeStore } = await import("./session-worktree");
   const git = gitApi();
-  vi.stubGlobal("zen", { git, session: { worktree: async () => null, root: async () => { throw new Error("Workcopy unavailable"); } } });
+  vi.stubGlobal("vela", { git, session: { worktree: async () => null, root: async () => { throw new Error("Workcopy unavailable"); } } });
   const store = useGitStore();
   await expect(useSessionWorktreeStore().load("session-a")).rejects.toThrow("Workcopy unavailable");
   await store.selectRepository("/project");

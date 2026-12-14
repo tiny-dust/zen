@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { BrowserWindow, screen } from "electron";
 
-import type { PetActivity, PetStatus } from "@zen/shared";
+import type { PetActivity, PetStatus } from "@vela/shared";
 
 const MIN_SIZE = 100;
 const MAX_SIZE = 300;
@@ -158,13 +158,13 @@ reducedMotion.addEventListener('change', function () {
   schedule();
 });
 document.getElementById('sessions').addEventListener('mouseenter', function () {
-  window.zen.pet.showTray();
+  window.vela.pet.showTray();
 });
 document.getElementById('sessions').addEventListener('click', function () {
-  window.zen.pet.showTray();
+  window.vela.pet.showTray();
 });
 document.getElementById('hide').addEventListener('click', function () {
-  window.zen.pet.hide();
+  window.vela.pet.hide();
 });
 `;
 

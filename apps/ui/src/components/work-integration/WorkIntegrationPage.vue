@@ -25,7 +25,7 @@ import {
   WORK_MIN_INTERVAL_MINUTES,
   WORK_SCHEDULE_FREQUENCIES,
   WORK_SOURCE_DISABLED_REASON,
-} from "@zen/shared";
+} from "@vela/shared";
 import type {
   WorkExtractModelSelection,
   WorkIntegrationMemoryEntry,
@@ -36,7 +36,7 @@ import type {
   WorkSchedule,
   WorkScheduleFrequency,
   WorkSourceStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 import { WORK_ITEM_SECTION_ORDER, WORK_ITEM_TABS } from "@/stores/work-integration";
 import type { WorkItemSection, WorkRange } from "@/stores/work-integration";
 
@@ -432,14 +432,14 @@ async function onConfirmDelete() {
 }
 
 async function onPickWorkspace() {
-  const picked = await window.zen?.agent.pickDirectory();
+  const picked = await window.vela?.agent.pickDirectory();
   if (picked) {
     await store.setSettings({ workspacePath: picked });
   }
 }
 
 async function onPickItemWorkspace(item: WorkItem) {
-  const picked = await window.zen?.agent.pickDirectory();
+  const picked = await window.vela?.agent.pickDirectory();
   if (picked) {
     await store.assignWorkspace(item.id, picked);
   }
@@ -736,7 +736,7 @@ async function onSaveMemory() {
 }
 
 async function onPickMemoryWorkspace() {
-  const picked = await window.zen?.agent.pickDirectory();
+  const picked = await window.vela?.agent.pickDirectory();
   if (picked) {
     memoryDraft.workspacePath = picked;
   }
@@ -1054,7 +1054,7 @@ async function onTestExtractModel() {
  * 通道缺失（老版本 preload）时直接跳过，不让整页报错。
  */
 function ensureModelCatalog() {
-  if (!window.zen?.models || modelsStore.providers.length || modelsStore.loading) {
+  if (!window.vela?.models || modelsStore.providers.length || modelsStore.loading) {
     return;
   }
   void modelsStore.refresh();

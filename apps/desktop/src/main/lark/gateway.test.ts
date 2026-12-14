@@ -71,7 +71,7 @@ import type {
   LarkPendingAsk,
 } from "./gateway";
 
-import type { LarkProjectSummary, SessionRecord, WorkspaceGroup } from "@zen/shared";
+import type { LarkProjectSummary, SessionRecord, WorkspaceGroup } from "@vela/shared";
 
 const NOW = 1_700_000_000_000;
 

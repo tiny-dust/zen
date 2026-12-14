@@ -1,8 +1,8 @@
 import { createI18n } from "vue-i18n";
 
-import { DEFAULT_LOCALE } from "@zen/shared";
+import { DEFAULT_LOCALE } from "@vela/shared";
 
-import type { AppLocale } from "@zen/shared";
+import type { AppLocale } from "@vela/shared";
 import type { VueMessageType } from "vue-i18n";
 import type { WritableComputedRef } from "vue";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChatMessage, ChatMessagePart, ToolCallState } from "@zen/shared";
+import type { ChatMessage, ChatMessagePart, ToolCallState } from "@vela/shared";
 
 import { buildTraceDocument, countSessionTrace, toolBucket } from "./document";
 

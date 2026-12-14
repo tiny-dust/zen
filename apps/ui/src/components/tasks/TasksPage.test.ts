@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TasksPage from "@/components/tasks/TasksPage.vue";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { Task, TaskAttempt } from "@zen/shared";
+import type { Task, TaskAttempt } from "@vela/shared";
 
 /**
  * 任务整页：列表渲染、阶段筛选、打开详情、新建校验（表单 → 授权确认 → create）。
@@ -56,7 +56,7 @@ const journal = vi.fn();
 let tasks: Task[] = [];
 
 function stubZen(): void {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     tasks: {
       list: vi.fn(async () => ({ tasks, queue: {} })),
       get,
@@ -216,7 +216,7 @@ describe("TasksPage", () => {
   it("只渲染任务，不再加载旧计划任务", async () => {
     const wrapper = await mountPage();
     expect(wrapper.find("[data-testid='legacy-schedules']").exists()).toBe(false);
-    expect(window.zen?.scheduler.list).not.toHaveBeenCalled();
+    expect(window.vela?.scheduler.list).not.toHaveBeenCalled();
   });
 
   it("切到看板显示四列", async () => {

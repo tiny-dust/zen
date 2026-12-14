@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_ACCENT_COLOR, THEME_MODES } from "@vela/shared";
 
 vi.mock("electron", () => ({ app: { getPath: () => "/unused" } }));
 vi.mock("./model-db-connection", () => ({ getDb: vi.fn() }));
@@ -21,18 +22,35 @@ vi.mock("./zen-dir", () => ({
   saveAgentSettings: vi.fn(), saveBrowserSettings: vi.fn(), writeMcpConfig: vi.fn(),
   zenConfigFile: () => "/unused/config.json",
 }));
-vi.mock("./user-ipc", () => ({ loadAppSettings: vi.fn(async () => ({
+vi.mock("./user-ipc", () => ({ saveAppSettings: vi.fn(), loadAppSettings: vi.fn(async () => ({
   theme: "dark", accentColor: "orange", locale: "zh-CN", codeTheme: "github",
   displayAccount: "auto", updateFeedUrl: "private-feed", shortcuts: [],
 })) }));
 
-import { exportConfigFile, previewConfigFile } from "./config-portability";
+import { exportConfigFile, importConfigFile, previewConfigFile } from "./config-portability";
+import { loadAppSettings, saveAppSettings } from "./user-ipc";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "zen-config-test-")); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
 describe("config portability", () => {
+  it("默认强调色配合预设和自定义主题可备份，导入走正常设置保存流程", async () => {
+    const base = await loadAppSettings();
+    for (const theme of [...THEME_MODES, "custom:studio"] as const) {
+      vi.mocked(loadAppSettings).mockResolvedValueOnce({
+        ...base, theme, accentColor: DEFAULT_ACCENT_COLOR,
+        customThemes: [{ id: "studio", name: { zh: "工作室" }, base: "dark", seeds: {} }],
+      });
+      const file = join(dir, theme.replace(":", "-") + ".zenbackup");
+      await exportConfigFile(file, "strong-password-123");
+      await importConfigFile(file, "strong-password-123", { groups: ["ui"], overwrite: true });
+      expect(saveAppSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        theme: theme === "custom:studio" ? "dark" : theme, accentColor: DEFAULT_ACCENT_COLOR,
+      }));
+    }
+  });
+
   it("encrypts an allowlisted payload without credentials, paths, commands, or custom prompts", async () => {
     const file = join(dir, "export.zenconfig");
     await exportConfigFile(file, "strong-password-123");

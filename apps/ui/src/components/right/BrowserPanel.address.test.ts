@@ -6,7 +6,7 @@ import BrowserPanel from "@/components/right/BrowserPanel.vue";
 import { i18n } from "@/locales";
 import { useBrowserStore } from "@/stores/browser";
 
-import type { BrowserStatus } from "@zen/shared";
+import type { BrowserStatus } from "@vela/shared";
 
 const runningStatus: BrowserStatus = {
   state: "running",
@@ -40,7 +40,7 @@ function browserMock(overrides: Record<string, unknown> = {}) {
 }
 
 async function mountPanel(browser = browserMock()) {
-  (window as unknown as { zen: unknown }).zen = { browser };
+  (window as unknown as { vela: unknown }).vela = { browser };
   const wrapper = mount(BrowserPanel, {
     global: { plugins: [createPinia(), i18n], stubs: { teleport: true } },
     attachTo: document.body,

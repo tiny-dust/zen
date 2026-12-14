@@ -2,7 +2,7 @@ import { uuid } from "rattail";
 import type { Ref } from "vue";
 import { ref } from "vue";
 
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 
 import { createElementMark } from "@/lib/browser-element";
 import type { ComposerElementMark } from "@/lib/browser-element";

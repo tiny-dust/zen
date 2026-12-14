@@ -92,8 +92,8 @@ watch([() => active, () => chat.sessionId], ([visible], _, onCleanup) => {
 }, { immediate: true });
 
 function api() {
-  if (!window.zen?.workflow) throw new Error(t("workflow.errApi"));
-  return window.zen.workflow;
+  if (!window.vela?.workflow) throw new Error(t("workflow.errApi"));
+  return window.vela.workflow;
 }
 function message(cause: unknown) { return cause instanceof Error ? cause.message : String(cause); }
 async function action(work: () => Promise<void>) {
@@ -108,7 +108,7 @@ async function action(work: () => Promise<void>) {
 async function refreshList() {
   await action(async () => {
     const sessionId = chat.sessionId;
-    const exists = sessionId ? await window.zen!.session.snapshot(sessionId) : null;
+    const exists = sessionId ? await window.vela!.session.snapshot(sessionId) : null;
     sessionExists.value = Boolean(exists && sessionId);
     items.value = sessionExists.value && sessionId ? await api().list(sessionId) : [];
     recentRuns.value = sessionExists.value && sessionId ? await api().listRuns(sessionId) : [];
@@ -241,7 +241,7 @@ async function save() {
     // Vue proxies cannot cross Electron's structured-clone IPC boundary.
     if (!chat.sessionId) throw new Error(t("workflow.errSession"));
     const sessionId = chat.sessionId;
-    if (!await window.zen!.session.snapshot(sessionId)) await window.zen!.session.create(chat.sessionWorkspaceId, sessionId);
+    if (!await window.vela!.session.snapshot(sessionId)) await window.vela!.session.create(chat.sessionWorkspaceId, sessionId);
     const saved = await api().save(name.value.trim(), JSON.parse(JSON.stringify(snapshot)) as WorkflowSnapshot, sessionId, id.value ?? undefined);
     sessionExists.value = true;
     id.value = saved.id;
@@ -280,8 +280,8 @@ async function startRun() {
   await action(async () => {
     if (!id.value || dirty.value) throw new Error(t("workflow.errSaveFirst"));
     if (!chat.sessionId) throw new Error(t("workflow.errSession"));
-    const existing = await window.zen!.session.snapshot(chat.sessionId);
-    if (!existing) await window.zen!.session.create(chat.sessionWorkspaceId === "common" ? null : chat.sessionWorkspaceId, chat.sessionId);
+    const existing = await window.vela!.session.snapshot(chat.sessionId);
+    if (!existing) await window.vela!.session.create(chat.sessionWorkspaceId === "common" ? null : chat.sessionWorkspaceId, chat.sessionId);
     run.value = await api().start(id.value, chat.sessionId);
     if (!run.value) throw new Error(t("workflow.errRunStart"));
     sessionExists.value = true;

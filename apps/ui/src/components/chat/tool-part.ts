@@ -3,9 +3,9 @@ import type { Component } from "vue";
 
 import { i18n } from "@/locales";
 
-import { parseMcpToolName } from "@zen/shared";
+import { parseMcpToolName } from "@vela/shared";
 
-import type { ChatMessagePart, ToolCallState } from "@zen/shared";
+import type { ChatMessagePart, ToolCallState } from "@vela/shared";
 
 export type ToolPart = Extract<ChatMessagePart, { type: "tool" }>;
 

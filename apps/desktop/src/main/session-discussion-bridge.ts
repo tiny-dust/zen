@@ -1,5 +1,5 @@
-import type { DiscussionAgentBridge, DiscussionAgentOutcome } from "@zen/agent-core";
-import type { Discussion, ExpertProfile } from "@zen/shared";
+import type { DiscussionAgentBridge, DiscussionAgentOutcome } from "@vela/agent-core";
+import type { Discussion, ExpertProfile } from "@vela/shared";
 
 import { discussions } from "./discussion-service";
 import { loadSessionTeams } from "./session-team-store";

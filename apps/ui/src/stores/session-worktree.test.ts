@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SessionWorktree } from "@zen/shared";
+import type { SessionWorktree } from "@vela/shared";
 import { useSessionWorktreeStore } from "./session-worktree";
 
 function worktree(sessionId: string): SessionWorktree {
@@ -28,7 +28,7 @@ describe("会话工作树目录", () => {
       createWorktree: vi.fn(async (id: string) => ({ ok: true, worktree: worktree(id) })),
       removeWorktree: vi.fn(async () => ({ ok: true })),
     };
-    vi.stubGlobal("zen", { session });
+    vi.stubGlobal("vela", { session });
     const store = useSessionWorktreeStore();
 
     await store.create("a");
@@ -41,7 +41,7 @@ describe("会话工作树目录", () => {
   });
 
   it("加载某会话的绑定只更新该会话", async () => {
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       session: { worktree: vi.fn(async (id: string) => id === "a" ? worktree(id) : null) },
     });
     const store = useSessionWorktreeStore();
@@ -53,7 +53,7 @@ describe("会话工作树目录", () => {
 });
 
 it("uses the host execution root for aggregate workcopies without fabricating a single worktree", async () => {
-  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async (id: string) => `/copies/${id}` } });
+  vi.stubGlobal("vela", { session: { worktree: async () => null, root: async (id: string) => `/copies/${id}` } });
   const store = useSessionWorktreeStore();
   await store.load("a");
   expect(store.cwd("a", "/projects/a")).toBe("/copies/a");
@@ -65,7 +65,7 @@ it("discards a late execution root after the session workcopy is reloaded", asyn
   let resolve!: (value: string) => void;
   const old = new Promise<string>((done) => { resolve = done; });
   let calls = 0;
-  vi.stubGlobal("zen", { session: { worktree: async () => null, root: () => ++calls === 1 ? old : Promise.resolve("/copies/new") } });
+  vi.stubGlobal("vela", { session: { worktree: async () => null, root: () => ++calls === 1 ? old : Promise.resolve("/copies/new") } });
   const store = useSessionWorktreeStore();
   const first = store.load("a");
   await store.load("a");
@@ -77,7 +77,7 @@ it("discards a late execution root after the session workcopy is reloaded", asyn
 it("never falls back to source while host root resolution is pending or failed", async () => {
   let reject!: (error: Error) => void;
   const root = new Promise<string>((_resolve, fail) => { reject = fail; });
-  vi.stubGlobal("zen", { session: { worktree: async () => null, root: () => root } });
+  vi.stubGlobal("vela", { session: { worktree: async () => null, root: () => root } });
   const store = useSessionWorktreeStore();
   expect(store.cwd("a", "/source")).toBeUndefined();
   const pending = store.load("a");

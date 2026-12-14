@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useAgentStore } from "@/stores/agent";
 
-import type { PermissionMode } from "@zen/shared";
-import { PERMISSION_MODES } from "@zen/shared";
+import type { PermissionMode } from "@vela/shared";
+import { PERMISSION_MODES } from "@vela/shared";
 
 withDefaults(defineProps<{ compact?: boolean }>(), { compact: false });
 const emit = defineEmits<{ closed: [] }>();

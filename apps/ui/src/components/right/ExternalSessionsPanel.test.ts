@@ -12,7 +12,7 @@ import type {
   ExternalRunRequest,
   ExternalSessionSummary,
   ExternalSessionTrace,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const CAPABILITIES: ExternalClientCapability[] = [
   { client: "claude", command: "claude", path: "/usr/local/bin/claude", resume: "supported" },
@@ -51,7 +51,7 @@ function stubZen(options: StubOptions = {}) {
   });
   const send = vi.fn(options.send ?? (async () => ({ runId: "run-1" })));
   const sessions = options.sessions ?? [summary("claude:a")];
-  (window as unknown as { zen: unknown }).zen = {
+  (window as unknown as { vela: unknown }).vela = {
     externalSessions: {
       list: async () => ({
         sessions,

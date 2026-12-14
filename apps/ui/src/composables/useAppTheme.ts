@@ -1,7 +1,6 @@
 import { computed, ref, watchEffect } from "vue";
 
 import {
-  DEFAULT_THEME,
   DEFAULT_THEME as DEFAULT_PRESET,
   ZEN_THEME_TOKENS,
   deriveZenTokens,
@@ -11,17 +10,17 @@ import {
   normalizeThemeSelection,
   parseCustomThemeValue,
   resolveCustomBase,
-} from "@zen/shared";
+} from "@vela/shared";
 
-import type { AccentColor, CustomTheme, ThemeBase, ThemeMode, ThemePreset, ThemeSelection } from "@zen/shared";
+import type { AccentColor, CustomTheme, ThemeBase, ThemeMode, ThemePreset, ThemeSelection } from "@vela/shared";
 
 /** 本地镜像键：首帧免 IPC 往返直接上主题（设置加载后由 settings store 校正） */
-const THEME_MIRROR_KEY = "zen.theme.id";
+const THEME_MIRROR_KEY = "vela.theme.id";
 /** 旧版只镜像深浅：读到它说明升级前保存过，按深浅回退成 light / dark */
-const LEGACY_DARK_KEY = "zen.theme.dark";
-const ACCENT_MIRROR_KEY = "zen.theme.accent";
+const LEGACY_DARK_KEY = "vela.theme.dark";
+const ACCENT_MIRROR_KEY = "vela.theme.accent";
 
-/** 首帧读取上次生效的强调色；无效或旧配置回退为暖橙。 */
+/** 首帧读取上次生效的强调色；无效或旧配置回退为默认强调色。 */
 export function cachedAccentColor(): AccentColor {
   try {
     return normalizeAccentColor(localStorage.getItem(ACCENT_MIRROR_KEY));
@@ -31,7 +30,8 @@ export function cachedAccentColor(): AccentColor {
 }
 
 const accentColor = ref<AccentColor>(cachedAccentColor());
-const mode = ref<ThemeSelection>(DEFAULT_THEME);
+// 首次 watchEffect 就会写回镜像。先读上次的预设，避免导入模块时将深色覆盖成浅色。
+const mode = ref<ThemeSelection>(normalizeTheme(cachedTheme().preset));
 /** 自定义主题定义（来自设置）：只有被选中时才参与渲染 */
 const customThemes = ref<CustomTheme[]>([]);
 const systemDark = ref(window.matchMedia("(prefers-color-scheme: dark)").matches);

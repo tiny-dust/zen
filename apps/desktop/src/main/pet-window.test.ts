@@ -24,7 +24,7 @@ vi.mock("electron", () => ({
 }));
 
 import { createPetWindow, PET_ANIMATIONS, petFrameSource } from "./pet-window";
-import type { PetActivity } from "@zen/shared";
+import type { PetActivity } from "@vela/shared";
 import type { PetSpriteLayout } from "./pet-window";
 
 function petMarkup(): string {
@@ -47,7 +47,7 @@ function petPage() {
   const page = {
     __zenPetUpdate: (_next: PetActivity & { spriteDataUrl: string; layout: PetSpriteLayout }) => {},
     matchMedia: () => motion,
-    zen: { pet: { hide: vi.fn(), showTray: vi.fn(), toggleTray: vi.fn() } },
+    vela: { pet: { hide: vi.fn(), showTray: vi.fn(), toggleTray: vi.fn() } },
   };
   runInNewContext(script, {
     window: page,
@@ -60,7 +60,7 @@ function petPage() {
     clearTimeout,
   });
   const update = (status: PetActivity["status"], layout: PetSpriteLayout, sessions: PetActivity["sessions"] = []) => page.__zenPetUpdate({ spriteDataUrl: "data:image/png;base64,AA==", status, layout, sessions });
-  return { markup, document, drawImage, motion, pet: page.zen.pet, motionChange: () => motionChange(), update };
+  return { markup, document, drawImage, motion, pet: page.vela.pet, motionChange: () => motionChange(), update };
 }
 
 describe("petFrameSource", () => {

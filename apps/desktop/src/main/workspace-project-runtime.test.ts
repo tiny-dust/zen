@@ -1,11 +1,27 @@
 import { expect, it } from "vitest";
-import type { WorkspaceProject } from "@zen/shared";
-import { knownProjectRuntime } from "./workspace-project-runtime";
+import type { WorkspaceProject } from "@vela/shared";
+import { knownProjectRuntime, projectCommandOnPort } from "./workspace-project-runtime";
 
 function project(pluginId: string, name: string, command: string, script = "") {
   const item = { name, command, script, port: 8000 };
   return [{ pluginId, commands: [item] } as WorkspaceProject, item] as const;
 }
+
+it.each([
+  ["vite", "dev", "npm run dev", "vite", "npm run dev -- --port 5200"],
+  ["vue-vite", "dev", "pnpm run dev", "vite --host ::1", "pnpm run dev --port 5200"],
+  ["nuxt", "dev", "yarn run dev", "nuxi dev", "yarn run dev --port 5200"],
+  ["vite", "preview", "bun run preview", "vite preview", "bun run preview --port 5200"],
+  ["spring-maven", "spring-boot:run", "mvn spring-boot:run", "", "mvn spring-boot:run -Dspring-boot.run.arguments=--server.port=5200"],
+  ["spring-gradle", "bootRun", "gradlew.bat bootRun", "", "gradlew.bat bootRun --args=--server.port=5200"],
+  ["python", "main.py · Uvicorn", "py -3 -m uvicorn main:app --port 8000", "FastAPI/Uvicorn", "py -3 -m uvicorn main:app --port 5200"],
+  ["vite", "dev", "pnpm run dev", "node custom.cjs", null],
+  ["vite", "dev", "npm run dev", "vite && echo done", null],
+] as const)("applies ports only to recognized %s launchers (%s, %s, %s)", (id, name, command, script, expected) => {
+  const [detected, item] = project(id, name, command, script);
+  expect(projectCommandOnPort(detected, item, 5200)).toBe(expected);
+  expect(projectCommandOnPort(detected, item, -1)).toBeNull();
+});
 
 it("accepts only exact built-in Spring and Uvicorn development launchers", () => {
   for (const [pluginId, name, command, port] of [

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { WorkCollectEvent, WorkIntegrationSettings } from "@zen/shared";
-import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
+import type { WorkCollectEvent, WorkIntegrationSettings } from "@vela/shared";
+import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@vela/shared";
 
 import { runAutoTick } from "./auto-tick";
 

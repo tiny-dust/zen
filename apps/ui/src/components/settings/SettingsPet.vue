@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PetCollectionState, ProviderSummary } from "@zen/shared";
+import type { PetCollectionState, ProviderSummary } from "@vela/shared";
 import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -43,9 +43,9 @@ const models = computed(() => providers.value.flatMap((provider) =>
 ));
 
 onMounted(async () => {
-  unsubscribe = window.zen!.pet.onChanged(applyCollection);
+  unsubscribe = window.vela!.pet.onChanged(applyCollection);
   try {
-    const [state, list] = await Promise.all([window.zen!.pet.get(), window.zen!.models.list()]);
+    const [state, list] = await Promise.all([window.vela!.pet.get(), window.vela!.models.list()]);
     applyCollection(state);
     source.value = state.pets.find((pet) => pet.sourceDataUrl)?.sourceDataUrl ?? null;
     providers.value = list;
@@ -85,7 +85,7 @@ async function generate() {
   success.value = false;
   try {
     const [providerId, modelId] = JSON.parse(selection.value) as [string, string];
-    applyCollection(await window.zen!.pet.generate({ providerId, modelId, sourceDataUrl: source.value, style: style.value.trim() }));
+    applyCollection(await window.vela!.pet.generate({ providerId, modelId, sourceDataUrl: source.value, style: style.value.trim() }));
     success.value = true;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.pet.failed");
@@ -100,7 +100,7 @@ async function importDirectory() {
   importMessage.value = "";
   try {
     const existingIds = new Set(collection.value.pets.map((pet) => pet.id));
-    const state = await window.zen!.pet.importDirectory();
+    const state = await window.vela!.pet.importDirectory();
     if (!state) return;
     applyCollection(state);
     const count = state.pets.filter((pet) => !existingIds.has(pet.id)).length;
@@ -116,7 +116,7 @@ async function setVisible(id: string, visible: boolean) {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
-  try { applyCollection(await window.zen!.pet.setVisible(id, visible)); }
+  try { applyCollection(await window.vela!.pet.setVisible(id, visible)); }
   catch (cause) { error.value = cause instanceof Error ? cause.message : t("settings.pet.failed"); }
   finally { busy.value = false; }
 }
@@ -124,7 +124,7 @@ async function saveSize(id: string) {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
-  try { applyCollection(await window.zen!.pet.setSize(id, sizes.value[id] ?? 160)); }
+  try { applyCollection(await window.vela!.pet.setSize(id, sizes.value[id] ?? 160)); }
   catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.pet.failed");
     sizes.value[id] = collection.value.pets.find((pet) => pet.id === id)?.size ?? 160;
@@ -138,11 +138,11 @@ async function saveSize(id: string) {
       <h3 class="settings-section-title">{{ t("settings.pet.source") }}</h3>
       <Card size="sm" class="settings-card">
         <CardContent class="flex flex-col gap-4 p-4">
-          <div class="flex items-center gap-4">
+          <div class="flex flex-wrap items-center gap-4">
             <div class="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-np-btn-bg)]">
               <img v-if="source" :src="source" :alt="t('settings.pet.source')" class="max-h-full max-w-full object-contain">
             </div>
-            <div class="flex flex-col items-start gap-2">
+            <div class="flex min-w-0 flex-[1_1_200px] flex-col items-start gap-2">
               <FileInput id="pet-image" ref="fileInput" class="hidden" accept="image/png,image/jpeg,image/webp" :disabled="busy" :aria-label="t('settings.pet.choose')" @change="onFileChange" />
               <Button variant="outline" :disabled="busy" @click="fileInput?.open()">{{ t("settings.pet.choose") }}</Button>
               <p class="m-0 text-xs text-[var(--color-mut)]">{{ t("settings.pet.imageHint") }}</p>

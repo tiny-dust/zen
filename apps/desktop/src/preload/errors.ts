@@ -4,7 +4,7 @@ import type {
   ErrorReportAnalysis,
   ErrorReportPayload,
   ErrorReportRecord,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 异常中心：渲染层异常上报、异常列表/清理/分析订阅 */
 export const errorsApi = {

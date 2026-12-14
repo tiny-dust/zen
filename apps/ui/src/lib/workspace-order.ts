@@ -1,4 +1,4 @@
-import type { SessionRecord, WorkspaceGroup } from "@zen/shared";
+import type { SessionRecord, WorkspaceGroup } from "@vela/shared";
 
 /** 分组最近活动时间：取组内未归档会话的最大 updatedAt，没有会话则回落到组建时间 */
 export function groupActivityAt(group: WorkspaceGroup): number {

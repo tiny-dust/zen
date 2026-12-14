@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Tag } from "@/components/ui/tag";
-import type { RemoteWorkAutoAdvance, RemoteWorkMemoryList } from "@zen/shared";
+import type { RemoteWorkAutoAdvance, RemoteWorkMemoryList } from "@vela/shared";
 import { IconChevronRight as ChevronRight, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { computed, shallowRef, useTemplateRef, watch } from "vue";
 

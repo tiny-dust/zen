@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 
-import { runMockAgent } from "@zen/agent-core";
+import { runMockAgent } from "@vela/agent-core";
 import { ProcessAgentSession } from "./agent-process";
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import { AgentPreparationError, beginAgentPreparation, isAgentPreparing } from "./agent-preparation";
@@ -88,8 +88,8 @@ import {
 } from "./session-mode";
 import { NO_PROGRESS_STEP_LIMIT, PlanProgressGuard } from "./plan-progress-guard";
 
-import type { AgentImageAttachment, AgentProviderCredentials } from "@zen/agent-core";
-import { expandElementTokens } from "@zen/tools-browser";
+import type { AgentImageAttachment, AgentProviderCredentials, AgentModelRuntime } from "@vela/agent-core";
+import { expandElementTokens } from "@vela/tools-browser";
 import type {
   AgentDoneReason,
   AgentRunRequest,
@@ -104,8 +104,8 @@ import type {
   SessionMode,
   SessionRecord,
   TaskItem,
-} from "@zen/shared";
-import { applyStreamToMessage, getMessageRun, isResumableCliRuntime, shouldPersistAssistantMessage } from "@zen/shared";
+} from "@vela/shared";
+import { applyStreamToMessage, getMessageRun, isResumableCliRuntime, shouldPersistAssistantMessage } from "@vela/shared";
 
 /**
  * Agent run 驱动：原 index.ts agent:run handler 主体抽出，供渲染层 IPC 与飞书网关共用。
@@ -272,6 +272,14 @@ interface ResolvedProviderCredentials {
   chatgpt?: Awaited<ReturnType<typeof resolveChatGptCredentials>>;
 }
 
+/** 目录提供缺省值，供应商发现或用户编辑的模型能力优先，包括显式关闭的能力。 */
+function providerModelCapabilities(provider: ProviderSummary, modelId: string) {
+  return {
+    ...inspectModelCapabilities(modelId),
+    ...provider.models.find((item) => item.id === modelId)?.capabilities,
+  };
+}
+
 /**
  * 按供应商解析凭据（api-key 与 chatgpt-oauth 两种模式）。
  * run 开始时主供应商与专家引用的供应商都经此解析，快照写入 config.providerOverrides
@@ -296,7 +304,7 @@ async function resolveProviderCredentials(
       chatgpt: credentials,
     };
   }
-  const capabilities = modelId ? inspectModelCapabilities(modelId) : undefined;
+  const capabilities = modelId ? providerModelCapabilities(provider, modelId) : undefined;
   return {
     snapshot: {
       // 模型级对话端点覆盖优先（如 Responses-only 的 gpt-6 系列），否则沿用供应商协议
@@ -503,7 +511,7 @@ async function runCliRuntimeRequest(
       id: runtimeId,
       permissionMode: settings.permissionMode,
       path: runtime.path,
-      prompt: `${request.userMessage}\n\n[Zen 工作区协调] 本轮实际工作目录：${executionCwd}。请仅在本轮实际工作目录及其子目录修改和验证，不要沿用历史轮次的临时副本路径。${executionCwd !== cwd ? `源工作目录 ${cwd} 中的仓库已自动隔离；完成后 Zen 自动安全回迁。` : ""}不要杀死其他会话服务或重置源仓库。`,
+      prompt: `${request.userMessage}\n\n[Vela 工作区协调] 本轮实际工作目录：${executionCwd}。请仅在本轮实际工作目录及其子目录修改和验证，不要沿用历史轮次的临时副本路径。${executionCwd !== cwd ? `源工作目录 ${cwd} 中的仓库已自动隔离；完成后 Vela 自动安全回迁。` : ""}不要杀死其他会话服务或重置源仓库。`,
       cwd: executionCwd,
       ...(resumeSessionId ? { resumeSessionId } : {}),
       onSession: (id) => {
@@ -951,7 +959,11 @@ async function runAgentSinglePhase(
     const providers = await preparation.wait(() => listProviders());
     const provider = providers.find((item) => item.id === providerId);
 
+    if (provider?.enabled === false || provider?.models.find((item) => item.id === modelId)?.enabled === false) {
+      throw new Error("当前供应商或模型已停用，请选择已启用的模型");
+    }
     if (!provider || !modelId) {
+      if (providers.length) throw new Error("当前没有可用的模型，请在设置中选择已启用的模型");
       const controller = new AbortController();
       preparation.assertCurrent();
       preparation.endPreparation();
@@ -964,9 +976,7 @@ async function runAgentSinglePhase(
     usageProviderId = provider.id;
     usageModelId = modelId;
 
-    const capabilities = isChatGptAuthProvider(provider)
-      ? provider.models.find((item) => item.id === modelId)?.capabilities ?? inspectModelCapabilities(modelId)
-      : inspectModelCapabilities(modelId);
+    const capabilities = providerModelCapabilities(provider, modelId);
 
     // 附件图片路由：视觉模型 → 原生多模态 part；非视觉模型 → 视觉兜底预分析
     let runUserMessage = request.userMessage;
@@ -1016,32 +1026,32 @@ async function runAgentSinglePhase(
     const experts = await preparation.wait(() => loadExperts().catch(() => []));
     // 团队名单与专家清单同源：成员引用专家 id，解析不到成员的团队在提示词里整队不展示。
     const teams = await preparation.wait(() => loadTeams().catch(() => []));
-    // 专家指定模型跨供应商生效：run 开始时把主供应商与专家引用供应商的凭据解析成纯快照
-    // （key=provider.id），子 Agent 派发时按专家 model.providerId 覆盖。单个解析失败跳过
-    // 不阻断 run——该专家届时回落会话模型并留日志。
+    // 专家配置按供应商+模型解析为纯数据快照；同供应商不同模型不能共用首模型协议。
+    // 旧供应商级快照保留兼容，单模型解析失败时子会话回落父模型并明确留日志。
     const providerOverrides: Record<string, AgentProviderCredentials> = {
       [provider.id]: runCredentials,
     };
-    const expertProviderModels = new Map<string, string>();
+    const modelOverrides: AgentModelRuntime[] = [{ ...runCredentials, providerId: provider.id, model: modelId,
+      reasoning: capabilities.reasoning === true, contextWindow: capabilities.contextWindow }];
     for (const expert of experts) {
       const expertProviderId = expert.model?.providerId;
-      if (expertProviderId && expert.model?.modelId && !expertProviderModels.has(expertProviderId)) {
-        expertProviderModels.set(expertProviderId, expert.model.modelId);
-      }
-    }
-    for (const [expertProviderId, expertModelId] of expertProviderModels) {
-      if (providerOverrides[expertProviderId]) {
-        continue;
-      }
+      const expertModelId = expert.model?.modelId;
+      if (!expert.enabled || !expertProviderId || !expertModelId || modelOverrides.some((item) =>
+        item.providerId === expertProviderId && item.model === expertModelId)) continue;
       const expertProvider = providers.find((item) => item.id === expertProviderId);
-      if (!expertProvider) {
+      if (!expertProvider || expertProvider.enabled === false ||
+        expertProvider.models.find((item) => item.id === expertModelId)?.enabled === false) {
         continue;
       }
       try {
         const { snapshot } = await preparation.wait(() =>
           resolveProviderCredentials(expertProvider, expertModelId),
         );
-        providerOverrides[expertProviderId] = snapshot;
+        // 兼容旧调用方的供应商级凭据；精确路由独立按模型保存，不能被首模型覆盖。
+        providerOverrides[expertProviderId] ??= snapshot;
+        const expertCapabilities = providerModelCapabilities(expertProvider, expertModelId);
+        modelOverrides.push({ ...snapshot, providerId: expertProviderId, model: expertModelId,
+          reasoning: expertCapabilities.reasoning === true, contextWindow: expertCapabilities.contextWindow });
       } catch (error) {
         if (error instanceof AgentPreparationError) throw error;
         console.warn("[zen] 专家供应商凭据解析失败，跨供应商模型将回落会话模型", expertProviderId, error);
@@ -1054,7 +1064,7 @@ async function runAgentSinglePhase(
         (await preparation.wait(() => resolveSessionWorktreeRoot(request.sessionId, projectPath))) ??
         (await preparation.wait(() => resolveWorkspaceDir(projectPath, agentSettings.sandboxMode))).dir;
     } else {
-      // 无项目会话（公共区）：Agent 产物落 ~/.zen/cache/sessions/<sessionId>，
+      // 无项目会话（公共区）：Agent 产物落 ~/.vela/cache/sessions/<sessionId>，
       // 不再落到用户主目录/应用启动 cwd；mkdir 保证目录先于首次写文件存在
       workspaceRoot = sessionCacheDir(request.sessionId);
       await preparation.wait(() => mkdir(workspaceRoot, { recursive: true }));
@@ -1074,17 +1084,13 @@ async function runAgentSinglePhase(
 
     // 技能与 MCP 惰性汇总（失败不阻塞会话）
     // skill-router 正文一并取出：作为系统提示常驻段落，保证新会话也有技能路由（不依赖模型主动 loadSkill）
-    const [skills, skillRouter, mcpReadiness] = await preparation.wait(() => Promise.all([
-      import("@zen/skills")
-        .then(({ listSkills }) => listSkills(agentSettings.skillExtraPaths))
-        .then((items) =>
-          items.map((item) => ({ id: item.id, name: item.name, description: item.description })),
-        )
-        .catch(() => []),
-      import("@zen/skills")
-        .then(({ readSkillById }) => readSkillById("skill-router", agentSettings.skillExtraPaths))
-        .then((found) => found?.body ?? "")
-        .catch(() => ""),
+    const [{ skills, skillRouter, explicitSkillNames }, mcpReadiness] = await preparation.wait(() => Promise.all([
+      import("@vela/skills")
+        .then(({ prepareSkillContext }) => prepareSkillContext(
+          agentSettings.skillExtraPaths,
+          request.background ? "" : request.display?.content ?? request.userMessage,
+        ))
+        .catch(() => ({ skills: [], skillRouter: "", explicitSkillNames: [] })),
       boundedMcpTools,
     ])).finally(() => clearTimeout(mcpTimer));
     const mcpTools = mcpReadiness.tools;
@@ -1198,6 +1204,7 @@ async function runAgentSinglePhase(
       model: modelId,
       providerId: provider.id,
       providerOverrides,
+      modelOverrides,
       experts,
       expertMode,
       collaborationEnabled,
@@ -1244,6 +1251,7 @@ async function runAgentSinglePhase(
       multiAgent: true,
       skills,
       skillRouter,
+      explicitSkillNames,
       skillExtraPaths: agentSettings.skillExtraPaths,
       mcpTools,
       mcpConnectionIssues: mcpReadiness.issues,

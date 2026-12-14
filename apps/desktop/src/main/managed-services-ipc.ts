@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { ipcMain } from "electron";
-import type { ManagedServiceDefinition, ManagedServiceInstance, ManagedServiceResult, ManagedServiceValidation } from "@zen/shared";
-import { getSession } from "./workspace-db";
+import type { ManagedServiceDefinition, ManagedServiceInstance, ManagedServiceResult, ManagedServiceValidation } from "@vela/shared";
+import { getSessionRecord } from "./workspace-db";
 import { workspaceExecutionRoots } from "./workspace-workcopies";
 import { getDb } from "./model-db-connection";
 import { inside } from "./workspace-repository-state";
@@ -11,6 +11,7 @@ import { observeExistingManagedService, verifyManagedServicePortOwnership, manag
 import { terminateObservedManagedService } from "./managed-services-external-control";
 import { discoverManagedServiceCommand } from "./managed-services-command";
 import { SqliteManagedServicesStore } from "./managed-services-store";
+import { scanWorkspaceProjects } from "./workspace-project-plugins";
 
 let manager: ManagedServicesManager | undefined;
 const workflowBridges = new Map<string, Set<{ endRun(reason?: "done" | "pause" | "cancel" | "failure" | "dispose"): Promise<void> }>>();
@@ -43,22 +44,27 @@ export function registerManagedServicesIpc(broadcast: (channel: string, payload:
     } catch (error) { return { ok: false, code: "invalid-definition", error: error instanceof Error ? error.message : String(error) }; }
   });
   ipcMain.handle("managed-services:remove", (_event, id) => services.remove(id));
-  ipcMain.handle("managed-services:acquire", (_event, request) => services.acquire(request));
   ipcMain.handle("managed-services:release", (_event, request) => services.release(request));
   ipcMain.handle("managed-services:acknowledge", (_event, request) => services.acknowledge(request));
   const scopedInstance = async (instanceId: string, sessionId?: string): Promise<boolean> => {
     if (!sessionId) return false;
-    const workspaceId = getSession(sessionId)?.session.workspaceId;
+    const workspaceId = getSessionRecord(sessionId)?.workspaceId;
     if (!workspaceId) return false;
     const listed = await services.list({ workspaceId });
     return listed.ok && listed.value.some(item => item.id === instanceId);
   };
   const denied = () => ({ ok: false as const, code: "not-found" as const, error: "Session or workspace service not found." });
+  ipcMain.handle("managed-services:acquire", (_event, request) => {
+    const sessionId = request.sessionId ?? request.consumerId;
+    const session = getSessionRecord(sessionId);
+    if (!session?.workspaceId || session.archived || sessionId !== request.consumerId) return denied();
+    return services.acquire({ ...request, sessionId }, session.workspaceId);
+  });
   ipcMain.handle("managed-services:restart", async (_event, request) => await scopedInstance(request.instanceId, request.sessionId) ? services.restart(request) : denied());
   ipcMain.handle("managed-services:stop", async (_event, request) => await scopedInstance(request.instanceId, request.sessionId) ? services.stop(request) : denied());
   ipcMain.handle("managed-services:protect", async (_event, request) => await scopedInstance(request.instanceId, request.sessionId) ? services.protect({ ...request, scope: "session" }) : denied());
-  ipcMain.handle("managed-services:renew-validation", (_event, request) => getSession(request.sessionId) ? services.renewValidation(request) : denied());
-  ipcMain.handle("managed-services:release-validation", (_event, request) => getSession(request.sessionId) ? services.releaseValidation(request) : denied());
+  ipcMain.handle("managed-services:renew-validation", (_event, request) => getSessionRecord(request.sessionId) ? services.renewValidation(request) : denied());
+  ipcMain.handle("managed-services:release-validation", (_event, request) => getSessionRecord(request.sessionId) ? services.releaseValidation(request) : denied());
 }
 export async function shutdownManagedServices(): Promise<ManagedServiceResult<void>> {
   return manager ? manager.shutdown() : { ok: true, value: undefined };
@@ -80,7 +86,7 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
   const pending = new Set<Promise<unknown>>();
   const notFound = (): ManagedServiceResult<never> => ({ ok: false, code: "not-found", error: "Session or workspace service not found." });
   const scoped = async (instanceId: string) => {
-    const workspaceId = getSession(sessionId)?.session.workspaceId;
+    const workspaceId = getSessionRecord(sessionId)?.workspaceId;
     if (!workspaceId) return false;
     const listed = await getManagedServicesManager().list({ workspaceId });
     return listed.ok && listed.value.some(item => item.id === instanceId);
@@ -141,7 +147,7 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
       return getManagedServicesManager().releaseValidation({ id, sessionId });
     },
     async instances(): Promise<ManagedServiceResult<ManagedServiceInstance[]>> {
-      const workspaceId = getSession(sessionId)?.session.workspaceId;
+      const workspaceId = getSessionRecord(sessionId)?.workspaceId;
       return workspaceId ? getManagedServicesManager().list({ workspaceId }) : notFound();
     },
     async stop(instanceId: string): Promise<ManagedServiceResult<void>> {
@@ -152,14 +158,14 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
     },
     async list(): Promise<ManagedServiceResult<ManagedServiceDefinition[]>> {
       try {
-        const workspaceId = getSession(sessionId)?.session.workspaceId;
+        const workspaceId = getSessionRecord(sessionId)?.workspaceId;
         if (!workspaceId) return { ok: false, code: "not-found", error: "Session workspace not found." };
         return getManagedServicesManager().definitions({ workspaceId });
       } catch (error) { return { ok: false, code: "internal", error: error instanceof Error ? error.message : String(error) }; }
     },
     async acquire(definitionId: string): Promise<ManagedServiceResult<ManagedServiceInstance>> {
       try {
-        const workspaceId = getSession(sessionId)?.session.workspaceId;
+        const workspaceId = getSessionRecord(sessionId)?.workspaceId;
         if (!workspaceId) return { ok: false, code: "not-found", error: "Session workspace not found." };
         // Scope is rechecked inside the manager's atomic acquisition, not only a prior catalog read.
         return getManagedServicesManager().acquire({ definitionId, consumerId, sessionId }, workspaceId);
@@ -167,7 +173,7 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
     },
     async tryAcquireCommand(request: { command: string; cwd: string }): Promise<ManagedServiceResult<ManagedServiceInstance> | null> {
       try {
-        const workspaceId = getSession(sessionId)?.session.workspaceId;
+        const workspaceId = getSessionRecord(sessionId)?.workspaceId;
         if (!workspaceId) return null;
         let cwd: string;
         try { cwd = await realpath(request.cwd); } catch { return null; }
@@ -182,7 +188,10 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
           if (!roots.some(root => inside(root, cwd))) return null;
         }
         const autoDefinition = await discoverManagedServiceCommand({ ...request, cwd }, workspaceId, roots);
-        return getManagedServicesManager().tryAcquireCommand({ ...request, cwd, consumerId, sessionId, workspaceId, autoDefinition });
+        return getManagedServicesManager().tryAcquireCommand({
+          ...request, cwd, consumerId, sessionId, workspaceId, autoDefinition,
+          projectFingerprint: async root => (await scanWorkspaceProjects(root, cwd))[0]?.fingerprint,
+        });
       } catch (error) { return { ok: false, code: "internal", error: error instanceof Error ? error.message : String(error) }; }
     },
     release: (instanceId: string) => getManagedServicesManager().release({ instanceId, consumerId }),

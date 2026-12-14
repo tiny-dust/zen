@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import CodexUsagePanel from "@/components/settings/CodexUsagePanel.vue";
 
-import type { ProviderUsageSnapshot } from "@zen/shared";
+import type { ProviderUsageSnapshot } from "@vela/shared";
 
 function snapshot(providerId: string, tokens: number): ProviderUsageSnapshot {
   const usage = {
@@ -26,7 +26,7 @@ describe("Codex 用量面板", () => {
     let resolveFirst!: (value: ProviderUsageSnapshot) => void;
     const first = new Promise<ProviderUsageSnapshot>((resolve) => { resolveFirst = resolve; });
     const getUsage = vi.fn((id: string) => id === "first" ? first : Promise.resolve(snapshot(id, 222)));
-    vi.stubGlobal("zen", { models: { getUsage }, app: { openSystemExternal: vi.fn() } });
+    vi.stubGlobal("vela", { models: { getUsage }, app: { openSystemExternal: vi.fn() } });
 
     const wrapper = mount(CodexUsagePanel, { props: { providerId: "first", accountMode: true } });
     await wrapper.setProps({ providerId: "second" });
@@ -42,7 +42,7 @@ describe("Codex 用量面板", () => {
 
   it("ChatGPT 账号打开官方用量页", async () => {
     const openSystemExternal = vi.fn();
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       models: { getUsage: vi.fn().mockResolvedValue(snapshot("account", 0)) },
       app: { openSystemExternal },
     });

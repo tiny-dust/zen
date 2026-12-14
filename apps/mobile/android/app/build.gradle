@@ -6,10 +6,10 @@ def keystoreFile = rootProject.file('keystore.properties')
 if (keystoreFile.exists()) keystoreProps.load(new FileInputStream(keystoreFile))
 
 android {
-    namespace = "com.zen.mobile"
+    namespace = "com.vela.mobile"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.zen.mobile"
+        applicationId "com.vela.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 19
@@ -64,7 +64,7 @@ apply from: 'capacitor.build.gradle'
 gradle.taskGraph.whenReady { graph ->
     def buildingRelease = graph.allTasks.any { it.name.toLowerCase().contains('release') }
     if (buildingRelease && !keystoreFile.exists()) {
-        throw new GradleException("缺少发布签名配置：需要 apps/mobile/android/keystore.properties 与 keystore/zen-release.jks")
+        throw new GradleException("缺少发布签名配置：需要 apps/mobile/android/keystore.properties 与其中 storeFile 指定的发布密钥")
     }
 }
 

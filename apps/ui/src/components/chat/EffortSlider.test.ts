@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import EffortSlider from "@/components/chat/EffortSlider.vue";
 
-import type { ReasoningEffort } from "@zen/shared";
+import type { ReasoningEffort } from "@vela/shared";
 
 enableAutoUnmount(afterEach);
 

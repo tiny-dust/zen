@@ -6,9 +6,9 @@ import { releaseManagedSessionServices, releaseManagedValidation } from "./manag
 import { hasAggregateSessionWorkcopy, hasAggregateWorkcopyInWorkspace } from "./workspace-workcopies";
 import { archiveSessionWithResources } from "./session-resources";
 
-import type { ChatMessage, SessionMode } from "@zen/shared";
-import { completedExportTurn, isSessionExportFormat, SESSION_MODES, normalizeSessionGoal } from "@zen/shared";
-import type { SessionExportFormat, SessionExportOptions } from "@zen/shared";
+import type { ChatMessage, SessionMode } from "@vela/shared";
+import { completedExportTurn, isSessionExportFormat, SESSION_MODES, normalizeSessionGoal } from "@vela/shared";
+import type { SessionExportFormat, SessionExportOptions } from "@vela/shared";
 
 import { showOpenDialogSafe, showSaveDialogSafe } from "./dialog-safe";
 import { completeOnce } from "./model-api";
@@ -511,7 +511,7 @@ export function registerSessionIpc(
     }
   }
 
-  // 会话导出：格式走 @zen/shared 的 SESSION_EXPORT_FORMATS 注册表，新增格式只加渲染器
+  // 会话导出：格式走 @vela/shared 的 SESSION_EXPORT_FORMATS 注册表，新增格式只加渲染器
   ipcMain.handle("session:export", (event, sessionId: string, format: unknown, options?: unknown) => {
     if (!isSessionExportFormat(format)) {
       return { ok: false, error: "unsupported export format" };

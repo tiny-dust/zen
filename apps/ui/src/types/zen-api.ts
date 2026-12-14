@@ -1,4 +1,4 @@
-import type { CustomTheme, CustomThemePack, ThemeImagePickResult } from "@zen/shared";
+import type { CustomTheme, CustomThemePack, ThemeImagePickResult } from "@vela/shared";
 import type {
   AbilityProbe,
   ComputerUseProbe,
@@ -158,7 +158,7 @@ import type {
   WorkspaceFile,
   Workspace,
   WorkspaceGroup,
-} from "@zen/shared";
+} from "@vela/shared";
 import type {
   SessionExportFormat,
   SessionExportOptions,
@@ -183,7 +183,7 @@ import type {
   WorkProjectListResult,
   WorkProjectSummary,
   WorkSchedule,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export interface RemoteStatus {
   enabled: boolean;
@@ -296,9 +296,9 @@ export interface WorkAdvanceResult {
   materials?: WorkAdvanceMaterials;
 }
 
-export interface ZenApi {
-  workspaceManagement: import("@zen/shared").WorkspaceManagementApi;
-  managedServices: import("@zen/shared").ManagedServicesApi;
+export interface VelaApi {
+  workspaceManagement: import("@vela/shared").WorkspaceManagementApi;
+  managedServices: import("@vela/shared").ManagedServicesApi;
   app: {
     info(): Promise<AppInfo>;
     openExternal(url: string): Promise<{ ok: boolean; error?: string }>;
@@ -337,7 +337,7 @@ export interface ZenApi {
         stagedOnly?: boolean;
         model?: GitCompletionModel;
       },
-    ): Promise<{ ok: boolean; error?: string; output?: string; message?: string; aiNote?: string }>;
+    ): Promise<{ ok: boolean; error?: string; output?: string; message?: string; aiNote?: string; pushError?: string }>;
     push(cwd?: string): Promise<{ ok: boolean; error?: string; output?: string }>;
     /** 刷新远端状态，返回当前分支 ahead/behind（无上游时缺省） */
     fetch(cwd?: string): Promise<GitSyncResult>;
@@ -545,25 +545,25 @@ export interface ZenApi {
   skills: {
     marketSearch(query: string): Promise<{
       ok: boolean;
-      items: import("@zen/shared").SkillMarketHit[];
+      items: import("@vela/shared").SkillMarketHit[];
       error?: string;
     }>;
-    marketInstall(hit: import("@zen/shared").SkillMarketHit): Promise<{
+    marketInstall(hit: import("@vela/shared").SkillMarketHit): Promise<{
       ok: boolean;
       dir?: string;
       error?: string;
     }>;
-    marketCheckUpdates(skills: import("@zen/shared").SkillSummary[]): Promise<{
+    marketCheckUpdates(skills: import("@vela/shared").SkillSummary[]): Promise<{
       ok: boolean;
-      items: import("@zen/shared").SkillUpdateInfo[];
+      items: import("@vela/shared").SkillUpdateInfo[];
       error?: string;
     }>;
-    marketUpdate(skill: import("@zen/shared").SkillSummary): Promise<{
+    marketUpdate(skill: import("@vela/shared").SkillSummary): Promise<{
       ok: boolean;
       dir?: string;
       error?: string;
     }>;
-    uninstall(skill: import("@zen/shared").SkillSummary): Promise<{
+    uninstall(skill: import("@vela/shared").SkillSummary): Promise<{
       ok: boolean;
       error?: string;
     }>;
@@ -741,13 +741,13 @@ export interface ZenApi {
     open(id: string): Promise<{
       session: SessionRecord;
       messages: ChatMessage[];
-      taskLists?: Array<{ version: number; items: import("@zen/shared").TaskItem[]; createdAt?: number }>;
+      taskLists?: Array<{ version: number; items: import("@vela/shared").TaskItem[]; createdAt?: number }>;
     } | null>;
     /** 不改变当前可见浏览器 scope 的后台只读快照。 */
     snapshot(id: string): Promise<{
       session: SessionRecord;
       messages: ChatMessage[];
-      taskLists?: Array<{ version: number; items: import("@zen/shared").TaskItem[]; createdAt?: number }>;
+      taskLists?: Array<{ version: number; items: import("@vela/shared").TaskItem[]; createdAt?: number }>;
     } | null>;
     /** 只提醒后台会话；主进程跳过已有独立通知的计划任务会话。 */
     notify(id: string, body: string): Promise<void>;
@@ -857,7 +857,7 @@ export interface ZenApi {
   terminal: {
     shell(): Promise<TerminalShellInfo>;
     /** 系统终端字体（含 Nerd Font 回退栈） */
-    font(): Promise<import("@zen/shared").TerminalFontSettings>;
+    font(): Promise<import("@vela/shared").TerminalFontSettings>;
     list(): Promise<TerminalSessionInfo[]>;
     listActivities(): Promise<TerminalActivity[]>;
     create(options?: {
@@ -1029,7 +1029,7 @@ export interface ZenApi {
   };
   /** 可选功能目录（运行时分发）：目录 + probe 结果 */
   features: {
-    list(): Promise<import("@zen/shared").FeatureCatalogResult>;
+    list(): Promise<import("@vela/shared").FeatureCatalogResult>;
   };
   /** 语音输入（ASR）：点击开始/结束，转写文本回填输入框；probe 不支持时按钮隐藏 */
   voice: {

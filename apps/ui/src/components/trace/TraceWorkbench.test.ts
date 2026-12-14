@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentNodeState, ChatMessage, ChatMessagePart, DiscussionSummary } from "@zen/shared";
+import type { AgentNodeState, ChatMessage, ChatMessagePart, DiscussionSummary } from "@vela/shared";
 
 import { useAgentsStore } from "@/stores/agents";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -171,7 +171,7 @@ describe("TraceWorkbench 专家讨论定位", () => {
       roundSummaries: [{ round: 2, summary: "第二轮一致同意分层实现", createdAt: 2 }], memberStates: [],
       conclusion: null, createdAt: 1, updatedAt: 3, finishedAt: 3,
     };
-    vi.stubGlobal("zen", { discussions: { list: vi.fn(async () => [discussion]), onUpdated: vi.fn(() => () => undefined) } });
+    vi.stubGlobal("vela", { discussions: { list: vi.fn(async () => [discussion]), onUpdated: vi.fn(() => () => undefined) } });
     const wrapper = mount(TraceWorkbench);
     try {
       await flushPromises();

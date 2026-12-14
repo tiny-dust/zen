@@ -29,7 +29,7 @@ vi.mock("electron", () => ({
 }));
 
 import { buildComputerUseTrayMenu, createComputerUseTray } from "./computer-use-tray";
-import type { ComputerUseState } from "@zen/shared";
+import type { ComputerUseState } from "@vela/shared";
 
 const active: ComputerUseState = { enabled: true, sessions: [
   { id: "control-a", sessionId: "session-a", runId: "run-a", title: "验证开发页面", app: { id: "com.zen.desktop", name: "Vela" }, phase: "acting", startedAt: 1, updatedAt: 2 },

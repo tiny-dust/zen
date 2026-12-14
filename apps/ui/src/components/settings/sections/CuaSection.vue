@@ -4,8 +4,9 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 
+import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
-import type { ComputerUseProbe } from "@zen/shared";
+import type { ComputerUseProbe } from "@vela/shared";
 import { Switch } from "@/components/ui/switch";
 import { useAgentStore } from "@/stores/agent";
 
@@ -22,11 +23,11 @@ const probeResult = ref<ComputerUseProbe | null>(null);
 let probeRevision = 0;
 
 async function checkAvailability() {
-  if (!settings.value.cuaEnabled || !window.zen?.cua?.probe) return;
+  if (!settings.value.cuaEnabled || !window.vela?.cua?.probe) return;
   const revision = ++probeRevision;
   probing.value = true;
   try {
-    const result = await window.zen.cua.probe();
+    const result = await window.vela.cua.probe();
     if (revision !== probeRevision) return;
     probeResult.value = result;
     availabilityError.value = result.supported ? "" : result.reason ?? t("settings.agent.cuaOpenFailed");
@@ -57,7 +58,7 @@ async function openAccessibilitySettings() {
 async function openPrivacySettings(pane: "Privacy_Accessibility" | "Privacy_ScreenCapture") {
   openError.value = "";
   try {
-    const result = await window.zen?.app.openExternal(
+    const result = await window.vela?.app.openExternal(
       `x-apple.systempreferences:com.apple.preference.security?${pane}`,
     );
     if (!result?.ok) openError.value = result?.error || t("computerUse.openSettingsFailed");
@@ -68,11 +69,8 @@ async function openPrivacySettings(pane: "Privacy_Accessibility" | "Privacy_Scre
 </script>
 
 <template>
-  <section id="set-agent-cua" class="flex flex-col gap-2.5 scroll-mt-2">
-    <div class="flex items-center gap-2">
-      <MonitorSmartphone :size="15" class="text-[var(--color-mut)]" />
-      <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.agent.cuaTitle") }}</h3>
-    </div>
+  <section id="set-agent-cua" class="flex flex-col gap-3 scroll-mt-2">
+    <SectionHeader :icon="MonitorSmartphone" :title="t('settings.agent.cuaTitle')" />
     <div class="flex flex-col gap-2 rounded-xl border border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3">
       <div class="flex items-center justify-between gap-2">
         <div class="text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("computerUse.enabled") }}</div>
@@ -82,14 +80,14 @@ async function openPrivacySettings(pane: "Privacy_Accessibility" | "Privacy_Scre
           @update:model-value="toggle"
         />
       </div>
-      <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
+      <p class="m-0 text-[12px] leading-snug text-[var(--color-mut)]">
         {{ t("computerUse.description") }}
       </p>
       <div
         v-if="settings.cuaEnabled"
-        class="flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--color-warn)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-mut)]"
+        class="flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--agent-approval)_10%,transparent)] px-3 py-2 text-[12px] text-[var(--color-mut)]"
       >
-        <TriangleAlert :size="14" class="mt-0.5 flex-none text-[var(--color-warn)]" />
+        <TriangleAlert :size="14" class="mt-0.5 flex-none text-[var(--agent-approval)]" />
         {{ t("computerUse.policy") }}
       </div>
     </div>
@@ -98,7 +96,7 @@ async function openPrivacySettings(pane: "Privacy_Accessibility" | "Privacy_Scre
         <div class="flex items-center justify-between gap-3"><span>{{ t('computerUse.accessibility') }}</span><span>{{ t(`computerUse.permission.${probeResult?.accessibility || 'unknown'}`) }}</span></div>
         <div class="flex items-center justify-between gap-3"><span>{{ t('computerUse.screenRecording') }}</span><span>{{ t(`computerUse.permission.${probeResult?.screenRecording || 'unknown'}`) }}</span></div>
       </div>
-      <p v-if="availabilityError" role="alert" class="m-0 text-[11px] text-[var(--color-warn)]">{{ availabilityError }}</p>
+      <p v-if="availabilityError" role="alert" class="m-0 text-[12px] text-[var(--agent-approval)]">{{ availabilityError }}</p>
       <Button variant="outline" size="sm" class="self-start" :disabled="probing" @click="checkAvailability">
         {{ t("settings.skills.rescan") }}
       </Button>
@@ -114,6 +112,6 @@ async function openPrivacySettings(pane: "Privacy_Accessibility" | "Privacy_Scre
       {{ t("settings.agent.cuaOpenAccessibility") }}
     </Button>
     <Button v-if="settings.cuaEnabled && isMac" variant="outline" size="sm" class="self-start" @click="openPrivacySettings('Privacy_ScreenCapture')">{{ t('computerUse.openScreenRecording') }}</Button>
-    <p v-if="openError" role="alert" class="m-0 text-[11px] text-[var(--color-warn)]">{{ openError }}</p>
+    <p v-if="openError" role="alert" class="m-0 text-[12px] text-[var(--agent-approval)]">{{ openError }}</p>
   </section>
 </template>

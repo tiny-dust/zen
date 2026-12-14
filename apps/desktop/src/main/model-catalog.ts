@@ -1,4 +1,4 @@
-import type { CatalogMatch, CatalogModel } from "@zen/shared";
+import type { CatalogMatch, CatalogModel } from "@vela/shared";
 
 import { buildCatalogModels, CATALOG_VENDORS } from "./model-catalog-data";
 import { fetchRemoteCatalogModels } from "./model-catalog-remote";

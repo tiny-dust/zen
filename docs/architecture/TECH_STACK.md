@@ -1,7 +1,7 @@
 # 技术选型（已敲定 · 2026-09-12）
 
 > 依据：`research/tech-stack/REPORT.md` + `docs/architecture/VERSIONS.md`（npm registry 实测）  
-> 产品：**Zen** — 极致精简，专注编程 · UI 层强制 **Vue 3**
+> 产品：**Vela** — 极致精简，专注编程 · UI 层强制 **Vue 3**
 
 ## 一句话
 

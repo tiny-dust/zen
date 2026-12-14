@@ -1,7 +1,7 @@
 import { uuid } from "rattail";
 
-import type { AgentStreamEvent, ChatMessage } from "@zen/shared";
-import { applyStreamToMessage } from "@zen/shared";
+import type { AgentStreamEvent, ChatMessage } from "@vela/shared";
+import { applyStreamToMessage } from "@vela/shared";
 
 /** 单个后台会话的消息缓冲：切走运行中会话时的快照 + 持续归约进来的流式事件 */
 interface BackgroundTranscript {
@@ -64,6 +64,8 @@ export class BackgroundTranscripts {
       case "tool_start":
       case "tool_progress":
       case "tool_end":
+      case "ask_user":
+      case "ask_resolved":
       case "step_start":
       case "usage":
       case "error":
@@ -73,7 +75,7 @@ export class BackgroundTranscripts {
         return;
       }
       default:
-        // approval/ask/status 等不改消息，忽略（侧栏状态由 chat-events 维护）
+        // approval/status 等不改消息，忽略（侧栏状态由 chat-events 维护）
         return;
     }
   }

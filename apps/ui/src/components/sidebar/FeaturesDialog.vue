@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 
-import type { FeatureStatus } from "@zen/shared";
+import type { FeatureStatus } from "@vela/shared";
 
 const { t, te } = useI18n();
 
@@ -15,7 +15,7 @@ const errorMsg = ref("");
 const entries = ref<FeatureStatus[]>([]);
 
 async function loadList() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.features) {
     errorMsg.value = t("features.loadFailed", { error: "features API unavailable" });
     return;

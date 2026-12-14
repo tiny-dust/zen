@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ComputerUseState } from "@zen/shared";
+import type { ComputerUseState } from "@vela/shared";
 import type { ComputerUseTrayOptions } from "./computer-use-tray";
 
 const mocks = vi.hoisted(() => ({

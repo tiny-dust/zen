@@ -7,7 +7,7 @@ import { useSideChatStore } from "@/stores/side-chat";
 
 import SideChatPanel from "./SideChatPanel.vue";
 
-import type { SideChatRecord, SideChatStreamEvent } from "@zen/shared";
+import type { SideChatRecord, SideChatStreamEvent } from "@vela/shared";
 
 function makeRecord(extra: Partial<SideChatRecord> = {}): SideChatRecord {
   return {
@@ -31,7 +31,7 @@ function stubZen(record: SideChatRecord) {
   const save = vi.fn(async () => ({ ok: true }));
   const send = vi.fn(async () => ({ ok: true }));
   const stop = vi.fn(async () => ({ ok: true }));
-  (window as unknown as { zen: unknown }).zen = {
+  (window as unknown as { vela: unknown }).vela = {
     sideChat: {
       list: async () => ({ chats: [record] }),
       create: async () => record,

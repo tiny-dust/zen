@@ -1,4 +1,4 @@
-import type { WorkAccessDayPolicy } from "@zen/shared";
+import type { WorkAccessDayPolicy } from "@vela/shared";
 
 /**
  * 中国大陆法定工作日/休息日判定。

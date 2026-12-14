@@ -73,7 +73,7 @@ export type SkillPanelMetric =
   | "tokens"
   | "cacheHit";
 
-/** 技能面板读取结果：manifest 原样返回，ui 内容单独给（防越权由 @zen/skills 校验） */
+/** 技能面板读取结果：manifest 原样返回，ui 内容单独给（防越权由 @vela/skills 校验） */
 export interface SkillPanelInfo {
   /** 技能目录（SkillSummary.id） */
   dir: string;

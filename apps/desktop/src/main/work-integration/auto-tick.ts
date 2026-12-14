@@ -1,4 +1,4 @@
-import type { WorkCollectEvent, WorkIntegrationSettings } from "@zen/shared";
+import type { WorkCollectEvent, WorkIntegrationSettings } from "@vela/shared";
 
 import { scheduleWindowOf } from "./schedule";
 import type { ScheduleWindowState } from "./schedule";

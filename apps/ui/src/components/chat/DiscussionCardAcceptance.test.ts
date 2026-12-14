@@ -1,6 +1,6 @@
 // 独立验收（QA）：群聊讨论摘要卡插入聊天流。只读验收，不改生产代码。
 // 用真实 ChatTimeline + 真实 discussion-cards.ts / DiscussionCard / DiscussionDetail / TaskForm，
-// 仅对窗口桥（window.zen）与渲染层叶子（消息气泡/工具组/审批卡）打桩，避免依赖 Electron。
+// 仅对窗口桥（window.vela）与渲染层叶子（消息气泡/工具组/审批卡）打桩，避免依赖 Electron。
 // 覆盖 A1–A7；A2 的「实时先到、历史后到」两个用例是刻意写成期望行为的红用例（缺陷证据）。
 import { flushPromises, mount } from "@vue/test-utils";
 import { ref } from "vue";
@@ -13,7 +13,7 @@ import type {
   DiscussionConclusion,
   DiscussionStatus,
   DiscussionSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const SID = "s-acc";
 
@@ -159,7 +159,7 @@ function stubBridge(options: BridgeOptions = {}) {
     update: vi.fn(async () => null),
   };
 
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     discussions: {
       create: vi.fn(),
       list,
@@ -395,6 +395,7 @@ describe("A3 与消息归并排序", () => {
     const w = await mountTimeline();
 
     expect(rowOrder(w)).toEqual(["u-1000", "tool-1500", "d-2000", "u-2500"]);
+    expect(w.get(".activity-toggle").attributes("aria-expanded")).toBe("false");
     const roles = w.findAll(".chat-item").map((el) => el.attributes("data-role"));
     expect(roles).toEqual(["user", "tools", "user"]);
   });
@@ -480,7 +481,7 @@ describe("A5 转任务只预填表单", () => {
   });
 
   it("对照：无 prefill 的表单会显示「未选来源」提示，证明上一条断言有效", async () => {
-    vi.stubGlobal("zen", { workspace: { list: vi.fn(async () => []) }, tasks: {} });
+    vi.stubGlobal("vela", { workspace: { list: vi.fn(async () => []) }, tasks: {} });
     const w = mount(TaskForm, {
       props: { open: true, prefill: null },
       global: { stubs: heavyStubs, renderStubDefaultSlot: true },
@@ -495,7 +496,7 @@ describe("A5 转任务只预填表单", () => {
 /* ---------------------------------- A6 ---------------------------------- */
 
 describe("A6 不破坏现有时间线", () => {
-  it("卡片无 data-mid / data-role，审批卡仍在消息之前，工具组相对顺序不变", async () => {
+  it("卡片无 data-mid / data-role，审批卡仍在消息之前，工具留在运行轨迹", async () => {
     chatState.pendingApproval = { id: "a1" };
     chatState.messages.value = [
       userMsg("u-1000", 1_000),
@@ -518,8 +519,7 @@ describe("A6 不破坏现有时间线", () => {
           el.attributes("data-mid") ??
           (el.classes().includes("stub-approval") ? "approval" : ""),
       );
-    // 工具组按「上一条消息」的时间参与归并，故 1500 发起的卡落在工具组之后、下一条消息之前
-    expect(order).toEqual(["approval", "u-1000", "tool-2000", "d-1500", "a-3000"]);
+    expect(order).toEqual(["approval", "u-1000", "d-1500", "a-3000"]);
   });
 });
 

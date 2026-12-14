@@ -9,7 +9,7 @@ vi.mock("@/stores/browser", () => ({
 }));
 
 function stubZen(openExternal: ReturnType<typeof vi.fn>) {
-  vi.stubGlobal("zen", { app: { openExternal } });
+  vi.stubGlobal("vela", { app: { openExternal } });
 }
 
 describe("isOpenInAppBrowser", () => {
@@ -67,7 +67,7 @@ describe("openAppLink", () => {
     expect(openUrl).not.toHaveBeenCalled();
   });
 
-  it("window.zen 缺失时不抛错", async () => {
+  it("window.vela 缺失时不抛错", async () => {
     vi.unstubAllGlobals();
     await expect(openAppLink("mailto:a@b.c")).resolves.toBeUndefined();
   });

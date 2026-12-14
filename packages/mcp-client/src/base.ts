@@ -1,4 +1,4 @@
-import type { McpServerConfig, McpToolInfo } from "@zen/shared";
+import type { McpServerConfig, McpToolInfo } from "@vela/shared";
 
 /** tools/call 结果：文本内容拼接（MCP content blocks 里的 text）+ 错误 + MCP Apps HTML 资源 */
 export interface McpCallResult {

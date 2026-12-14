@@ -7,7 +7,7 @@ import {
   isWorkItemStatusGroup,
   restoreRunSummaryFromMessages,
   WORK_DIR_TOKEN_PATTERN,
-} from "@zen/shared";
+} from "@vela/shared";
 import type {
   AgentStreamEvent,
   AskUserQuestionEvent,
@@ -30,7 +30,7 @@ import type {
   WorkItemStatus,
   WorkItemStatusGroup,
   WorkspaceGroup,
-} from "@zen/shared";
+} from "@vela/shared";
 import type { LarkChatStartResult } from "../agent-runner";
 import type { createSession, getSession } from "../workspace-db";
 

@@ -4,6 +4,7 @@ import { IconPlugConnected as Server } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { relativeTimeLabel } from "@/lib/relative-time";
 import { classes } from "rattail";
 
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { useAgentServicesStore } from "@/stores/agent-services";
 import { useSessionStatusStore } from "@/stores/session-status";
 
 import type { SessionRuntimeStatus } from "@/stores/session-status";
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 const props = defineProps<{
   session: SessionRecord;
@@ -65,15 +66,15 @@ const resultDotLabel = computed(() =>
  */
 const rowCls = computed(() =>
   classes(
-    "group/session relative flex h-8 w-full items-center rounded-[var(--radius-sm)] pr-1 pl-1 text-left text-[13px] transition-colors duration-[var(--motion-fast)]",
-    "text-[var(--color-side-item)]",
+    "group/session relative flex h-9 w-full items-center rounded-[var(--radius-sm)] pr-1.5 pl-2 text-left text-[13px] transition-colors duration-[var(--motion-fast)]",
+    [!props.active, "text-[var(--color-side-item)]"],
     [
       !props.active,
       "hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt)]",
     ],
     [
       props.active,
-      "bg-[var(--color-side-sel)] text-[var(--color-txt-strong)] font-medium",
+      "bg-[var(--color-side-active)] text-[var(--color-accent)] font-medium shadow-[0_1px_3px_var(--color-line)]",
     ],
     [needsAction.value, "text-[var(--color-txt-strong)]"],
     [props.batchMode && props.selected, "bg-[var(--color-side-sel)]"],
@@ -129,7 +130,8 @@ function onPeek(event: Event) {
 
     <Button
       variant="ghost"
-      class="h-full flex min-w-0 flex-1 items-center px-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
+      class="h-full flex min-w-0 flex-1 items-center px-0 text-left text-[13px] text-inherit hover:bg-transparent hover:text-inherit dark:hover:bg-transparent"
+      :class="active ? 'font-semibold' : 'font-normal'"
       @click.stop="batchMode ? emit('toggle-select') : emit('open')"
     >
       <span :class="titleCls" data-session-title :title="session.title">{{ session.title }}</span>
@@ -137,12 +139,16 @@ function onPeek(event: Event) {
 
     <!-- 需要操作：文字 tag 比图标更醒目（askUser 问询 / 工具审批等待） -->
     <Tag size="compact" variant="secondary" v-if="needsAction"
-      class="mx-1 bg-[color-mix(in_srgb,var(--color-accent-2)_16%,transparent)] text-[var(--color-accent-2)]"
+      class="mx-1 bg-[color-mix(in_srgb,var(--color-accent-2)_16%,transparent)] text-[var(--agent-approval)]"
       :title="t('sidebar.awaitingConfirmTitle')" :aria-label="t('sidebar.pendingConfirm')" role="status">
       {{ t("sidebar.pendingConfirm") }}
     </Tag>
 
     <div v-if="!batchMode" data-session-default-tail class="flex flex-none items-center group-hover/session:hidden group-focus-within/session:hidden">
+      <span v-if="!running && !needsAction && !session.pinned && !activeServiceCount && session.updatedAt"
+        class="session-time ml-1 max-w-[68px] truncate text-[11px] font-normal text-[var(--color-dim)] tabular-nums">
+        {{ relativeTimeLabel(session.updatedAt, t) }}
+      </span>
       <span v-if="activeServiceCount > 0" class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)]"
         :title="t('sidebar.activeTerminalServices', { n: activeServiceCount })"
         :aria-label="t('sidebar.activeTerminalServices', { n: activeServiceCount })" role="status">

@@ -15,7 +15,7 @@ const secret = () => randomBytes(32).toString("hex");
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 
 async function fixture(t: TestContext, initial?: object) {
-  const dir = await mkdtemp(join(tmpdir(), "zen-relay-test-"));
+  const dir = await mkdtemp(join(tmpdir(), "vela-relay-test-"));
   const stateFile = join(dir, "state.json");
   try {
     if (initial) await writeFile(stateFile, JSON.stringify(initial));
@@ -404,7 +404,7 @@ test("origin allowlist, removed routes, and unauthorized HTTP/WS fail closed", o
   const f = await fixture(t);
   const deviceWs = await device(f.url, "a");
   const token = await pair(f.url, deviceWs, "a");
-  const cookie = `zen_relay=${token}`;
+  const cookie = `vela_relay=${token}`;
   for (const origin of [androidOrigin, iosOrigin]) {
     const preflight = await fetch(f.url + "/api/pair", { method: "OPTIONS", headers: { origin,
       "access-control-request-method": "POST", "access-control-request-headers": "content-type, authorization" } });
@@ -733,7 +733,7 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
   send(a, { type: "response", id: listFrame.id, ok: true, data: {
     accountScope: "0a1b2c3d",
     items: [
-      { id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "zen",
+      { id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "vela",
         updatedAt: 20, hasSession: true, workspacePath: "/Users/secret", url: "https://lark/secret", apiKey: "SECRET", goal: "SECRET" },
       { id: "", title: "缺 id" },
       { id: "w2", title: 7 },
@@ -749,7 +749,7 @@ test("work item endpoints forward read-only queries and rebuild whitelisted payl
   const feed = await listed.json();
   assert.deepEqual(feed, {
     accountScope: "0a1b2c3d",
-    items: [{ id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "zen",
+    items: [{ id: "w1", title: "上线汇报", status: "advancing", ownerName: "Ann", dueAt: 10, projectHint: "vela",
       updatedAt: 20, hasSession: true, upstreamStatus: null, upstreamActive: null }],
     nextCursor: "page3",
     auto: { autoAdvance: true, hasWorkspace: true, collecting: false,
@@ -1073,8 +1073,8 @@ test("work memory endpoints rebuild whitelisted payloads and pass business failu
   assert.deepEqual(listFrame, { type: "request", id: listFrame.id, action: "work.memory.list" });
   send(a, { type: "response", id: listFrame.id, ok: true, data: {
     entries: [
-      { id: "m1", projectName: " zen ", aliases: ["zn", "", 7], currentVersion: "1.0.0", enabled: true,
-        dirToken: "0123456789abcdef", dirLabel: "zen-web", workspacePath: "/Users/secret", note: "SECRET" },
+      { id: "m1", projectName: " vela ", aliases: ["zn", "", 7], currentVersion: "1.0.0", enabled: true,
+        dirToken: "0123456789abcdef", dirLabel: "vela-web", workspacePath: "/Users/secret", note: "SECRET" },
       { id: "m2", projectName: "other", aliases: "SECRET", dirToken: "not-a-token", dirLabel: "/Users/secret" },
       { id: "", projectName: "缺 id", dirToken: "0123456789abcdef" },
       { id: "m3", projectName: "   ", dirToken: "0123456789abcdef" },
@@ -1082,7 +1082,7 @@ test("work memory endpoints rebuild whitelisted payloads and pass business failu
     ],
     roots: [
       { token: "fedcba9876543210", label: "", root: "/Users/secret", children: [
-        { token: "0123456789abcdef", label: "zen-web", children: [{ token: "bad", label: "忽略" }] },
+        { token: "0123456789abcdef", label: "vela-web", children: [{ token: "bad", label: "忽略" }] },
         { token: "bad", label: "忽略" },
       ] },
       { token: "bad", label: "忽略" },
@@ -1094,48 +1094,48 @@ test("work memory endpoints rebuild whitelisted payloads and pass business failu
   const body = await listed.json();
   assert.deepEqual(body, {
     entries: [
-      { id: "m1", projectName: "zen", aliases: ["zn"], currentVersion: "1.0.0", enabled: true,
-        dirToken: "0123456789abcdef", dirLabel: "zen-web" },
+      { id: "m1", projectName: "vela", aliases: ["zn"], currentVersion: "1.0.0", enabled: true,
+        dirToken: "0123456789abcdef", dirLabel: "vela-web" },
       { id: "m2", projectName: "other", aliases: [], currentVersion: null, enabled: true, dirToken: null, dirLabel: null },
     ],
-    roots: [{ token: "fedcba9876543210", label: "", children: [{ token: "0123456789abcdef", label: "zen-web" }] }],
+    roots: [{ token: "fedcba9876543210", label: "", children: [{ token: "0123456789abcdef", label: "vela-web" }] }],
   });
   assert.equal(JSON.stringify(body).includes("SECRET"), false);
   assert.equal(JSON.stringify(body).includes("/Users/"), false);
 
   // 保存：白名单字段透传，回执只回 ok，不把条目里的路径带回去。
-  const saving = post(f.url + "/api/work-memory", { memoryId: "m1", projectName: "zen",
+  const saving = post(f.url + "/api/work-memory", { memoryId: "m1", projectName: "vela",
     aliases: ["zn"], currentVersion: "1.0.1", enabled: false, dirToken: "0123456789abcdef" }, headers);
   const saveFrame = await next(a);
   assert.deepEqual(saveFrame, { type: "request", id: saveFrame.id, action: "work.memory.save", memoryId: "m1",
-    projectName: "zen", aliases: ["zn"], currentVersion: "1.0.1", enabled: false, dirToken: "0123456789abcdef" });
+    projectName: "vela", aliases: ["zn"], currentVersion: "1.0.1", enabled: false, dirToken: "0123456789abcdef" });
   send(a, { type: "response", id: saveFrame.id, ok: true, data: { ok: true,
-    entry: { id: "m1", projectName: "zen", workspacePath: "/Users/secret" } } });
+    entry: { id: "m1", projectName: "vela", workspacePath: "/Users/secret" } } });
   assert.deepEqual(await (await saving).json(), { ok: true });
 
   // 目录 token 失效/越界是业务结果：帧成功、HTTP 200、ok:false 原样透传。
-  const deniedSave = post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" }, headers);
+  const deniedSave = post(f.url + "/api/work-memory", { projectName: "vela", dirToken: "0123456789abcdef" }, headers);
   const deniedFrame = await next(a);
   assert.deepEqual(deniedFrame, { type: "request", id: deniedFrame.id, action: "work.memory.save",
-    projectName: "zen", dirToken: "0123456789abcdef" });
+    projectName: "vela", dirToken: "0123456789abcdef" });
   send(a, { type: "response", id: deniedFrame.id, ok: true, data: { ok: false, error: "dir_not_allowed" } });
   const denied = await deniedSave;
   assert.equal(denied.status, 200);
   assert.deepEqual(await denied.json(), { ok: false, error: "dir_not_allowed" });
 
   // 非法入参与额外字段在转发前拦下。
-  for (const body of [{}, { projectName: "zen" }, { projectName: "  ", dirToken: "0123456789abcdef" },
+  for (const body of [{}, { projectName: "vela" }, { projectName: "  ", dirToken: "0123456789abcdef" },
     { projectName: "x".repeat(81), dirToken: "0123456789abcdef" },
-    { projectName: "zen", dirToken: "/Users/secret" }, { projectName: "zen", dirToken: "0123456789ABCDEF" },
-    { projectName: "zen", dirToken: "0123456789abcdef", workspacePath: "/Users/secret" },
-    { projectName: "zen", dirToken: "0123456789abcdef", aliases: "SECRET" },
-    { projectName: "zen", dirToken: "0123456789abcdef", aliases: Array.from({ length: 21 }, () => "a") },
-    { projectName: "zen", dirToken: "0123456789abcdef", enabled: "yes" },
-    { projectName: "zen", dirToken: "0123456789abcdef", currentVersion: 3 },
-    { projectName: "zen", dirToken: "0123456789abcdef", memoryId: "" }]) {
+    { projectName: "vela", dirToken: "/Users/secret" }, { projectName: "vela", dirToken: "0123456789ABCDEF" },
+    { projectName: "vela", dirToken: "0123456789abcdef", workspacePath: "/Users/secret" },
+    { projectName: "vela", dirToken: "0123456789abcdef", aliases: "SECRET" },
+    { projectName: "vela", dirToken: "0123456789abcdef", aliases: Array.from({ length: 21 }, () => "a") },
+    { projectName: "vela", dirToken: "0123456789abcdef", enabled: "yes" },
+    { projectName: "vela", dirToken: "0123456789abcdef", currentVersion: 3 },
+    { projectName: "vela", dirToken: "0123456789abcdef", memoryId: "" }]) {
     assert.equal((await post(f.url + "/api/work-memory", body, headers)).status, 400, JSON.stringify(body));
   }
-  assert.equal((await post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" },
+  assert.equal((await post(f.url + "/api/work-memory", { projectName: "vela", dirToken: "0123456789abcdef" },
     { ...headers, "content-type": "text/plain" })).status, 415);
   for (const path of ["a%2Fb", "x".repeat(129), "%E0%A4%A"]) {
     assert.equal((await fetch(f.url + `/api/work-memory/${path}/remove`, { method: "POST", headers })).status, 400, path);
@@ -1159,7 +1159,7 @@ test("work memory endpoints rebuild whitelisted payloads and pass business failu
     send(a, { type: "response", id: frame.id, ok: false, error });
     return response;
   };
-  const readonly = await rejected(post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" }, headers),
+  const readonly = await rejected(post(f.url + "/api/work-memory", { projectName: "vela", dirToken: "0123456789abcdef" }, headers),
     next(a), "read-only");
   assert.equal(readonly.status, 403);
   assert.deepEqual(await readonly.json(), { error: "read-only" });
@@ -1176,7 +1176,7 @@ test("work memory endpoints rebuild whitelisted payloads and pass business failu
   const brokenList = await broken;
   assert.equal(brokenList.status, 502);
   assert.deepEqual(await brokenList.json(), { error: "request unavailable" });
-  const brokenSave = post(f.url + "/api/work-memory", { projectName: "zen", dirToken: "0123456789abcdef" }, headers);
+  const brokenSave = post(f.url + "/api/work-memory", { projectName: "vela", dirToken: "0123456789abcdef" }, headers);
   send(a, { type: "response", id: (await next(a)).id, ok: true, data: {} });
   assert.equal((await brokenSave).status, 502);
 });

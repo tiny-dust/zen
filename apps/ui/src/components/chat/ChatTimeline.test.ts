@@ -7,7 +7,7 @@ import { mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChatMessage } from "@zen/shared";
+import type { ChatMessage } from "@vela/shared";
 
 // 真实 pinia store 的 computed/ref 经 store proxy 自动解包：组件直接读
 // chatStore.isRunning（布尔），而 messages/lastError 走 storeToRefs 必须是 ref。
@@ -62,6 +62,18 @@ function mountTimeline() {
 }
 
 describe("ChatTimeline 思考占位", () => {
+  it("新会话发起失败时展示真实失败原因，避免欢迎页遮住提示", () => {
+    chatState.messages.value = [];
+    chatState.isRunning = false;
+    chatState.isPreparing = false;
+    chatState.lastError.value = "暂时无法连接模型";
+    const wrapper = mountTimeline();
+    expect(wrapper.get('[role="alert"]').text()).toBe("暂时无法连接模型");
+    expect(wrapper.find(".chat-welcome").exists()).toBe(false);
+    chatState.lastError.value = "";
+    wrapper.unmount();
+  });
+
   it("运行中且助手尚未开口：立刻显示思考占位", () => {
     chatState.messages.value = [userMsg("u1")];
     chatState.isRunning = true;
@@ -82,6 +94,20 @@ describe("ChatTimeline 思考占位", () => {
     const wrapper = mountTimeline();
 
     expect(wrapper.text()).not.toContain("正在思考");
+  });
+
+  it("旧格式工具消息只显示一行当前动作，不显示工具卡", () => {
+    chatState.messages.value = [
+      userMsg("u1"),
+      { id: "t1", role: "tool", content: "secret detail", createdAt: 2, meta: { toolName: "readFile", ok: true } },
+    ];
+    chatState.isRunning = true;
+    chatState.isPreparing = false;
+    const wrapper = mountTimeline();
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1);
+    expect(wrapper.find('[role="status"]').text()).toContain("读取文件");
+    expect(wrapper.find(".stub-tools").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("secret detail");
   });
 
   it("运行结束：占位消失", () => {

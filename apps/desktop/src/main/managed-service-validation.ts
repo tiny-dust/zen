@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ManagedServiceProtectRequest, ManagedServiceValidation } from "@zen/shared";
+import type { ManagedServiceProtectRequest, ManagedServiceValidation } from "@vela/shared";
 
 interface ValidationLease {
   validation: ManagedServiceValidation;

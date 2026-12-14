@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { autoFillPasswordForPage, fillPasswordScript, matchingPasswords, securePageOrigin } from "./autofill";
 
-import type { StoredPasswordEntry } from "@zen/shared";
+import type { StoredPasswordEntry } from "@vela/shared";
 
 const entry: StoredPasswordEntry = {
   id: "one",

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { refreshAccessToken, runBrowserAuthorization } from "./oauth";
 
 import type { AddressInfo } from "node:net";
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 /**
  * 本地假 OAuth 供应商：完整扮演 401 挑战、资源元数据、AS 元数据、DCR 与 token 端点。

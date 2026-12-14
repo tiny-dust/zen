@@ -12,19 +12,19 @@ describe("FileViewer absolute paths without a workspace", () => {
   it("previews a referenced file in read-only mode", async () => {
     const readFile = vi.fn().mockResolvedValue(null);
     const previewFile = vi.fn().mockResolvedValue({ kind: "text", content: "hello", truncated: false });
-    (window as unknown as { zen: unknown }).zen = { workspace: { readFile, previewFile } };
+    (window as unknown as { vela: unknown }).vela = { workspace: { readFile, previewFile } };
     const wrapper = mount(FileViewer, { props: { path: "/tmp/output.txt" } });
     await flushPromises();
     expect(previewFile).toHaveBeenCalledWith(undefined, "/tmp/output.txt");
     expect(wrapper.text()).toContain("只读");
     wrapper.unmount();
-    delete (window as { zen?: unknown }).zen;
+    delete (window as { vela?: unknown }).vela;
   });
 });
 
 it("refuses saving an editor whose parent execution scope is no longer valid", async () => {
   const writeFile = vi.fn();
-  vi.stubGlobal("zen", { workspace: { readFile: async () => ({ kind: "text", content: "hello", truncated: false }), writeFile } });
+  vi.stubGlobal("vela", { workspace: { readFile: async () => ({ kind: "text", content: "hello", truncated: false }), writeFile } });
   const wrapper = mount(FileViewer, { props: { path: "test.ts", root: "/source", canWrite: () => false } });
   await flushPromises();
   expect(await wrapper.vm.save()).toBe(false);

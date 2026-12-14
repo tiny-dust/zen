@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { AgentServiceInfo, ProcessStat } from "@zen/shared";
+import type { AgentServiceInfo, ProcessStat } from "@vela/shared";
 
 export const servicesApi = {
   services: {

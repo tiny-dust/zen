@@ -15,7 +15,7 @@ const output = resolve(__dirname, "../out/main");
 const shared = readdirSync(join(output, "chunks")).find((name) => name.startsWith("agent-process-types-"));
 if (!shared) throw new Error("Build the Electron app first");
 const { AgentRpc } = require(join(output, "chunks", shared));
-const fixtureRoot = mkdtempSync(join(tmpdir(), "zen-agent-process-smoke-"));
+const fixtureRoot = mkdtempSync(join(tmpdir(), "vela-agent-process-smoke-"));
 const workspace = join(fixtureRoot,"project");
 mkdirSync(workspace);
 execFileSync("git",["init","-q",workspace]);
@@ -34,7 +34,7 @@ coordinatorModule._compile(readFileSync(coordinatorBundle,"utf8"),coordinatorBun
 const coordinator=new coordinatorModule.exports.WorkspaceCoordinator();
 const isolation=new coordinatorModule.exports.AutomaticIsolationManager(coordinator,join(fixtureRoot,"copies"));
 app.setPath("userData", join(fixtureRoot, "profile"));
-app.setName("Zen Agent Smoke");
+app.setName("Vela Agent Smoke");
 const children = new Set();
 const counts = new Map();
 const pendingRequests = new Map();
@@ -119,7 +119,7 @@ function bounded(promise, label, timeoutMs = 15_000) {
 }
 
 async function launch(mode, baseUrl, permissionMode = "full") {
-  const child = utilityProcess.fork(join(output, "agent-worker.js"), [], { serviceName: "Zen Agent smoke", stdio: "inherit" });
+  const child = utilityProcess.fork(join(output, "agent-worker.js"), [], { serviceName: "Vela Agent smoke", stdio: "inherit" });
   children.add(child);
   const rpc = new AgentRpc((message) => child.postMessage(message));
   const events = [];

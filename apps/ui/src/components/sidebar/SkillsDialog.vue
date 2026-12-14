@@ -13,7 +13,7 @@ import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { skillSourceLabel } from "@/lib/skill-source";
 
-import type { SkillMarketHit, SkillSummary, SkillUpdateInfo } from "@zen/shared";
+import type { SkillMarketHit, SkillSummary, SkillUpdateInfo } from "@vela/shared";
 
 type SkillUpdateResult = { state: "updating" | "ok" | "error"; message: string };
 
@@ -152,7 +152,7 @@ async function refreshAll() {
   statusMsg.value = t("sidebar.skillsDialog.refreshingAndChecking");
   try {
     await agentStore.refreshSkills();
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.skills?.marketCheckUpdates) {
       if (seq === refreshSeq) {
         updateMap.value = {};
@@ -194,7 +194,7 @@ async function refreshAll() {
 }
 
 async function searchMarket() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.skills) {
     marketError.value = t("sidebar.skillsDialog.marketIpcUnavailable");
     return;
@@ -215,7 +215,7 @@ async function searchMarket() {
 }
 
 async function installSkill(hit: SkillMarketHit) {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.skills) {
     return;
   }
@@ -242,7 +242,7 @@ async function installSkill(hit: SkillMarketHit) {
 
 /** 串行执行一次市场更新，结果写入行内 resultMap；返回是否成功 */
 async function runSkillUpdate(skill: SkillSummary): Promise<boolean> {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.skills?.marketUpdate) {
     resultMap.value[skill.id] = { state: "error", message: t("sidebar.skillsDialog.marketIpcUnavailable") };
     return false;
@@ -310,7 +310,7 @@ async function updateAll() {
 }
 
 async function uninstallSkill(skill: SkillSummary) {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.skills) {
     return;
   }

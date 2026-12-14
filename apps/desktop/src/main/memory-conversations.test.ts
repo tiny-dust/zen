@@ -58,7 +58,7 @@ import {
 import type {
   ConversationMemorySettings,
   MemoryIngestMessage,
-} from "@zen/shared";
+} from "@vela/shared";
 
 function file(name: string): string {
   return join(state.dir, name);
@@ -713,6 +713,58 @@ describe("对话摘要整固（consolidateEpisodes / applyEpisodeConsolidation�
 });
 
 describe("用户档案整固（consolidatePersona / applyPersonaConsolidation）", () => {
+  it("中转站拒绝推理档或输出预算时，用基础参数重试且仍只生成预览", async () => {
+    writeFileSync(file("persona.md"), "偏好简洁回答。", "utf8");
+    state.completeOnce
+      .mockRejectedValueOnce(Object.assign(new Error("Bad Request"), { status: 400 }))
+      .mockResolvedValueOnce("偏好简洁回答。");
+
+    const result = await consolidatePersona("provider-1", "model-1");
+
+    expect(result.ok).toBe(true);
+    expect(state.completeOnce).toHaveBeenCalledTimes(2);
+    expect(state.completeOnce.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+      maxTokens: 8192,
+      reasoningEffort: "lowest",
+    }));
+    expect(state.completeOnce.mock.calls[1]?.[1]).toEqual(expect.objectContaining({
+      maxTokens: 4096,
+      providerId: "provider-1",
+      modelId: "model-1",
+    }));
+    expect(state.completeOnce.mock.calls[1]?.[1]).not.toHaveProperty("reasoningEffort");
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("偏好简洁回答。");
+  });
+
+  it("兼容重试仍失败时保留原档案；非 400 错误不重试", async () => {
+    writeFileSync(file("persona.md"), "必须保留的原文。", "utf8");
+    state.completeOnce.mockRejectedValue(Object.assign(new Error("Bad Request"), { status: 400 }));
+    const rejected = await consolidatePersona("provider-1", "model-1");
+    expect(rejected.ok).toBe(false);
+    expect(state.completeOnce).toHaveBeenCalledTimes(2);
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("必须保留的原文。");
+
+    state.completeOnce.mockReset();
+    state.completeOnce.mockRejectedValue(Object.assign(new Error("Too Many Requests"), { status: 429 }));
+    const limited = await consolidatePersona("provider-1", "model-1");
+    expect(limited.ok).toBe(false);
+    expect(state.completeOnce).toHaveBeenCalledTimes(1);
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("必须保留的原文。");
+  });
+
+  it("凭据失效时提示到模型设置更新，并保留供应商错误编号", async () => {
+    writeFileSync(file("persona.md"), "必须保留的原文。", "utf8");
+    state.completeOnce.mockRejectedValue(Object.assign(new Error("Invalid API key（CRE-example）"), { status: 401 }));
+
+    const result = await consolidatePersona("provider-1", "model-1");
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/模型设置.*凭据|凭据.*模型设置/);
+    expect(result.error).toContain("CRE-example");
+    expect(state.completeOnce).toHaveBeenCalledTimes(1);
+    expect(readFileSync(file("persona.md"), "utf8")).toBe("必须保留的原文。");
+  });
+
   it("去重精简成功：返回 before/after 且不落盘", async () => {
     writeFileSync(file("persona.md"), "我是后端工程师。\n我是后端工程师。\n偏好小步提交。", "utf8");
     state.completeOnce.mockResolvedValue("我是后端工程师；偏好小步提交。");

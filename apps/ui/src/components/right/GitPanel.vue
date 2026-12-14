@@ -25,6 +25,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Textarea } from "@/components/ui/textarea";
 import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
+import { isMacPlatform } from "@/lib/shortcut-display";
 import { cn } from "@/lib/utils";
 
 /**
@@ -279,7 +280,7 @@ watch(stashesOpen, (open) => {
       <Textarea
         v-model="commitMessage"
         class="min-h-14 resize-none text-[12px]"
-        :placeholder="gp('commitPlaceholder')"
+        :placeholder="t('git-panel.gitPanel.commitPlaceholder', { shortcut: isMacPlatform() ? '⌘Enter' : 'Ctrl+Enter' })"
         :aria-label="gp('commit')"
         rows="2"
         @keydown.meta.enter.prevent="submitCommit(false)"

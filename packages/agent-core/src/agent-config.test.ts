@@ -92,6 +92,7 @@ describe("buildInstructions", () => {
       ) ?? "";
     expect(text).toContain("- coder（id: /x/coder）：编码入口");
     expect(text).toContain("- bare（id: /x/bare）：无描述");
+    expect(text).toContain("用户当前的指令优先于技能");
     expect(text).not.toContain("【多 Agent 协作】");
   });
 
@@ -102,6 +103,8 @@ describe("buildInstructions", () => {
       ) ?? "";
     expect(withRouter).toContain("技能路由（skill-router");
     expect(withRouter).toContain("| 写代码 | coder |");
+    expect(withRouter).toContain("用户当前的指令优先于技能");
+    expect(withRouter).not.toContain("必须遵守");
 
     const withoutRouter = buildInstructions(baseConfig()) ?? "";
     expect(withoutRouter).not.toContain("技能路由（skill-router");
@@ -119,6 +122,11 @@ describe("buildInstructions", () => {
       ) ?? "";
     expect(text.startsWith("系统提示")).toBe(true);
     expect(text).toContain("记忆上下文");
+    expect(text).toContain("历史记忆仅作背景");
+    expect(text).toContain("不扩大权限");
+    expect(text).toContain("不保存密钥、令牌或凭证");
+    const readOnly = buildInstructions(baseConfig({ memoryBridge: { appendNote: async () => ({ ok: true }) }, planReadOnly: true }));
+    expect(readOnly).not.toContain("updateMemory");
     expect(text).toContain("用 updateMemory 工具追加一条简洁备注");
     expect(text).toContain("内置浏览器已接入");
     expect(text).toContain("当前工作目录：/tmp/zen-workspace");

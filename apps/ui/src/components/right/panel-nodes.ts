@@ -1,4 +1,4 @@
-import type { GitFileChange } from "@zen/shared";
+import type { GitFileChange } from "@vela/shared";
 
 export interface FileTreeNode {
   name: string;

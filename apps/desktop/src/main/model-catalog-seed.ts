@@ -1,4 +1,4 @@
-import type { ModelCapabilities, ReasoningEffort } from "@zen/shared";
+import type { ModelCapabilities, ReasoningEffort } from "@vela/shared";
 
 export type CatalogSeed = {
   vendorId: string;

@@ -1,10 +1,10 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
-import { isMcpToolName } from "@zen/shared";
-import { resolveWorkspacePath } from "@zen/tools-fs";
+import { isMcpToolName } from "@vela/shared";
+import { resolveWorkspacePath } from "@vela/tools-fs";
 
-import type { PermissionMode, ToolRisk } from "@zen/shared";
+import type { PermissionMode, ToolRisk } from "@vela/shared";
 
 export type ApprovalVerdict = "allow" | "confirm";
 

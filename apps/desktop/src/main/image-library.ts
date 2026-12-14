@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { GeneratedImageRecord, ImageGenerateInput, ImageGenerateResult, ImageSize } from "@zen/shared";
-import { IMAGE_SIZES } from "@zen/shared";
+import type { GeneratedImageRecord, ImageGenerateInput, ImageGenerateResult, ImageSize } from "@vela/shared";
+import { IMAGE_SIZES } from "@vela/shared";
 
 import {
   decodeBase64,

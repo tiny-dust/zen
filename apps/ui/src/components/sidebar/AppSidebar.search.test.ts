@@ -6,7 +6,7 @@ import AppSidebar from "./AppSidebar.vue";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 /** 归属公共区的命中会话（workspaceId=null） */
 const commonHit: SessionRecord = {
@@ -91,7 +91,7 @@ async function mountSidebar() {
 describe("AppSidebar 会话搜索", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    vi.stubGlobal("zen", zenMock);
+    vi.stubGlobal("vela", zenMock);
     search.mockClear();
     localStorage.clear();
   });

@@ -3,6 +3,7 @@ import { IconArrowUpRight as ArrowUpRight, IconRotate as RotateCcw } from "@tabl
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { discussionRoundCount } from "@/components/chat/discussion-cards";
 import {
   DISCUSSION_STATUS_META,
   discussionToneClass,
@@ -10,7 +11,7 @@ import {
 } from "@/components/session/discussion-draft";
 import { Button } from "@/components/ui/button";
 
-import type { Discussion } from "@zen/shared";
+import type { Discussion } from "@vela/shared";
 
 /**
  * 一场讨论的展开内容：状态/主持人、逐轮发言、结论卡、操作按钮。
@@ -21,6 +22,8 @@ const props = defineProps<{
   /** 在途操作：同一时刻只允许一个（重复点击不会发第二次请求） */
   pending: "" | "cancel" | "finish" | "retry";
   actionError: string;
+  /** 会话面板处理进程控制，时间线可转任务，独立详情页用于查阅。 */
+  presentation?: "timeline" | "panel";
 }>();
 
 const emit = defineEmits<{
@@ -33,27 +36,32 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const meta = computed(() => DISCUSSION_STATUS_META[props.discussion.status]);
-const rounds = computed(() => groupPostsByRound(props.discussion.posts));
+const currentRound = computed(() => discussionRoundCount(props.discussion));
+const rounds = computed(() => groupPostsByRound(props.discussion.posts).map(round => ({
+  ...round,
+  summary: props.discussion.roundSummaries?.find(item => item.round === round.round)?.summary,
+})));
 const hasOkPost = computed(() =>
   props.discussion.posts.some((post) => post.status === "ok" && post.text.trim()),
 );
 const active = computed(
   () => props.discussion.status === "running" || props.discussion.status === "summarizing",
 );
-const canFinish = computed(() => props.discussion.status === "running" && hasOkPost.value);
-const canCancel = computed(() => active.value);
-const canRetry = computed(() => props.discussion.status === "summary_failed");
-const canToTask = computed(() => Boolean(props.discussion.conclusion));
+const canFinish = computed(() => !props.presentation && props.discussion.status === "running" && hasOkPost.value);
+const canCancel = computed(() => !props.presentation && active.value);
+const canRetry = computed(() => !props.presentation && props.discussion.status === "summary_failed");
+const canToTask = computed(() => props.presentation !== "panel" && Boolean(props.discussion.conclusion));
 </script>
 
 <template>
   <div
-    class="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-code-bg)] p-2"
+    class="flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]"
+    :class="presentation !== 'panel' && 'rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-code-bg)] p-2'"
     data-testid="discussion-detail"
   >
     <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--color-mut)]">
       <span :class="discussionToneClass(meta.tone)">{{ t(`shell.discussion.status.${meta.key}`) }}</span>
-      <span>{{ t("shell.discussion.roundsProgress", { done: discussion.completedRounds, total: discussion.rounds }) }}</span>
+      <span v-if="currentRound">{{ t("shell.discussion.roundsProgress", { done: currentRound, total: discussion.rounds }) }}</span>
       <span class="truncate">
         {{ t("shell.discussion.hostLine", { host: discussion.members.find((item) => item.id === discussion.hostId)?.name ?? discussion.hostId }) }}
       </span>
@@ -81,13 +89,16 @@ const canToTask = computed(() => Boolean(props.discussion.conclusion));
       {{ t("shell.discussion.interrupted") }}
     </p>
 
-    <p v-if="!rounds.length" class="m-0 text-[11px] text-[var(--color-dim)]">
+    <p v-if="!rounds.length && active" class="m-0 text-[11px] text-[var(--color-dim)]">
       {{ t("shell.discussion.postsEmpty") }}
     </p>
 
     <div v-for="round in rounds" :key="round.round" class="flex flex-col gap-1.5">
       <p class="m-0 text-[10px] font-medium tracking-wide text-[var(--color-dim)]">
         {{ t("shell.discussion.roundTitle", { round: round.round }) }}
+      </p>
+      <p v-if="round.summary" class="m-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--color-txt)]">
+        {{ round.summary }}
       </p>
       <div
         v-for="post in round.posts"

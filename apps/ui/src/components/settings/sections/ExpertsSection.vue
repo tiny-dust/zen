@@ -5,7 +5,6 @@ import {
   IconPlus as Plus,
   IconSparkles as Sparkles,
   IconTrash as Trash,
-  IconUserCog as UserCog,
   IconWand as Wand,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
@@ -13,7 +12,6 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Tag } from "@/components/ui/tag";
-import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,7 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useExpertsStore } from "@/stores/experts";
 import { useModelsStore } from "@/stores/models";
 
-import type { ExpertAiSuggestion, ExpertProfile } from "@zen/shared";
+import type { ExpertAiSuggestion, ExpertProfile } from "@vela/shared";
 
 /**
  * 专家：名称 + 适用任务 + 角色指令 + 可选模型。
@@ -472,32 +470,26 @@ async function saveOptimized() {
 
 <template>
   <section id="set-experts" class="flex scroll-mt-2 flex-col gap-3">
-    <SectionHeader
-      :icon="UserCog"
-      :title="t('settings.agent.expertsTitle')"
-      :desc="t('settings.agent.expertsDesc')"
-    >
-      <template #actions>
-        <Button
-          variant="outline"
-          size="sm"
-          class="gap-1 text-[12px]"
-          :disabled="autoBusy || !enabledModels.length"
-          @click="openAutoConfig"
-        >
-          <Sparkles class="size-3.5" aria-hidden="true" />
-          {{ autoBusy ? t("settings.agent.experts.aiRunning") : t("settings.agent.experts.aiAutoConfig") }}
-        </Button>
-        <Button variant="outline" size="sm" class="gap-1 text-[12px]" @click="openTemplates">
-          <Copy class="size-3.5" aria-hidden="true" />
-          {{ t("settings.agent.experts.fromTemplate") }}
-        </Button>
-        <Button size="sm" class="gap-1 text-[12px]" @click="openNew">
-          <Plus class="size-3.5" aria-hidden="true" />
-          {{ t("settings.agent.experts.add") }}
-        </Button>
-      </template>
-    </SectionHeader>
+    <div class="flex flex-wrap items-center gap-1.5">
+      <Button
+        variant="outline"
+        size="sm"
+        class="gap-1 text-[12px]"
+        :disabled="autoBusy || !enabledModels.length"
+        @click="openAutoConfig"
+      >
+        <Sparkles class="size-3.5" aria-hidden="true" />
+        {{ autoBusy ? t("settings.agent.experts.aiRunning") : t("settings.agent.experts.aiAutoConfig") }}
+      </Button>
+      <Button variant="outline" size="sm" class="gap-1 text-[12px]" @click="openTemplates">
+        <Copy class="size-3.5" aria-hidden="true" />
+        {{ t("settings.agent.experts.fromTemplate") }}
+      </Button>
+      <Button size="sm" class="gap-1 text-[12px]" @click="openNew">
+        <Plus class="size-3.5" aria-hidden="true" />
+        {{ t("settings.agent.experts.add") }}
+      </Button>
+    </div>
 
     <p v-if="loadError" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
       {{ loadError }}
@@ -593,7 +585,7 @@ async function saveOptimized() {
           </DialogDescription>
         </DialogHeader>
 
-        <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3">
+        <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3 [&>*]:shrink-0">
           <div class="field-row flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
             <Label class="field-row-label font-normal" for="expert-name">
               {{ t("settings.agent.experts.nameLabel") }}
@@ -650,9 +642,6 @@ async function saveOptimized() {
               @update:model-value="(value: boolean) => (draft.enabled = value)"
             />
           </div>
-        </div>
-
-        <div class="flex min-h-0 flex-1 flex-col gap-1 px-4 pb-2">
           <div class="flex items-center justify-between gap-2">
             <Label class="text-[12px] font-normal" for="expert-instructions">
               {{ t("settings.agent.experts.instructionsLabel") }}
@@ -663,7 +652,7 @@ async function saveOptimized() {
             id="expert-instructions"
             v-model="draft.instructions"
             :maxlength="INSTRUCTIONS_MAX"
-            class="min-h-[220px] flex-1 resize-y text-[12.5px] leading-relaxed break-words"
+            class="min-h-[220px] grow resize-y text-[13px] leading-relaxed break-words"
             :placeholder="t('settings.agent.experts.instructionsPlaceholder')"
           />
           <p class="m-0 text-[11px] break-words text-[var(--color-dim)]">

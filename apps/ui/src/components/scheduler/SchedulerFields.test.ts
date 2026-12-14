@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DateField, ScheduleEditor, TimePicker } from "@/components/scheduler";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { ScheduledTaskSchedule } from "@zen/shared";
+import type { ScheduledTaskSchedule } from "@vela/shared";
 
 /**
  * 调度字段组件自身的拆合与草稿回写逻辑：

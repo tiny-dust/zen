@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { classifySkillFiles } from "@/lib/skill-extras";
 
-import type { SkillFileInfo } from "@zen/shared";
+import type { SkillFileInfo } from "@vela/shared";
 
 function file(path: string, size = 1): SkillFileInfo {
   return { path, size };

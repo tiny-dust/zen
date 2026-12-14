@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ root: "", refresh: vi.fn() }));
 vi.mock("./zen-dir", () => ({ zenRoot: () => state.root }));
 vi.mock("./secret", () => ({ encryptSecret: async (value: string) => `fixture:${value}`, decryptSecret: async (value: string) => value.slice("fixture:".length) }));
-vi.mock("@zen/mcp-client", () => ({ refreshAccessToken: state.refresh }));
+vi.mock("@vela/mcp-client", () => ({ refreshAccessToken: state.refresh }));
 import { clearMcpAuthEntry, getValidAccessToken, readMcpAuthEntry, saveMcpAuthEntry } from "./mcp-auth-store";
 
 beforeEach(async () => { state.root = await mkdtemp(join(tmpdir(), "mcp-auth-regression-")); state.refresh.mockReset(); });

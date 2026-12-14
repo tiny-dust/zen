@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 
-import { registerMcpRuntime } from "@zen/agent-core";
+import { registerMcpRuntime } from "@vela/agent-core";
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell } from "electron";
 
 import { runAgentRequest, continueLarkChat, startLarkChat, stopCliRun, stopCliRunsForPermissionChange, resolveCliApproval, cancelAgentPreparation, cancelAllAgentPreparations, isAgentPreparing } from "./agent-runner";
@@ -66,6 +68,7 @@ import { startCliServer, stopCliServer } from "./cli-server";
 import { recordErrorReport, registerErrorReportsIpc } from "./error-reports";
 import { registerFeatureCatalogIpc } from "./feature-catalog";
 import { initZenDir, loadAgentSettings, sessionCacheDir, zenRoot } from "./zen-dir";
+import { migrateLegacyData } from "./startup-migration";
 import { initDeviceMemory } from "./memory";
 import { registerMemoryIpc } from "./memory-ipc";
 import { registerSchedulerIpc, shutdownScheduler } from "./scheduler-ipc";
@@ -97,7 +100,7 @@ import {
 import { acceptTask, getTaskDetail, getTaskPlanState, listTasks, runTaskNow } from "./tasks/service";
 import { getSelection, listProviders } from "./model-db";
 import { enabledMcpTools } from "./mcp-ipc";
-import { listSkills } from "@zen/skills";
+import { listSkills } from "@vela/skills";
 import { RemoteBridge } from "./remote/bridge";
 
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
@@ -106,14 +109,14 @@ import { withWorkspaceMutation } from "./workspace-control";
 import { registerWorkspaceManagementIpc } from "./workspace-management-ipc";
 import { registerManagedServicesIpc, shutdownManagedServices, releaseManagedValidation } from "./managed-services-ipc";
 import { archiveSessionWithResources } from "./session-resources";
-import { normalizeSessionMode } from "@zen/shared";
+import { normalizeSessionMode } from "@vela/shared";
 import type {
   AgentRunRequest,
   AgentStreamEvent,
   AskUserAnswer,
   SessionRecord,
   ToolApprovalDecision,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const sessions = new Map<string, AgentSession>();
 
@@ -713,8 +716,10 @@ process.on("unhandledRejection", (reason: unknown) => {
 const isDevRenderer = Boolean(process.env.ELECTRON_RENDERER_URL);
 app.setName(isDevRenderer ? "Vela Dev" : "Vela");
 process.title = isDevRenderer ? "Vela Dev" : "Vela";
-// 品牌名改了，但 userData 保持原路径，避免已有登录态/数据库/设置丢失
-app.setPath("userData", join(app.getPath("appData"), "@zen/desktop"));
+// Vela 使用独立 userData；启动时按用户确认复制旧版 Zen 数据。
+const userDataPath = join(app.getPath("appData"), "@vela/desktop");
+mkdirSync(userDataPath, { recursive: true });
+app.setPath("userData", userDataPath);
 
 // macOS Dock 图标（dev 下 Electron 可执行文件名仍显示 Electron，需显式设置）。
 // nativeImage 只支持 PNG/JPEG，不支持 icns：运行时用 build/icon.png，
@@ -736,12 +741,25 @@ function applyDockBrand() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await migrateLegacyData(homedir(), app.getPath("appData"), async () => {
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      title: "迁移 Zen 数据",
+      message: "发现旧版 Zen 的本地数据，是否复制到 Vela？",
+      detail: "请先完全退出旧版 Zen，以保证数据一致。旧数据会保留；选择不迁移将使用全新数据。",
+      buttons: ["迁移数据", "不迁移"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return response === 0;
+  });
   applyDockBrand();
   registerIpc();
   void remote.start().catch((error) => console.warn("[zen] 远程配置初始化失败:", error));
-  // 内置技能（skill-router）同步到 ~/.zen/skills：读不到模板就跳过，不阻塞启动
-  void ensureBuiltinSkills();
+  // 在首次列出技能前完成本地路由同步。模板缺失或用户自定义时跳过。
+  await ensureBuiltinSkills();
   // 启动即同步飞书桥接设置（enabled 时拉起事件网关；registerLarkIpc 已就绪）
   void loadAgentSettings().then((settings) => syncLarkGatewayWithSettings(settings));
   registerUserIpc();

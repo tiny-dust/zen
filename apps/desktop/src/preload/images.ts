@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { GeneratedImageRecord, ImageGenerateInput, ImageGenerateResult } from "@zen/shared";
+import type { GeneratedImageRecord, ImageGenerateInput, ImageGenerateResult } from "@vela/shared";
 
 export const imagesApi = {
   images: {

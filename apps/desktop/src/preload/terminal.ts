@@ -7,14 +7,14 @@ import type {
   TerminalCreateResult,
   TerminalSessionInfo,
   TerminalShellInfo,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export const terminalApi = {
   terminal: {
     shell(): Promise<TerminalShellInfo> {
       return ipcRenderer.invoke("terminal:shell");
     },
-    font(): Promise<import("@zen/shared").TerminalFontSettings> {
+    font(): Promise<import("@vela/shared").TerminalFontSettings> {
       return ipcRenderer.invoke("terminal:font");
     },
     list(): Promise<TerminalSessionInfo[]> {

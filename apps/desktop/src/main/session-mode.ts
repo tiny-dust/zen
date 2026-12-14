@@ -6,12 +6,12 @@ import type {
   SessionGoal,
   SessionMode,
   SessionRecord,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   normalizeSessionMode,
   PERMISSION_MODE_LABELS,
   PLAN_APPROVAL_MESSAGE,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 会话模式（interactive/plan/autopilot）的主进程侧逻辑：

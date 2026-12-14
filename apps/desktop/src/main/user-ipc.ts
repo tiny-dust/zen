@@ -15,11 +15,12 @@ import { isModernSecret } from "./secret";
 import { currentLocale, mainT } from "./i18n";
 
 import type { EncryptedTokens, GitHubTokens } from "./github-auth";
-import type { AppSettings, AuthState, GitHubUser, PhaseModelRef, ThemeMode } from "@zen/shared";
-import { DEFAULT_SHORTCUTS, DEFAULT_CODE_THEME, DEFAULT_UPDATE_FEED_URL, DEFAULT_LOCALE, DEFAULT_THEME, DEFAULT_THEME_IMAGE, DEFAULT_ACCENT_COLOR, isAdaptiveTheme, isDarkPreset, normalizeAccentColor, normalizeThemeImage, normalizeThemeSelection, normalizeCustomThemes } from "@zen/shared";
+import type { AppSettings, AuthState, GitHubUser, PhaseModelRef, ThemeMode } from "@vela/shared";
+import { DEFAULT_SHORTCUTS, DEFAULT_CODE_THEME, DEFAULT_UPDATE_FEED_URL, DEFAULT_LOCALE, DEFAULT_THEME, DEFAULT_THEME_IMAGE, DEFAULT_ACCENT_COLOR, isAdaptiveTheme, isDarkPreset, normalizeAccentColor, normalizeThemeImage, normalizeThemeSelection, normalizeCustomThemes } from "@vela/shared";
 import { setCurrentUserId } from "./workspace-db";
 import { deleteThemeImages } from "./theme-image";
 import { syncGlobalShortcuts } from "./global-shortcuts";
+import { settingsWriteQueue, writeSettingsJson } from "./settings-storage";
 
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
 /**
@@ -74,6 +75,7 @@ interface StoredAuth {
 }
 
 let cachedSettings: AppSettings | null = null;
+const saveSettings = settingsWriteQueue();
 let cachedAuth: StoredAuth | null = null;
 let loginInFlight: Promise<AuthState> | null = null;
 
@@ -162,6 +164,7 @@ async function loadSettings(): Promise<AppSettings> {
     settingsFile(),
     {},
   );
+  if (cachedSettings) return cachedSettings;
   // 旧配置可能残留已下线的应用图标字段：读入时剥离，下次写盘即消失
   const { iconId: _legacyIconId, customIconPath: _legacyCustomIconPath, ...storedRest } = stored;
   cachedSettings = {
@@ -472,7 +475,12 @@ export function registerUserIpc(): void {
 
   ipcMain.handle("settings:get", async () => loadSettings());
 
-  ipcMain.handle("settings:set", async (_event, partial: Partial<AppSettings>) => {
+  ipcMain.handle("settings:set", (_event, partial: Partial<AppSettings>) => saveAppSettings(partial));
+}
+
+/** 多窗口更新和备份导入共用同一条写入队列。落盘成功后才更新缓存和原生界面。 */
+export function saveAppSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
+  return saveSettings(async () => {
     const current = await loadSettings();
     const next: AppSettings = {
       ...current,
@@ -494,9 +502,9 @@ export function registerUserIpc(): void {
         ? normalizePhaseModel(partial.actModel)
         : normalizePhaseModel(current.actModel),
     };
+    await writeSettingsJson(settingsFile(), next);
     cachedSettings = next;
-    await writeJson(settingsFile(), next);
-    if (partial.theme) {
+    if (partial.theme || partial.customThemes) {
       applyThemeMode(next.theme, next.customThemes);
     }
     // 设置已落盘，才删除「旧引用里有、新引用里没有」的图；不做目录扫描，也不碰未保存的选择
@@ -513,7 +521,7 @@ export function registerUserIpc(): void {
 
 export async function initUserState() {
   const settings = await loadSettings();
-  applyThemeMode(settings.theme);
+  applyThemeMode(settings.theme, settings.customThemes);
   // 启动时不做任何图片清理：用户未保存的选择、手工放进目录的文件都可能是他要的
   // 启动时恢复系统全局快捷键注册（含 global 开关的用户配置）
   syncGlobalShortcuts(settings.shortcuts);

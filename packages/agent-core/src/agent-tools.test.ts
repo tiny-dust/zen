@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { asSchema } from "ai";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { AgentStreamEvent, BrowserAgentBridge, CuaScreenshotResult, ProviderProtocol } from "@zen/shared";
+import type { AgentStreamEvent, BrowserAgentBridge, CuaScreenshotResult, ProviderProtocol } from "@vela/shared";
 
 import { buildToolSet, MAX_TOOL_RESULT_CHARS } from "./agent-tools";
 import type { ToolHooks } from "./agent-tools";
@@ -838,11 +838,36 @@ describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
         name: "demo",
         body: "技能正文",
       });
+      const listed = build({
+        skillExtraPaths: [skillRoot],
+        skills: [{ name: "demo", id: skillDir, description: "demo skill" }],
+      });
+      await expect(execTool(listed.loadSkill, { skillId: "demo" })).resolves.toEqual({
+        name: "demo",
+        body: "技能正文",
+      });
       await expect(execTool(tools.loadSkill, { skillId: "no-such-skill-xyz" })).rejects.toThrow(
         /skill not found or not allowed/,
       );
     } finally {
       rmSync(skillRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("手动技能必须由本轮用户点名，不能通过目录名或绝对路径绕过", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vela-manual-"));
+    const dir = join(root, "alias");
+    try {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "SKILL.md"), "---\nname: vela-manual\ndisable-model-invocation: true\n---\n正文");
+      const auto = build({ skillExtraPaths: [root] });
+      for (const skillId of ["vela-manual", "alias", dir]) {
+        await expect(execTool(auto.loadSkill, { skillId })).rejects.toThrow(/skill not found or not allowed/);
+      }
+      const explicit = build({ skillExtraPaths: [root], explicitSkillNames: ["vela-manual"] });
+      await expect(execTool(explicit.loadSkill, { skillId: dir })).resolves.toMatchObject({ body: "正文" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

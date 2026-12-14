@@ -4,7 +4,7 @@
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
@@ -13,16 +13,18 @@ import { useSessionStatusStore } from "@/stores/session-status";
 const agentRun = vi.fn();
 const agentInsert = vi.fn();
 const agentPause = vi.fn();
+const agentResume = vi.fn();
 const agentCancel = vi.fn();
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
       run: agentRun,
       insert: agentInsert,
       pause: agentPause,
+      resume: agentResume,
       cancel: agentCancel,
     },
     session: {
@@ -41,6 +43,9 @@ function stubZen() {
       rename: vi.fn(),
       setWorkspace: vi.fn(),
       setModel: vi.fn(),
+      setPairMode: vi.fn(),
+      setRuntimeCli: vi.fn(),
+      setPhaseModel: vi.fn(),
     },
     workspace: {
       list: vi.fn().mockResolvedValue([
@@ -65,7 +70,7 @@ function stubZen() {
 let pinia: ReturnType<typeof createPinia>;
 
 function requiredZen() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) throw new Error("zen API is unavailable in the test");
   return zen;
 }
@@ -84,6 +89,7 @@ afterEach(() => {
   disposePinia(pinia);
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 describe("取消失联会话", () => {
@@ -107,6 +113,22 @@ describe("取消失联会话", () => {
 });
 
 describe("会话模型继承与恢复", () => {
+  it("禁用供应商后自动路由与会话、阶段覆盖都不再使用其模型", async () => {
+    const models = useModelsStore();
+    const provider = {
+      id: "p1", name: "启用", protocol: "openai-chat" as const, baseUrl: "", enabled: true,
+      hasApiKey: false, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+      models: [{ id: "m1", name: "M1", enabled: true }, { id: "off", name: "不可用", enabled: false }],
+    };
+    models.providers = [provider, { ...provider, id: "p2", enabled: false }];
+    const chat = useChatStore();
+    await chat.setSessionModel("p2", "m1");
+    await chat.setPhaseModel("act", "p2", "m1");
+    expect(models.routingCandidates.map((item) => [item.providerId, item.modelId])).toEqual([["p1", "m1"]]);
+    expect(models.findEnabledModel("p2", "m1")).toBeNull();
+    expect(chat.activeModelSelection).toEqual({ providerId: "p1", modelId: "m1" });
+  });
+
   it("新会话继承当前会话选中的模型，并写入自身的会话记录", async () => {
     const chat = useChatStore();
     await chat.setSessionModel("p2", "m2");
@@ -192,6 +214,8 @@ describe("发送准备态按会话隔离", () => {
     const chat = useChatStore();
     const oldId = chat.sessionId;
     let completeCreate: ((record: SessionRecord) => void) | undefined;
+    await chat.setPhaseModel("plan", "p1", "a-plan");
+    await chat.setSessionRuntimeCli("codex");
     vi.mocked(requiredZen().session.create).mockImplementationOnce(
       () => new Promise((resolve) => { completeCreate = resolve; }),
     );
@@ -225,6 +249,9 @@ describe("发送准备态按会话隔离", () => {
 
     completeCreate?.({ ...other, id: oldId });
     await Promise.all([firstSend, secondSend]);
+    expect(requiredZen().session.setPhaseModel).toHaveBeenCalledWith(oldId, "plan", "p1", "a-plan");
+    expect(requiredZen().session.setRuntimeCli).toHaveBeenCalledWith(oldId, "codex");
+    expect(requiredZen().session.setPairMode).not.toHaveBeenCalled();
     expect(agentRun).toHaveBeenCalledTimes(1);
     expect(chat.sessionId).toBe(other.id);
     expect(chat.isPreparing).toBe(false);
@@ -349,6 +376,67 @@ describe("终态兜底：作废挂起问询", () => {
 });
 
 describe("暂停反馈", () => {
+  it("主进程接受请求但未发暂停事件时，超时后可以重试", async () => {
+    vi.useFakeTimers();
+    const chat = useChatStore();
+    chat.status = "thinking";
+    agentPause.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: true });
+    await chat.pause();
+    expect(chat.statusText).toContain("正在暂停");
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(chat.statusText).toContain("暂停未确认");
+    await chat.pause();
+    expect(agentPause).toHaveBeenCalledTimes(2);
+    chat.handleStreamEvent({ type: "status", sessionId: chat.sessionId, status: "paused" });
+    const confirmed = chat.statusText;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(chat.isPaused).toBe(true);
+    expect(chat.statusText).toBe(confirmed);
+  });
+
+  it("暂停请求失败时显示错误，保留真实运行状态并允许重新暂停", async () => {
+    const chat = useChatStore();
+    chat.status = "thinking";
+    agentPause.mockRejectedValueOnce(new Error("无法暂停")).mockResolvedValueOnce({ ok: true });
+    await expect(chat.pause()).resolves.toBeUndefined();
+    expect(chat.statusText).toContain("无法暂停");
+    expect(chat.isRunning).toBe(true);
+    await chat.pause();
+    expect(agentPause).toHaveBeenCalledTimes(2);
+  });
+
+  it("切换会话后，旧暂停错误不会停止新会话，也不会占用新会话的暂停请求", async () => {
+    const chat = useChatStore();
+    chat.status = "thinking";
+    let release!: () => void;
+    agentPause.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ ok: false, error: "session not running" });
+    })).mockResolvedValueOnce({ ok: true });
+    const first = chat.pause();
+    await chat.newTask();
+    chat.status = "thinking";
+    await chat.pause();
+    release();
+    await first;
+    expect(agentPause).toHaveBeenCalledTimes(2);
+    expect(chat.status).toBe("thinking");
+    expect(useSessionStatusStore().get(chat.sessionId)).toBe("running");
+  });
+
+  it("恢复失败给出反馈，主进程已无任务时退出暂停", async () => {
+    const chat = useChatStore();
+    chat.isPaused = true;
+    chat.status = "paused";
+    agentResume.mockRejectedValueOnce(new Error("恢复失败")).mockResolvedValueOnce({ ok: false, error: "session not running" });
+    await expect(chat.resume()).resolves.toBeUndefined();
+    expect(chat.statusText).toContain("恢复失败");
+    expect(chat.isPaused).toBe(true);
+    await chat.resume();
+    expect(chat.isPaused).toBe(false);
+    expect(chat.status).toBe("idle");
+    expect(useSessionStatusStore().get(chat.sessionId)).toBe("done");
+  });
+
   it("点一次即有反馈，重复点击不重复发请求", async () => {
     const chat = useChatStore();
     agentRun.mockResolvedValueOnce({ ok: true });

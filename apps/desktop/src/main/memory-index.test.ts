@@ -11,7 +11,7 @@ vi.mock("./model-api", () => ({ completeOnce: vi.fn() }));
 
 import { groupMemoryNotes, inferCategory, renderMemoryContext } from "./memory";
 
-import type { DeviceMemory, MemoryNote } from "@zen/shared";
+import type { DeviceMemory, MemoryNote } from "@vela/shared";
 
 /**
  * 设备备注索引化：分类推断 → 分类索引（数量 + 摘要）→ 提示词只注入索引，

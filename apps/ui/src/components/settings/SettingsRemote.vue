@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -39,13 +40,13 @@ function updateConfig(next: RemoteStatus) {
 }
 
 onMounted(async () => {
-  if (!window.zen?.remote) {
+  if (!window.vela?.remote) {
     error.value = t("settings.remote.unavailable");
     return;
   }
-  offStatus = window.zen.remote.onStatus(updateStatus);
+  offStatus = window.vela.remote.onStatus(updateStatus);
   try {
-    updateConfig(await window.zen.remote.getConfig());
+    updateConfig(await window.vela.remote.getConfig());
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.remote.failed");
   }
@@ -58,11 +59,11 @@ onUnmounted(() => {
 });
 
 async function saveConfig(enabled: boolean) {
-  if (!window.zen?.remote || pending.value) return;
+  if (!window.vela?.remote || pending.value) return;
   pending.value = true;
   error.value = "";
   try {
-    updateConfig(await window.zen.remote.setConfig({ relayUrl: relayUrl.value, deviceName: deviceName.value, enabled }));
+    updateConfig(await window.vela.remote.setConfig({ relayUrl: relayUrl.value, deviceName: deviceName.value, enabled }));
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.remote.failed");
   } finally {
@@ -71,12 +72,12 @@ async function saveConfig(enabled: boolean) {
 }
 
 async function requestCode() {
-  if (!window.zen?.remote || pending.value) return;
+  if (!window.vela?.remote || pending.value) return;
   pending.value = true;
   error.value = "";
   clearPairCode();
   try {
-    const result = await window.zen.remote.requestPairCode();
+    const result = await window.vela.remote.requestPairCode();
     const remaining = result.expiresAt - Date.now();
     if (!offStatus || !config.value?.enabled || config.value.status !== "connected") return;
     if (remaining <= 0) {
@@ -98,11 +99,11 @@ const accessLabel = computed(() => config.value?.access === "operate"
 
 /** 降级会由中继断开手机现有连接；这里只切档位，不动尚未保存的中继地址/设备名。 */
 async function setAccess(operate: boolean) {
-  if (!window.zen?.remote || pending.value) return;
+  if (!window.vela?.remote || pending.value) return;
   pending.value = true;
   error.value = "";
   try {
-    updateStatus(await window.zen.remote.setAccess(operate ? "operate" : "view"));
+    updateStatus(await window.vela.remote.setAccess(operate ? "operate" : "view"));
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("remote.access.failed");
   } finally {
@@ -111,11 +112,11 @@ async function setAccess(operate: boolean) {
 }
 
 async function revoke() {
-  if (!window.zen?.remote || pending.value) return;
+  if (!window.vela?.remote || pending.value) return;
   pending.value = true;
   error.value = "";
   try {
-    updateConfig(await window.zen.remote.revoke());
+    updateConfig(await window.vela.remote.revoke());
     confirmRevoke.value = false;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t("settings.remote.failed");
@@ -127,36 +128,32 @@ async function revoke() {
 
 <template>
   <section id="set-remote-bridge" class="flex flex-col gap-3 scroll-mt-2">
-    <div class="flex items-center gap-2">
-      <MonitorSmartphone :size="15" class="text-[var(--color-mut)]" aria-hidden="true" />
-      <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.remote.title") }}</h3>
-    </div>
-    <p class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("settings.remote.description") }}</p>
+    <SectionHeader :icon="MonitorSmartphone" :title="t('settings.remote.title')" :desc="t('settings.remote.description')" />
     <div class="flex flex-col gap-3 rounded-xl border border-[var(--color-line)] p-3">
-      <label for="remote-relay-url" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.relayLabel") }}</label>
+      <label for="remote-relay-url" class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.relayLabel") }}</label>
       <div class="flex flex-wrap items-center gap-2">
         <Input id="remote-relay-url" v-model="relayUrl" :placeholder="t('settings.remote.relayPlaceholder')" class="min-w-[200px] flex-1 text-[12px]" autocomplete="url" spellcheck="false" />
       </div>
-      <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.relayHint") }}</p>
-      <label for="remote-device-name" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.deviceName") }}</label>
+      <p class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("settings.remote.relayHint") }}</p>
+      <label for="remote-device-name" class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.deviceName") }}</label>
       <Input id="remote-device-name" v-model="deviceName" maxlength="100" autocomplete="off" />
       <Button variant="outline" size="sm" class="self-start" :disabled="pending || !config" @click="saveConfig(config?.enabled ?? false)">{{ t("settings.remote.save") }}</Button>
     </div>
     <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] p-3">
       <div class="flex flex-col gap-1">
-        <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.enable") }}</span>
-        <span class="text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.status", { value: t(`settings.remote.states.${config?.status ?? 'disabled'}`) }) }}</span>
+        <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.enable") }}</span>
+        <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.remote.status", { value: t(`settings.remote.states.${config?.status ?? 'disabled'}`) }) }}</span>
       </div>
       <Switch :model-value="config?.enabled ?? false" :disabled="pending || !config" :aria-label="t('settings.remote.enable')" @update:model-value="(value) => saveConfig(value === true)" />
     </div>
     <div v-if="config?.enabled" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
       <div class="flex items-center justify-between gap-3">
         <div class="flex flex-col gap-1">
-          <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
+          <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">
             {{ t("remote.access.title") }}
-            <span class="ml-1 text-[11px] font-normal text-[var(--color-mut)]">{{ accessLabel }}</span>
+            <span class="ml-1 text-[12px] font-normal text-[var(--color-mut)]">{{ accessLabel }}</span>
           </span>
-          <span id="remote-access-hint" class="text-[11px] text-[var(--color-mut)]">{{ t("remote.access.readOnlyHint") }}</span>
+          <span id="remote-access-hint" class="text-[12px] text-[var(--color-mut)]">{{ t("remote.access.readOnlyHint") }}</span>
         </div>
         <Switch
           :model-value="config?.access === 'operate'"
@@ -166,22 +163,22 @@ async function revoke() {
           @update:model-value="(value) => setAccess(value === true)"
         />
       </div>
-      <span class="text-[11px] text-[var(--color-mut)]">{{ t("remote.access.downgradeHint") }}</span>
+      <span class="text-[12px] text-[var(--color-mut)]">{{ t("remote.access.downgradeHint") }}</span>
     </div>
     <div v-if="config?.enabled" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
-      <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.pairTitle") }}</span>
-      <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.pairHint") }}</p>
+      <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.pairTitle") }}</span>
+      <p class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("settings.remote.pairHint") }}</p>
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" :disabled="pending || config.status !== 'connected'" @click="requestCode">{{ t("settings.remote.generateCode") }}</Button>
         <span v-if="pairCode" class="font-[family-name:var(--font-mono)] text-lg tracking-[0.2em] text-[var(--color-txt-strong)]" role="status">{{ pairCode }}</span>
       </div>
-      <p v-if="pairCode" class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.codeExpiry") }}</p>
+      <p v-if="pairCode" class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("settings.remote.codeExpiry") }}</p>
     </div>
     <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] p-3">
-      <span class="text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.revokeHint") }}</span>
+      <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.remote.revokeHint") }}</span>
       <Button variant="destructive" size="sm" :disabled="pending || config?.status !== 'connected'" @click="confirmRevoke = true">{{ t("settings.remote.revoke") }}</Button>
     </div>
-    <p v-if="config?.error || error" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">{{ error || config?.error }}</p>
+    <p v-if="config?.error || error" class="m-0 text-[12px] text-[var(--color-err)]" role="alert">{{ error || config?.error }}</p>
     <ConfirmDialog :open="confirmRevoke" :title="t('settings.remote.revokeTitle')" :description="t('settings.remote.revokeDescription')" :confirm-label="t('settings.remote.revoke')" :pending="pending" @update:open="confirmRevoke = $event" @confirm="revoke" />
   </section>
 </template>

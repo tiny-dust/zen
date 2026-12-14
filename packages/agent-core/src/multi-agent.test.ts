@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertProfile } from "@vela/shared";
 
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 
@@ -806,6 +806,16 @@ function sleep(ms: number): Promise<void> {
 }
 
 describe("MultiAgentOrchestrator 单个子任务取消", () => {
+  it("已请求取消后子任务即使返回成功也不得改成done或报取消失败", async () => {
+    const orchestrator = createOrchestrator((spec) => new Promise((resolve) => {
+      spec.signal.addEventListener("abort", () => resolve({ ok: true, text: "迟到的成功" }), { once: true });
+    }), { subAgentIdleTimeoutMs: 10000 });
+    const node = orchestrator.spawn({ name: "取消竞争", task: "等待" });
+    await sleep(1);
+    expect(await orchestrator.cancelAgent(node.id)).toMatchObject({ ok: true, status: "cancelled" });
+    expect(orchestrator.list()[0]?.status).toBe("cancelled");
+    expect(orchestrator.list()[0]?.result).toBeUndefined();
+  });
   it("取消 running 的 A 不影响 B；重复取消幂等", async () => {
     const orchestrator = createOrchestrator(
       (spec) =>

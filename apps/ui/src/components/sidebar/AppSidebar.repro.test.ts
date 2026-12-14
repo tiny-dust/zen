@@ -18,7 +18,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.stubGlobal("window", {
     ...window,
-    zen: {
+    vela: {
       shell: { platformInfo: async () => ({}) },
       workspace: {
         list: async () => [

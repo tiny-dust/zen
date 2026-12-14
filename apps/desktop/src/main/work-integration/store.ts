@@ -10,14 +10,14 @@ import type {
   WorkItemStatus,
   WorkItemStatusGroup,
   WorkSourceStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   canTransitionWorkItem,
   isWorkItemKind,
   isWorkItemStatusGroup,
   WORK_ITEM_ADVANCING_STATUSES,
   WORK_ITEM_UNHANDLED_STATUSES,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { getDb } from "../model-db-connection";
 import { dedupeKeyOf, isSameTaskTitle } from "./extract";

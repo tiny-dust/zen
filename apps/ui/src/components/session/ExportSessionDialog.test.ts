@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 function mountDialog(exportSession: ReturnType<typeof vi.fn>) {
-  vi.stubGlobal("zen", { session: { exportSession } });
+  vi.stubGlobal("vela", { session: { exportSession } });
   return mount(ExportSessionDialog, {
     props: { open: true, sessionId: "s1", sessionTitle: "登录重构" },
     // reka 的 Dialog 依赖 portal / focus trap，测试里用最小桩就地渲染

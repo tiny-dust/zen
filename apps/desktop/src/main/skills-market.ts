@@ -16,7 +16,7 @@ import type {
   SkillSummary,
   SkillUpdateCheckResult,
   SkillUpdateInfo,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,7 +58,7 @@ async function fetchMarketplaceItems(query: string): Promise<SkillMarketHit[]> {
   const maxAttempts = 3;
   for (let attempt = 1; ; attempt += 1) {
     const response = await fetchWithTimeout(url, {
-      headers: { Accept: "application/json", "User-Agent": "Zen-Desktop/0.1" },
+      headers: { Accept: "application/json", "User-Agent": "Vela-Desktop/0.1" },
     });
     if (response.status === 429 && attempt < maxAttempts) {
       const retryAfter = Number(response.headers.get("retry-after"));
@@ -455,7 +455,7 @@ async function fetchRemoteSkillMd(
       const url = `https://raw.githubusercontent.com/${owner}/${repoName}/${ref}/${path}`;
       try {
         const response = await fetchWithTimeout(url, {
-          headers: { "User-Agent": "Zen-Desktop/0.1" },
+          headers: { "User-Agent": "Vela-Desktop/0.1" },
         });
         if (response.ok) {
           const text = await response.text();

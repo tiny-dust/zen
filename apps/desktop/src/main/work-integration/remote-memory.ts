@@ -4,7 +4,7 @@ import type {
   RemoteWorkMemorySaveInput,
   RemoteWorkMemorySaveResult,
   WorkIntegrationMemoryEntry,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { dirLabelOf, dirTokenOf, isAllowedDir, readDirRegistry, resolveDirToken } from "./dir-tokens";
 import { listMemory, removeMemory, saveMemory } from "./memory";

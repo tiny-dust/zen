@@ -1,8 +1,8 @@
-import type { ZenApi } from "./index";
+import type { VelaApi } from "./index";
 
 declare global {
   interface Window {
-    zen: ZenApi;
+    vela: VelaApi;
   }
 }
 

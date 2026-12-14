@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { readSkillById } from "@zen/skills";
+import { readSkillById } from "@vela/skills";
 
 /**
  * loadSkill 解析回归：skillId 支持技能名（模型常用）与技能目录 id；

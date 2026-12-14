@@ -15,7 +15,7 @@ import type {
   ProviderSummary,
   ReasoningEffort,
   UpdateModelInput,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { toPlain } from "@/lib/utils";
 import type { ModelSelectionState } from "@/types/zen-api";
@@ -102,7 +102,7 @@ export const useModelsStore = defineStore("models", () => {
   );
 
   const enabledModels = computed(() =>
-    providers.value.flatMap((provider) =>
+    providers.value.filter((provider) => provider.enabled !== false).flatMap((provider) =>
       provider.models
         .filter((model) => model.enabled)
         .map((model) => ({ provider, model })),
@@ -155,7 +155,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function refresh() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -185,9 +185,9 @@ export const useModelsStore = defineStore("models", () => {
   async function runModelAction<T>(
     fallback: T,
     failMessage: string,
-    action: (zen: NonNullable<typeof window.zen>) => Promise<T>,
+    action: (zen: NonNullable<typeof window.vela>) => Promise<T>,
   ): Promise<T> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return fallback;
     }
@@ -295,7 +295,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function select(providerId: string, modelId: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -303,7 +303,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function previewModels(input: PreviewModelsInput): Promise<FetchModelsResult | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return null;
     }
@@ -320,7 +320,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function refreshFromProvider(providerId: string): Promise<FetchModelsResult | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return null;
     }
@@ -337,7 +337,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function loadCatalogVendors() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -349,7 +349,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function loadCatalogModels(vendor?: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return [];
     }
@@ -363,7 +363,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function matchCatalog(modelId: string): Promise<CatalogMatch | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return null;
     }
@@ -371,7 +371,7 @@ export const useModelsStore = defineStore("models", () => {
   }
 
   async function loadCatalogUpdatedAt() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -384,7 +384,7 @@ export const useModelsStore = defineStore("models", () => {
 
   /** 一键实时更新内置目录（models.dev）；成功后重载列表与更新时间 */
   async function refreshCatalog(): Promise<number | null> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || refreshingCatalog.value) {
       return null;
     }

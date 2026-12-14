@@ -16,7 +16,7 @@ import type {
   TurnCheckpointGroup,
   WebSearchApiProviderId,
   WebSearchStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export const agentApi = {
   agent: {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconCircleCheck as CheckCircle2, IconPencil as Pencil, IconPlus as Plus, IconRefresh as RefreshCw, IconSearch as Search, IconTrash as Trash2 } from "@tabler/icons-vue";
+import { IconPencil as Pencil, IconPlus as Plus, IconRefresh as RefreshCw, IconSearch as Search, IconTrash as Trash2 } from "@tabler/icons-vue";
 import { useI18n } from "vue-i18n";
 import { classes } from "rattail";
 
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 
-import type { ProviderModel } from "@zen/shared";
+import type { ProviderModel } from "@vela/shared";
 
 const props = defineProps<{
   models: ProviderModel[];
@@ -51,8 +51,8 @@ function rowClass(model: ProviderModel) {
     props.selectionProviderId === props.providerId && props.selectionModelId === model.id;
   return classes(
     "list-row w-full text-[var(--color-txt)] transition-colors",
-    [selected, "bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]"],
-    [!model.enabled, "opacity-55"],
+    [selected, "bg-[var(--color-accent-soft)] text-[var(--color-txt-strong)]"],
+    [!model.enabled, "text-[var(--color-mut)]"],
     [!selected && model.enabled, "hover:bg-[var(--color-menu-hover)]"],
   );
 }
@@ -67,9 +67,8 @@ function onSelect(model: ProviderModel) {
 
 <template>
   <section class="flex min-w-0 flex-col gap-2 pt-2.5 pb-1">
-    <div class="flex items-center justify-between gap-2">
-      <span class="flex items-center gap-1.5 text-[var(--font-size-sm)] text-[var(--color-txt-strong)]">
-        <CheckCircle2 v-if="enabledCount > 0" class="size-3.5 flex-none text-[var(--color-add)]" aria-hidden="true" />
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <span class="flex items-center gap-1.5 text-[length:var(--font-size-sm)] text-[var(--color-txt-strong)]">
         {{ t("settings.models.modelCount", { enabled: enabledCount, total: models.length }) }}
       </span>
       <div class="flex items-center gap-1">
@@ -97,30 +96,34 @@ function onSelect(model: ProviderModel) {
       />
       <Input
         v-model="query"
-        class="h-8 pl-7 text-[var(--font-size-sm)]"
+        class="h-9 w-full pl-7 text-[13px]"
+        type="search"
+        :aria-label="t('settings.models.searchModelPlaceholder')"
         :placeholder="t('settings.models.searchModelPlaceholder')"
       />
     </div>
 
     <ul
       v-if="filtered.length"
-      class="m-0 flex list-none flex-col divide-y divide-[var(--color-line-soft)] overflow-hidden rounded-[8px] border border-[var(--color-line)] bg-[var(--color-sunken)]"
+      class="m-0 flex list-none flex-col divide-y divide-[var(--color-line)] p-0"
     >
       <li
         v-for="model in filtered"
         :key="model.id"
-        :class="[rowClass(model), 'items-start gap-1 px-2.5 py-1.5 hover:bg-[var(--color-menu-hover)]']"
+        :class="[rowClass(model), 'items-center gap-1 px-2 py-2']"
       >
-        <!-- 两行：上行名称 + 能力徽标，下行模型 id 与上下文/输出上限 -->
+        <!-- 能力和上下文只渲染一次，窄栏中允许自然换行。 -->
         <Button
           variant="ghost"
-          class="mt-0.5 flex h-auto min-w-0 flex-1 flex-col items-start gap-0.5 px-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
+          class="flex h-auto min-w-0 flex-1 flex-col items-start gap-1 disabled:opacity-80 px-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
           :disabled="!model.enabled"
+          :aria-pressed="selectionProviderId === providerId && selectionModelId === model.id"
+          :title="model.id"
           @click="onSelect(model)"
         >
           <span class="flex min-w-0 max-w-full items-center gap-1.5">
             <VendorLogo :vendor="model.id" :size="16" class="flex-none" />
-            <span class="truncate text-[var(--font-size-sm)] font-medium text-[var(--color-txt-strong)]">
+            <span class="truncate text-[length:var(--font-size-sm)] font-medium text-[var(--color-txt-strong)]">
               {{ model.name }}
             </span>
             <Tag size="compact" variant="outline"
@@ -129,22 +132,21 @@ function onSelect(model: ProviderModel) {
             >
               {{ t("settings.models.customTag") }}
             </Tag>
-            <CapabilityLine :capabilities="model.capabilities" class="shrink-0" />
           </span>
           <span
-            class="flex min-w-0 max-w-full items-center gap-1.5 pl-6 text-[var(--font-size-xs)] text-[var(--color-dim)]"
+            class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pl-6 text-[12px] text-[var(--color-dim)]"
           >
             <span
               v-if="model.id !== model.name"
-              class="truncate font-[family-name:var(--font-mono)]"
+              class="max-w-full truncate font-[family-name:var(--font-mono)]"
             >
               {{ model.id }}
             </span>
-            <CapabilityLine :capabilities="model.capabilities" show-limits class="shrink-0" />
+            <CapabilityLine :capabilities="model.capabilities" show-limits class="max-w-full" />
           </span>
         </Button>
         <Switch
-          class="mt-1 shrink-0 scale-90 data-checked:bg-[var(--color-add)]"
+          class="shrink-0 data-checked:bg-[var(--color-add)]"
           :model-value="model.enabled"
           :aria-label="t('settings.models.enableModelAria')"
           @update:model-value="(next) => emit('toggleEnabled', model, next === true)"

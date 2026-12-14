@@ -17,7 +17,7 @@ it("opens a session's shared service in place with logs and a confirmed restart"
   let restarted = false;
   let stopped = false;
   const shared = { id: "shared", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace", name: "Shared auth", command: "node auth.js", status: "ready", ports: [3000], pids: [4], creatorSessionId: "other", consumers: ["current", "other", "keepalive:shared"], output: "Auth output", startedAt: 1, configurationKey: "v1" };
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }),
     list: async () => ({ ok: true, value: [shared, { ...shared, id: "foreign", name: "Other service", consumers: ["other"] }, { ...shared, id: "retained", creatorSessionId: "current", name: "My retained service", consumers: ["keepalive:retained"] }] }),
     onChange: () => () => {},
@@ -52,7 +52,7 @@ it("shows existing external services as read only while keeping status, consumer
   useManagedServicesStore().focusedId = "external";
   const stop = vi.fn();
   const restart = vi.fn();
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }),
     list: async () => ({ ok: true, value: [{ id: "external", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace", name: "Existing auth", command: "node auth.js", ownership: "external", status: "ready", ports: [3000], pids: [4], creatorSessionId: "other", consumers: ["current", "other"], output: "Observed auth output", startedAt: 1, configurationKey: "v1" }] }),
     onChange: () => () => {}, stop, restart,
@@ -74,7 +74,7 @@ it("shows existing external services as read only while keeping status, consumer
 it("keeps active chat workspace services visible while the board loads a different workspace", async () => {
   pinia = createPinia(); setActivePinia(pinia);
   const chat = useChatStore(); chat.sessionId = "current"; chat.sessionWorkspaceId = "chat-workspace";
-  vi.stubGlobal("zen", { managedServices: {
+  vi.stubGlobal("vela", { managedServices: {
     definitions: async () => ({ ok: true, value: [] }),
     list: async ({ workspaceId }: { workspaceId: string }) => ({ ok: true, value: [{ id: workspaceId, definitionId: "auth", workspaceId, repositoryPath: "/workspace", cwd: "/workspace", name: `${workspaceId} service`, command: "node auth.js", status: "ready", ports: [], pids: [], creatorSessionId: "other", consumers: [], output: "", startedAt: 1, configurationKey: "v1" }] }),
     onChange: () => () => {},
@@ -90,7 +90,7 @@ it("shows the restarted generation once while retaining services at another work
   pinia = createPinia(); setActivePinia(pinia);
   const chat = useChatStore(); chat.sessionId = "current"; chat.sessionWorkspaceId = "workspace";
   const old = { id: "old", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace/FE", name: "Auth FE", command: "pnpm dev", status: "exited", ports: [], pids: [], creatorSessionId: "one", consumers: [], output: "", startedAt: 1, configurationKey: "v1" };
-  vi.stubGlobal("zen", { managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [old, { ...old, id: "new", startedAt: 2, status: "ready" }, { ...old, id: "backend", cwd: "/workspace/BE", name: "Auth BE", status: "ready" }] }), onChange: () => () => {} } });
+  vi.stubGlobal("vela", { managedServices: { definitions: async () => ({ ok: true, value: [] }), list: async () => ({ ok: true, value: [old, { ...old, id: "new", startedAt: 2, status: "ready" }, { ...old, id: "backend", cwd: "/workspace/BE", name: "Auth BE", status: "ready" }] }), onChange: () => () => {} } });
   const wrapper = mount(ServicesPanel, { global: { plugins: [pinia] } }); await flushPromises();
   expect(wrapper.findAll("section")).toHaveLength(2);
   expect(wrapper.text()).toContain("Auth FE"); expect(wrapper.text()).toContain("Auth BE"); expect(wrapper.text()).not.toContain("已退出");

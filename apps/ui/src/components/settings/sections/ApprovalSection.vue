@@ -5,6 +5,7 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Tag } from "@/components/ui/tag";
+import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -17,7 +18,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useAgentStore } from "@/stores/agent";
 
-import type { CommandApprovalRule } from "@zen/shared";
+import type { CommandApprovalRule } from "@vela/shared";
 
 /**
  * 命令规则与自动核准（写 agent 设置，下次会话生效）：
@@ -63,16 +64,8 @@ function toggleReviewer(enabled: boolean) {
 </script>
 
 <template>
-  <section id="set-agent-approval" class="flex flex-col gap-2.5 scroll-mt-2">
-    <div class="flex items-center gap-2">
-      <ListChecks :size="15" class="text-[var(--color-mut)]" />
-      <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">
-        {{ t("settings.agent.approvalTitle") }}
-      </h3>
-    </div>
-    <p class="m-0 text-[12px] text-[var(--color-mut)]">
-      {{ t("settings.agent.approvalDesc") }}
-    </p>
+  <section id="set-agent-approval" class="flex flex-col gap-3 scroll-mt-2">
+    <SectionHeader :icon="ListChecks" :title="t('settings.agent.approvalTitle')" :desc="t('settings.agent.approvalDesc')" />
 
     <!-- 命令前缀规则表 -->
     <div
@@ -81,7 +74,7 @@ function toggleReviewer(enabled: boolean) {
       <div class="text-[13px] font-semibold text-[var(--color-txt-strong)]">
         {{ t("settings.agent.approvalRulesTitle") }}
       </div>
-      <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
+      <p class="m-0 text-[12px] leading-snug text-[var(--color-mut)]">
         {{ t("settings.agent.approvalRulesHint") }}
       </p>
       <div v-if="settings.approvalRules.length" class="flex flex-col gap-1">
@@ -111,7 +104,7 @@ function toggleReviewer(enabled: boolean) {
           </Button>
         </div>
       </div>
-      <p v-else class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
+      <p v-else class="m-0 text-[12px] leading-snug text-[var(--color-mut)]">
         {{ t("settings.agent.approvalRuleEmpty") }}
       </p>
       <div class="flex items-center gap-2">
@@ -156,14 +149,14 @@ function toggleReviewer(enabled: boolean) {
           @update:model-value="toggleReviewer"
         />
       </div>
-      <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
+      <p class="m-0 text-[12px] leading-snug text-[var(--color-mut)]">
         {{ t("settings.agent.approvalReviewerDesc") }}
       </p>
       <div
         v-if="settings.approvalReviewer === 'assistant'"
-        class="flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--color-warn,#d97709)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-mut)]"
+        class="flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--agent-approval)_10%,transparent)] px-3 py-2 text-[12px] text-[var(--color-mut)]"
       >
-        <TriangleAlert :size="14" class="mt-0.5 flex-none text-[var(--color-warn,#d97709)]" />
+        <TriangleAlert :size="14" class="mt-0.5 flex-none text-[var(--agent-approval)]" />
         {{ t("settings.agent.approvalReviewerWarning") }}
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 
 import type { AgentSessionHandle as AgentSession } from "../agent-process-types";
-import type { WorkItem } from "@zen/shared";
+import type { WorkItem } from "@vela/shared";
 
 import { runAgentRequest } from "../agent-runner";
 import { readFeishuDoc } from "../lark/read";

@@ -1,14 +1,15 @@
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { WorkspaceOverview } from "@zen/shared";
+import type { WorkspaceOverview } from "@vela/shared";
 
 const state = vi.hoisted(() => ({
   root: "", target: "", unrelated: "",
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   overview: vi.fn(), git: vi.fn(),
   organizationSaved: vi.fn(), organizationRead: vi.fn(),
+  listeners: vi.fn(),
   isolations: [] as NonNullable<WorkspaceOverview["isolations"]>,
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => state.handlers.set(name, handler) } }));
@@ -24,6 +25,7 @@ vi.mock("./session-worktree", () => ({ resolveSessionWorktreeRoot: async () => n
 vi.mock("./workspace-auto-isolation", () => ({ getAutomaticWorkspaceStates: () => state.isolations }));
 vi.mock("./git-exec", () => ({ execFileAsync: state.git }));
 vi.mock("./model-db-connection", () => ({ getDb: () => ({}) }));
+vi.mock("./workspace-listeners", () => ({ listWorkspaceListeners: state.listeners }));
 vi.mock("./workspace-project-organization", () => ({
   readProjectOrganization: state.organizationRead, saveProjectOrganization: state.organizationSaved,
 }));
@@ -59,6 +61,53 @@ beforeEach(async () => {
   registerWorkspaceManagementIpc();
 });
 afterEach(async () => { await rm(temporary, { recursive: true, force: true }); vi.clearAllMocks(); });
+
+it("rejects a missing workspace once with a stable code, and recovers when the directory returns", async () => {
+  const directory = state.handlers.get("workspace-management:directory")!;
+  state.root = join(temporary, "moved");
+  for (const name of ["directory", "overview", "projects", "session-changes"]) {
+    await expect(state.handlers.get("workspace-management:" + name)!({}, "workspace", "A"))
+      .rejects.toThrow(/^WORKSPACE_DIRECTORY_MISSING$/);
+  }
+  expect(state.overview).not.toHaveBeenCalled();
+  await mkdir(state.root);
+  await expect(directory({}, "workspace")).resolves.toBe(state.root);
+});
+
+it("never reads changes from stale or unrelated session IDs", async () => {
+  for (const action of ["overview", "session-changes"]) {
+    await expect(state.handlers.get("workspace-management:" + action)!({}, "workspace", "draft"))
+      .rejects.toThrow(/^WORKSPACE_SESSION_UNAVAILABLE$/);
+  }
+  expect(state.overview).not.toHaveBeenCalled();
+});
+
+it("returns only the workspace selector when no saved chat is selected", async () => {
+  const read = state.handlers.get("workspace-management:overview")!;
+  await expect(read({}, "workspace")).resolves.toMatchObject({
+    sessions: [{ id: "A" }, { id: "B" }], repositories: [], changes: [], isolations: [],
+  });
+  expect(state.overview).not.toHaveBeenCalled();
+});
+
+it("polls fresh listeners against host catalog paths and invalidates them on workspace rebind", async () => {
+  await writeFile(join(state.root, "package.json"), JSON.stringify({ scripts: { start: "node server.js" } }));
+  const discover = state.handlers.get("workspace-management:local-services")!;
+  await state.handlers.get("workspace-management:projects")!({}, "workspace");
+  // The listener poll must not repeat the project walk, even if another project has appeared.
+  await mkdir(join(state.root, "new"));
+  await writeFile(join(state.root, "new", "package.json"), "{}");
+  state.listeners.mockResolvedValueOnce([{ cwd: state.root, ports: [8099], pid: 25, argv: ["node", "server.js", "--token=private"] }]);
+  await expect(discover({}, "workspace", [state.target])).resolves.toEqual([
+    { projectPath: state.root, command: "npm run start", pids: [25], ports: [8099] },
+  ]);
+  expect(state.listeners).toHaveBeenCalledWith([state.root]);
+  state.listeners.mockResolvedValueOnce([]);
+  await expect(discover({}, "workspace")).resolves.toEqual([]);
+  state.root = state.target;
+  await expect(discover({}, "workspace")).resolves.toEqual([]);
+  expect(state.listeners).toHaveBeenCalledTimes(2);
+});
 
 it("lists private changes under the source repository and keeps their actual review target", async () => {
   const result = await state.handlers.get("workspace-management:overview")?.({}, "workspace", "B") as WorkspaceOverview;

@@ -18,7 +18,7 @@ import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
 import { useSessionWorktreeStore } from "@/stores/session-worktree";
 
-import type { RepoWorktree } from "@zen/shared";
+import type { RepoWorktree } from "@vela/shared";
 
 /**
  * 仓库级工作树清单：展示 `git worktree list` 登记的全部工作树
@@ -51,7 +51,7 @@ function normalizePath(path: string): string {
 }
 
 async function refresh() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (loading.value) return;
   loading.value = true;
   error.value = "";
@@ -124,7 +124,7 @@ function openPanelTitle(wt: RepoWorktree): string {
 
 async function revealInFolder(wt: RepoWorktree) {
   if (wt.missing) return;
-  const result = await window.zen?.shell?.showInFolder(wt.path);
+  const result = await window.vela?.shell?.showInFolder(wt.path);
   if (result && !result.ok) {
     error.value = result.error ?? t("worktree.revealFailed");
   }
@@ -150,7 +150,7 @@ const removeDescription = computed(() => {
 
 async function confirmRemove() {
   const target = removeTarget.value;
-  const zen = window.zen;
+  const zen = window.vela;
   if (!target) return;
   if (!zen?.git?.removeWorktree) {
     removeTarget.value = null;

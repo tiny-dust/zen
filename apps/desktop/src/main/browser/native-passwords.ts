@@ -8,12 +8,12 @@ import { promisify } from "node:util";
 
 import Database from "better-sqlite3";
 
-import type { BrowserImportSourceId } from "@zen/shared";
+import type { BrowserImportSourceId } from "@vela/shared";
 
 import { listChromiumProfiles, type ParsedPasswordRow } from "./import";
 
 const execFileAsync = promisify(execFile);
-const CSV_GUIDANCE = "此浏览器的密码无法直接解密。请在浏览器密码管理器中导出 CSV，再用 Zen 的「导入密码 CSV」导入。";
+const CSV_GUIDANCE = "此浏览器的密码无法直接解密。请在浏览器密码管理器中导出 CSV，再用 Vela 的「导入密码 CSV」导入。";
 
 const MAC_KEYCHAIN_SERVICE: Record<"chrome" | "edge" | "brave", string> = {
   chrome: "Chrome Safe Storage",
@@ -163,7 +163,7 @@ function validLoginUrl(raw: string): string | null {
 /**
  * 显式用户操作才读取密码；macOS 走 Keychain，Windows 走当前用户 DPAPI，
  * Linux 只识别 Chromium 无 Secret Service 时的 v10 本机格式；v11/keyring 不做猜测。
- * 不能解密的记录跳过，绝不把未知密文当明文存入 Zen。
+ * 不能解密的记录跳过，绝不把未知密文当明文存入 Vela。
  */
 export async function importNativePasswords(
   sourceId: BrowserImportSourceId,

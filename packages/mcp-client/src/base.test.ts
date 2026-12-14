@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { consumeSseStream, McpBaseClient } from "./base";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 import type { JsonRpcMessage } from "./base";
 
 /**

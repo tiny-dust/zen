@@ -9,7 +9,7 @@ let endedHandler: (() => void) | null = null;
 const flushProbe = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     tts: {
       probe: async () => ({ supported: true }),
       speak,

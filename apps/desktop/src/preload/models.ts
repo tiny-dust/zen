@@ -21,7 +21,7 @@ import type {
   UpdateModelInput,
   UsageLedger,
   UsageLedgerFilter,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export const modelsApi = {
   models: {

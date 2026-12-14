@@ -12,7 +12,7 @@ import type {
   DiscussionPost,
   DiscussionStatus,
   DiscussionSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const SID = "s1";
 
@@ -157,7 +157,7 @@ function stubZen(options: StubOptions = {}) {
     return unsubscribe;
   });
 
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     discussions: {
       create: vi.fn(),
       list,

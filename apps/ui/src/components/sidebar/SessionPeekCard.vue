@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n";
 
 import { relativeTimeLabel } from "@/lib/relative-time";
 
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 /**
  * 会话详情小卡（对齐 nomi）：悬停 / 键盘聚焦会话行时贴在行右侧弹出。

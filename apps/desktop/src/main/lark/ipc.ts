@@ -17,8 +17,8 @@ import type {
   LarkSessionState,
   LarkSessionSummary,
   LarkStatus,
-} from "@zen/shared";
-import { DEFAULT_LARK_BRIDGE_SETTINGS } from "@zen/shared";
+} from "@vela/shared";
+import { DEFAULT_LARK_BRIDGE_SETTINGS } from "@vela/shared";
 
 import { initZenDir, loadAgentSettings, saveAgentSettings, zenConfigFile, zenRoot } from "../zen-dir";
 import { currentLocale, mainT } from "../i18n";

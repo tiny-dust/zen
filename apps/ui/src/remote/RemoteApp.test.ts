@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { pairingStore } from "./pairingStore";
+import * as updates from "./appUpdate";
 import RemoteApp from "./RemoteApp.vue";
 
 vi.mock("./pairingStore", () => ({
@@ -69,7 +70,7 @@ async function fetchResponse(url: string, options?: RequestInit) {
 const fetchMock = vi.fn(fetchResponse);
 
 beforeEach(() => {
-  vi.stubEnv("VITE_ZEN_RELAY_URL", "");
+  vi.stubEnv("VITE_VELA_RELAY_URL", "");
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("WebSocket", MockSocket);
   MockSocket.instances = [];
@@ -86,6 +87,7 @@ beforeEach(() => {
   fetchMock.mockReset().mockImplementation(fetchResponse);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -126,6 +128,11 @@ async function mountPaired(options?: Parameters<typeof mount<typeof RemoteApp>>[
   return wrapper;
 }
 
+async function selectSession(wrapper: ReturnType<typeof mount>, index = 0) {
+  await wrapper.findAll(".remote-session")[index]!.trigger("click");
+  await flushPromises();
+}
+
 async function clickButton(wrapper: ReturnType<typeof mount>, label: string) {
   const button = wrapper.findAll("button").find((item) => item.text() === label);
   if (!button) throw new Error(`Expected button: ${label}`);
@@ -133,7 +140,70 @@ async function clickButton(wrapper: ReturnType<typeof mount>, label: string) {
   await flushPromises();
 }
 
+describe("远程更新的中继选择", () => {
+  it("输入与改写中继地址不会触发更新检查，配对成功后才使用新地址", async () => {
+    const check = vi.spyOn(updates, "checkAppUpdate");
+    const wrapper = mount(RemoteApp);
+    await flushPromises();
+    check.mockClear();
+    await wrapper.get("#remote-relay").setValue("relay");
+    await wrapper.get("#remote-relay").setValue(origin);
+    await flushPromises();
+    expect(check).not.toHaveBeenCalled();
+    await wrapper.get("#remote-code").setValue(code);
+    await wrapper.get(".remote-pair-form").trigger("submit");
+    await flushPromises();
+    expect(check.mock.calls).toEqual([[origin]]);
+  });
+
+  it("未配对时仅在启动后使用有效的出厂中继", async () => {
+    vi.stubEnv("VITE_VELA_RELAY_URL", "wss://factory.example.test/");
+    const check = vi.spyOn(updates, "checkAppUpdate");
+    mount(RemoteApp);
+    await flushPromises();
+    expect(check.mock.calls).toEqual([["https://factory.example.test"]]);
+  });
+
+  it("已保存配对优先于出厂中继，解绑后清空来源", async () => {
+    vi.stubEnv("VITE_VELA_RELAY_URL", "https://factory.example.test");
+    const check = vi.spyOn(updates, "checkAppUpdate");
+    const wrapper = await mountPaired();
+    expect(check.mock.calls).toEqual([[origin]]);
+    await clickButton(wrapper, "设置");
+    await wrapper.get(".remote-switch").trigger("click");
+    await flushPromises();
+    expect(check.mock.calls).toEqual([[origin], [null]]);
+  });
+});
+
 describe("remote app pairing and conversation", () => {
+  it("发送后切到另一会话，成功响应只清空原会话发送时的草稿", async () => {
+    const second = { ...session, id: "s2", title: "其他会话" };
+    pages.set("/api/sessions", { sessions: [session, second], workspaces: [common] });
+    pages.set("/api/sessions/s2", { session: second, messages: [] });
+    const wrapper = await mountPaired();
+    const back = () => wrapper.get('[aria-label="返回会话列表"]').trigger("click");
+    const input = () => wrapper.get<HTMLTextAreaElement>("#remote-draft");
+    await selectSession(wrapper, 1);
+    await input().setValue("保留草稿");
+    await back();
+    await selectSession(wrapper, 0);
+    await input().setValue("发送内容");
+    let release!: () => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve(response(200, { ok: true }));
+    }));
+    await wrapper.get(".remote-composer-wrap").trigger("submit");
+    await back();
+    await selectSession(wrapper, 1);
+    release();
+    await flushPromises();
+    expect(input().element.value).toBe("保留草稿");
+    await back();
+    await selectSession(wrapper, 0);
+    expect(input().element.value).toBe("");
+  });
+
   it("does not request an anonymous list, and recovers from an invalid pairing code", async () => {
     const wrapper = mount(RemoteApp);
     await flushPromises();
@@ -195,8 +265,7 @@ describe("remote app pairing and conversation", () => {
     pages.set("/api/sessions/s1?cursor=1", { session, messages: [{ id: "old", role: "user", content: "更早的提问" }, { id: "tool", role: "tool", content: "私密工具输出" }], nextCursor: null });
     const wrapper = await mountPaired();
     expect(wrapper.text()).toContain("第二页");
-    await wrapper.get(".remote-session").trigger("click");
-    await flushPromises();
+    await selectSession(wrapper);
     await clickButton(wrapper, "加载更早");
     expect(wrapper.text()).toContain("更早的提问");
     expect(wrapper.text()).not.toContain("私密工具输出");
@@ -210,8 +279,7 @@ describe("remote app pairing and conversation", () => {
     pages.set("/api/sessions/s1?cursor=1", { session, messages: [{ id: "old", role: "user", content: older.slice(12_000), offset: 12_000, totalLength: older.length }, { id: "private", role: "tool", content: "secret" }], nextCursor: "1:12000" });
     pages.set("/api/sessions/s1?cursor=1%3A12000", { session, messages: [{ id: "old", role: "user", content: older.slice(0, 12_000), offset: 0, totalLength: older.length }], nextCursor: null });
     const wrapper = await mountPaired();
-    await wrapper.get(".remote-session").trigger("click");
-    await flushPromises();
+    await selectSession(wrapper);
     expect(wrapper.text()).toContain(latest);
     expect(wrapper.text()).not.toContain(older);
     await clickButton(wrapper, "加载更早");
@@ -235,8 +303,7 @@ describe("remote app pairing and conversation", () => {
       }],
     });
     const wrapper = await mountPaired();
-    await wrapper.get(".remote-session").trigger("click");
-    await flushPromises();
+    await selectSession(wrapper);
     expect(wrapper.get(".remote-head-context").text()).toBe("上下文 9%");
     expect(wrapper.get(".remote-delegate-title").text()).toBe("委派智能体");
     expect(wrapper.text()).toContain("后端专家");
@@ -247,8 +314,7 @@ describe("remote app pairing and conversation", () => {
 
   it("快照没有 usage / parts 时整块不渲染，不留占位", async () => {
     const wrapper = await mountPaired();
-    await wrapper.get(".remote-session").trigger("click");
-    await flushPromises();
+    await selectSession(wrapper);
     expect(wrapper.find(".remote-head-context").exists()).toBe(false);
     expect(wrapper.find(".remote-parts").exists()).toBe(false);
   });
@@ -258,8 +324,7 @@ describe("remote app pairing and conversation", () => {
     const wrapper = await mountPaired();
     const socket = socketAt();
     expect(socket.sent[0]).toEqual({ type: "authenticate", token });
-    await wrapper.get(".remote-session").trigger("click");
-    await flushPromises();
+    await selectSession(wrapper);
     expect(socket.sent).toContainEqual({ type: "subscribe", sessionId: "s1" });
     socket.emit({ type: "event", sessionId: "s1", event: { type: "status", status: "running" } });
     socket.emit({ type: "event", sessionId: "s1", event: { type: "delta", text: "增量回复" } });
@@ -292,7 +357,7 @@ describe("remote app pairing and conversation", () => {
     expect(wrapper.find('select[aria-label="选择工作区"]').exists()).toBe(false);
     expect(titles()).toEqual([session.title]);
 
-    await wrapper.findAll("button").find((item) => item.text() === "工作区")!.trigger("click");
+    await clickButton(wrapper, "工作区");
     const select = wrapper.get<HTMLSelectElement>('select[aria-label="选择工作区"]');
     // 下拉只列真实工作区，公共区不再是选项
     expect(select.findAll("option").map((item) => item.text())).toEqual(["工程", "空白"]);
@@ -305,7 +370,7 @@ describe("remote app pairing and conversation", () => {
     expect(wrapper.get(".remote-empty").text()).toBe("这个工作区还没有会话。");
 
     // 回到公共区：选择器消失，公共区会话恢复
-    await wrapper.findAll("button").find((item) => item.text() === "公共区")!.trigger("click");
+    await clickButton(wrapper, "公共区");
     expect(wrapper.find('select[aria-label="选择工作区"]').exists()).toBe(false);
     expect(titles()).toEqual([session.title]);
   });
@@ -355,8 +420,7 @@ describe("remote app pairing and conversation", () => {
     pages.set("/api/sessions", { sessions: [session], workspaces: [common, project] });
     const wrapper = await mountPaired();
     await clickButton(wrapper, "新建会话");
-    await wrapper.findAll("button").find((item) => item.text() === "工程")!.trigger("click");
-    await flushPromises();
+    await clickButton(wrapper, "工程");
 
     // 桌面删掉该工作区后刷新连接
     pages.set("/api/sessions", { sessions: [session], workspaces: [common] });
@@ -371,15 +435,14 @@ describe("remote app pairing and conversation", () => {
   it("creates and selects a session, then revokes the pairing and clears local data on disconnect", async () => {
     const wrapper = await mountPaired();
     await clickButton(wrapper, "新建会话");
-    await wrapper.findAll("button").find((item) => item.text() === "工程")!.trigger("click");
-    await flushPromises();
+    await clickButton(wrapper, "工程");
     await clickButton(wrapper, "创建");
     expect(createPosts()).toHaveLength(1);
     expect(JSON.parse(String((createPosts()[0]![1] as RequestInit).body))).toEqual({ workspaceId: "project" });
     expect(wrapper.find("textarea").exists()).toBe(true);
     await wrapper.get('[aria-label="返回会话列表"]').trigger("click");
     // 解除配对只保留在设置里，列表页不再放这个破坏性入口。
-    await wrapper.findAll("button").find((item) => item.text() === "设置")!.trigger("click");
+    await clickButton(wrapper, "设置");
     await wrapper.get(".remote-switch").trigger("click");
     await flushPromises();
     expect(fetchMock).toHaveBeenLastCalledWith(`${origin}/api/logout`, expect.objectContaining({
@@ -397,8 +460,7 @@ describe("remote app mobile chat layout", () => {
   async function openConversation(messages: object[]) {
     pages.set("/api/sessions/s1", { session, messages });
     const wrapper = await mountPaired();
-    await wrapper.get(".remote-session").trigger("click");
-    await flushPromises();
+    await selectSession(wrapper);
     return wrapper;
   }
 

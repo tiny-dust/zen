@@ -1,5 +1,5 @@
 import { nextTick } from "vue";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { cachedTheme, useAppTheme } from "./useAppTheme";
 
@@ -10,7 +10,7 @@ import {
   isDarkPreset,
   normalizeTheme,
   resolveThemePreset,
-} from "@zen/shared";
+} from "@vela/shared";
 
 describe("主题预设", () => {
   it("七套预设 + 跟随系统，顺序与色卡一一对应", () => {
@@ -48,11 +48,11 @@ describe("主题预设", () => {
   });
 
   it("首帧镜像读回上次主题；旧版只有深浅时回退成 light/dark", () => {
-    localStorage.setItem("zen.theme.id", "sunset");
+    localStorage.setItem("vela.theme.id", "sunset");
     expect(cachedTheme()).toEqual({ preset: "sunset", dark: true });
 
-    localStorage.removeItem("zen.theme.id");
-    localStorage.setItem("zen.theme.dark", "0");
+    localStorage.removeItem("vela.theme.id");
+    localStorage.setItem("vela.theme.dark", "0");
     expect(cachedTheme()).toEqual({ preset: "light", dark: false });
 
     localStorage.clear();
@@ -92,4 +92,14 @@ describe("自定义主题应用", () => {
     expect(document.documentElement.style.getPropertyValue("--color-bg")).toBe("");
     expect(document.documentElement.dataset.theme).toBe("light");
   });
+});
+
+it("冷启动时首帧沿用已保存的深色预设，不被初始化副作用覆盖", async () => {
+  localStorage.setItem("vela.theme.id", "ink");
+  vi.resetModules();
+  const { useAppTheme } = await import("./useAppTheme");
+  expect(useAppTheme().activePreset.value).toBe("ink");
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+  expect(localStorage.getItem("vela.theme.id")).toBe("ink");
+  localStorage.clear();
 });

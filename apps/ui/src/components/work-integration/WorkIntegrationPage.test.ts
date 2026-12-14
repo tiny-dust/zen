@@ -13,13 +13,13 @@ import type {
   WorkItem,
   WorkSchedule,
   WorkSourceStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { useModelsStore } from "@/stores/models";
 
 import WorkIntegrationPage from "./WorkIntegrationPage.vue";
 
-type WorkApi = NonNullable<Window["zen"]>["workIntegration"];
+type WorkApi = NonNullable<Window["vela"]>["workIntegration"];
 type ApiMock = { [K in keyof WorkApi]: Mock };
 
 function settingsOf(overrides: Partial<WorkIntegrationSettings> = {}): WorkIntegrationSettings {
@@ -147,7 +147,7 @@ function installApi(available: boolean, overrides: Partial<WorkApi> = {}) {
     onRunEvent: vi.fn(() => () => {}),
     ...overrides,
   };
-  (window as unknown as { zen: unknown }).zen = { workIntegration: api };
+  (window as unknown as { vela: unknown }).vela = { workIntegration: api };
   return api as unknown as ApiMock;
 }
 
@@ -232,7 +232,7 @@ function runOf(sources: WorkSourceStatus[], overrides: Partial<WorkCollectRun> =
 }
 
 afterEach(() => {
-  delete (window as unknown as { zen?: unknown }).zen;
+  delete (window as unknown as { vela?: unknown }).vela;
 });
 
 beforeEach(() => {

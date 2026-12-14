@@ -42,7 +42,7 @@ async function withSlot<T>(task: () => Promise<T>): Promise<T> {
 }
 
 function loadFavicon(origin: string): Promise<string | null> {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.browser?.favicon) {
     return Promise.resolve(null);
   }

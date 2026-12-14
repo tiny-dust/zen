@@ -2,7 +2,7 @@
 import { IconArrowUp, IconGitBranch, IconGitCommit, IconGitFork } from "@tabler/icons-vue";
 import { nextTick, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import type { SessionRepositoryChange } from "@zen/shared";
+import type { SessionRepositoryChange } from "@vela/shared";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 
@@ -67,7 +67,7 @@ onUnmounted(keepOpen);
       <Button
         ref="trigger"
         variant="ghost"
-        class="h-7 w-full min-w-0 justify-start gap-2 rounded-[var(--radius-sm)] bg-[var(--color-np-btn-bg)] px-2 text-left text-[12px] font-normal leading-4 hover:bg-[var(--color-menu-hover)]"
+        class="h-auto w-full min-w-0 justify-start gap-2 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] px-2.5 py-2 text-left text-[12px] font-normal leading-4 hover:bg-[var(--color-menu-hover)]"
         :disabled="disabled"
         :title="row.executionPath + (row.binaryFiles ? ` · ${t('sessionEnvironment.binary', { count: row.binaryFiles })}` : '')"
         :data-repository="row.repositoryPath"
@@ -79,8 +79,13 @@ onUnmounted(keepOpen);
         @keydown.down.prevent="showActions(true)"
         @contextmenu.prevent="showActions(true)"
       >
-        <IconGitBranch class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate text-[var(--color-txt)]">{{ row.name }}<span class="text-[var(--color-mut)]"> · {{ row.branch || 'HEAD' }}</span></span>
+        <span class="flex min-w-0 flex-1 flex-col gap-1">
+          <span class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">{{ row.name }}</span>
+          <span class="flex items-center gap-1 text-[var(--color-mut)]">
+            <IconGitBranch class="size-3.5 flex-none" aria-hidden="true" />
+            <span class="truncate font-[family-name:var(--font-mono)]">{{ row.branch || 'HEAD' }}</span>
+          </span>
+        </span>
         <span class="flex-none tabular-nums text-[var(--color-add)]">+{{ row.additions }}</span>
         <span class="flex-none tabular-nums text-[var(--color-del)]">-{{ row.deletions }}</span>
         <span v-if="row.binaryFiles" class="sr-only">{{ t('sessionEnvironment.binary', { count: row.binaryFiles }) }}</span>

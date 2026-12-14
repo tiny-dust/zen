@@ -38,7 +38,7 @@ const emit = defineEmits<{
 }>();
 
 function pad() {
-  return props.node.path.split("/").length * 10 + 4;
+  return Math.min(8, props.node.path.split("/").length - 1) * 14 + 4;
 }
 
 function active() {
@@ -59,13 +59,15 @@ function isOpen() {
           variant="ghost"
           :class="
             cn(
-              'flex h-[26px] w-full items-center justify-start gap-1 rounded-md pr-1.5 text-left font-normal text-[12px] md:text-[12px]',
+              'flex h-7 w-full items-center justify-start gap-1 rounded-[var(--radius-xs)] pr-1.5 text-left font-normal text-[13px] md:text-[13px] aria-expanded:bg-transparent aria-expanded:hover:bg-[var(--color-side-hover)]',
               active()
-                ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+                ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-accent)]'
                 : 'text-[var(--color-side-item)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt)] dark:hover:bg-[var(--color-side-hover)]',
             )
           "
           :style="{ paddingLeft: `${pad()}px` }"
+          :aria-expanded="node.isDir ? isOpen() : undefined"
+          :aria-current="active() ? 'true' : undefined"
           @click="emit('toggle', node)"
         >
           <ChevronDown

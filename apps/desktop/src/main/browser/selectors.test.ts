@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ELEMENT_PICK_SCRIPT, ELEMENT_PICK_TEARDOWN } from "@zen/tools-browser";
+import { ELEMENT_PICK_SCRIPT, ELEMENT_PICK_TEARDOWN } from "@vela/tools-browser";
 
 const target = () => document.querySelector<HTMLElement>("#pick-target")!;
-const tip = () => document.querySelector<HTMLElement>("#zen-pick-tip")!;
-const box = () => document.querySelector<HTMLElement>("#zen-pick-overlay")!;
+const tip = () => document.querySelector<HTMLElement>("#vela-pick-tip")!;
+const box = () => document.querySelector<HTMLElement>("#vela-pick-overlay")!;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -60,13 +60,13 @@ describe("ELEMENT_PICK_SCRIPT", () => {
 
   it("未等悬浮出现即可点击选择，清理定时器与标注", () => {
     const picked = vi.fn();
-    vi.stubGlobal("zenElementPicked", picked);
+    vi.stubGlobal("velaElementPicked", picked);
     target().dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     target().dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
     expect(JSON.parse(picked.mock.calls[0]![0] as string)).toMatchObject({ selector: "#pick-target" });
-    expect(document.querySelector("#zen-pick-tip")).toBeNull();
+    expect(document.querySelector("#vela-pick-tip")).toBeNull();
     vi.advanceTimersByTime(1000);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -81,8 +81,8 @@ describe("ELEMENT_PICK_SCRIPT", () => {
     } else {
       expect(window.eval(ELEMENT_PICK_TEARDOWN)).toBe("ok");
     }
-    expect(document.querySelector("#zen-pick-tip")).toBeNull();
-    expect(document.querySelector("#zen-pick-overlay")).toBeNull();
+    expect(document.querySelector("#vela-pick-tip")).toBeNull();
+    expect(document.querySelector("#vela-pick-overlay")).toBeNull();
     vi.advanceTimersByTime(1000);
     expect(vi.getTimerCount()).toBe(0);
     expect(window.eval(ELEMENT_PICK_SCRIPT)).toBe("started");

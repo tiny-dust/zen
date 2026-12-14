@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain } from "electron";
 
-import { listSkillFiles, listSkills, readSkillFile, readSkillPanel } from "@zen/skills";
+import { listSkillFiles, listSkills, readSkillFile, readSkillPanel } from "@vela/skills";
 
 import type {
   AgentSettings,
@@ -11,8 +11,8 @@ import type {
   WebSearchApiProviderId,
   WebSearchStatus,
   PermissionMode,
-} from "@zen/shared";
-import { PERMISSION_MODES } from "@zen/shared";
+} from "@vela/shared";
+import { PERMISSION_MODES } from "@vela/shared";
 import { detectCliRuntimes, type CliRuntimeInfo } from "./cli-runtime";
 import { showOpenDialogSafe } from "./dialog-safe";
 import { currentLocale } from "./i18n";
@@ -74,7 +74,7 @@ export function registerAgentIpc(
     return listSkills(settings.skillExtraPaths);
   });
 
-  // 技能调用 tag 弹窗：技能目录文件枚举（dir 来自 listSkills 结果，仍在 @zen/skills 内做根目录校验）
+  // 技能调用 tag 弹窗：技能目录文件枚举（dir 来自 listSkills 结果，仍在 @vela/skills 内做根目录校验）
   ipcMain.handle(
     "agent:skill-files",
     async (_event, dir: string): Promise<SkillFileInfo[]> => {

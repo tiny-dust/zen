@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as discovery from "./git-discovery";
 import { WorkspaceCoordinator } from "./workspace-control";
 import type { WorkspaceControlStore } from "./workspace-control-store";
-import type { WorkspaceChangeRecord } from "@zen/shared";
+import type { WorkspaceChangeRecord } from "@vela/shared";
 
 const exec = promisify(execFile);
 let root: string;

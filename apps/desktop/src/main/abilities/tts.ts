@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { AbilityProbe, TtsSpeakOptions } from "@zen/shared";
+import type { AbilityProbe, TtsSpeakOptions } from "@vela/shared";
 
 import {
   buildTtsCommand,

@@ -7,10 +7,11 @@ import { createServer, connect } from "node:net";
 import { createSocket } from "node:dgram";
 import { request as requestHttp } from "node:http";
 import { request as requestHttps } from "node:https";
-import { probeAgentCommandPids, resolveDefaultShell, terminateAgentCommands } from "@zen/tools-terminal";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import { probeAgentCommandPids, resolveDefaultShell, terminateAgentCommands } from "@vela/tools-terminal";
+import type { ManagedServiceDefinition } from "@vela/shared";
 import type { ManagedServiceObservation, ManagedServiceProcess } from "./managed-services";
 import { cliExecutionEnv } from "./cli-env";
+import { posixTcpOwners } from "./workspace-listeners";
 import { managedServiceCommandWords, managedServiceRuntimeIdentity } from "./managed-services-identity";
 
 /** Main-owned detached groups are deliberately unrelated to Agent/CLI/PTY process groups. */
@@ -82,7 +83,12 @@ export async function probeManagedService(definition: ManagedServiceDefinition, 
   if (health?.type === "http") return httpHealthy(health.url!, timeoutMs);
   const ports = health?.port ? [health.port] : definition.ports;
   if (!ports.length) return true;
-  return (await Promise.all(ports.map(port => tcpHealthy(port, health?.host ?? "127.0.0.1", timeoutMs)))).every(Boolean);
+  // A dev server bound to localhost may listen on IPv6 only. Preserve explicit
+  // address constraints and keep both loopback probes under one time budget.
+  const hosts = health?.host && health.host !== "localhost" ? [health.host] : ["127.0.0.1", "::1"];
+  const results = await Promise.all(ports.map(async port =>
+    (await Promise.all(hosts.map(host => tcpHealthy(port, host, timeoutMs)))).some(Boolean)));
+  return results.every(Boolean);
 }
 export const terminateManagedService = terminateAgentCommands;
 
@@ -127,18 +133,6 @@ async function serviceListenerInventory(definition: ManagedServiceDefinition, op
     if (timeout <= 0) throw new Error("Listening PID verification timed out.");
     return execute(name, args, { timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true, killSignal: "SIGKILL" });
   };
-  const lsof = async (): Promise<Map<number, number[]>> => {
-    const { stdout } = await command("lsof", ["-nP", "-a", ...[...ports].map(port => `-iTCP:${port}`), "-sTCP:LISTEN", "-Fpn"]);
-    const owners = new Map<number, number[]>(); let pid: number | undefined;
-    for (const line of stdout.split("\n")) {
-      if (line.startsWith("p")) { pid = Number(line.slice(1)); if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid lsof process identity."); }
-      if (line.startsWith("n")) {
-        const port = Number(/:(\d+)$/.exec(line)?.[1]);
-        if (ports.has(port)) { if (!pid) throw new Error("Listening socket has no process identity."); owners.set(port, [...(owners.get(port) ?? []), pid]); }
-      }
-    }
-    return owners;
-  };
   const listeners = async (): Promise<Map<number, number[]>> => {
     if (platform === "win32") {
       const { stdout } = await command("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
@@ -151,20 +145,7 @@ async function serviceListenerInventory(definition: ManagedServiceDefinition, op
       }
       return owners;
     }
-    if (platform === "darwin") return lsof();
-    // Linux prefers ss; minimal distributions may instead supply lsof. Both absent fails closed.
-    let stdout: string;
-    try { ({ stdout } = await command("ss", ["-H", "-ltnp"])); }
-    catch { return lsof(); }
-    const owners = new Map<number, number[]>();
-    for (const line of stdout.split("\n").filter(Boolean)) {
-      const local = line.trim().split(/\s+/)[3]; const port = Number(/:(\d+)$/.exec(local ?? "")?.[1]);
-      if (!ports.has(port)) continue;
-      const pids = [...line.matchAll(/pid=(\d+)/g)].map(match => Number(match[1]));
-      if (!pids.length) throw new Error("Listening socket process identity is unavailable (ss permissions).");
-      owners.set(port, [...(owners.get(port) ?? []), ...pids]);
-    }
-    return owners;
+    return posixTcpOwners(platform, command, ports);
   };
   return { ports, platform, command, owners: await listeners() };
 }

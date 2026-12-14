@@ -6,8 +6,8 @@ import TaskDetail from "@/components/tasks/TaskDetail.vue";
 import { useTasksStore } from "@/stores/tasks";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { Task, TaskAttempt, TaskPlanState } from "@zen/shared";
-import { taskContractFingerprint, taskPlanState } from "@zen/shared";
+import type { Task, TaskAttempt, TaskPlanState } from "@vela/shared";
+import { taskContractFingerprint, taskPlanState } from "@vela/shared";
 
 /**
  * 独立验收（UI）：任务「先规划、批准后执行」的用户可见结果。
@@ -84,7 +84,7 @@ let listTasks: Task[] = [];
 let planStateMap: Record<string, TaskPlanState> = {};
 
 function stubZen(): void {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     tasks: {
       list: vi.fn(async () => ({ tasks: listTasks, queue: {} })),
       get,

@@ -1,4 +1,4 @@
-import type { SkillFileInfo } from "@zen/shared";
+import type { SkillFileInfo } from "@vela/shared";
 
 /**
  * 技能目录「额外内容」归类：判断技能是否带看板页 / 统计数据 / 脚本 / 文档，

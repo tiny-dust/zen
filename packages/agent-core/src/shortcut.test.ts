@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { normalizeShortcutKey, shortcutKeyFromEvent, shortcutMatches } from "@zen/shared";
+import { normalizeShortcutKey, shortcutKeyFromEvent, shortcutMatches } from "@vela/shared";
 
 describe("normalizeShortcutKey", () => {
   it("规范 Cmd/Control/Option 别名并稳定排序修饰键", () => {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runMockAgent } from "./mock-agent";
 
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 /**
  * 免配置 mock 运行（本地演示 / 无 key 兜底）：

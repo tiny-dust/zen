@@ -1,6 +1,6 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, it } from "vitest";
-import type { SessionRepositoryChange } from "@zen/shared";
+import type { SessionRepositoryChange } from "@vela/shared";
 import SessionRepositoryRow from "./SessionRepositoryRow.vue";
 
 const row: SessionRepositoryChange = { name: "console", repositoryId: "console", repositoryPath: "/workspace/console", executionPath: "/copies/console", branch: "feature", head: "abc", files: ["a.ts"], additions: 2, deletions: 1, binaryFiles: 0 };

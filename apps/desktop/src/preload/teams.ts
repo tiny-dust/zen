@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { ExpertTeam } from "@zen/shared";
+import type { ExpertTeam } from "@vela/shared";
 
 export const teamsApi = {
   teams: {

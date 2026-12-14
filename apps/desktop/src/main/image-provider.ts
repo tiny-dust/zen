@@ -1,6 +1,6 @@
 import { nativeImage } from "electron";
 
-import type { ProviderModel, ProviderSummary } from "@zen/shared";
+import type { ProviderModel, ProviderSummary } from "@vela/shared";
 
 import { listProviders, loadProviderApiKey, normalizeBaseUrl } from "./model-db";
 

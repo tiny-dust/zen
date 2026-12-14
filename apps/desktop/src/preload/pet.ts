@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { PetActivity, PetCollectionState, PetGenerateInput } from "@zen/shared";
+import type { PetActivity, PetCollectionState, PetGenerateInput } from "@vela/shared";
 
 export const petApi = {
   pet: {

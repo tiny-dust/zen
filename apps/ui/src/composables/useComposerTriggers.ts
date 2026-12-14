@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 
-import type { WorkspaceFile } from "@zen/shared";
-import { BUILTIN_SKILLS } from "@zen/shared";
+import type { WorkspaceFile } from "@vela/shared";
+import { BUILTIN_SKILLS } from "@vela/shared";
 import { i18n } from "@/locales";
 import { findSlashCommand, matchSlashCommands, type SlashCommandId } from "@/lib/slash-commands";
 import { useAgentStore } from "@/stores/agent";
@@ -328,7 +328,7 @@ export function useComposerTriggers(options: {
     if (Date.now() - filesFetchedAt < 30_000 && files.value.length) {
       return;
     }
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -445,7 +445,7 @@ export function useComposerTriggers(options: {
    * 目录读不到（权限/已删除）时留在原层，不把列表清空。
    */
   async function enterDir(item: TriggerItem): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }

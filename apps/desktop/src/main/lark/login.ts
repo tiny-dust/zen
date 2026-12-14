@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 
-import type { LarkLoginEvent } from "@zen/shared";
+import type { LarkLoginEvent } from "@vela/shared";
 
 import { invalidateLarkAuthCache, readLarkAuthSnapshot } from "./auth";
 import { resolveLarkCliPath } from "./cli";

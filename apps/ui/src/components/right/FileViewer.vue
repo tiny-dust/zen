@@ -141,7 +141,7 @@ function render() {
   if (!props.path || (!props.root && !isAbsolutePathLike(props.path))) {
     return;
   }
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) {
     return;
   }
@@ -227,7 +227,7 @@ function applyLine() {
 
 /** 保存当前编辑器内容到磁盘；成功后重置脏标记 */
 async function save(): Promise<boolean> {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen || !view || !props.path || !props.root || saving.value) {
     return false;
   }

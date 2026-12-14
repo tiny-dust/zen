@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useChatStore } from "@/stores/chat";
 
-import type { SessionMode } from "@zen/shared";
+import type { SessionMode } from "@vela/shared";
 
 defineProps<{
   /** 小屏底栏：只显示当前模式 icon，标签进 title */

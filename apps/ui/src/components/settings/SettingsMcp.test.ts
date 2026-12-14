@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsMcp from "@/components/settings/SettingsMcp.vue";
 
 import type { DOMWrapper, VueWrapper } from "@vue/test-utils";
-import type { McpDiscoveredServer, McpServerConfig, McpServerStatus } from "@zen/shared";
+import type { McpDiscoveredServer, McpServerConfig, McpServerStatus } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 
@@ -36,7 +36,7 @@ async function mountWith(
     statuses = servers.map(statusOf);
     return statuses;
   });
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     mcp: {
       list: vi.fn().mockImplementation(async () => statuses),
       scan: vi.fn().mockResolvedValue(discovered),
@@ -238,7 +238,7 @@ describe("SettingsMcp 服务编辑", () => {
 
   it("删除保存成功但刷新失败时关闭确认框，并明确提示刷新失败", async () => {
     const wrapper = await mountWith([importedConfig]);
-    vi.spyOn(window.zen!.mcp, "list").mockRejectedValueOnce(new Error("refresh unavailable"));
+    vi.spyOn(window.vela!.mcp, "list").mockRejectedValueOnce(new Error("refresh unavailable"));
 
     await wrapper.find('button[aria-label="删除 desk"]').trigger("click");
     const confirm = Array.from(document.body.querySelectorAll("button"))

@@ -2,11 +2,11 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 
-import type { WorkIntegrationStatus, WorkItem, WorkSchedule } from "@zen/shared";
+import type { WorkIntegrationStatus, WorkItem, WorkSchedule } from "@vela/shared";
 
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
-type WorkApi = NonNullable<Window["zen"]>["workIntegration"];
+type WorkApi = NonNullable<Window["vela"]>["workIntegration"];
 type ApiMock = { [K in keyof WorkApi]: Mock };
 
 function statusOf(overrides: Partial<WorkIntegrationStatus> = {}): WorkIntegrationStatus {
@@ -116,7 +116,7 @@ function installApi(overrides: Partial<WorkApi> = {}) {
     onRunEvent: vi.fn(() => () => {}),
     ...overrides,
   };
-  (window as unknown as { zen: unknown }).zen = { workIntegration: api };
+  (window as unknown as { vela: unknown }).vela = { workIntegration: api };
   return api as unknown as ApiMock;
 }
 
@@ -129,7 +129,7 @@ beforeEach(() => {
 const EXPANDED_SECTIONS_KEY = "zen.workIntegration.expandedSections";
 
 afterEach(() => {
-  delete (window as unknown as { zen?: unknown }).zen;
+  delete (window as unknown as { vela?: unknown }).vela;
 });
 
 describe("useWorkIntegrationStore", () => {
@@ -207,7 +207,7 @@ describe("useWorkIntegrationStore", () => {
     expect(api.setSettings).not.toHaveBeenCalled();
 
     // preload 未暴露该通道时不抛错，返回 null 由页面跳过展示
-    delete (window as unknown as { zen?: unknown }).zen;
+    delete (window as unknown as { vela?: unknown }).vela;
     expect(await store.checkExtractModel({ providerId: "tars", modelId: "gpt-6.1-sol" })).toBeNull();
   });
 
@@ -539,7 +539,7 @@ describe("useWorkIntegrationStore", () => {
     installApi();
     const store = useWorkIntegrationStore();
     await store.refresh();
-    delete (window as unknown as { zen?: unknown }).zen;
+    delete (window as unknown as { vela?: unknown }).vela;
 
     await expect(store.setSchedule({ frequency: "daily", startTime: "09:00", endTime: "18:00" })).resolves.toEqual({
       ok: false,

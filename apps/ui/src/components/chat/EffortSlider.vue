@@ -5,9 +5,9 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { SliderRange } from "@/components/ui/slider";
 
-import { REASONING_EFFORTS } from "@zen/shared";
+import { REASONING_EFFORTS } from "@vela/shared";
 
-import type { ReasoningEffort } from "@zen/shared";
+import type { ReasoningEffort } from "@vela/shared";
 
 const props = defineProps<{
   modelValue: ReasoningEffort;

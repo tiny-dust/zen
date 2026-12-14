@@ -52,7 +52,7 @@ function page(tray: PetTrayWindow) {
   const control = vi.fn(async () => undefined);
   const openSession = vi.fn();
   const hide = vi.fn();
-  const guest = { zen: { petTray: { control, openSession, hide } }, __zenPetTrayUpdate: (_next: PetTraySession[]) => {} };
+  const guest = { vela: { petTray: { control, openSession, hide } }, __zenPetTrayUpdate: (_next: PetTraySession[]) => {} };
   runInNewContext(script, { document: dom.window.document, window: guest, Map, Set, Error, String, Array });
   return { html, script, style, document: dom.window.document, guest, control, openSession, hide };
 }

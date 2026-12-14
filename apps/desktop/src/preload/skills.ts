@@ -5,16 +5,16 @@ export const skillsApi = {
     marketSearch(query: string) {
       return ipcRenderer.invoke("skills:market-search", query);
     },
-    marketInstall(hit: import("@zen/shared").SkillMarketHit) {
+    marketInstall(hit: import("@vela/shared").SkillMarketHit) {
       return ipcRenderer.invoke("skills:market-install", hit);
     },
-    marketCheckUpdates(skills: import("@zen/shared").SkillSummary[]) {
+    marketCheckUpdates(skills: import("@vela/shared").SkillSummary[]) {
       return ipcRenderer.invoke("skills:market-check-updates", skills);
     },
-    marketUpdate(skill: import("@zen/shared").SkillSummary) {
+    marketUpdate(skill: import("@vela/shared").SkillSummary) {
       return ipcRenderer.invoke("skills:market-update", skill);
     },
-    uninstall(skill: import("@zen/shared").SkillSummary) {
+    uninstall(skill: import("@vela/shared").SkillSummary) {
       return ipcRenderer.invoke("skills:uninstall", skill);
     },
     userRoot(): Promise<string> {

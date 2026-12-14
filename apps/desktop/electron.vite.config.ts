@@ -13,7 +13,7 @@ const sharedSrc = resolve(packagesRoot, "shared/src/index.ts");
 const agentCoreSrc = resolve(packagesRoot, "agent-core/src/index.ts");
 
 /**
- * 工作区 @zen/* 包全部打进 bundle（别名指向 TS 源码）。
+ * 工作区 @vela/* 包全部打进 bundle（别名指向 TS 源码）。
  * 这些包以 TS 源码被 externalize 时，打包后落在 asar/node_modules 下，
  * 而 Node 22 禁止对 node_modules 内文件做类型剥离（ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING）。
  */
@@ -29,7 +29,7 @@ function workspacePackageAliases(): Record<string, string> {
         const pkg = JSON.parse(readFileSync(resolve(root, entry.name, "package.json"), "utf8")) as {
           name?: string;
         };
-        if (typeof pkg.name === "string" && pkg.name.startsWith("@zen/")) {
+        if (typeof pkg.name === "string" && pkg.name.startsWith("@vela/")) {
           aliases[pkg.name] = resolve(root, entry.name, "src/index.ts");
         }
       } catch {
@@ -94,7 +94,7 @@ export default defineConfig({
     resolve: {
       alias: {
         "@": resolve(uiRoot, "src"),
-        "@zen/shared": sharedSrc,
+        "@vela/shared": sharedSrc,
       },
     },
     server: {

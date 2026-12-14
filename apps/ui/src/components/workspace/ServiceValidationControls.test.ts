@@ -2,7 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type { ManagedServiceInstance, ManagedServiceValidation } from "@zen/shared";
+import type { ManagedServiceInstance, ManagedServiceValidation } from "@vela/shared";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import WorkspaceServices from "./WorkspaceServices.vue";
@@ -18,7 +18,7 @@ function setup(validation?: ManagedServiceValidation, ownership?: "external") {
   const protect = vi.fn(async () => { current = { id: "manual", instanceId: "shared", ownerSessionId: "one", scope: "session", expiresAt: Date.now() + 900000 }; return ok(current); });
   const renewValidation = vi.fn(async () => { if (current) current = { ...current, expiresAt: Date.now() + 900000 }; return ok(current); });
   const releaseValidation = vi.fn(async () => { current = undefined; return ok(undefined); });
-  vi.stubGlobal("zen", { managedServices: { definitions: async () => ok([]), list: async () => ok([{ ...instance, ownership, controllable: ownership ? true : undefined, validation: current }]), onChange: () => () => {}, restart, protect, renewValidation, releaseValidation } });
+  vi.stubGlobal("vela", { managedServices: { definitions: async () => ok([]), list: async () => ok([{ ...instance, ownership, controllable: ownership ? true : undefined, validation: current }]), onChange: () => () => {}, restart, protect, renewValidation, releaseValidation } });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "workspace", workspaceRoot: "/workspace", repositories: [], sessions: [{ id: "one", title: "First chat" }, { id: "two", title: "Second chat" }], sessionId: "one" }, global: { plugins: [pinia] } });
   return { wrapper, restart, protect, renewValidation, releaseValidation };
 }

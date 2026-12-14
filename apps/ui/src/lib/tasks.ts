@@ -1,4 +1,4 @@
-import { dependencyCycle, unmetDependencies } from "@zen/shared";
+import { dependencyCycle, unmetDependencies } from "@vela/shared";
 
 import type {
   ScheduledTaskSchedule,
@@ -12,7 +12,7 @@ import type {
   TaskStatus,
   TaskToolClass,
   TaskTrigger,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 任务的纯派生逻辑：阶段归属、分组、可归档判断、文案键、时间格式化。

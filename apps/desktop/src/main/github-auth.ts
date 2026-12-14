@@ -1,6 +1,6 @@
 import { shell } from "electron";
 
-import type { DeviceCodeInfo, GitHubUser } from "@zen/shared";
+import type { DeviceCodeInfo, GitHubUser } from "@vela/shared";
 
 import { decryptSecret, encryptSecret, isByteSafeHeader } from "./secret";
 

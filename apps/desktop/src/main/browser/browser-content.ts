@@ -8,7 +8,7 @@ import {
   formatExtractForPrompt,
   formatPerformanceForPrompt,
   formatSnapshotForPrompt,
-} from "@zen/tools-browser";
+} from "@vela/tools-browser";
 
 import { screenshotCacheDir } from "../cache-ipc";
 import { zenCacheRoot } from "../zen-dir";
@@ -22,7 +22,7 @@ import type {
   BrowserPerformanceMetrics,
   BrowserScreenshotResult,
   BrowserSnapshot,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { canCaptureSurface, delay, screenshotFailureMessage, withTimeout } from "./browser-utils";
 import { BrowserCdpClient } from "./browser-cdp";

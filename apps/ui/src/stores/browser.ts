@@ -15,8 +15,8 @@ import type {
   BrowserStatus,
   BrowserViewBounds,
   StoredPasswordEntry,
-} from "@zen/shared";
-import { DEFAULT_BROWSER_SETTINGS } from "@zen/shared";
+} from "@vela/shared";
+import { DEFAULT_BROWSER_SETTINGS } from "@vela/shared";
 import { useChatStore } from "@/stores/chat";
 import { createBrowserHistory, loadSessionHistory, saveHistory } from "@/stores/browser-history";
 import { buildPageContextText, emptyStatus, normalizeBrowserUrl } from "@/stores/browser-utils";
@@ -172,7 +172,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 面板里重新显示被隐藏的视图（复用现有 setVisible 通道），随后按当前布局重推几何 */
   async function showView(): Promise<void> {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.setVisible) {
       return;
     }
@@ -268,7 +268,7 @@ export const useBrowserStore = defineStore("browser", () => {
     scopeStatus = undefined;
     status.value = emptyStatus();
     annotating.value = false;
-    window.zen?.browser?.setScope?.(workspaceId);
+    window.vela?.browser?.setScope?.(workspaceId);
     if (useRightPanelStore().hasKind("browser")) {
       // 切换 IPC 生效前，队列里还可能有旧工作区广播。
       const snapshot = syncStatus();
@@ -283,7 +283,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   function bindEvents() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.browser) {
       panelNote.value = i18n.global.t("app.browser.ipcNotReadyFull");
       return () => undefined;
@@ -365,7 +365,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function syncStatus() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.status) {
       return false;
     }
@@ -382,7 +382,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function ensureRunning() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       panelNote.value = i18n.global.t("app.browser.ipcNotReady");
       return status.value;
@@ -407,7 +407,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function syncBounds(rect: DOMRect | null, visible: boolean) {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       viewRect.value = null;
       return;
@@ -454,7 +454,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function navigateTo(raw: string, updateAddress: boolean) {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       panelNote.value = i18n.global.t("app.browser.ipcNotReady");
       return;
@@ -537,7 +537,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 地址栏聚焦时把焦点从 WebContentsView 抢回渲染进程，保证能输入 */
   async function focusHostInput() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (zen?.focusHost) {
       await zen.focusHost();
     }
@@ -548,7 +548,7 @@ export const useBrowserStore = defineStore("browser", () => {
    * 返回恢复函数（弹窗关闭后调用，按当前布局重新显示并对齐 bounds）。
    */
   async function beginFileDialog(): Promise<() => Promise<void>> {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen || !isRunning.value || showHome.value) {
       return async () => undefined;
     }
@@ -574,7 +574,7 @@ export const useBrowserStore = defineStore("browser", () => {
       rescuedKey = "";
       return;
     }
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.setVisible || showHome.value || !status.value.url) {
       return;
     }
@@ -607,7 +607,7 @@ export const useBrowserStore = defineStore("browser", () => {
   function beginOverlay(): void {
     overlayDepth.value += 1;
     if (overlayDepth.value === 1) {
-      void window.zen?.browser?.setBounds(null, false);
+      void window.vela?.browser?.setBounds(null, false);
     }
   }
 
@@ -631,7 +631,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function navigateHistory(action: "goBack" | "goForward" | "reload", ignoreCache = false) {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     const canRecover = action === "reload" && Boolean(status.value.url) && !showHome.value;
     if (!zen || (!isRunning.value && !canRecover) || opening.value) {
       return;
@@ -655,7 +655,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function openInSystemBrowser() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     const target = navigationFailure.value?.url || pageUrl.value || urlInput.value;
     if (!zen || !target) {
       return;
@@ -671,7 +671,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function startAnnotate() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       return;
     }
@@ -691,7 +691,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function stopAnnotate() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       return;
     }
@@ -702,7 +702,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function takeScreenshot() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen || showHome.value) {
       panelNote.value = i18n.global.t("app.browser.openPageBeforeScreenshot");
       return;
@@ -728,7 +728,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function captureConsole() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       return;
     }
@@ -737,7 +737,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function captureSnapshot() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       return;
     }
@@ -750,7 +750,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function captureExtract() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       return;
     }
@@ -847,7 +847,7 @@ export const useBrowserStore = defineStore("browser", () => {
     sourceId: BrowserImportSourceId,
     kinds: { bookmarks?: boolean; history?: boolean },
   ): Promise<{ ok: boolean; bookmarks?: number; history?: number; error?: string }> {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
@@ -874,7 +874,7 @@ export const useBrowserStore = defineStore("browser", () => {
   const passwords = ref<StoredPasswordEntry[]>([]);
 
   async function loadPasswords() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.listPasswords) {
       return;
     }
@@ -883,7 +883,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 导入密码 CSV（主进程弹文件框）；成功后刷新列表 */
   async function importPasswordsCsv(): Promise<{ ok: boolean; imported?: number; skipped?: number; canceled?: boolean; error?: string }> {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.importPasswordsCsv) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
@@ -896,7 +896,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 从本机浏览器的可读密码库导入，结果仍由 Zen 加密库保存。 */
   async function importPasswordsFromSource(sourceId: BrowserImportSourceId) {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.importPasswordsFromSource) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
@@ -906,7 +906,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function fillPassword(id: string): Promise<BrowserActionResult & { filled?: boolean }> {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.fillPassword) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
@@ -915,7 +915,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 取单条明文密码（复制到剪贴板用） */
   async function revealPassword(id: string): Promise<string | null> {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.revealPassword) {
       return null;
     }
@@ -923,7 +923,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function removePassword(id: string) {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.removePassword) {
       return;
     }
@@ -932,7 +932,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   async function clearPasswords() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.clearPasswords) {
       return;
     }
@@ -958,7 +958,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 读取浏览器设置（面板设置弹层打开时调用） */
   async function loadBrowserSettingsState() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.getSettings) {
       return;
     }
@@ -967,7 +967,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 保存浏览器设置（UA / 缩放），主进程落盘并即时生效 */
   async function updateBrowserSettings(partial: Partial<BrowserSettings>) {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.setSettings) {
       return;
     }
@@ -976,7 +976,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 进入画中画悬浮窗（off/hidden → floating） */
   async function enterPip() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.pipEnter) {
       return;
     }
@@ -986,7 +986,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 退出画中画：视图放回浏览器面板（floating/hidden → off，随后面板 bounds 推送接管） */
   async function exitPip() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.pipExit) {
       return;
     }
@@ -998,7 +998,7 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 关闭画中画悬浮窗（页面转入后台运行，面板暂不接管） */
   async function hidePip() {
-    const zen = window.zen?.browser;
+    const zen = window.vela?.browser;
     if (!zen?.pipHide) {
       return;
     }

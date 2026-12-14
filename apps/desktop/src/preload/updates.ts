@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { UpdateStatusInfo } from "@zen/shared";
+import type { UpdateStatusInfo } from "@vela/shared";
 
 export const updatesApi = {
   updates: {

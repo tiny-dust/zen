@@ -1,6 +1,6 @@
 import { git } from "./git-exec";
 
-import type { GitStashEntry, GitSyncResult } from "@zen/shared";
+import type { GitStashEntry, GitSyncResult } from "@vela/shared";
 
 /** 分支/ref 名校验：非空、无空白与 git 特殊字符、不以 - 开头（防被当旗标解析注入）。
  *  与 git-ipc-write 的 create-branch 同口径，本地/远程分支名（origin/feature-x）均通过 */

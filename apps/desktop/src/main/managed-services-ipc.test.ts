@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import type { ManagedServiceDefinition } from "@vela/shared";
 
 const state = vi.hoisted(() => ({
   definitions: [] as ManagedServiceDefinition[], roots: [] as string[], calls: 0, databaseOpens: 0,
@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   automatic: [] as { sessionId: string; target: string }[], automaticReads: 0, signals: 0,
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (channel: string, handler: (...args: any[]) => any) => state.handlers.set(channel, handler) } }));
-vi.mock("./workspace-db", () => ({ getSession: (id: string) => ["session-A", "session-B"].includes(id) ? { session: { workspaceId: "workspace-A" } } : undefined }));
+vi.mock("./workspace-db", () => ({ getSessionRecord: (id: string) => ["session-A", "session-B"].includes(id) ? { workspaceId: "workspace-A" } : undefined }));
 vi.mock("./model-db-connection", () => ({ getDb: () => { state.databaseOpens++; return { prepare: () => ({ get: () => ({ path: state.roots[0] }) }) }; } }));
 vi.mock("./workspace-auto-isolation", () => ({ getAutomaticWorkspaceStates: () => { state.automaticReads++; return state.automatic; } }));
 vi.mock("./workspace-workcopies", () => ({ workspaceExecutionRoots: async () => state.roots }));
@@ -50,6 +50,19 @@ describe("managed service host scope", () => {
     expect((await bridge.acquire("local")).ok).toBe(true); expect(state.calls).toBe(1);
     expect(await createManagedServiceBridge("missing").list()).toMatchObject({ ok: false, code: "not-found" });
   });
+  it("scopes manual launches to the selected session and its own workspace", async () => {
+    state.definitions = [recipe("local"), recipe("foreign", "workspace-B")];
+    const { registerManagedServicesIpc } = await import("./managed-services-ipc");
+    registerManagedServicesIpc(() => undefined);
+    const acquire = state.handlers.get("managed-services:acquire")!;
+    const request = { definitionId: "local", sessionId: "session-A", consumerId: "session-A" };
+    expect(await acquire(undefined, { ...request, definitionId: "foreign" })).toMatchObject({ ok: false });
+    expect(await acquire(undefined, { ...request, consumerId: "session-B" })).toMatchObject({ ok: false });
+    expect(await acquire(undefined, { ...request, sessionId: "missing", consumerId: "missing" })).toMatchObject({ ok: false });
+    expect(state.calls).toBe(0);
+    expect(await acquire(undefined, request)).toMatchObject({ ok: true, value: { status: "ready" } });
+    expect(state.calls).toBe(1);
+  });
   it("permits registered aggregate roots and rejects arbitrary service roots", async () => {
     const { registerManagedServicesIpc } = await import("./managed-services-ipc"); registerManagedServicesIpc(() => undefined);
     const save = state.handlers.get("managed-services:save")!;
@@ -60,6 +73,26 @@ describe("managed service host scope", () => {
 
 
 describe("ordinary dev command service handoff", () => {
+  it("reuses a workspace launch from an Agent until its project fingerprint changes", async () => {
+    const cwd = state.roots[0]!;
+    await mkdir(join(cwd, ".git"));
+    const manifest = join(cwd, "package.json");
+    await writeFile(manifest, JSON.stringify({ name: "web", scripts: { dev: "vite --port 5173" }, devDependencies: { vite: "7" } }));
+    const { scanWorkspaceProjects } = await import("./workspace-project-plugins");
+    const [project] = await scanWorkspaceProjects(cwd, cwd);
+    const id = "project-service:demo";
+    const command = "npm run dev";
+    state.definitions = [{ ...recipe(id), cwd, command, autoDetected: true, ports: [5173], configurationVersion: project!.fingerprint }];
+    const { getManagedServicesManager, createManagedServiceBridge } = await import("./managed-services-ipc");
+    const launched = await getManagedServicesManager().acquire({ definitionId: id, consumerId: "session-A" }, "workspace-A");
+    if (!launched.ok) throw new Error(launched.error);
+    const bridge = createManagedServiceBridge("session-B");
+    expect(await bridge.tryAcquireCommand({ command, cwd })).toMatchObject({ ok: true, value: { id: launched.value.id } });
+    await writeFile(manifest, JSON.stringify({ name: "web", scripts: { dev: "vite --port 5174" }, devDependencies: { vite: "7" } }));
+    expect(await bridge.tryAcquireCommand({ command, cwd })).toMatchObject({ ok: false, code: "conflict" });
+    expect(state.calls).toBe(1);
+  });
+
   it("registers one bounded dev script and reuses it across sessions without stopping on release", async () => {
     await mkdir(join(state.roots[0]!, ".git"));
     await writeFile(join(state.roots[0]!, "package.json"), JSON.stringify({ name: "auth", scripts: { dev: "vite --port 4177" } }));

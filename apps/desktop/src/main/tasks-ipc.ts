@@ -25,7 +25,7 @@ import {
 } from "./tasks/service";
 
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
-import type { Task, TaskJournalEntry, TaskListResult, TaskQueueInfo, TaskAttempt } from "@zen/shared";
+import type { Task, TaskJournalEntry, TaskListResult, TaskQueueInfo, TaskAttempt } from "@vela/shared";
 
 export { shutdownTasks };
 

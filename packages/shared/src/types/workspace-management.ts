@@ -43,6 +43,9 @@ export interface WorkspaceActionResult {
   ok: boolean;
   error?: string;
 }
+export type WorkspaceReconnectResult =
+  | { ok: true; path: string }
+  | { ok: false; code: "cancelled" | "changed" | "in-use" | "duplicate" | "invalid" };
 /** Declarative detector; manifests are data and never execute code from a workspace. */
 export interface WorkspaceProjectPlugin {
   id: string;
@@ -74,6 +77,14 @@ export interface WorkspaceProjectScan {
   truncated: boolean;
   scannedDirectories: number;
 }
+/** Display-only snapshot. No process arguments, leases or authorization to control the listener. */
+export interface WorkspaceLocalService {
+  projectPath: string;
+  ports: number[];
+  pids: number[];
+  /** A catalog command, only when the observed entry point identifies one script. */
+  command?: string;
+}
 /** A workspace-wide display arrangement; paths are relative to the workspace root. */
 export interface WorkspaceProjectGroup {
   id: string;
@@ -89,6 +100,7 @@ export interface WorkspaceProjectOrganization {
   groups: WorkspaceProjectGroup[];
   pinnedProjectPaths: string[];
   otherCollapsed: boolean;
+  otherCollapseSetByUser?: boolean;
 }
 export type SaveProjectOrganizationResult =
   | { ok: true; value: WorkspaceProjectOrganization }
@@ -138,11 +150,15 @@ export interface SessionRepositoryActionResult extends WorkspaceActionResult {
   aiNote?: string;
 }
 export interface WorkspaceManagementApi {
+  /** Validate the saved binding before mounting panels that read the filesystem. */
+  directory?(workspaceId: string): Promise<string>;
+  reconnect?(workspaceId: string, expectedPath: string): Promise<WorkspaceReconnectResult>;
   projectOrganization(workspaceId: string): Promise<WorkspaceProjectOrganization>;
   saveProjectOrganization(workspaceId: string, organization: WorkspaceProjectOrganization): Promise<SaveProjectOrganizationResult>;
   onProjectOrganizationChange(handler: (workspaceId: string) => void): () => void;
   launchProjectCommand(request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult>;
   projects(workspaceId: string): Promise<WorkspaceProjectScan>;
+  localServices?(workspaceId: string): Promise<WorkspaceLocalService[]>;
   projectPlugins(): Promise<WorkspaceProjectPlugin[]>;
   installProjectPlugin(plugin: WorkspaceProjectPlugin): Promise<WorkspaceActionResult>;
   removeProjectPlugin(id: string): Promise<WorkspaceActionResult>;

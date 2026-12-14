@@ -18,7 +18,7 @@ import type {
   FetchModelsResult,
   ProviderModel,
   ProviderProtocol,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 仅用于「新增供应商」；编辑已有供应商走 ProviderDetail */
 const props = withDefaults(defineProps<{ codexPreset?: boolean }>(), {

@@ -1,6 +1,6 @@
 import { readFile, readdir, realpath, lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import type { ManagedServiceDefinition, ManagedServiceInstance } from "@zen/shared";
+import type { ManagedServiceDefinition, ManagedServiceInstance } from "@vela/shared";
 
 /** Recipes stay single commands. Process arguments are inspected locally and never logged. */
 export function managedServiceCommandWords(command: string): string[] | null {

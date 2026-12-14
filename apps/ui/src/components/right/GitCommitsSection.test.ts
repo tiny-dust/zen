@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import GitCommitsSection from "./GitCommitsSection.vue";
 import { useGitStore } from "@/stores/git";
 
-import type { GitLogEntry } from "@zen/shared";
+import type { GitLogEntry } from "@vela/shared";
 
 const DAY = 24 * 60 * 60 * 1000;
 

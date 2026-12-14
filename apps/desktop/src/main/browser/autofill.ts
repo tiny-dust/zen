@@ -1,4 +1,4 @@
-import type { StoredPasswordEntry } from "@zen/shared";
+import type { StoredPasswordEntry } from "@vela/shared";
 
 interface FillPayload {
   expectedUrl: string;

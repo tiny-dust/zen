@@ -10,7 +10,7 @@ import { useChatStore } from "@/stores/chat";
 import { useSkillPanelsStore } from "@/stores/skill-panels";
 import { useSkillUsageStore } from "@/stores/skill-usage";
 
-import type { SkillPanelInfo, SkillPanelMetrics } from "@zen/shared";
+import type { SkillPanelInfo, SkillPanelMetrics } from "@vela/shared";
 
 /**
  * 技能面板宿主：技能目录里放了 panel.json 就到这里渲染。

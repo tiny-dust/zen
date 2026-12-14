@@ -24,7 +24,7 @@ function stubZen(overrides: Record<string, unknown> = {}) {
     openWith: vi.fn(),
     ...overrides,
   };
-  (window as { zen?: unknown }).zen = { shell };
+  (window as { vela?: unknown }).vela = { shell };
   return shell;
 }
 
@@ -50,7 +50,7 @@ function clickMenuItem(index: number) {
 
 afterEach(() => {
   document.body.innerHTML = "";
-  delete (window as { zen?: unknown }).zen;
+  delete (window as { vela?: unknown }).vela;
 });
 
 describe("FileContextMenu", () => {

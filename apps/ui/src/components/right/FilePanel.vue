@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconRefresh as RefreshCw, IconDeviceFloppy as Save } from "@tabler/icons-vue";
+import { IconRefresh as RefreshCw, IconDeviceFloppy as Save, IconSearch, IconX } from "@tabler/icons-vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -17,6 +17,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import FileRenameDialog from "@/components/right/FileRenameDialog.vue";
 import FileTreeNode from "@/components/right/FileTreeNode.vue";
 import FileViewer from "@/components/right/FileViewer.vue";
+import SessionChangesSection from "@/components/session/SessionChangesSection.vue";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Button } from "@/components/ui/button";
@@ -29,9 +30,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { classifyPathRef } from "@/lib/path-ref";
+import { workspaceErrorMessage } from "@/lib/workspace-errors";
 import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
+import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useSessionWorktreeStore } from "@/stores/session-worktree";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -45,7 +48,7 @@ import {
   remapSetAfterRename,
 } from "./file-tree-ops";
 
-import type { WorkspaceFile } from "@zen/shared";
+import type { WorkspaceFile } from "@vela/shared";
 import type { FileTreeNode as FileNode } from "@/components/right/panel-nodes";
 import type { FileTreeAction } from "./file-tree-ops";
 
@@ -54,16 +57,24 @@ const workspaceStore = useWorkspaceStore();
 const chatStore = useChatStore();
 const worktreeStore = useSessionWorktreeStore();
 const rightPanel = useRightPanelStore();
+const layout = useLayoutStore();
 const files = ref<WorkspaceFile[]>([]);
 const loading = ref(false);
+const readError = ref("");
+let requestId = 0;
 const selected = ref("");
 /** 消息流行号锚点（:12 / #L12）拆出的定位行 */
 const selectedLine = ref<number | undefined>(undefined);
 const expanded = ref(new Set<string>([""]));
 const query = ref("");
+const filtering = computed(() => !!query.value.trim());
+const filteredFolders = ref(new Set<string>());
 const viewerRef = ref<InstanceType<typeof FileViewer> | null>(null);
 const viewerDirty = ref(false);
 const viewerSaving = ref(false);
+const confirmRevert = ref(false);
+const stacked = computed(() => layout.rightWidth < 600);
+const showChanges = computed(() => !selected.value && !layout.infoOpen && !!workspaceStore.pathOf(chatStore.sessionWorkspaceId));
 
 /** 树/预览分割比例（%）：由 Resizable 的 min/max 负责钳制，这里只跟随 */
 const splitPct = ref(42);
@@ -71,7 +82,7 @@ const SPLIT_MIN = 18;
 const SPLIT_MAX = 66;
 
 function onSplitResize(size: number) {
-  splitPct.value = size;
+  if (size >= SPLIT_MIN && size <= SPLIT_MAX) splitPct.value = size;
 }
 
 /**
@@ -80,24 +91,40 @@ function onSplitResize(size: number) {
  */
 watch(
   () => chatStore.sessionId,
-  (id) => { if (id) void worktreeStore.load(id).catch(() => undefined); },
+  (id) => {
+    if (id && !worktreeStore.rootStateBySession[id]) void worktreeStore.load(id).catch(() => undefined);
+  },
   { immediate: true },
 );
 const treeRoot = computed(() => pickPanelRoot(
   worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)),
   "",
 ));
-const fileCount = computed(() => files.value.filter((item) => !item.isDir).length);
+const matches = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return q ? files.value.filter(item => !item.isDir && item.path.toLowerCase().includes(q)) : files.value;
+});
+const fileCount = computed(() => matches.value.filter(item => !item.isDir).length);
+// Filtering opens matching paths without changing the user's original tree.
+watch(matches, items => {
+  const folders = new Set<string>();
+  if (filtering.value) {
+    for (const item of items) {
+      let dir = parentDirPath(item.path);
+      while (dir && !folders.has(dir)) {
+        folders.add(dir);
+        dir = parentDirPath(dir);
+      }
+    }
+  }
+  filteredFolders.value = folders;
+});
+const visibleFolders = computed(() => filtering.value ? filteredFolders.value : expanded.value);
 
 const tree = computed<FileNode[]>(() => {
   const root: FileNode = { name: "", path: "", isDir: true, children: [] };
   const map = new Map<string, FileNode>([["", root]]);
-  const q = query.value.trim().toLowerCase();
-  const source = q
-    ? files.value.filter((item) => !item.isDir && item.path.toLowerCase().includes(q))
-    : files.value;
-
-  for (const file of source) {
+  for (const file of matches.value) {
     const parts = file.path.split("/");
     let parent = root;
     let acc = "";
@@ -131,23 +158,29 @@ function sortNodes(nodes: FileNode[]) {
 }
 
 async function reload() {
+  // Revalidating a live root temporarily clears it and would discard the open editor.
+  if (treeRoot.value) return load();
   await worktreeStore.load(chatStore.sessionId).catch(() => undefined);
-  await load();
 }
 
 async function load() {
-  const zen = window.zen;
+  const request = ++requestId;
+  readError.value = "";
+  const zen = window.vela;
   const root = treeRoot.value;
-  if (!zen || !root) {
+  if (!zen?.workspace?.listFiles || !root) {
     files.value = [];
+    loading.value = false;
     return;
   }
   loading.value = true;
   try {
     const found = await zen.workspace.listFiles(root);
-    if (treeRoot.value === root) files.value = found;
+    if (request === requestId) files.value = found;
+  } catch (error) {
+    if (request === requestId) readError.value = workspaceErrorMessage(error);
   } finally {
-    if (treeRoot.value === root) loading.value = false;
+    if (request === requestId) loading.value = false;
   }
 }
 
@@ -183,6 +216,7 @@ function openHtmlInBrowser(refPath: string): boolean {
 
 function toggle(node: FileNode) {
   if (!node.isDir) {
+    if (node.path === selected.value || !canLeaveEditor()) return;
     if (isHtmlRefPath(node.path) && openHtmlInBrowser(node.path)) {
       return;
     }
@@ -190,13 +224,21 @@ function toggle(node: FileNode) {
     selectedLine.value = undefined;
     return;
   }
-  const next = new Set(expanded.value);
-  if (next.has(node.path)) {
-    next.delete(node.path);
-  } else {
-    next.add(node.path);
-  }
-  expanded.value = next;
+  const folders = visibleFolders.value;
+  if (folders.has(node.path)) folders.delete(node.path);
+  else folders.add(node.path);
+}
+
+function canLeaveEditor() {
+  if (!viewerDirty.value && !viewerSaving.value) return true;
+  toast.err(t("panels.saveBeforeSwitch"));
+  return false;
+}
+
+function closeViewer() {
+  if (!canLeaveEditor()) return;
+  selected.value = "";
+  selectedLine.value = undefined;
 }
 
 watch(
@@ -204,6 +246,10 @@ watch(
   () => {
     selected.value = "";
     selectedLine.value = undefined;
+    viewerDirty.value = false;
+    viewerSaving.value = false;
+    confirmRevert.value = false;
+    query.value = "";
     files.value = [];
     expanded.value = new Set([""]);
     void load();
@@ -241,18 +287,19 @@ async function saveViewer() {
 }
 
 function revertViewer() {
+  confirmRevert.value = false;
   viewerRef.value?.revert();
   viewerDirty.value = false;
 }
 
 // 消息流点击文件名 → 展开祖先目录并打开该文件；目录引用就地展开不进编辑器
 watch(
-  () => rightPanel.pendingReveal,
-  (raw) => {
-    if (!raw) {
-      return;
-    }
+  [() => rightPanel.pendingReveal, treeRoot],
+  ([raw]) => {
+    if (!raw || worktreeStore.rootStateBySession[chatStore.sessionId] === "loading") return;
     rightPanel.pendingReveal = "";
+    if (!canLeaveEditor()) return;
+    query.value = "";
     const { file, line } = splitLineAnchor(raw);
     let rel = toPosixPath(file);
     if (rel === ".") {
@@ -279,7 +326,7 @@ watch(
     }
     selectedLine.value = line;
     selected.value = rel;
-    if (!files.value.length) {
+    if (!files.value.length && !loading.value) {
       void load();
     }
   },
@@ -298,8 +345,7 @@ const deleteTarget = ref<{ path: string; name: string; isDir: boolean } | null>(
 const deletePending = ref(false);
 
 onMounted(() => {
-  void window.zen?.shell
-    .platformInfo()
+  void window.vela?.shell?.platformInfo?.()
     .then((info) => {
       showInFolderLabel.value = info.showInFolderLabel || showInFolderLabel.value;
     })
@@ -324,7 +370,7 @@ async function copyTextToClipboard(text: string) {
 }
 
 async function openWithSystemApp(node: FileNode) {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) {
     return;
   }
@@ -335,7 +381,7 @@ async function openWithSystemApp(node: FileNode) {
 }
 
 async function revealInFolder(node: FileNode) {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) {
     return;
   }
@@ -346,7 +392,7 @@ async function revealInFolder(node: FileNode) {
 }
 
 async function pasteInto(destDirRel: string) {
-  const zen = window.zen;
+  const zen = window.vela;
   const buffer = copyBuffer.value;
   const root = treeRoot.value;
   if (!zen || !buffer || !root) {
@@ -402,7 +448,7 @@ function onTreeAction(action: FileTreeAction, node: FileNode) {
 }
 
 async function confirmRename(newName: string) {
-  const zen = window.zen;
+  const zen = window.vela;
   const target = renameTarget.value;
   const root = treeRoot.value;
   if (!zen || !target || !root) {
@@ -427,7 +473,7 @@ async function confirmRename(newName: string) {
 }
 
 async function confirmDelete() {
-  const zen = window.zen;
+  const zen = window.vela;
   const target = deleteTarget.value;
   const root = treeRoot.value;
   if (!zen || !target || !root) {
@@ -450,44 +496,52 @@ async function confirmDelete() {
 </script>
 
 <template>
-  <ResizablePanelGroup direction="horizontal" class="min-h-0 flex-1">
+  <ResizablePanelGroup :direction="stacked ? 'vertical' : 'horizontal'" class="min-h-0 flex-1">
     <ResizablePanel
       :order="1"
-      :default-size="splitPct"
       :min-size="SPLIT_MIN"
-      :max-size="SPLIT_MAX"
-      class="min-w-[140px] overflow-hidden"
+      class="overflow-hidden"
       @resize="onSplitResize"
     >
-      <div class="flex min-h-0 flex-col gap-1.5 pr-1">
+      <div class="flex min-h-0 flex-1 flex-col gap-2">
       <div class="flex flex-none items-center gap-1">
         <span
-          class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]"
+          class="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--color-txt-strong)]"
         >
           {{ t("panels.workspaceFiles") }}
         </span>
-        <span class="flex-none text-[10px] text-[var(--color-dim)]">{{ fileCount }}</span>
+        <span class="flex-none text-[12px] tabular-nums text-[var(--color-mut)]">{{ fileCount }}</span>
         <Button
           variant="ghost"
           size="icon-xs"
           :aria-label="t('panels.refreshFileList')"
           :title="t('panels.refresh')"
+          :disabled="loading"
           @click="reload"
         >
           <RefreshCw :class="loading ? 'animate-spin' : ''" />
         </Button>
       </div>
-      <Input
-        v-model="query"
-        variant="ghost"
-        class="h-7 w-full flex-none rounded-md border border-[var(--color-line)] bg-[var(--color-input-bg)] px-2 text-[12px] md:text-[12px] text-[var(--color-txt-strong)] outline-none placeholder:text-[var(--color-composer-placeholder)] focus-visible:border-ring"
-        :placeholder="t('panels.filterFiles')"
-      />
+      <label class="relative block flex-none">
+        <IconSearch class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-mut)]" aria-hidden="true" />
+        <Input
+          v-model="query"
+          type="search"
+          class="h-8 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] pl-8 text-[12px] md:text-[12px]"
+          :placeholder="t('panels.filterFiles')"
+          :aria-label="t('panels.filterFiles')"
+          @keydown.esc.stop="query = ''"
+        />
+      </label>
       <ContextMenu>
         <!-- 树空白处右键 = 粘贴到工作区根（无缓冲时禁用）；行内右键由 FileTreeNode 自带菜单处理 -->
         <ContextMenuTrigger as-child>
           <div class="flex min-h-0 flex-1 flex-col">
-            <p v-if="worktreeStore.rootError(chatStore.sessionId)" class="m-0 px-1 text-[12px] text-[var(--color-err)]" role="alert">{{ worktreeStore.rootError(chatStore.sessionId) }}</p>
+            <p v-if="worktreeStore.rootStateBySession[chatStore.sessionId] === 'loading'" class="m-0 px-1 text-[12px] text-[var(--color-mut)]" role="status">{{ t("workspaceManagement.resolvingRoot") }}</p>
+            <p v-else-if="worktreeStore.rootError(chatStore.sessionId) || readError" class="m-0 px-1 text-[12px] text-[var(--color-mut)] [overflow-wrap:anywhere]" role="status">
+              {{ readError || workspaceErrorMessage(worktreeStore.rootError(chatStore.sessionId)) }}
+              <Button variant="outline" size="xs" @click="reload">{{ t("sessionEnvironment.retry") }}</Button>
+            </p>
             <p v-else-if="!treeRoot" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
               {{ t("panels.workspaceUnbound") }}
             </p>
@@ -505,7 +559,7 @@ async function confirmDelete() {
                 v-for="node in tree"
                 :key="node.path"
                 :node="node"
-                :expanded="expanded"
+                :expanded="visibleFolders"
                 :selected="selected"
                 :can-paste="!!copyBuffer"
                 :show-in-folder-label="showInFolderLabel || t('panels.showInFolder')"
@@ -524,11 +578,11 @@ async function confirmDelete() {
       </div>
     </ResizablePanel>
 
-    <ResizableHandle />
+    <ResizableHandle v-if="selected" />
 
-    <ResizablePanel :order="2" class="min-w-0 overflow-hidden">
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col pl-1">
-      <div v-if="selected" class="flex flex-none items-center gap-1 pb-1">
+    <ResizablePanel v-if="selected" :order="2" :default-size="100 - splitPct" :min-size="100 - SPLIT_MAX" class="min-w-0 overflow-hidden">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div class="flex flex-none items-center gap-1 pb-1">
         <FileLabel
           :path="selected"
           :root="treeRoot ?? ''"
@@ -540,7 +594,7 @@ async function confirmDelete() {
             size="sm"
             class="h-6 px-1.5 text-[11px]"
             :disabled="viewerSaving"
-            @click="revertViewer"
+            @click="confirmRevert = true"
           >
             {{ t("panels.discard") }}
           </Button>
@@ -553,16 +607,12 @@ async function confirmDelete() {
             <Save :size="12" data-icon="inline-start" />{{ t("panels.save") }}
           </Button>
         </template>
+        <Button v-else variant="ghost" size="icon-xs" :aria-label="t('panels.closePreview')" :title="t('panels.closePreview')" @click="closeViewer">
+          <IconX class="size-3.5" />
+        </Button>
       </div>
       <div
-        v-if="!selected"
-        class="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--color-dim)]"
-      >
-        <FeatureIcon name="file" class="size-5" />
-        <p class="m-0 text-[12px]">{{ t("panels.selectFileHint") }}</p>
-      </div>
-      <div
-        v-else-if="selectedIsDir"
+        v-if="selectedIsDir"
         class="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--color-dim)]"
       >
         <FeatureIcon name="project" class="size-5" />
@@ -584,6 +634,15 @@ async function confirmDelete() {
       </div>
     </ResizablePanel>
 
+    <ConfirmDialog
+      :open="confirmRevert"
+      :title="t('panels.discardFileTitle', { path: selected })"
+      :description="t('panels.discardEdits')"
+      :confirm-label="t('panels.discard')"
+      :pending="viewerSaving"
+      @update:open="confirmRevert = $event"
+      @confirm="revertViewer"
+    />
     <FileRenameDialog
       :open="!!renameTarget"
       :name="renameTarget?.name ?? ''"
@@ -609,4 +668,5 @@ async function confirmDelete() {
       @confirm="confirmDelete"
     />
   </ResizablePanelGroup>
+  <SessionChangesSection v-if="showChanges" class="mt-2 max-h-[36%] shrink-0 overflow-y-auto border-t border-[var(--color-line)] pt-2" />
 </template>

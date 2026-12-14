@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 
 import CollapsedSessionPeek from "./CollapsedSessionPeek.vue";
 
-import type { WorkspaceGroup } from "@zen/shared";
+import type { WorkspaceGroup } from "@vela/shared";
 
 const GROUPS: WorkspaceGroup[] = [
   {
@@ -55,7 +55,7 @@ describe("收起侧栏的会话浮层", () => {
     localStorage.clear();
     const store = useWorkspaceStore();
     store.groups = GROUPS;
-    (window as unknown as { zen: unknown }).zen = {
+    (window as unknown as { vela: unknown }).vela = {
       session: { open: async () => ({ session: {}, messages: [] }) },
     };
   });

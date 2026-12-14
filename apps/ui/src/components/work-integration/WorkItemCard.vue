@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { isUpstreamInactive, upstreamInactiveStatusOf, upstreamStatusOf } from "@/components/work-integration/upstream";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
 
-import type { WorkItem } from "@zen/shared";
+import type { WorkItem } from "@vela/shared";
 
 /**
  * 单条任务卡片：全部 Tab 平铺与状态 Tab 的折叠分区共用一份。

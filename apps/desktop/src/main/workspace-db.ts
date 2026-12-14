@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 
-import type { ModelMessage, PersistedModelHistory } from "@zen/agent-core";
-import { decodeChatMessageMeta, encodeChatMessageMeta, isCliRuntimeId, normalizeSessionGoal, normalizeSessionMode, uuidv7 } from "@zen/shared";
+import type { ModelMessage, PersistedModelHistory } from "@vela/agent-core";
+import { decodeChatMessageMeta, encodeChatMessageMeta, isCliRuntimeId, normalizeSessionGoal, normalizeSessionMode, uuidv7 } from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 
-import type { ChatMessage, CliSessionBindingState, SessionCliBinding, SessionCliBindingMap, SessionGoal, SessionGoalRuntime, SessionMode, SessionRecord, TaskItem, Workspace, WorkspaceGroup } from "@zen/shared";
+import type { ChatMessage, CliSessionBindingState, SessionCliBinding, SessionCliBindingMap, SessionGoal, SessionGoalRuntime, SessionMode, SessionRecord, TaskItem, Workspace, WorkspaceGroup } from "@vela/shared";
 
 interface WorkspaceRow {
   id: string;
@@ -362,6 +362,23 @@ export function getWorkspace(id: string | null | undefined): Workspace | undefin
   return row ? toWorkspace(row) : undefined;
 }
 
+/** A workspace directory is shared by archived and side chats too. Read no chat contents. */
+export function workspaceReconnectScope(id: string) {
+  const db = getDb();
+  const paths = db.prepare("SELECT path FROM workspaces WHERE id <> ? AND path IS NOT NULL").pluck().all(id) as string[];
+  const sessionIds = db.prepare("SELECT id FROM chat_sessions WHERE workspace_id = ?").pluck().all(id) as string[];
+  return { paths, sessionIds };
+}
+
+/** Compare-and-swap after the user finishes choosing a replacement folder. */
+export function replaceWorkspacePath(id: string, expectedPath: string, path: string): boolean {
+  return getDb().prepare(`
+    UPDATE workspaces SET path = ?
+    WHERE id = ? AND kind = 'workspace' AND path = ?
+      AND NOT EXISTS (SELECT 1 FROM workspaces WHERE path = ?)
+  `).run(path, id, expectedPath, path).changes === 1;
+}
+
 export function createSession(workspaceId: string | null, id?: string): SessionRecord {
   const db = getDb();
   const effective = workspaceId && getWorkspace(workspaceId) ? workspaceId : null;
@@ -676,6 +693,14 @@ export function recordGoalUsage(id: string, goalText: string, inputTokens: numbe
   ).run(id, goalText, added);
 }
 
+/** 服务与工作区只读归属信息，无需为每次操作解析整段消息。 */
+export function getSessionRecord(id: string): SessionRecord | undefined {
+  const row = getDb()
+    .prepare(`SELECT * FROM chat_sessions WHERE id = ? AND ${ownerSql()}`)
+    .get(id, ...ownerParams()) as SessionRow | undefined;
+  return row ? toSession(row) : undefined;
+}
+
 export function getSession(id: string):
   | {
       session: SessionRecord;
@@ -683,21 +708,15 @@ export function getSession(id: string):
       taskLists: Array<{ version: number; items: TaskItem[]; createdAt: number }>;
     }
   | undefined {
-  const db = getDb();
-  // 归属校验：非本人（或未登录时的非无主）会话一律视为不存在
-  const row = db
-    .prepare(`SELECT * FROM chat_sessions WHERE id = ? AND ${ownerSql()}`)
-    .get(id, ...ownerParams()) as SessionRow | undefined;
-  if (!row) {
-    return undefined;
-  }
+  const session = getSessionRecord(id);
+  if (!session) return undefined;
   // created_at 毫秒级同值常见（用户消息与助手消息同毫秒落库），必须用 rowid 兜底
   // 保证读取顺序稳定 = 插入顺序，否则切换会话时消息顺序错乱、看起来像内容丢失
-  const messages = db
+  const messages = getDb()
     .prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC")
     .all(id) as MessageRow[];
   return {
-    session: toSession(row),
+    session,
     messages: messages.map(toMessage),
     taskLists: loadTaskLists(id),
   };

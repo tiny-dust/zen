@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import type { TerminalFontSettings, TerminalShellInfo } from "@zen/shared";
+import type { TerminalFontSettings, TerminalShellInfo } from "@vela/shared";
 
 export function createTerminalToolPlaceholder(): string {
   return "terminal";

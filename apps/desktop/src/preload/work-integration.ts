@@ -17,7 +17,7 @@ import type {
   WorkMemorySaveResult,
   WorkProjectListResult,
   WorkSchedule,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 渲染层要用 WorkSchedule 组表单时直接从 preload 取类型，不必再引 shared */
 export type { WorkSchedule };

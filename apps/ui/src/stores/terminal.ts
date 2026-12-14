@@ -6,7 +6,7 @@ import type {
   TerminalFontSettings,
   TerminalSessionInfo,
   TerminalShellInfo,
-} from "@zen/shared";
+} from "@vela/shared";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
 import { createSessionBuckets } from "@/stores/session-buckets";
@@ -231,7 +231,7 @@ export const useTerminalStore = defineStore("terminal", () => {
    * 返回的清理函数保留兼容旧调用方，但不真正解绑，避免面板收起后丢事件。
    */
   function bindEvents() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.terminal || eventsUnbind) {
       return () => undefined;
     }
@@ -271,19 +271,19 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   async function loadShell() {
-    if (!window.zen?.terminal) {
+    if (!window.vela?.terminal) {
       return;
     }
-    shellInfo.value = await window.zen.terminal.shell();
+    shellInfo.value = await window.vela.terminal.shell();
   }
 
   /** 读取系统终端字体（VS Code / iTerm / Terminal.app），并带 Nerd Font 回退 */
   async function loadFont() {
-    if (!window.zen?.terminal?.font) {
+    if (!window.vela?.terminal?.font) {
       return;
     }
     try {
-      const result = await window.zen.terminal.font();
+      const result = await window.vela.terminal.font();
       if (result?.fontFamily) {
         fontInfo.value = result;
       }
@@ -302,7 +302,7 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   async function doStart(cwd?: string, cols = 80, rows = 24) {
-    if (!window.zen?.terminal) {
+    if (!window.vela?.terminal) {
       error.value = i18n.global.t("app.terminal.ipcUnavailable");
       return;
     }
@@ -311,12 +311,12 @@ export const useTerminalStore = defineStore("terminal", () => {
     const scope = executionScope(workspaceId);
     if (scope.blocked) { error.value = scope.error; return; }
     // Keep start safe even when its caller runs before the App scope watcher.
-    if (typeof window.zen.session?.root === "function") workspaceBuckets.switchTo(scope.key);
+    if (typeof window.vela.session?.root === "function") workspaceBuckets.switchTo(scope.key);
     error.value = "";
     await loadShell();
     await loadFont();
     if (executionScope(workspaceId).key !== scope.key || chat.sessionId !== scope.sessionId || chat.sessionWorkspaceId !== workspaceId) return;
-    const result = await window.zen.terminal.create({
+    const result = await window.vela.terminal.create({
       cwd: cwd || scope.root,
       cols,
       rows,
@@ -328,7 +328,7 @@ export const useTerminalStore = defineStore("terminal", () => {
     }
     if (executionScope(workspaceId).key !== scope.key || chat.sessionId !== scope.sessionId || chat.sessionWorkspaceId !== workspaceId) {
       // A terminal created for a stale directory must never attach to the new scope.
-      await window.zen.terminal.kill(result.session.id);
+      await window.vela.terminal.kill(result.session.id);
       return;
     }
     const created = result.session;
@@ -403,7 +403,7 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   async function write(data: string, id = activeId.value) {
-    if (!window.zen?.terminal || !id) {
+    if (!window.vela?.terminal || !id) {
       return;
     }
     const chat = useChatStore();
@@ -413,20 +413,20 @@ export const useTerminalStore = defineStore("terminal", () => {
       return;
     }
     if (!sessions.value.some((item) => item.id === id)) return;
-    await window.zen.terminal.write(id, data, chat.sessionId || undefined);
+    await window.vela.terminal.write(id, data, chat.sessionId || undefined);
   }
 
   async function resize(cols: number, rows: number, id = activeId.value) {
-    if (!window.zen?.terminal || !id) {
+    if (!window.vela?.terminal || !id) {
       return;
     }
-    await window.zen.terminal.resize(id, cols, rows);
+    await window.vela.terminal.resize(id, cols, rows);
   }
 
   async function restart(cwd?: string) {
     const id = activeId.value;
-    if (id && window.zen?.terminal) {
-      await window.zen.terminal.kill(id);
+    if (id && window.vela?.terminal) {
+      await window.vela.terminal.kill(id);
       sessions.value = sessions.value.filter((item) => item.id !== id);
       buffers.delete(id);
       removeFromPanes(id);
@@ -437,12 +437,12 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   async function close(id: string) {
-    if (!window.zen?.terminal || !id) {
+    if (!window.vela?.terminal || !id) {
       return;
     }
     // 先移除界面再杀进程：主进程忙于跑 Agent 时，kill 的 IPC 可能迟迟不回，
     // 不能让「关闭终端」看起来没生效、甚至把整个面板卡住。
-    void window.zen.terminal.kill(id).catch(() => undefined);
+    void window.vela.terminal.kill(id).catch(() => undefined);
     buffers.delete(id);
     const nextNames = { ...names.value };
     delete nextNames[id];
@@ -485,7 +485,7 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   async function openExternal() {
-    if (!window.zen?.terminal) {
+    if (!window.vela?.terminal) {
       return { ok: false, error: i18n.global.t("app.terminal.ipcUnavailable") };
     }
     const scope = executionScope(useChatStore().sessionWorkspaceId);
@@ -493,7 +493,7 @@ export const useTerminalStore = defineStore("terminal", () => {
       error.value = scope.error;
       return { ok: false, error: scope.error };
     }
-    return window.zen.terminal.openExternal(scope.root);
+    return window.vela.terminal.openExternal(scope.root);
   }
 
   return {

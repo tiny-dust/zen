@@ -1,3 +1,4 @@
+import { readFileSync, readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { i18n } from "@/locales";
@@ -29,6 +30,19 @@ function messagesOf(locale: string): Record<string, unknown> {
 describe("locales/messages", () => {
   beforeEach(() => {
     i18n.global.locale.value = "zh-CN";
+  });
+
+  it("静态翻译引用可在两个语言包中解析，避免两边一起漏词", () => {
+    const keys = ["zh-CN", "en-US"].map((locale) => new Set(flatten(messagesOf(locale))));
+    const missing = new Set<string>();
+    for (const file of readdirSync("src", { recursive: true, encoding: "utf8" })) {
+      if (!/\.(vue|ts)$/.test(file) || /\.test\.|^locales[\\/]/.test(file)) continue;
+      const source = readFileSync(`src/${file}`, "utf8");
+      for (const match of source.matchAll(/\b(?:t|te)\(\s*["'`]([\w-]+(?:\.[\w-]+)+)["'`]\s*[,)]/g)) {
+        if (keys.some((catalog) => !catalog.has(match[1]!))) missing.add(`${file} → ${match[1]}`);
+      }
+    }
+    expect([...missing]).toEqual([]);
   });
 
   it("zh-CN 与 en-US 的键结构完全一致", () => {

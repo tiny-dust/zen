@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import type { ManagedServiceDefinition } from "@vela/shared";
 import type { ManagedServiceObservation } from "./managed-services";
 import { observeExistingManagedService } from "./managed-services-process";
 import { terminateObservedManagedService } from "./managed-services-external-control";

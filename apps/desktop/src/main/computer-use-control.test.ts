@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CuaAppAction, CuaAppState } from "@zen/shared";
+import type { CuaAppAction, CuaAppState } from "@vela/shared";
 import { ComputerUseController } from "./computer-use-control";
 
 const app = { id: "com.example.notes", name: "Notes", pid: 10 };

@@ -25,7 +25,7 @@ vi.mock("./git-commit-ai", () => ({
 
 import { git } from "./git-exec";
 import { registerGitQueryIpc } from "./git-ipc-query";
-import { commitChanges, stageFiles, unstageFiles } from "./git-ipc-write";
+import { commitChanges, pushWithUpstream, stageFiles, switchBranch, unstageFiles } from "./git-ipc-write";
 
 registerGitQueryIpc();
 
@@ -217,5 +217,56 @@ describe("git:status / git:diff 的暂存侧别", () => {
     // 工作区文件：工作区 diff 有内容，--cached diff 为空
     await expect(invoke<string | null>("git:diff", repo, "b.txt", false)).resolves.toContain("+b2");
     await expect(invoke<string | null>("git:diff", repo, "b.txt", true)).resolves.toBe("");
+  });
+});
+
+describe("Git branch and push safety", () => {
+  it("rejects a missing branch without restoring a same-named tracked file", async () => {
+    await writeFile(join(repo, "ghost"), "keep this content\n");
+    await commitAll("initial");
+    await expect(switchBranch(repo, "ghost")).rejects.toThrow("目标分支不存在");
+    expect(await readFile(join(repo, "ghost"), "utf8")).toBe("keep this content\n");
+    expect((await git(repo, ["branch", "--show-current"])).trim()).toBe("main");
+  });
+
+  it("creates a local tracking branch when selecting a remote branch", async () => {
+    await writeFile(join(repo, "file.txt"), "initial\n");
+    await commitAll("initial");
+    const remote = join(repo, ".git", "test-remote.git");
+    await git(repo, ["init", "--bare", "-q", remote]);
+    await git(repo, ["remote", "add", "origin", remote]);
+    await git(repo, ["push", "origin", "main:refs/heads/feature"]);
+    await git(repo, ["fetch", "origin"]);
+    await switchBranch(repo, "origin/feature");
+    expect((await git(repo, ["branch", "--show-current"])).trim()).toBe("feature");
+    expect((await git(repo, ["rev-parse", "--abbrev-ref", "@{upstream}"])).trim()).toBe("origin/feature");
+  });
+
+  it("does not push a plain commit and preserves its success if an explicit push fails", async () => {
+    await writeFile(join(repo, "file.txt"), "initial\n");
+    await commitAll("initial");
+    await git(repo, ["remote", "add", "origin", join(repo, "..", "missing.git")]);
+    await writeFile(join(repo, "file.txt"), "first\n");
+    expect(await commitChanges(repo, "first", ["file.txt"])).toMatchObject({ ok: true, message: "first" });
+    await writeFile(join(repo, "file.txt"), "second\n");
+    const result = await commitChanges(repo, "second", ["file.txt"], { push: true });
+    expect(result).toMatchObject({ ok: true, message: "second", pushError: expect.any(String) });
+    expect((await git(repo, ["log", "-2", "--format=%s"])).trim()).toBe("second\nfirst");
+    await expect(pushWithUpstream(repo)).rejects.toThrow();
+  });
+
+  it("pushes to the configured remote instead of the first alphabetical remote", async () => {
+    await writeFile(join(repo, "file.txt"), "initial\n");
+    await commitAll("initial");
+    const unused = join(repo, ".git", "unused.git");
+    const origin = join(repo, ".git", "origin.git");
+    await git(repo, ["init", "--bare", "-q", unused]);
+    await git(repo, ["init", "--bare", "-q", origin]);
+    await git(repo, ["remote", "add", "a_first", unused]);
+    await git(repo, ["remote", "add", "origin", origin]);
+    await git(repo, ["config", "branch.main.remote", "origin"]);
+    await pushWithUpstream(repo);
+    expect((await git(repo, ["--git-dir", origin, "rev-parse", "refs/heads/main"])).trim()).toBe((await git(repo, ["rev-parse", "HEAD"])).trim());
+    await expect(git(repo, ["--git-dir", unused, "rev-parse", "--verify", "refs/heads/main"])).rejects.toThrow();
   });
 });

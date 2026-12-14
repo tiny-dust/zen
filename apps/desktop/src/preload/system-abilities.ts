@@ -9,7 +9,7 @@ import type {
   ComputerUseProbe,
   ComputerUseState,
   CuaActionResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 系统能力四件套：语音输入 / TTS 播报 / OCR / CUA probe（不支持时 UI 隐藏入口） */
 export const systemAbilitiesApi = {

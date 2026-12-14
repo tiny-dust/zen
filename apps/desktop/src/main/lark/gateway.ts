@@ -13,8 +13,8 @@ import type {
   LarkSessionState,
   LarkSessionSummary,
   WorkspaceGroup,
-} from "@zen/shared";
-import { askOptionLabel, askOptionPriority } from "@zen/shared";
+} from "@vela/shared";
+import { askOptionLabel, askOptionPriority } from "@vela/shared";
 
 import { currentLocale, mainT } from "../i18n";
 import type { MainLocale } from "../i18n";
@@ -605,7 +605,7 @@ export interface LarkPendingAsk {
   messageId?: string;
 }
 
-/** 选项推荐等级 → 展示后缀（空串 = 未标注），与 Zen 提问卡同一口径 */
+/** 选项推荐等级 → 展示后缀（空串 = 未标注），与 Vela 提问卡同一口径 */
 export function askOptionLevelSuffix(
   option: AskUserOption | string,
   locale: MainLocale = "zh-CN",
@@ -941,7 +941,7 @@ export function buildAskAnsweredCard(
   };
 }
 
-/** 「问询已取消」卡片（延迟更新替换原卡片）：取消在飞书回答，问询仍可在 Zen 内回答 */
+/** 「问询已取消」卡片（延迟更新替换原卡片）：取消在飞书回答，问询仍可在 Vela 内回答 */
 export function buildAskCancelledCard(
   entry: LarkPendingAsk,
   locale: MainLocale = "zh-CN",
@@ -1326,7 +1326,7 @@ export function parseCardActionLine(line: string): LarkCardActionRecord | null {
 
 /** 卡片回调解析出的问询动作 */
 export interface CardAskAction {
-  /** answer=提交答案；cancel=取消在飞书回答（问询仍可在 Zen 内回答） */
+  /** answer=提交答案；cancel=取消在飞书回答（问询仍可在 Vela 内回答） */
   kind: "answer" | "cancel";
   askId: string;
   seq: number;
@@ -2162,7 +2162,7 @@ export class LarkGateway {
 
   /**
    * 卡片问询动作落地：
-   * - cancel：更新卡片为「已取消」，移除待答（问询仍可在 Zen 内回答）并回执；
+   * - cancel：更新卡片为「已取消」，移除待答（问询仍可在 Vela 内回答）并回执；
    * - answer：写回会话；成功后卡片替换为「已回答」，失败回失效提示。
    */
   private async applyCardAskAction(action: CardAskAction, token: string): Promise<void> {
@@ -2551,7 +2551,7 @@ export class LarkGateway {
       });
     }
 
-    // commit：缺省说明时用默认文案（提交信息尾部仍注明 via Zen/飞书）
+    // commit：缺省说明时用默认文案（提交信息尾部仍注明 via Vela/飞书）
     const result = await (this.deps.commitProject ?? defaultCommitAll)(
       project.path,
       cmd.arg || mainT(this.locale, "lark.commit.default"),

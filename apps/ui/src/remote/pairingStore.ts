@@ -11,7 +11,7 @@ export const pairingStore = {
     try { return readPairing(JSON.parse(value)); } catch { return null; }
   },
   async save(pairing: NonNullable<ReturnType<typeof readPairing>>) {
-    if (!Capacitor.isNativePlatform()) throw new Error("请在 Zen 手机 App 内配对。");
+    if (!Capacitor.isNativePlatform()) throw new Error("请在 Vela 手机 App 内配对。");
     await SecureStoragePlugin.set({ key, value: JSON.stringify(pairing) });
   },
   async remove() {

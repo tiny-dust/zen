@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { appendFile, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { resolveWorkspacePath } from "@zen/tools-fs";
+import { resolveWorkspacePath } from "@vela/tools-fs";
 
 import { sessionCacheDir } from "./zen-dir";
 
-import type { FileCheckpoint, TurnCheckpointGroup } from "@zen/shared";
+import type { FileCheckpoint, TurnCheckpointGroup } from "@vela/shared";
 
 /**
  * 会话文件快照（检查点）：Agent 写/改文件前把工作区原文件备份到

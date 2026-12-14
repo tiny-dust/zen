@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentRunRequest, PermissionMode, SessionMode } from "@zen/shared";
-import { DEFAULT_SESSION_MODE, PLAN_APPROVAL_MESSAGE } from "@zen/shared";
+import type { AgentRunRequest, PermissionMode, SessionMode } from "@vela/shared";
+import { DEFAULT_SESSION_MODE, PLAN_APPROVAL_MESSAGE } from "@vela/shared";
 
 import {
   appendPlanDirective,

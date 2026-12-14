@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { CustomTheme, CustomThemePack } from "@zen/shared";
+import type { CustomTheme, CustomThemePack } from "@vela/shared";
 
 export const themePackApi = {
   themePack: {

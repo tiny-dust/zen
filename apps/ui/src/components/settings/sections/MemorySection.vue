@@ -33,7 +33,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useChatStore } from "@/stores/chat";
-import { MEMORY_CATEGORIES, MEMORY_FACT_KINDS } from "@zen/shared";
+import { MEMORY_CATEGORIES, MEMORY_FACT_KINDS } from "@vela/shared";
 
 import type {
   ConversationMemoryList,
@@ -52,7 +52,7 @@ import type {
   MemoryView,
   PersonaConsolidationResult,
   ProviderSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 记忆：Nomi 式长期记忆（对话摘要 / 事实 / 用户档案 / 召回设置）
@@ -173,7 +173,7 @@ function errText(error: unknown): string {
 }
 
 function conversationBridge() {
-  return window.zen?.memory?.conversations;
+  return window.vela?.memory?.conversations;
 }
 
 function applyList(list: ConversationMemoryList) {
@@ -623,7 +623,7 @@ function formatShortTime(ms: number): string {
 }
 
 async function loadMemory() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.memory) {
     return;
   }
@@ -633,7 +633,7 @@ async function loadMemory() {
 /** 展开/收起某类设备备注：展开时才按需读取该类正文 */
 
 async function loadCategory(category: MemoryCategory) {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.memory || !zen.memory.notes) {
     return;
   }
@@ -646,7 +646,7 @@ async function loadCategory(category: MemoryCategory) {
 }
 
 async function addNote(scope: MemoryScope) {
-  const zen = window.zen;
+  const zen = window.vela;
   const text = noteDrafts[scope].trim();
   if (!zen?.memory || !text) {
     return;
@@ -666,7 +666,7 @@ async function addNote(scope: MemoryScope) {
 }
 
 async function removeNote() {
-  const zen = window.zen;
+  const zen = window.vela;
   const target = pendingDelete.value;
   if (!zen?.memory || !target) {
     return;
@@ -684,7 +684,7 @@ async function removeNote() {
 }
 
 async function recollect() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.memory) {
     return;
   }
@@ -701,7 +701,7 @@ async function recollect() {
 
 /** 记忆模型与整固模型共用同一份可用模型列表（同一次进入设置页只读一次） */
 async function loadProviders() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.memory || !zen.models || modelsLoading.value) {
     return;
   }
@@ -725,7 +725,7 @@ async function loadProviders() {
  * 省掉在弹窗里再选一次模型。
  */
 async function startConsolidate(scope: MemoryScope, presetModelKey = "") {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.memory || !zen.models || consolidateScope.value) {
     return;
   }
@@ -743,7 +743,7 @@ async function startConsolidate(scope: MemoryScope, presetModelKey = "") {
 }
 
 async function generatePreview() {
-  const zen = window.zen;
+  const zen = window.vela;
   const scope = consolidateScope.value;
   const model = availableModels.value.find((item) => item.key === selectedModelKey.value);
   if (!zen?.memory || !scope || !model || previewBusy.value) {
@@ -766,7 +766,7 @@ async function generatePreview() {
 }
 
 async function applyConsolidated() {
-  const zen = window.zen;
+  const zen = window.vela;
   const scope = consolidateScope.value;
   const result = previewResult.value;
   if (!zen?.memory || !scope || !result) {
@@ -899,7 +899,7 @@ const episodeMergedAway = computed<Set<string>>(() => {
 
 /** 打开对话记忆 / 用户档案整固弹窗；presetModelKey 非空时直接生成预览 */
 async function startConvConsolidate(target: ConvConsolidateTarget, presetModelKey = "") {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen?.memory || !zen.models || convConsolidateTarget.value) {
     return;
   }
@@ -1054,7 +1054,7 @@ onMounted(() => {
   });
   void refreshConversations();
   // 一次性把「用户习惯 / 设备备注」逐条并入事实列表（幂等；服务端搬完才删源）
-  void window.zen?.memory
+  void window.vela?.memory
     .mergeNotesIntoFacts()
     .then(() => refreshConversations())
     .catch(() => undefined);
@@ -1092,9 +1092,9 @@ onUnmounted(() => {
     <!-- 总开关关闭：显式提示并给一键开启，避免「为什么没有自动摘要」 -->
     <div
       v-if="convState && !convSettings.enabled"
-      class="flex flex-wrap items-center gap-2 rounded-lg bg-[color-mix(in_srgb,var(--color-warn,#d97709)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-mut)]"
+      class="flex flex-wrap items-center gap-2 rounded-lg bg-[color-mix(in_srgb,var(--agent-approval)_10%,transparent)] px-3 py-2 text-[11px] text-[var(--color-mut)]"
     >
-      <TriangleAlert :size="14" class="flex-none text-[var(--color-warn,#d97709)]" />
+      <TriangleAlert :size="14" class="flex-none text-[var(--agent-approval)]" />
       <span class="min-w-0 flex-1">{{ t("memory.disabledNotice") }}</span>
       <Button variant="ghost" size="sm" @click="setToggle('enabled', true)">
         {{ t("memory.enable") }}
@@ -1423,7 +1423,7 @@ onUnmounted(() => {
           <span class="text-[10px] tabular-nums text-[var(--color-dim)]">
             {{ t("memory.persona.chars", { count: personaDraft.length }) }}
           </span>
-          <span v-if="personaDirty" class="text-[10px] text-[var(--color-warn,#d97709)]">
+          <span v-if="personaDirty" class="text-[10px] text-[var(--agent-approval)]">
             {{ t("memory.persona.dirty") }}
           </span>
           <span class="flex-1" />

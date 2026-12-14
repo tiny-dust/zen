@@ -1,4 +1,4 @@
-import type { WorkCollectEvent } from "@zen/shared";
+import type { WorkCollectEvent } from "@vela/shared";
 
 import { collectNow } from "./collector";
 import type { CollectResult } from "./collector";

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ExpertProfile } from "@zen/shared";
+import type { ExpertProfile } from "@vela/shared";
 
 const state = vi.hoisted(() => ({ root: "" }));
 

@@ -1,4 +1,4 @@
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 /**
  * 插入执行（insert / steer）的前置拒绝与异步失败收尾。

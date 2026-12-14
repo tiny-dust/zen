@@ -17,7 +17,7 @@ import {
 
 import type { FunctionalComponent } from "vue";
 
-import { parseMcpToolName } from "@zen/shared";
+import { parseMcpToolName } from "@vela/shared";
 
 import { i18n } from "@/locales";
 

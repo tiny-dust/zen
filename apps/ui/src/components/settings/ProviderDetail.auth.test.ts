@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ProviderDetail from "@/components/settings/ProviderDetail.vue";
 
-import type { ProviderSummary } from "@zen/shared";
+import type { ProviderSummary } from "@vela/shared";
 
 const provider: ProviderSummary = {
   id: "codex-account",
@@ -30,7 +30,7 @@ describe("Codex 账号退出状态", () => {
       .mockResolvedValueOnce({ loggedIn: true, email: "user@example.com", expiresAt: 1 })
       .mockResolvedValue({ loggedIn: false, expiresAt: 0 });
     const chatgptLogout = vi.fn().mockRejectedValue(new Error("revoke failed"));
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       chatgptStatus,
       chatgptLogout,
       getUsage: vi.fn().mockResolvedValue({
@@ -62,7 +62,7 @@ describe("Codex 账号退出状态", () => {
     const chatgptStatus = vi.fn((id: string) => id === "codex-account"
       ? first
       : Promise.resolve({ loggedIn: true, email: "second@example.com", expiresAt: 1 }));
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       chatgptStatus,
       getUsage: vi.fn().mockResolvedValue({
         providerId: "second",
@@ -107,7 +107,7 @@ describe("Codex 手动回调登录", () => {
       status: { loggedIn: true, email: "codex@example.com", expiresAt: 1 },
       provider,
     });
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       chatgptStatus,
       codexLoginStart,
       codexLoginComplete,
@@ -164,7 +164,7 @@ describe("Codex 登录过期后的重新授权", () => {
       authorizeUrl: "https://auth.openai.com/oauth/authorize?client_id=x",
       redirectUri: "http://localhost:1455/auth/callback",
     });
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       chatgptStatus,
       chatgptRefresh,
       codexLoginStart,
@@ -188,7 +188,7 @@ describe("Codex 登录过期后的重新授权", () => {
 
   it("回调地址输入框带边框与背景，可辨识输入位置", async () => {
     const chatgptStatus = vi.fn().mockResolvedValue({ loggedIn: false, expiresAt: 0 });
-    vi.stubGlobal("zen", { models: {
+    vi.stubGlobal("vela", { models: {
       chatgptStatus,
       getUsage: vi.fn().mockResolvedValue(emptyUsage),
     } });

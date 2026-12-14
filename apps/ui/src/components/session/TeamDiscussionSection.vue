@@ -8,7 +8,7 @@ import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
 import { Tag } from "@/components/ui/tag";
 import { useChatStore } from "@/stores/chat";
 
-import type { SessionTeam } from "@zen/shared";
+import type { SessionTeam } from "@vela/shared";
 
 const chat = useChatStore();
 const { t } = useI18n();
@@ -27,7 +27,7 @@ async function load() {
   error.value = "";
   hasDiscussions.value = false;
   try {
-    const result = await window.zen?.discussions?.listTeams?.(sessionId);
+    const result = await window.vela?.discussions?.listTeams?.(sessionId);
     if (request === generation && sessionId === chat.sessionId) {
       const loaded = result ?? [];
       teams.value = [...loaded, ...teams.value.filter((team) => !loaded.some((item) => item.id === team.id))];
@@ -39,7 +39,7 @@ async function load() {
 }
 
 onMounted(() => {
-  unsubscribe = window.zen?.discussions?.onTeamUpdated?.((team) => {
+  unsubscribe = window.vela?.discussions?.onTeamUpdated?.((team) => {
     if (team.sessionId !== chat.sessionId) return;
     teams.value = [...teams.value.filter((item) => item.id !== team.id), team];
   });

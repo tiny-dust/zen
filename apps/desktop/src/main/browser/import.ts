@@ -12,7 +12,7 @@ import type {
   BrowserImportSourceId,
   BrowserHistoryItem,
   ImportedBookmark,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 从系统浏览器导入书签 / 历史记录（只读本地数据文件，不改动原文件）。

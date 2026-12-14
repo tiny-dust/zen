@@ -11,7 +11,7 @@ import type {
   GitStashEntry,
   GitStatus,
   GitSyncResult,
-} from "@zen/shared";
+} from "@vela/shared";
 import { toast } from "@/components/ui/toast";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -140,7 +140,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function loadRepositoryBranches(found: GitRepository[], key: string, generation: number) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.git) return;
     // 只读分支摘要，避免对每个仓库运行昂贵的文件状态扫描。
     const workers = Array.from({ length: Math.min(4, found.length) }, async (_, index) => {
@@ -164,7 +164,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function refreshRepositories(): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     const { key, root } = directoryScope();
     if (!zen?.git?.discover || !root) {
       discoveryGeneration++;
@@ -329,7 +329,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function refreshStatus() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       applyStatus(null);
@@ -361,7 +361,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 后台轮询：静默取 status，结果有变化才写 store（不置 loading，避免刷新图标闪） */
   async function pollStatus() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = cwd();
     if (!zen?.git || !root || pollInFlight) {
       return;
@@ -446,7 +446,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function refreshBranches() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       branches.value = { local: [], remote: [] };
@@ -472,7 +472,7 @@ export const useGitStore = defineStore("git", () => {
   const logRef = ref("");
   /** 提交历史（图谱视图数据源） */
   async function refreshLog() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       log.value = [];
@@ -515,7 +515,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function selectFile(path: string, side?: DiffSide) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     const target = side ?? diffSides.value[path] ?? inferDiffSide(path);
     selectedPath.value = path;
@@ -591,7 +591,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function checkout(name: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -611,7 +611,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function createBranch(name: string, base?: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -637,7 +637,7 @@ export const useGitStore = defineStore("git", () => {
     filesToCommit: string[],
     options: { push?: boolean; includeUnstaged?: boolean } = {},
   ) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -660,14 +660,17 @@ export const useGitStore = defineStore("git", () => {
     }
     if (cwd() !== root) return result;
     if (result.ok) {
-      const base = options.push
+      const base = options.push && !result.pushError
         ? i18n.global.t("app.git.committedAndPushed")
         : i18n.global.t("app.git.committed");
       // AI 生成失败走了兜底时，提示里带出原因，避免「为什么又变成 chore」无处排查
       feedback.value = result.aiNote
         ? `${base}（${i18n.global.t("app.git.aiFallbackNote", { reason: result.aiNote })}）`
         : base;
-      toast.ok(feedback.value);
+      if (result.pushError) {
+        feedback.value += ` · ${i18n.global.t("app.git.pushFailed")}: ${result.pushError}`;
+        toast.err(feedback.value);
+      } else toast.ok(feedback.value);
       await Promise.all([refreshStatus(), refreshBranches()]);
     } else {
       feedback.value = result.error ?? i18n.global.t("app.git.commitFailed");
@@ -678,18 +681,18 @@ export const useGitStore = defineStore("git", () => {
 
   /** 暂存（git add）：单文件行内 / 整组 / 冲突文件标记为已解决共用 */
   async function stage(paths: string[]) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     if (!paths.length) {
-      return { ok: false, error: i18n.global.t("gitPanel.nothingToStage") };
+      return { ok: false, error: i18n.global.t("git-panel.gitPanel.nothingToStage") };
     }
     const result = await runMutation(() => zen.git.stage(root, paths));
     if (cwd() !== root) return result;
     if (!result.ok) {
-      toast.err(result.error ?? i18n.global.t("gitPanel.stageFailed"));
+      toast.err(result.error ?? i18n.global.t("git-panel.gitPanel.stageFailed"));
     }
     // 暂存可能同时改变冲突状态：无论成功失败都刷新一次，失败时状态回到真实值
     await refreshStatus();
@@ -699,18 +702,18 @@ export const useGitStore = defineStore("git", () => {
 
   /** 取消暂存（git reset）：保留工作区改动 */
   async function unstage(paths: string[]) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     if (!paths.length) {
-      return { ok: false, error: i18n.global.t("gitPanel.nothingToUnstage") };
+      return { ok: false, error: i18n.global.t("git-panel.gitPanel.nothingToUnstage") };
     }
     const result = await runMutation(() => zen.git.unstage(root, paths));
     if (cwd() !== root) return result;
     if (!result.ok) {
-      toast.err(result.error ?? i18n.global.t("gitPanel.unstageFailed"));
+      toast.err(result.error ?? i18n.global.t("git-panel.gitPanel.unstageFailed"));
     }
     await refreshStatus();
     return result;
@@ -733,7 +736,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** AI 生成提交信息：失败返回空串，交由调用方保留原输入 */
   async function generateMessage(): Promise<string> {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) return "";
     try {
@@ -745,14 +748,14 @@ export const useGitStore = defineStore("git", () => {
 
   /** 提交已暂存内容（VS Code 语义：不自动 add 工作区改动；暂存区为空直接失败） */
   async function commitStaged(message: string, options: { push?: boolean } = {}) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const paths = stagedFiles.value.map((change) => change.path);
     if (!paths.length) {
-      return { ok: false, error: i18n.global.t("gitPanel.nothingStagedHint") };
+      return { ok: false, error: i18n.global.t("git-panel.gitPanel.nothingStagedHint") };
     }
     opBusy.value = options.push ? "commit-push" : "commit";
     let result: Awaited<ReturnType<typeof zen.git.commit>>;
@@ -768,13 +771,16 @@ export const useGitStore = defineStore("git", () => {
     }
     if (cwd() !== root) return result;
     if (result.ok) {
-      const base = options.push
+      const base = options.push && !result.pushError
         ? i18n.global.t("app.git.committedAndPushed")
         : i18n.global.t("app.git.committed");
       feedback.value = result.aiNote
         ? `${base}（${i18n.global.t("app.git.aiFallbackNote", { reason: result.aiNote })}）`
         : base;
-      toast.ok(feedback.value);
+      if (result.pushError) {
+        feedback.value += ` · ${i18n.global.t("app.git.pushFailed")}: ${result.pushError}`;
+        toast.err(feedback.value);
+      } else toast.ok(feedback.value);
       await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     } else {
       feedback.value = result.error ?? i18n.global.t("app.git.commitFailed");
@@ -785,7 +791,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 分批提交：按变更内容自动分组，每批独立 commit；返回批次清单供 UI 反馈 */
   async function commitBatched(paths: string[], options: { push?: boolean } = {}) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, batches: [], error: i18n.global.t("app.git.noWorkDir") };
@@ -829,7 +835,7 @@ export const useGitStore = defineStore("git", () => {
   }
 
   async function push() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -869,7 +875,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 刷新远端状态（fetch）：不合并，仅更新 ahead/behind 与远端分支 */
   async function fetchRemote() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -886,7 +892,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 拉取并合并上游（无上游时后端给清晰报错；冲突时返回冲突文件列表） */
   async function pull() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -903,7 +909,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 合并指定分支：冲突时不自动提交，变更面板引导解决 */
   async function merge(branch: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -920,7 +926,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 中止进行中的合并 */
   async function mergeAbort() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -941,7 +947,7 @@ export const useGitStore = defineStore("git", () => {
   /** 清理已合并的本地分支（先 fetch + prune 远端引用，再只删已合并到当前分支的本地分支）；
    *  结果清单交给调用方展示，失败原因在这里统一提示 */
   async function cleanupBranches() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, deleted: [], skipped: [], error: i18n.global.t("app.git.noWorkDir") };
@@ -957,7 +963,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 撤回工作区改动：单文件（传 paths）或全部（不传）；不可恢复，调用方需先二次确认 */
   async function discard(paths?: string[]) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -979,7 +985,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 刷新贮藏列表（打开 Popover / 贮藏操作后调用） */
   async function refreshStashes() {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       stashes.value = [];
@@ -999,7 +1005,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 贮藏当前变更（-u 含未跟踪文件；message 可选） */
   async function stashPush(message?: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -1019,7 +1025,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 应用贮藏：apply 保留条目，pop 应用成功后删除 */
   async function stashApply(index: number, mode: "apply" | "pop" = "apply") {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
@@ -1036,7 +1042,7 @@ export const useGitStore = defineStore("git", () => {
 
   /** 删除指定贮藏 */
   async function stashDrop(index: number) {
-    const zen = window.zen;
+    const zen = window.vela;
     const root = await resolvedCwd();
     if (!zen?.git || !root) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };

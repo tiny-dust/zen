@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { LarkChannelMessage } from "@zen/shared";
+import type { LarkChannelMessage } from "@vela/shared";
 
 import { CHANNEL_TTL_MS, createChannelActivityStore } from "./useChannelActivity";
 

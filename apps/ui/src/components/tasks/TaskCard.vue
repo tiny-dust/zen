@@ -26,7 +26,7 @@ import {
   triggerLabel,
 } from "@/lib/tasks";
 
-import type { Task, TaskPlanState, TaskStage } from "@zen/shared";
+import type { Task, TaskPlanState, TaskStage } from "@vela/shared";
 
 /**
  * 任务卡片（列表与看板共用）：标题、状态点+文案、执行者、触发器/下次运行、最近结果，

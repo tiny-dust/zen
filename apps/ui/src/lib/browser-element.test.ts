@@ -9,7 +9,7 @@ import {
   formatElementForPrompt,
 } from "@/lib/browser-element";
 
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 
 const ref: BrowserElementRef = {
   selector: "#login",

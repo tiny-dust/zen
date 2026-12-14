@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { McpDiscoveredServer, McpServerConfig, McpServerStatus } from "@zen/shared";
+import type { McpDiscoveredServer, McpServerConfig, McpServerStatus } from "@vela/shared";
 
 export const mcpApi = {
   mcp: {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ExpertProfile, ProviderSummary } from "@zen/shared";
+import type { ExpertProfile, ProviderSummary } from "@vela/shared";
 
 import type { ModelMatrixItem } from "./expert-ai-config";
 

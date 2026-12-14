@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 小米 ADV「含签名的 APK 空包」签名：把小米平台下载的空包用 Zen 发布密钥重签，不改内容。
+# 小米 ADV「含签名的 APK 空包」签名：把小米平台下载的空包用 Vela 发布密钥重签，不改内容。
 # 用法：apps/mobile/android/scripts/sign-adv-empty.sh <小米平台空包> [输出路径]
 set -euo pipefail
 
 INPUT="${1:-}"
-OUTPUT="${2:-$PWD/zen-adv-verification.apk}"
+OUTPUT="${2:-$PWD/vela-adv-verification.apk}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROPS="$ROOT/keystore.properties"
 

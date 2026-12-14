@@ -6,7 +6,7 @@ import SettingsLark from "@/components/settings/SettingsLark.vue";
 import { useAgentStore } from "@/stores/agent";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { LarkQuickCommand, LarkStatus } from "@zen/shared";
+import type { LarkQuickCommand, LarkStatus } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 
@@ -43,7 +43,7 @@ function stubZen(overrides: { status?: unknown; installCli?: unknown; testAskCar
     larkBridge: { enabled: false, allowedOpenId: null, quickCommands: [] },
     ...partial,
   }));
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     agent: {
       setSettings,
       getSettings: vi.fn(),
@@ -331,7 +331,7 @@ describe("SettingsLark 状态与测试卡片", () => {
     stubZen();
     const wrapper = await mountWith();
     // 移除 lark IPC 段后操作均直接返回
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       agent: {
         setSettings,
         getSettings: vi.fn(),

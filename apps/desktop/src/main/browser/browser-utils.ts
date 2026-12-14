@@ -4,7 +4,7 @@ export function kernelLabels(): { chromeVersion: string; electronVersion: string
   return {
     chromeVersion: process.versions.chrome || "",
     electronVersion: process.versions.electron || "",
-    kernelSource: "Electron 内嵌 Chromium，随 Zen 应用 electron-updater 联网更新",
+    kernelSource: "Electron 内嵌 Chromium，随 Vela 应用 electron-updater 联网更新",
   };
 }
 
@@ -37,7 +37,7 @@ export function surfaceBounds(lastGood: { width: number; height: number } | null
 
 /** 截图彻底失败时的可操作提示（底层 viz 错误附在末尾便于排查） */
 export function screenshotFailureMessage(detail: string): string {
-  return `截图失败：窗口可能被最小化或被其他窗口遮挡。请把 Zen 切到前台、确认浏览器面板已展开后重试${
+  return `截图失败：窗口可能被最小化或被其他窗口遮挡。请把 Vela 切到前台、确认浏览器面板已展开后重试${
     detail ? `（原始错误：${detail}）` : ""
   }`;
 }

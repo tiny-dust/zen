@@ -7,7 +7,7 @@ import type {
   ExternalRunStarted,
   ExternalSessionsResult,
   ExternalSessionTrace,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 外部 agent 会话：列表 + 轨迹读取 + 在原厂商会话里续聊。

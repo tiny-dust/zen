@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n";
 import TaskCard from "./TaskCard.vue";
 import { TASK_STAGES, stageOf } from "@/lib/tasks";
 
-import type { Task, TaskPlanState, TaskStage } from "@zen/shared";
+import type { Task, TaskPlanState, TaskStage } from "@vela/shared";
 
 /** 看板视图：四列固定顺序，列内卡片与列表同构（摘要收紧到一行） */
 const props = defineProps<{

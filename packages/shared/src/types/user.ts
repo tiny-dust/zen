@@ -20,7 +20,7 @@ export interface GitHubUser {
 }
 
 /**
- * 界面主题：system = 跟随操作系统深浅色；其余为内置预设（对照 nomi 的七套配色）。
+ * 界面主题：system = 跟随操作系统深浅色；其余为内置预设。
  * 预设只管底色与文字层级，强调色仍由 accentColor 独立决定。
  */
 export type ThemeMode = "light" | "dark" | "system" | "mist" | "graphite" | "ink" | "cream" | "sunset";
@@ -40,8 +40,8 @@ export interface ThemePresetInfo {
 }
 
 export const THEME_PRESET_INFO: readonly ThemePresetInfo[] = [
-  { id: "light", swatch: ["#faf9f6", "#faf9f6", "#211d19", "#9d3f29"], dark: false },
-  { id: "dark", swatch: ["#13161b", "#13161b", "#f7f9fc", "#ff6a2b"], dark: true },
+  { id: "light", swatch: ["#f5f6f9", "#ffffff", "#161a29", "#4338ca"], dark: false },
+  { id: "dark", swatch: ["#141824", "#191d28", "#f7f9fc", "#a5b4fc"], dark: true },
   { id: "mist", swatch: ["#eef1f5", "#ffffff", "#16202a", "#2f6fb3"], dark: false },
   { id: "graphite", swatch: ["#1b1c20", "#24262b", "#eceef2", "#8f96a3"], dark: true },
   { id: "ink", swatch: ["#0a0a0b", "#141416", "#f7f7f8", "#c9cdd6"], dark: true },
@@ -192,7 +192,7 @@ export interface AppSettings {
 export const DEFAULT_CODE_THEME = "github";
 
 /**
- * 默认界面主题：浅色（对齐 nomi 新安装默认）。
+ * 默认界面主题：浅色。
  * 已有用户设置文件里保存的值优先，不会被这个默认覆盖。
  */
 export const DEFAULT_THEME: ThemeMode = "light";
@@ -227,7 +227,7 @@ export function createCustomThemeId(): string {
 }
 
 /**
- * 默认强调色：nomi 复刻（浅色陶土红 / 深色靛蓝，随主题切换）。
+ * 默认强调色：靛蓝，沿用旧标识以便兼容已保存的偏好。
  * 旧版暖橙仍可选，已保存的选择不会被覆盖。
  */
 export const DEFAULT_ACCENT_COLOR: AccentColor = "nomi";

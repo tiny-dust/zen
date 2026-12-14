@@ -50,7 +50,7 @@ vi.mock("./model-db-connection", () => ({ getDb: () => state.db }));
 // 只替换「探测 + 起进程」这一层：参数配方与解析仍由真实 cli-runtime 在下面的
 // importActual 用例里测；这里关心 runner 何时带 resumeSessionId、何时写哪个槽。
 vi.mock("./cli-runtime", async () => {
-  const { CLI_RUNTIME_IDS } = await import("@zen/shared");
+  const { CLI_RUNTIME_IDS } = await import("@vela/shared");
   return {
     detectCliRuntimes: () =>
       CLI_RUNTIME_IDS.map((id) => ({
@@ -139,7 +139,7 @@ import {
   setSessionRuntimeCli,
 } from "./workspace-db";
 
-import type { AgentRunRequest, AgentStreamEvent } from "@zen/shared";
+import type { AgentRunRequest, AgentStreamEvent } from "@vela/shared";
 
 interface SchemaOptions {
   /** 当前结构：单列 cli_session_bindings（JSON，按 CLI 分槽） */
@@ -495,7 +495,7 @@ describe("AC6 非续聊底座忽略 resume 且不写绑定", () => {
   });
 
   it("白名单只含 claude/codex（ACP 系与 cursor/pi 都不在列）", async () => {
-    const { CLI_RESUMABLE_RUNTIME_IDS, isResumableCliRuntime, CLI_RUNTIME_IDS } = await import("@zen/shared");
+    const { CLI_RESUMABLE_RUNTIME_IDS, isResumableCliRuntime, CLI_RUNTIME_IDS } = await import("@vela/shared");
     expect([...CLI_RESUMABLE_RUNTIME_IDS]).toEqual(["claude", "codex"]);
     for (const id of CLI_RUNTIME_IDS) {
       expect(isResumableCliRuntime(id)).toBe(id === "claude" || id === "codex");

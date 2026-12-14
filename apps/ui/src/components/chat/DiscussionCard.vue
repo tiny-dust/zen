@@ -1,19 +1,14 @@
 <script setup lang="ts">
-import { IconMessages as Messages } from "@tabler/icons-vue";
-import { computed, ref } from "vue";
+import { ChevronDown } from "@lucide/vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
 import TeamDiscussionBoard from "@/components/chat/TeamDiscussionBoard.vue";
-import { Tag } from "@/components/ui/tag";
-import {
-  DISCUSSION_STATUS_META,
-  conclusionToTaskPrefill,
-  discussionToneClass,
-} from "@/components/session/discussion-draft";
-import { fmtTime } from "@/lib/tasks";
+import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
+import { conclusionToTaskPrefill } from "@/components/session/discussion-draft";
+import { Button } from "@/components/ui/button";
 
-import type { Discussion, DiscussionSummary } from "@zen/shared";
+import type { Discussion, DiscussionSummary } from "@vela/shared";
 import type { TaskPrefill } from "@/lib/tasks";
 
 /**
@@ -38,19 +33,6 @@ const detail = ref<Discussion | null>(null);
 const loadingDetail = ref(false);
 const detailError = ref("");
 
-const meta = computed(() => DISCUSSION_STATUS_META[props.summary.status]);
-const coveredRounds = computed(
-  () => props.summary.conclusion?.coveredRounds ?? props.summary.completedRounds,
-);
-const metaLine = computed(() =>
-  t("chat.discussionCard.meta", {
-    members: props.summary.members.length,
-    done: coveredRounds.value,
-    total: props.summary.rounds,
-    time: fmtTime(props.summary.finishedAt),
-  }),
-);
-
 /** 共识前 3 条；没有共识退化为建议动作前 2 条；都空由模板兜底文案 */
 const preview = computed(() => {
   const conclusion = props.summary.conclusion;
@@ -65,35 +47,43 @@ const preview = computed(() => {
   return null;
 });
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+// 固定结果重开时复用。讨论推进后让在途请求失效，仅展开的卡片需要重新读取。
+let revision = 0;
+watch(
+  [() => props.summary.id, () => props.summary.sessionId, () => props.summary.status,
+    () => props.summary.postCount, () => props.summary.completedRounds],
+  () => {
+    revision++;
+    detail.value = null;
+    loadingDetail.value = false;
+    detailError.value = "";
+    if (expanded.value) void loadDetail();
+  },
+);
 
-/** 展开才拉详情，成功一次即缓存；收起不清缓存 */
-async function toggle() {
-  if (expanded.value) {
-    expanded.value = false;
-    return;
-  }
-  expanded.value = true;
-  const bridge = window.zen?.discussions;
-  if (detail.value || loadingDetail.value || !bridge) {
-    return;
-  }
+async function loadDetail() {
+  if (detail.value || loadingDetail.value) return;
+  const { id, sessionId } = props.summary;
+  const request = ++revision;
   loadingDetail.value = true;
   detailError.value = "";
   try {
-    // 详情只认本卡讨论：id 不变才落到卡片，迟到的结果不会串到别的卡
-    const id = props.summary.id;
-    const full = await bridge.get(id);
-    if (props.summary.id === id) {
-      detail.value = full ?? null;
-    }
+    const full = await window.vela?.discussions?.get(id);
+    if (request !== revision) return;
+    if (full?.id === id && full.sessionId === sessionId) detail.value = full;
+    else detailError.value = t("chat.teamBoard.missing");
   } catch (err) {
-    detailError.value = t("shell.discussion.loadFailed", { error: errorText(err) });
+    if (request === revision) {
+      detailError.value = t("shell.discussion.loadFailed", { error: err instanceof Error ? err.message : String(err) });
+    }
   } finally {
-    loadingDetail.value = false;
+    if (request === revision) loadingDetail.value = false;
   }
+}
+
+function toggle() {
+  expanded.value = !expanded.value;
+  if (expanded.value) void loadDetail();
 }
 
 /** 结论 → 任务表单：来源=当前会话，触发方式仍是 manual，创建与启动都由用户决定 */
@@ -115,59 +105,35 @@ function onToTask() {
     :data-testid="live ? 'team-live-card' : 'discussion-card'"
     :data-discussion-id="summary.id"
   >
-    <TeamDiscussionBoard :summary="summary" :pending-asks="pendingAsks" />
-    <button
-      type="button"
-      class="flex w-full min-w-0 items-center gap-1.5 text-left"
-      :aria-expanded="expanded"
-      :aria-controls="`discussion-card-body-${summary.id}`"
-      :aria-label="
-        t(expanded ? 'chat.discussionCard.collapse' : 'chat.discussionCard.open', {
-          topic: summary.topic,
-        })
-      "
-      data-testid="discussion-card-toggle"
-      @click="toggle"
-    >
-      <Messages class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-      <span class="flex-none text-[10px] text-[var(--color-dim)]">
-        {{ t("chat.discussionCard.kind") }}
-      </span>
-      <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]" :title="summary.topic">
-        {{ summary.topic }}
-      </span>
-      <Tag size="compact" variant="outline"
-        class="flex-none bg-[var(--color-chip-bg)]"
-        :class="discussionToneClass(meta.tone)"
-        data-testid="discussion-card-status"
-      >
-        {{ t(`shell.discussion.status.${meta.key}`) }}
-      </Tag>
-    </button>
-
-    <p class="m-0 text-[10px] text-[var(--color-dim)]" data-testid="discussion-card-meta">
-      {{ metaLine }}
-    </p>
-
-    <div v-if="preview" class="flex flex-col gap-0.5">
-      <p class="m-0 text-[10px] font-medium text-[var(--color-dim)]">
-        {{ t(`shell.discussion.conclusion.${preview.key}`) }}
-      </p>
-      <p
-        v-for="(item, index) in preview.items"
-        :key="`preview-${index}`"
-        class="m-0 truncate text-[11px] leading-relaxed text-[var(--color-mut)]"
-        :title="item"
-      >
-        · {{ item }}
-      </p>
-      <p v-if="preview.extra > 0" class="m-0 text-[10px] text-[var(--color-dim)]">
-        {{ t("chat.discussionCard.more", { n: preview.extra }) }}
-      </p>
-    </div>
-    <p v-else-if="!live" class="m-0 text-[10px] text-[var(--color-dim)]">
-      {{ t("chat.discussionCard.emptyConsensus") }}
-    </p>
+    <TeamDiscussionBoard :summary="summary" :pending-asks="pendingAsks">
+      <template v-if="!expanded" #preview>
+        <div v-if="preview" class="flex min-w-0 flex-col gap-1 text-xs text-[var(--color-mut)]">
+          <strong class="font-semibold text-[var(--color-txt)]">
+            {{ t(`shell.discussion.conclusion.${preview.key}`) }}
+          </strong>
+          <ul class="m-0 list-disc pl-4">
+            <li v-for="(item, index) in preview.items" :key="index" class="break-words">{{ item }}</li>
+          </ul>
+          <span v-if="preview.extra > 0">{{ t("chat.discussionCard.more", { n: preview.extra }) }}</span>
+        </div>
+        <p v-else-if="!live" class="m-0 break-words text-xs text-[var(--color-dim)]">
+          {{ summary.error || t("chat.discussionCard.emptyConsensus") }}
+        </p>
+      </template>
+      <template #toggle>
+        <Button
+          type="button" variant="ghost" size="xs" class="text-[var(--color-mut)]"
+          :aria-expanded="expanded"
+          :aria-controls="`discussion-card-body-${summary.id}`"
+          :aria-label="t(expanded ? 'chat.discussionCard.collapse' : 'chat.discussionCard.open', { topic: summary.topic })"
+          data-testid="discussion-card-toggle"
+          @click="toggle"
+        >
+          <ChevronDown class="size-3.5" :class="{ 'rotate-180': expanded }" aria-hidden="true" />
+          {{ t("chat.discussionCard.kind") }}
+        </Button>
+      </template>
+    </TeamDiscussionBoard>
 
     <div v-if="expanded" :id="`discussion-card-body-${summary.id}`" class="flex flex-col gap-1">
       <p v-if="detailError" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
@@ -179,6 +145,7 @@ function onToTask() {
       <DiscussionDetail
         v-if="detail"
         :discussion="detail"
+        presentation="timeline"
         pending=""
         action-error=""
         @to-task="onToTask"

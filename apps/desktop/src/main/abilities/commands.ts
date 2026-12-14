@@ -4,7 +4,7 @@
  * 三平台分支的降级规则也在这里（vitest 覆盖，见 commands.test.ts）。
  */
 
-import type { AbilityProbe, TtsSpeakOptions } from "@zen/shared";
+import type { AbilityProbe, TtsSpeakOptions } from "@vela/shared";
 
 /** probe 时收集的工具可用性：工具名 → 是否在 PATH 上 */
 export type ToolAvailability = Record<string, boolean>;

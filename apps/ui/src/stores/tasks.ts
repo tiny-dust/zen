@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
 import { i18n } from "@/locales";
-import type { ZenApi } from "@/types/zen-api";
+import type { VelaApi } from "@/types/zen-api";
 import type {
   Task,
   TaskAttempt,
@@ -12,13 +12,13 @@ import type {
   TaskPlanState,
   TaskQueueInfo,
   TaskStreamEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 主进程桥：类型与 apps/desktop/src/preload/tasks.ts、zen-api 的 tasks 段一致 */
-type TasksBridge = ZenApi["tasks"];
+type TasksBridge = VelaApi["tasks"];
 
 function tasksBridge(): TasksBridge | null {
-  return window.zen?.tasks ?? null;
+  return window.vela?.tasks ?? null;
 }
 
 /** IPC 边界一律过纯对象（Proxy 过桥会抛克隆错误） */
@@ -194,7 +194,7 @@ export const useTasksStore = defineStore("tasks", () => {
   async function create(input: TaskInput): Promise<{ task: Task } | { error: string }> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return { error: "window.zen.tasks unavailable" };
+      return { error: "window.vela.tasks unavailable" };
     }
     try {
       const result = await bridge.create(plain(input));
@@ -211,7 +211,7 @@ export const useTasksStore = defineStore("tasks", () => {
   async function update(id: string, patch: Partial<TaskInput>): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return "window.zen.tasks unavailable";
+      return "window.vela.tasks unavailable";
     }
     try {
       const result = await bridge.update({ id, ...plain(patch) });
@@ -228,7 +228,7 @@ export const useTasksStore = defineStore("tasks", () => {
   async function runNow(id: string): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return "window.zen.tasks unavailable";
+      return "window.vela.tasks unavailable";
     }
     try {
       const result = await bridge.runNow(id);
@@ -249,7 +249,7 @@ export const useTasksStore = defineStore("tasks", () => {
   ): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return "window.zen.tasks unavailable";
+      return "window.vela.tasks unavailable";
     }
     try {
       const task = await action(bridge);
@@ -287,7 +287,7 @@ export const useTasksStore = defineStore("tasks", () => {
   ): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return "window.zen.tasks unavailable";
+      return "window.vela.tasks unavailable";
     }
     try {
       const task = await run(bridge);
@@ -327,7 +327,7 @@ export const useTasksStore = defineStore("tasks", () => {
   async function redo(id: string): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return "window.zen.tasks unavailable";
+      return "window.vela.tasks unavailable";
     }
     if (tasks.value.find((task) => task.id === id)?.status === "awaiting_accept") {
       try {
@@ -347,7 +347,7 @@ export const useTasksStore = defineStore("tasks", () => {
   async function remove(id: string): Promise<string | null> {
     const bridge = tasksBridge();
     if (!bridge) {
-      return "window.zen.tasks unavailable";
+      return "window.vela.tasks unavailable";
     }
     try {
       await bridge.remove(id);

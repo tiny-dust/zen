@@ -1,7 +1,7 @@
 import { ipcMain } from "electron";
 
-import type { CreateDiscussionInput } from "@zen/shared";
-import { DISCUSSION_UPDATED_CHANNEL, SESSION_TEAM_UPDATED_CHANNEL } from "@zen/shared";
+import type { CreateDiscussionInput } from "@vela/shared";
+import { DISCUSSION_UPDATED_CHANNEL, SESSION_TEAM_UPDATED_CHANNEL } from "@vela/shared";
 
 import { discussions } from "./discussion-service";
 import { loadSessionTeams, setSessionTeamEmitter } from "./session-team-store";

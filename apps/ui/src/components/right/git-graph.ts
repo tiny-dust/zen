@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import { i18n } from "@/locales";
 
-import type { GitLogEntry } from "@zen/shared";
+import type { GitLogEntry } from "@vela/shared";
 
 /** 泳道连线：from/to 为泳道下标；color 为取色泳道（延续本线取 from，分叉出新线取 to） */
 export interface GraphEdge {

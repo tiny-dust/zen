@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 const state = vi.hoisted(() => {
   type FakeClient = {
@@ -90,7 +90,7 @@ vi.mock("./mcp-auth-store", () => ({
   },
 }));
 
-vi.mock("@zen/mcp-client", () => ({
+vi.mock("@vela/mcp-client", () => ({
   createMcpClient: (config: (typeof state.clients)[number]["config"]) => {
     const fake: (typeof state.clients)[number] = {
       config,

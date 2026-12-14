@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ErrorReportRecord } from "@zen/shared";
+import type { ErrorReportRecord } from "@vela/shared";
 
 const state = vi.hoisted(() => ({
   root: "",

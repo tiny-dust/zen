@@ -24,26 +24,29 @@ function openWorkspaceManagement() {
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col border-t border-[var(--color-line-soft)] pt-2" data-environment-section="actions">
-    <div class="flex min-w-0 flex-col gap-1">
+  <section class="flex-none border-t border-[var(--color-line)] px-3 py-3" data-environment-section="actions">
+    <div class="environment-actions">
       <Button
-        variant="ghost"
-        class="h-7 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-1 text-[12px] font-normal leading-4 text-[var(--color-txt)] hover:bg-[var(--color-side-hover)]"
+        variant="outline"
+        size="sm"
+        class="h-8 min-w-0 gap-2 rounded-[var(--radius-sm)] px-2 text-[12px]"
         data-testid="environment-workspace-management"
+        :title="t('workspaceManagement.title')"
         @click="openWorkspaceManagement"
       >
         <FolderCog class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-        <span class="min-w-0 flex-1 text-left">{{ t("workspaceManagement.title") }}</span>
+        <span class="truncate">{{ t("workspaceManagement.title") }}</span>
       </Button>
       <Button
-        variant="ghost"
-        class="h-7 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-1 text-[12px] font-normal leading-4 text-[var(--color-txt)] hover:bg-[var(--color-side-hover)]"
+        variant="outline"
+        size="sm"
+        class="h-8 min-w-0 gap-2 rounded-[var(--radius-sm)] px-2 text-[12px]"
         :disabled="!chatStore.sessionId"
         :title="t('features.exportSessionTitle')"
         @click="exportOpen = true"
       >
         <Download class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-        <span class="min-w-0 flex-1 text-left">{{ t("features.exportSession") }}</span>
+        <span class="truncate">{{ t("features.exportSession") }}</span>
       </Button>
       <ExportSessionDialog
         v-model:open="exportOpen"
@@ -53,3 +56,7 @@ function openWorkspaceManagement() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.environment-actions { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); }
+</style>

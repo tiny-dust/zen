@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 
-import { EXTERNAL_AGENT_CLIENTS } from "@zen/shared";
+import { EXTERNAL_AGENT_CLIENTS } from "@vela/shared";
 import type {
   ExternalAgentClient,
   ExternalClientCapability,
@@ -10,7 +10,7 @@ import type {
   ExternalRunEvent,
   ExternalRunStarted,
   ExternalSessionSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { createAutomaticMutationBridge } from "./workspace-auto-isolation";
 import { cliExecutionEnv, cliPermissionArgs, cliSearchPath, resolveOnPath, spawnCliProcess, type CliRun } from "./cli-runtime";

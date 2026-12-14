@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendGoalDirective, goalDirective } from "./session-mode";
 import { getGoalRuntime, getSession, recordGoalUsage, setSessionGoal } from "./workspace-db";
 
-import type { SessionGoal } from "@zen/shared";
+import type { SessionGoal } from "@vela/shared";
 
 // 内存库替换真实连接：workspace-db 全部数据访问都经 getDb（见 model-db-connection.ts）
 let conn: Database.Database;

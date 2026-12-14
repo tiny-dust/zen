@@ -96,7 +96,7 @@ async function fetchResponse(url: string, options?: RequestInit) {
 const fetchMock = vi.fn(fetchResponse);
 
 beforeEach(() => {
-  vi.stubEnv("VITE_ZEN_RELAY_URL", "");
+  vi.stubEnv("VITE_VELA_RELAY_URL", "");
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("WebSocket", MockSocket);
   MockSocket.instances = [];

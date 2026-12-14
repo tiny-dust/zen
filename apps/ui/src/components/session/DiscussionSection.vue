@@ -16,7 +16,7 @@ import TaskForm from "@/components/tasks/TaskForm.vue";
 import { Button } from "@/components/ui/button";
 import { fmtTime } from "@/lib/tasks";
 
-import type { Discussion, DiscussionSummary } from "@zen/shared";
+import type { Discussion, DiscussionSummary } from "@vela/shared";
 import type { TaskPrefill } from "@/lib/tasks";
 
 /**
@@ -55,7 +55,7 @@ function errorText(err: unknown): string {
 }
 
 async function load() {
-  const bridge = window.zen?.discussions;
+  const bridge = window.vela?.discussions;
   const sessionId = props.sessionId;
   if (!bridge || !sessionId) {
     rows.value = [];
@@ -82,7 +82,7 @@ async function load() {
 }
 
 async function loadDetail(id: string) {
-  const bridge = window.zen?.discussions;
+  const bridge = window.vela?.discussions;
   if (!bridge) {
     return;
   }
@@ -131,7 +131,7 @@ function upsert(summary: DiscussionSummary) {
  * 展开中的那场顺带重拉详情，逐轮发言随之刷新。
  */
 function subscribe() {
-  const bridge = window.zen?.discussions;
+  const bridge = window.vela?.discussions;
   if (!bridge?.onUpdated) {
     return;
   }
@@ -152,7 +152,7 @@ function subscribe() {
  */
 async function act(kind: "cancel" | "finish" | "retry") {
   const current = detail.value;
-  const bridge = window.zen?.discussions;
+  const bridge = window.vela?.discussions;
   if (!current || !bridge || pending.value) {
     return;
   }

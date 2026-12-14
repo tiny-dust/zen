@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
 
-import type { ImageGenerateInput } from "@zen/shared";
+import type { ImageGenerateInput } from "@vela/shared";
 import { cancelImageGeneration, deleteImage, generateImage, listImages, readImageDataUrl } from "./image-library";
 
 /** 生图与素材库 IPC：全部走主进程做校验与落盘，渲染层只传参数 */

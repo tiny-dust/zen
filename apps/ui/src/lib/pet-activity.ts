@@ -1,4 +1,4 @@
-import type { PetActivity } from "@zen/shared";
+import type { PetActivity } from "@vela/shared";
 import type { SessionRuntimeStatus } from "@/stores/session-status";
 
 /** Only resolved sessions can appear as finished results; live runs may precede workspace refresh. */

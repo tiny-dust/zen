@@ -1,4 +1,4 @@
-import type { WorkDocSource, WorkItem } from "@zen/shared";
+import type { WorkDocSource, WorkItem } from "@vela/shared";
 
 import type { FeishuDoc } from "../lark/read";
 import { sanitizeUntrustedBlock } from "./extract";

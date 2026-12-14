@@ -11,7 +11,7 @@ import {
   taskPlanState,
   transition,
   unmetDependencies,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { TaskStore } from "./store";
 
@@ -30,7 +30,7 @@ import type {
   TaskQueueInfo,
   TaskStreamEvent,
   TaskUsage,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export interface TaskExecutorResult {
   ok: boolean;

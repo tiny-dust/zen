@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { ThemeImagePickResult } from "@zen/shared";
+import type { ThemeImagePickResult } from "@vela/shared";
 
 export const themeImageApi = {
   themeImage: {

@@ -10,8 +10,8 @@ import type {
   ChatRunSummary,
   TaskItem,
   ToolApprovalDecision,
-} from "@zen/shared";
-import { applyStreamToMessage, getMessageRun } from "@zen/shared";
+} from "@vela/shared";
+import { applyStreamToMessage, getMessageRun } from "@vela/shared";
 import { toolDisplay } from "@/components/chat/tool-part";
 import { playNotifySound } from "@/lib/notify-sound";
 import { useAgentStore } from "@/stores/agent";
@@ -61,6 +61,7 @@ export interface ChatEventContext {
   askAnswers: Ref<Record<string, string>>;
   /** 非当前会话的挂起问询暂存：后台新到的 ask_user 记入，切回该会话时由 chat store 恢复 */
   stashedAsks: Map<string, AskUserQuestionEvent[]>;
+  stashedAnswers: Map<string, Record<string, string>>;
   /**
    * 非当前会话的挂起审批暂存：后台会话新到 approval_request 时记入，
    * 切回该会话时由 chat store 恢复审批卡——否则主进程一直等不到决定，
@@ -379,10 +380,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       case "approval_resolved":
       case "ask_resolved":
         if (event.type === "ask_resolved") {
-          ctx.stashedAsks.set(
-            id,
-            (ctx.stashedAsks.get(id) ?? []).filter((item) => item.askId !== event.askId),
-          );
+          clearQuestion(id, event.askId);
         } else {
           ctx.stashedApprovals.delete(id);
         }
@@ -415,6 +413,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         closeRun(event.runId);
         // 会话已结束：挂起问询不再有效（主进程侧已随 run 终止）
         ctx.stashedAsks.delete(id);
+        ctx.stashedAnswers.delete(id);
         // run 终态内容在 done 广播前已落库（main 侧先 persist 再 send）：
         // 丢弃后台缓冲防泄漏，之后再打开走数据库恢复
         ctx.backgroundTranscripts.drop(id);
@@ -619,6 +618,8 @@ export function createChatEventGateway(ctx: ChatEventContext) {
       event.type === "tool_start" ||
       event.type === "tool_progress" ||
       event.type === "tool_end" ||
+      event.type === "ask_user" ||
+      event.type === "ask_resolved" ||
       event.type === "approval_request" ||
       event.type === "approval_resolved" ||
       event.type === "step_start" ||
@@ -710,12 +711,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         break;
       }
       case "ask_resolved": {
-        ctx.pendingAsks.value = ctx.pendingAsks.value.filter((item) => item.askId !== event.askId);
-        if (ctx.askAnswers.value[event.askId] !== undefined) {
-          const next = { ...ctx.askAnswers.value };
-          delete next[event.askId];
-          ctx.askAnswers.value = next;
-        }
+        clearQuestion(event.sessionId, event.askId);
         resumeStatusIfIdle();
         break;
       }
@@ -883,8 +879,10 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.isPaused.value = false;
         ctx.pendingApproval.value = null;
         ctx.pendingAsks.value = [];
+        ctx.askAnswers.value = {};
         // 切走时暂存的问询/审批也一并作废：否则切回该会话又被恢复成可交互卡片
         ctx.stashedAsks.delete(ctx.sessionId.value);
+        ctx.stashedAnswers.delete(ctx.sessionId.value);
         ctx.stashedApprovals.delete(ctx.sessionId.value);
         ctx.statusText.value =
           reason === "cancelled"
@@ -940,7 +938,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
 
   /** 审批当前挂起的工具调用（拒绝 = approve(false)） */
   async function approve(approved: boolean, always = false): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     const approval = ctx.pendingApproval.value;
     if (!zen || !approval) {
       return;
@@ -963,8 +961,9 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     if (!askId || !trimmed) {
       return;
     }
-    ctx.askAnswers.value = { ...ctx.askAnswers.value, [askId]: trimmed };
     const current = ctx.pendingAsks.value.find((item) => item.askId === askId);
+    if (!current || sending.has(askId)) return;
+    ctx.askAnswers.value = { ...ctx.askAnswers.value, [askId]: trimmed };
     const sourceKey = askSourceKey(current);
     const siblings = ctx.pendingAsks.value.filter(
       (item) => item.askId !== askId && askSourceKey(item) === sourceKey,
@@ -979,10 +978,12 @@ export function createChatEventGateway(ctx: ChatEventContext) {
    * 不传则提交全部已暂存回答。
    */
   async function submitAskAnswers(sourceKey?: string): Promise<void> {
+    const sessionId = ctx.sessionId.value;
     const pending = ctx.pendingAsks.value.filter(
       (ask) => sourceKey === undefined || askSourceKey(ask) === sourceKey,
     );
     for (const ask of pending) {
+      if (ctx.sessionId.value !== sessionId) return;
       const answer = ctx.askAnswers.value[ask.askId];
       if (answer) {
         await submitAsk(ask.askId, answer);
@@ -990,34 +991,41 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     }
   }
 
-  /** 回答指定 askUser 提问（多问询按 askId 独立应答） */
+  function clearQuestion(id: string, askId: string) {
+    const active = id === ctx.sessionId.value;
+    const questions = active ? ctx.pendingAsks.value : ctx.stashedAsks.get(id);
+    const answers = active ? ctx.askAnswers.value : ctx.stashedAnswers.get(id);
+    const remaining = questions?.filter(item => item.askId !== askId);
+    if (remaining) {
+      if (active) ctx.pendingAsks.value = remaining;
+      else ctx.stashedAsks.set(id, remaining);
+    }
+    if (answers) delete answers[askId];
+  }
+
+  const sending = new Set<string>();
+  /** 确认送达后再收起，失败保留原题和输入。切换会话后只更新原会话。 */
   async function submitAsk(askId: string, answer: string): Promise<void> {
-    const zen = window.zen;
+    const zen = window.vela;
     const trimmed = answer.trim();
-    if (!zen || !askId || !trimmed) {
+    if (!askId || !trimmed) {
       return;
     }
-    const index = ctx.pendingAsks.value.findIndex((item) => item.askId === askId);
-    const ask = ctx.pendingAsks.value[index];
-    ctx.pendingAsks.value = ctx.pendingAsks.value.filter((item) => item.askId !== askId);
-    if (ctx.askAnswers.value[askId] !== undefined) {
-      const next = { ...ctx.askAnswers.value };
-      delete next[askId];
-      ctx.askAnswers.value = next;
-    }
+    if (sending.has(askId) || !ctx.pendingAsks.value.some(item => item.askId === askId)) return;
+    const sessionId = ctx.sessionId.value;
+    sending.add(askId);
     try {
-      const result = await zen.agent.resolveAsk(ctx.sessionId.value, { askId, answer: trimmed });
-      if (!result.ok) throw new Error(result.error ?? "回答未送达，请重试");
+      if (!zen?.agent?.resolveAsk) throw new Error(i18n.global.t("chat.ask.deliveryFailed"));
+      const result = await zen.agent.resolveAsk(sessionId, { askId, answer: trimmed });
+      if (!result.ok) throw new Error(result.error ?? i18n.global.t("chat.ask.deliveryFailed"));
+      clearQuestion(sessionId, askId);
     } catch (error) {
-      // 投递失败：题目与答案放回原处，用户可以重试，答案不静默丢失
-      if (ask && !ctx.pendingAsks.value.some((item) => item.askId === askId)) {
-        const restored = [...ctx.pendingAsks.value];
-        restored.splice(Math.min(Math.max(index, 0), restored.length), 0, ask);
-        ctx.pendingAsks.value = restored;
+      if (ctx.sessionId.value === sessionId) {
+        ctx.statusText.value = error instanceof Error ? error.message : String(error);
       }
-      ctx.askAnswers.value = { ...ctx.askAnswers.value, [askId]: trimmed };
-      ctx.statusText.value = error instanceof Error ? error.message : String(error);
       throw error;
+    } finally {
+      sending.delete(askId);
     }
   }
 

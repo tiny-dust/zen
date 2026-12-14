@@ -1,5 +1,5 @@
-import type { WorkSchedule } from "@zen/shared";
-import { DEFAULT_WORK_SCHEDULE, scheduleMinutesOf } from "@zen/shared";
+import type { WorkSchedule } from "@vela/shared";
+import { DEFAULT_WORK_SCHEDULE, scheduleMinutesOf } from "@vela/shared";
 
 import { legalDayOf, shanghaiDateKeyOf, weekdayOfDateKey } from "./legal-days";
 

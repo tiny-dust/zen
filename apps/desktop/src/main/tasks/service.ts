@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 
 import { Notification } from "electron";
 
-import { dependencyCycle, isValidSchedule, taskContractFingerprint } from "@zen/shared";
+import { dependencyCycle, isValidSchedule, taskContractFingerprint } from "@vela/shared";
 
 import { runAgentRequest } from "../agent-runner";
 import { getDb } from "../model-db-connection";
@@ -31,12 +31,12 @@ import type {
   TaskQueueInfo,
   TaskToolClass,
   TaskTrigger,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 持续任务服务：对外编排（校验入参 → 建任务 → 运行时的命令）+ 执行适配器
  * （agent 走 runAgentRequest 与专属会话，notify 只弹系统通知）+ IPC 用的查询。
- * 状态与队列规则全在 tasks/runtime.ts / @zen/shared 的 task-machine.ts。
+ * 状态与队列规则全在 tasks/runtime.ts / @vela/shared 的 task-machine.ts。
  */
 
 /** 默认重试次数（对齐 nomi 的 DefaultMaxRetries） */

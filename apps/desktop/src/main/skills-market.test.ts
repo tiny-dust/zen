@@ -70,7 +70,7 @@ vi.mock("node:child_process", () => ({
 
 import { registerSkillsMarketIpc } from "./skills-market";
 
-import type { SkillSummary } from "@zen/shared";
+import type { SkillSummary } from "@vela/shared";
 
 function handler(channel: string) {
   const fn = state.handlers.get(channel);

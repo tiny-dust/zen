@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { VueWrapper } from "@vue/test-utils";
 import type { Mock } from "vitest";
-import type { ScheduledTask, WorkspaceGroup } from "@zen/shared";
+import type { ScheduledTask, WorkspaceGroup } from "@vela/shared";
 
 /**
  * 计划任务弹窗：统一调度编辑器（ScheduleEditor）驱动的表单切换、校验与提交载荷；
@@ -41,7 +41,7 @@ async function mountDialog(tasks: ScheduledTask[] = []): Promise<VueWrapper> {
   create.mockImplementation(async (input: { schedule: ScheduledTask["schedule"] }) =>
     taskFixture({ schedule: input.schedule }),
   );
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     scheduler: {
       list: vi.fn().mockResolvedValue(tasks),
       listRuns: vi.fn().mockResolvedValue([]),
@@ -378,7 +378,7 @@ describe("SchedulerDialog 目标会话", () => {
     useWorkspaceStore().groups = [{ ...group, sessions: [] }];
     await submit(wrapper);
     expect(wrapper.text()).toContain("所选会话已删除、归档或不在该工作区");
-    expect((window.zen!.scheduler.update as Mock)).not.toHaveBeenCalled();
+    expect((window.vela!.scheduler.update as Mock)).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });
@@ -386,8 +386,8 @@ describe("SchedulerDialog 目标会话", () => {
 describe("SchedulerDialog 运行记录与查看运行", () => {
   /** stubGlobal 之后的 zen 桥（类型上可空；此处必然存在） */
   function zenApi() {
-    expect(window.zen).toBeTruthy();
-    return window.zen!;
+    expect(window.vela).toBeTruthy();
+    return window.vela!;
   }
 
   /** 运行历史桩数据：成功（带摘要）+ 进行中（无会话） */

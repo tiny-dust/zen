@@ -332,10 +332,10 @@ async function main() {
             : `  启动命令已发出；若未生效请手动: pnpm updates:serve`,
         );
       } else {
-        console.log(`  之后可手动启动: pnpm --filter @zen/desktop updates:serve`);
+        console.log(`  之后可手动启动: pnpm --filter @vela/desktop updates:serve`);
       }
     } else {
-      console.log(`  启动更新源: pnpm --filter @zen/desktop updates:serve`);
+      console.log(`  启动更新源: pnpm --filter @vela/desktop updates:serve`);
     }
   }
 }

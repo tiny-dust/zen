@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 import { buildInstructions } from "./agent-config";
 import type { AgentSessionConfig } from "./agent-config";

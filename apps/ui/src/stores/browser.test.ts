@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useBrowserStore } from "@/stores/browser";
-import type { BrowserHiddenReason, BrowserOpenResult, BrowserStatus } from "@zen/shared";
+import type { BrowserHiddenReason, BrowserOpenResult, BrowserStatus } from "@vela/shared";
 
 import { useChatStore } from "@/stores/chat";
 import { LEGACY_HISTORY_KEY } from "@/stores/browser-history";
@@ -80,7 +80,7 @@ describe("browser bindWorkspaceScope 按工作区分桶", () => {
     expect(localStorage.getItem("zen.browser.history:s1")).toBe("[]");
   });
 
-  it("浏览器面板未打开时切换不触发视图对齐（无 window.zen 也不抛错）", () => {
+  it("浏览器面板未打开时切换不触发视图对齐（无 window.vela 也不抛错）", () => {
     const store = useBrowserStore();
     expect(() => store.bindWorkspaceScope("s1")).not.toThrow();
     expect(() => store.bindWorkspaceScope("s2")).not.toThrow();
@@ -99,7 +99,7 @@ function navigationMock() {
   const status = vi.fn(async () => running);
   const debug = vi.fn(async () => ({}));
   let listener: ((status: BrowserStatus) => void) | undefined;
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     browser: {
       open,
       status,
@@ -189,7 +189,7 @@ describe("browser navigation", () => {
 
   it("allows refreshing a committed page after its renderer stops", async () => {
     const reload = vi.fn(async () => ({ ok: true }));
-    vi.stubGlobal("zen", { browser: { reload } });
+    vi.stubGlobal("vela", { browser: { reload } });
     const store = useBrowserStore();
     store.status = { ...emptyStatus(), url: "https://example.test/", error: "crashed" };
     store.showHome = false;
@@ -242,7 +242,7 @@ describe("browser takeScreenshot", () => {
     ["C:\\cache\\screenshots\\shot.png", "shot.png"],
   ])("将截图 %s 登记为图片附件，而非插入路径文本", async (path, name) => {
     const screenshot = vi.fn().mockResolvedValue({ ok: true, path });
-    vi.stubGlobal("zen", { browser: { screenshot } });
+    vi.stubGlobal("vela", { browser: { screenshot } });
     const browser = useBrowserStore();
     const chat = useChatStore();
     browser.showHome = false;
@@ -260,7 +260,7 @@ describe("browser takeScreenshot", () => {
     const screenshot = vi.fn()
       .mockResolvedValueOnce({ ok: false, error: "capture failed" })
       .mockResolvedValueOnce({ ok: true });
-    vi.stubGlobal("zen", { browser: { screenshot } });
+    vi.stubGlobal("vela", { browser: { screenshot } });
     const browser = useBrowserStore();
     browser.showHome = false;
     const chat = useChatStore();
@@ -298,7 +298,7 @@ describe("rescueVisibility 一次性补救（定时重推已删除）", () => {
   function stubRescueZen() {
     const setVisible = vi.fn(async () => emptyStatus());
     const setBounds = vi.fn(async () => emptyStatus());
-    vi.stubGlobal("zen", { browser: { setVisible, setBounds } });
+    vi.stubGlobal("vela", { browser: { setVisible, setBounds } });
     return { setVisible, setBounds };
   }
 
@@ -471,7 +471,7 @@ describe("browser 可见性诊断（visibility）", () => {
 
   it("showView 复用 setVisible 通道并重推一次几何", async () => {
     const setVisible = vi.fn(async () => emptyStatus());
-    vi.stubGlobal("zen", { browser: { setVisible } });
+    vi.stubGlobal("vela", { browser: { setVisible } });
     const store = useBrowserStore();
     let pushes = 0;
     store.setBoundsPusher(async () => {

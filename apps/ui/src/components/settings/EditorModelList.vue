@@ -5,7 +5,7 @@ import { Tag } from "@/components/ui/tag";
 import CapabilityLine from "@/components/settings/CapabilityLine.vue";
 import DangerIconButton from "@/components/base/DangerIconButton.vue";
 
-import type { ProviderModel } from "@zen/shared";
+import type { ProviderModel } from "@vela/shared";
 
 const { t } = useI18n();
 

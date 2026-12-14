@@ -64,7 +64,7 @@ async function send(action, id) {
   if (pending.has(marker)) return;
   pending.add(marker); feedback.delete(marker); render();
   try {
-    await window.zen.petTray.control(action);
+    await window.vela.petTray.control(action);
     feedback.set(marker, { text:'已提交，等待更新', error:false });
   } catch (error) {
     feedback.set(marker, { text:'操作失败：' + (error instanceof Error ? error.message : String(error)), error:true });
@@ -90,7 +90,7 @@ function render() {
   for (const session of sessions.slice(0,20)) {
     const row = element('article');
     const top = element('div','top');
-    const name = button(session.name,'name', () => window.zen.petTray.openSession(session.id));
+    const name = button(session.name,'name', () => window.vela.petTray.openSession(session.id));
     name.title = session.name;
     const status = element('span','status', states[session.status] || '未知');
     status.dataset.status = session.status;
@@ -182,7 +182,7 @@ window.__zenPetTrayUpdate = function (next) {
   for (const marker of feedback.keys()) if (!active.has(marker)) feedback.delete(marker);
   render();
 };
-document.getElementById('close').addEventListener('click', () => window.zen.petTray.hide());
+document.getElementById('close').addEventListener('click', () => window.vela.petTray.hide());
 `;
 
 function hash(source: string): string {

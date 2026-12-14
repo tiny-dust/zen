@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useAgentStore } from "@/stores/agent";
 
-import type { PromptPreset, PromptViewVersion } from "@zen/shared";
+import type { PromptPreset, PromptViewVersion } from "@vela/shared";
 
 /**
  * 提示词配置：内置预设可切换 中 / 英 / 提炼版（推荐）预览；
@@ -162,19 +162,17 @@ watch(
 <template>
   <div class="flex flex-col gap-5">
     <section id="set-prompts-presets" class="flex flex-col gap-2.5 scroll-mt-2">
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.prompts.title") }}</h3>
         <Tag size="compact" variant="secondary">{{ t("settings.prompts.currentBadge", { name: activePresetName }) }}</Tag>
       </div>
-      <p class="m-0 text-[12px] text-[var(--color-mut)]">
-        {{ t("settings.prompts.descA") }}<code class="rounded bg-[var(--color-chip-bg)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px]">docs/research/agent-system-prompts.md</code>{{ t("settings.prompts.descB") }}<code class="rounded bg-[var(--color-chip-bg)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px]">apps/desktop/src/main/prompt-texts/</code>{{ t("settings.prompts.descC") }}
-      </p>
-      <div class="grid gap-2 sm:grid-cols-2">
+      <p class="m-0 text-[13px] leading-relaxed text-[var(--color-mut)]">{{ t("settings.prompts.descA") }}</p>
+      <div class="grid gap-3 @[560px]/settings:grid-cols-2">
         <Button
           v-for="preset in presets"
           :key="preset.id"
           variant="ghost"
-          class="h-auto flex flex-col whitespace-normal rounded-xl border p-3 text-left font-normal transition-colors"
+          class="h-auto flex min-w-0 flex-col items-start justify-start whitespace-normal rounded-xl border p-4 text-left font-normal transition-colors"
           :class="
             settings.prompt.presetId === preset.id
               ? 'border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
@@ -195,16 +193,16 @@ watch(
               {{ t("settings.prompts.fullOriginalBadge") }}
             </Tag>
           </div>
-          <p class="m-0 mt-1 text-[11px] leading-snug text-[var(--color-mut)]">
+          <p class="m-0 mt-1 text-[12px] leading-relaxed text-[var(--color-mut)]">
             {{ preset.description }}
           </p>
-          <p class="m-0 mt-1 truncate text-[10px] text-[var(--color-dim)]">
+          <p class="m-0 mt-1 w-full truncate text-[12px] text-[var(--color-dim)]">
             {{ t("settings.prompts.originPrefix", { origin: preset.origin }) }}
           </p>
         </Button>
         <Button
           variant="ghost"
-          class="h-auto flex flex-col whitespace-normal rounded-xl border p-3 text-left font-normal transition-colors"
+          class="h-auto flex min-w-0 flex-col items-start justify-start whitespace-normal rounded-xl border p-4 text-left font-normal transition-colors"
           :class="
             settings.prompt.presetId === 'custom'
               ? 'border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
@@ -229,7 +227,7 @@ watch(
           {{ settings.prompt.presetId === 'custom' ? t('settings.prompts.editCustom') : t('settings.prompts.preview') }}
         </h3>
         <span class="text-[11px] font-normal text-[var(--color-dim)]">{{ t("settings.prompts.charsCount", { count: previewChars }) }}</span>
-        <div class="ml-auto flex items-center gap-1">
+        <div class="ml-auto flex flex-wrap items-center gap-1">
           <Button
             v-for="ver in availableVersions"
             :key="ver.id"

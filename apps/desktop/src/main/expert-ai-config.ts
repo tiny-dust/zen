@@ -5,7 +5,7 @@ import type {
   ExpertProfile,
   ModelCapabilities,
   ProviderSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import {
   MAX_INSTRUCTIONS,

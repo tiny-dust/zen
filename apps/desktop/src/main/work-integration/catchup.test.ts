@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { WorkCollectEvent, WorkSourceStatus } from "@zen/shared";
-import { WORK_PROJECT_NOT_CONFIGURED } from "@zen/shared";
+import type { WorkCollectEvent, WorkSourceStatus } from "@vela/shared";
+import { WORK_PROJECT_NOT_CONFIGURED } from "@vela/shared";
 
 import { isCatchingUp, runProjectSync, SYNC_LAG_THRESHOLD_MS } from "./catchup";
 import type { SyncDeps } from "./catchup";

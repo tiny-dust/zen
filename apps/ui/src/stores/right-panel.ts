@@ -6,6 +6,7 @@ import { useLayoutStore } from "@/stores/layout";
 import { i18n } from "@/locales";
 
 export type RightPanelKind =
+  | "environment"
   | "files"
   | "browser"
   | "git"
@@ -42,6 +43,9 @@ export function sideChatRecordId(tabId: string): string {
 
 /** 面板类型 → 标题：tab 与右栏「打开面板」菜单共用，同一文案只写一次（getter 延迟翻译，随语言切换刷新） */
 export const PANEL_TITLES: Record<RightPanelKind, string> = {
+  get environment() {
+    return i18n.global.t("shell.envInfo");
+  },
   get files() {
     return i18n.global.t("app.panel.files");
   },
@@ -148,7 +152,15 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
 
   /** 工作区切换（chat store 调用）：旧工作区 Tab 布局入桶，目标工作区恢复自己的面板 */
   function bindWorkspaceScope(workspaceId: string) {
-    buckets.switchTo(workspaceId);
+    const wasManagingWorkspace = activeTab.value?.kind === "workspace";
+    if (!buckets.switchTo(workspaceId)) return;
+    if (wasManagingWorkspace) {
+      if (!hasKind("workspace")) {
+        tabs.value.push({ id: "workspace", kind: "workspace", title: PANEL_TITLES.workspace });
+      }
+      activeId.value = "workspace";
+    }
+    if (hasKind("workspace")) workspaceTargetId.value = workspaceId;
     applySideChatTabs();
   }
 
@@ -187,6 +199,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
   /** 打开（或创建）某类面板并切到它；已存在则只激活 */
   function ensureTab(kind: ManagedPanelKind) {
     const layout = useLayoutStore();
+    if (kind === "environment") layout.infoOpen = false;
     layout.ensureRightOpen();
     const existing = tabs.value.find((item) => item.kind === kind);
     if (existing) {
@@ -197,6 +210,15 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     tabs.value.push(tab);
     activeId.value = tab.id;
     return tab;
+  }
+
+  function toggleEnvironment() {
+    const layout = useLayoutStore();
+    if (!layout.rightCollapsed && activeTab.value?.kind === "environment") {
+      layout.toggleRight();
+    } else {
+      ensureTab("environment");
+    }
   }
 
   function openWorkspace(id = "") {
@@ -224,7 +246,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     }
     // 关闭浏览器 tab 时立刻隐藏原生视图，避免残留页面盖住 UI
     if (closed?.kind === "browser") {
-      void window.zen?.browser?.setBounds(null, false).catch(() => undefined);
+      void window.vela?.browser?.setBounds(null, false).catch(() => undefined);
     }
   }
 
@@ -275,6 +297,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     tabs,
     activeId,
     workspaceTargetId,
+    toggleEnvironment,
     openWorkspace,
     openDiscussion,
     pendingReveal,

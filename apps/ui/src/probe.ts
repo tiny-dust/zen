@@ -30,7 +30,7 @@ const status = {
 
 const noop = async () => undefined;
 
-(globalThis as unknown as { zen: unknown }).zen = {
+(globalThis as unknown as { vela: unknown }).vela = {
   browser: new Proxy(
     {
       status: async () => status,

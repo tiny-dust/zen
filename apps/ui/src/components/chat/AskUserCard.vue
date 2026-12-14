@@ -9,8 +9,8 @@ import { Input } from "@/components/ui/input";
 import { useChatStore } from "@/stores/chat";
 import { askSourceKey } from "@/stores/chat-events";
 
-import type { AskUserOption, AskUserOptionPriority, AskUserQuestionEvent } from "@zen/shared";
-import { askOptionLabel, askOptionPriority, sortAskOptions } from "@zen/shared";
+import type { AskUserOption, AskUserOptionPriority, AskUserQuestionEvent } from "@vela/shared";
+import { askOptionLabel, askOptionPriority, sortAskOptions } from "@vela/shared";
 
 /**
  * askUser 提问卡片：Agent 请求用户决策时显示在输入框上方。
@@ -34,6 +34,12 @@ const drafts = reactive<Record<string, { freeText: string; picked: string[] }>>(
 
 /** 统一提交进行中：按钮禁用 + 文案切换，避免连点重复提交 */
 const submitting = ref(false);
+const deliveryError = ref("");
+const card = ref<HTMLElement>();
+watch(() => current.value?.askId, () => {
+  deliveryError.value = "";
+  if (card.value) card.value.scrollTop = 0;
+});
 
 /** 已暂存的回答（askId → answer）：来自 store，跨题切换/返回修改都读它 */
 function stagedAnswer(askId: string): string {
@@ -159,15 +165,20 @@ function jumpToNextUnanswered(fromId: string) {
  */
 async function answer(ask: AskUserQuestionEvent, value: string) {
   const trimmed = value.trim();
-  if (!trimmed) {
+  if (!trimmed || submitting.value) {
     return;
   }
   // 答题前判定：单题来源提交后该题会从队列消失，不能再读 isBatch
   const batch = isBatch.value;
+  submitting.value = !batch;
+  deliveryError.value = "";
   try {
     await chatStore.answerAsk(ask.askId, trimmed);
-  } catch {
+  } catch (error) {
+    if (current.value?.askId === ask.askId) deliveryError.value = error instanceof Error ? error.message : String(error);
     return;
+  } finally {
+    submitting.value = false;
   }
   const draft = draftOf(ask.askId);
   draft.picked = [];
@@ -245,10 +256,11 @@ async function submitAll() {
   }
   const sourceKey = askSourceKey(current.value);
   submitting.value = true;
+  deliveryError.value = "";
   try {
     await chatStore.submitAskAnswers(sourceKey);
-  } catch {
-    // 投递失败的题已由 store 回填到队列与暂存答案，按钮保持可用以便重试
+  } catch (error) {
+    deliveryError.value = error instanceof Error ? error.message : String(error);
   } finally {
     submitting.value = false;
   }
@@ -258,7 +270,9 @@ async function submitAll() {
 <template>
   <div
     v-if="current"
-    class="rounded-2xl bg-[var(--color-composer-surface)] p-3 shadow-[var(--shadow-composer)] outline outline-1 -outline-offset-1 outline-[color-mix(in_srgb,var(--color-accent)_30%,transparent)]"
+    ref="card"
+    :aria-busy="submitting"
+    class="ask-card bg-[var(--color-composer-surface)] p-3"
     role="group"
     data-testid="team-ask-card"
     data-select-text
@@ -304,7 +318,7 @@ async function submitAll() {
     <!-- 进度点：已答实心、当前高亮、未答灰点；可点击跳转 -->
     <div
       v-if="asks.length > 1"
-      class="mt-2 flex items-center gap-1.5 px-0.5"
+      class="mt-2 flex flex-wrap items-center gap-1.5 px-0.5"
       role="tablist"
       :aria-label="t('chat.ask.progress')"
     >
@@ -333,6 +347,7 @@ async function submitAll() {
       </Button>
     </div>
 
+    <p v-if="deliveryError" class="mt-2 text-xs text-[var(--agent-danger)]" role="alert">{{ deliveryError }}</p>
     <!-- 当前问询主体 -->
     <div v-if="current" :key="current.askId" class="mt-2.5 flex items-start gap-2.5">
       <div class="min-w-0 flex-1">
@@ -365,6 +380,7 @@ async function submitAll() {
             :key="askOptionLabel(option)"
             variant="ghost"
             role="option"
+            :disabled="submitting"
             :aria-selected="isPicked(current, askOptionLabel(option))"
             class="h-auto w-full justify-start gap-2 whitespace-normal rounded-lg border px-2.5 py-1.5 text-left font-normal text-[12px] md:text-[12px] transition-colors duration-[var(--motion-fast)]"
             :class="
@@ -396,7 +412,7 @@ async function submitAll() {
 
         <!-- 多选：先勾选，再提交本题 -->
         <div v-if="isMulti(current)" class="mt-2 flex justify-end">
-          <Button size="sm" :disabled="!draftOf(current.askId).picked.length" @click="submitPicked(current)">
+          <Button size="sm" :disabled="submitting || !draftOf(current.askId).picked.length" @click="submitPicked(current)">
             {{
               draftOf(current.askId).picked.length
                 ? t("chat.ask.sendSelectedCount", { n: draftOf(current.askId).picked.length })
@@ -411,6 +427,7 @@ async function submitAll() {
         >
           <Input
             :model-value="draftOf(current.askId).freeText"
+            :disabled="submitting"
             variant="ghost"
             type="text"
             class="h-7 min-w-0 flex-1 text-[12px] md:text-[12px] text-[var(--color-txt-strong)] placeholder:text-[var(--color-dim)]"
@@ -424,7 +441,7 @@ async function submitAll() {
             size="icon-xs"
             class="flex-none rounded-lg text-[var(--color-mut)] transition-colors hover:text-[var(--color-txt-strong)] disabled:opacity-40"
             :aria-label="t('chat.ask.submitAnswer')"
-            :disabled="!draftOf(current.askId).freeText.trim() && !draftOf(current.askId).picked.length"
+            :disabled="submitting || (!draftOf(current.askId).freeText.trim() && !draftOf(current.askId).picked.length)"
             :class="
               !draftOf(current.askId).freeText.trim() && !draftOf(current.askId).picked.length && 'opacity-40'
             "
@@ -457,3 +474,14 @@ async function submitAll() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.ask-card {
+  max-height: clamp(116px, 100cqh - 230px, 48cqh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+}
+</style>

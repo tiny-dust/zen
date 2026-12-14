@@ -11,7 +11,7 @@ beforeEach(() => {
   vi.stubGlobal("innerHeight", 900);
   setActivePinia(createPinia());
   setBounds.mockClear();
-  vi.stubGlobal("zen", { browser: { setBounds } });
+  vi.stubGlobal("vela", { browser: { setBounds } });
 });
 
 afterEach(() => {
@@ -211,13 +211,28 @@ describe("workspace management in the right panel", () => {
     expect(panel.workspaceTargetId).toBe("workspace-A");
     expect(useLayoutStore().rightCollapsed).toBe(false);
   });
+  it("keeps an open management panel on the newly selected workspace", () => {
+    const panel = useRightPanelStore();
+    panel.bindWorkspaceScope("workspace-A");
+    panel.openWorkspace("workspace-A");
+
+    panel.bindWorkspaceScope("workspace-B");
+    expect(panel.activeTab?.kind).toBe("workspace");
+    expect(panel.workspaceTargetId).toBe("workspace-B");
+    expect(panel.tabs.filter((tab) => tab.kind === "workspace")).toHaveLength(1);
+
+    panel.bindWorkspaceScope("workspace-A");
+    expect(panel.activeTab?.kind).toBe("workspace");
+    expect(panel.workspaceTargetId).toBe("workspace-A");
+    expect(panel.tabs.filter((tab) => tab.kind === "workspace")).toHaveLength(1);
+  });
+
   it("restores the management target with its workspace tab bucket", () => {
     const panel = useRightPanelStore();
     panel.bindWorkspaceScope("workspace-A"); panel.openWorkspace("workspace-A");
     panel.bindWorkspaceScope("workspace-B");
-    expect(panel.workspaceTargetId).toBe("");
-    expect(panel.hasKind("workspace")).toBe(false);
-    panel.openWorkspace("workspace-B");
+    expect(panel.workspaceTargetId).toBe("workspace-B");
+    expect(panel.hasKind("workspace")).toBe(true);
     panel.bindWorkspaceScope("workspace-A");
     expect(panel.workspaceTargetId).toBe("workspace-A");
     expect(panel.activeTab?.kind).toBe("workspace");

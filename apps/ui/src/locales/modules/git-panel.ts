@@ -7,7 +7,7 @@ import type { LocaleModule } from "../index";
 export default {
   "zh-CN": {
     gitPanel: {
-      commitPlaceholder: "消息（⌘Enter 提交已暂存）",
+      commitPlaceholder: "消息（{shortcut} 提交已暂存）",
       commit: "提交",
       commitAndPush: "提交并推送",
       generateMessage: "用 AI 生成提交信息",
@@ -31,7 +31,7 @@ export default {
   },
   "en-US": {
     gitPanel: {
-      commitPlaceholder: "Message (⌘Enter commits staged changes)",
+      commitPlaceholder: "Message ({shortcut} commits staged changes)",
       commit: "Commit",
       commitAndPush: "Commit & Push",
       generateMessage: "Generate commit message with AI",

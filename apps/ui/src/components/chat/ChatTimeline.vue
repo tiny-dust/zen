@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { IconArrowDown as ArrowDown, IconDeviceDesktop, IconPlayerStop } from "@tabler/icons-vue";
+import { IconArrowDown as ArrowDown, IconDeviceDesktop, IconPlayerStop, IconTerminal2 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { userScrollBehavior } from "@/lib/motion";
+
 import { Loader } from "@/components/ai-elements/loader";
+import AssistantReply from "@/components/chat/AssistantReply.vue";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
 import DiscussionCard from "@/components/chat/DiscussionCard.vue";
 import {
@@ -12,17 +15,16 @@ import {
   mergeTimelineRows,
 } from "@/components/chat/discussion-cards";
 import ExportSessionDialog from "@/components/session/ExportSessionDialog.vue";
-import { groupTimelineMessages } from "@/components/chat/message-groups";
+import { replyTimeline } from "@/components/chat/message-groups";
 import type { TimelineItem } from "@/components/chat/message-groups";
 import TaskForm from "@/components/tasks/TaskForm.vue";
-import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import MessageBubble from "@/components/MessageBubble.vue";
 import { Button } from "@/components/ui/button";
 import { useChatStore } from "@/stores/chat";
 import { useComputerUseStore } from "@/stores/computer-use";
 
-import { getMessageRun } from "@zen/shared";
-import type { DiscussionSummary } from "@zen/shared";
+import { getMessageRun } from "@vela/shared";
+import type { DiscussionSummary } from "@vela/shared";
 import type { TaskPrefill } from "@/lib/tasks";
 
 const props = defineProps<{
@@ -49,7 +51,7 @@ const INITIAL_HISTORY_SIZE = 20;
 const HISTORY_PAGE_SIZE = 80;
 const visibleMessageCount = ref(INITIAL_HISTORY_SIZE);
 const hiddenMessageCount = computed(() => Math.max(0, messages.value.length - visibleMessageCount.value));
-const timelineItems = computed(() => groupTimelineMessages(messages.value.slice(hiddenMessageCount.value)));
+const timelineItems = computed(() => replyTimeline(messages.value.slice(hiddenMessageCount.value)));
 
 /* ------------------------------------------------------------------ */
 /* 群聊讨论摘要卡：历史列表与实时摘要共用一份按 id 去重的集合 */
@@ -98,7 +100,7 @@ function upsertDiscussionCard(summary: DiscussionSummary) {
 }
 
 async function loadDiscussionCards() {
-  const bridge = window.zen?.discussions;
+  const bridge = window.vela?.discussions;
   const sessionId = chatStore.sessionId;
   if (!bridge || !sessionId) {
     discussionCards.value = [];
@@ -184,9 +186,18 @@ const showTopError = computed(() => {
  * 长历史会话的前置准备和首个流事件可能耗时，发送入口就应有反馈。
  * 只读当前会话的运行态与消息尾，切换会话随 store 复位，各会话反馈互不影响。
  */
-const showThinkingHint = computed(
-  () => chatStore.isPreparing || (chatStore.isRunning && messages.value.at(-1)?.role !== "assistant"),
-);
+const showThinkingHint = computed(() => {
+  const last = timelineItems.value.at(-1);
+  if (last?.type === "tools" || last?.afterTools) return false;
+  return chatStore.isPreparing || (chatStore.isRunning && last?.message.role !== "assistant");
+});
+
+// 用户手动展开时保留当前阅读位置，避免长内容触发 ResizeObserver 后直接跳回底部。
+async function reviewActivity() {
+  stickToBottom.value = false;
+  await nextTick();
+  onScroll();
+}
 
 function isFarFromBottom() {
   const el = listEl.value;
@@ -220,7 +231,7 @@ function scrollToBottom(smooth = false) {
     stickToBottom.value = true;
     void nextTick(() => {
       const el = listEl.value;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: userScrollBehavior() });
     });
     return;
   }
@@ -377,7 +388,7 @@ function jumpToTick(tick: RulerTick) {
   if (!container) {
     return;
   }
-  container.scrollTo({ top: Math.max(0, tick.y - 12), behavior: "smooth" });
+  container.scrollTo({ top: Math.max(0, tick.y - 12), behavior: userScrollBehavior() });
 }
 
 /* ------------------------------------------------------------------ */
@@ -491,7 +502,7 @@ onMounted(() => {
   }
   window.addEventListener("resize", scheduleTicksUpdate);
   void nextTick(scheduleTicksUpdate);
-  discussionsUnsub = window.zen?.discussions?.onUpdated?.(upsertDiscussionCard) ?? null;
+  discussionsUnsub = window.vela?.discussions?.onUpdated?.(upsertDiscussionCard) ?? null;
   void loadDiscussionCards();
 });
 onUnmounted(() => {
@@ -534,6 +545,7 @@ onUnmounted(() => {
         type="button"
         class="chat-ruler-tick"
         :class="{ 'chat-ruler-tick-active': tick.id === activeTickId }"
+        :aria-current="tick.id === activeTickId ? 'location' : undefined"
         :style="tickStyle(index)"
         :aria-label="t('chat.locateMessage', { label: tick.label })"
         @click="jumpToTick(tick)"
@@ -558,11 +570,11 @@ onUnmounted(() => {
 
     <div
       ref="listEl"
-      class="flex h-full flex-col overflow-auto pl-[var(--chat-gutter)] pr-4 pb-6 pt-6 [overflow-anchor:none]"
+      class="chat-viewport flex h-full flex-col overflow-auto px-[var(--chat-gutter)] [overflow-anchor:none]"
       @scroll.passive="onScroll"
     >
       <!-- 桌面控制与工具审批共用一个固定层，避免同时出现时互相遮挡。 -->
-      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="sticky top-0 z-20 -ml-[var(--chat-gutter)] -mr-4 mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
+      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="chat-pending sticky top-0 z-20 -mx-[var(--chat-gutter)] mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
         <div v-if="ownComputerUse.length" class="border-b border-[var(--color-line)] pb-2" data-testid="chat-computer-use-banner">
           <div class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-col gap-1.5">
             <div v-for="lease in ownComputerUse" :key="lease.id" class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-chip-bg)] px-2.5 py-2" :data-computer-use-id="lease.id" role="status">
@@ -586,11 +598,13 @@ onUnmounted(() => {
         ref="contentEl"
         class="chat-thread mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col"
       >
-        <div v-if="timelineRows.length === 0 && !showThinkingHint" class="m-auto text-center text-[var(--color-mut)]">
-          <p class="m-0">{{ t("chat.startConversation") }}</p>
-          <p class="mt-2 text-[12px] text-[var(--color-dim)]">
-            {{ t("chat.startConversationHint") }}
-          </p>
+        <div v-if="timelineRows.length === 0 && !showThinkingHint && !showTopError && !chatStore.pendingApproval && !chatStore.pendingAsk" class="chat-welcome m-auto text-center text-[var(--color-mut)]">
+          <div class="chat-wordmark">
+            <IconTerminal2 class="size-5" aria-hidden="true" />
+            {{ t("chat.bubble.assistantName") }}
+          </div>
+          <h1>{{ t("chat.startConversation") }}</h1>
+          <p>{{ t("chat.startConversationHint") }}</p>
         </div>
         <template v-else>
           <Button
@@ -605,7 +619,7 @@ onUnmounted(() => {
           </Button>
           <p
             v-if="showTopError"
-            class="mx-auto w-full rounded-[var(--radius-sm)] bg-[var(--color-danger-bg)] px-2.5 py-2 text-[12px] text-[var(--color-danger-fg)] shadow-[var(--shadow-tip)]"
+            class="mx-auto w-full rounded-[var(--radius-md)] bg-[var(--color-danger-bg)] px-3 py-2 text-[12px] text-[var(--color-danger-fg)] [overflow-wrap:anywhere]"
             role="alert"
           >
             {{ lastError }}
@@ -630,18 +644,21 @@ onUnmounted(() => {
               :data-role="row.item.type === 'tools' ? 'tools' : row.item.message.role"
               :data-q="tickLabel(row.item)"
             >
-              <!-- 只有最新一行在运行中才算「刚派发」；翻历史/切会话都不重播委派动画 -->
-              <ToolCallGroup
-                v-if="row.item.type === 'tools'"
-                :tools="row.item.tools"
-                :fresh="chatStore.isRunning && rowIndex === timelineRows.length - 1"
-              />
               <MessageBubble
-                v-else
+                v-if="row.item.type === 'message'"
                 :message="row.item.message"
-                :streaming="chatStore.isRunning && row.item.message.id === messages.at(-1)?.id"
+                :before-tools="row.item.beforeTools"
+                :after-tools="row.item.afterTools"
+                :streaming="chatStore.isRunning && row.item.key === timelineItems.at(-1)?.key"
+                @review="reviewActivity"
                 :exportable="row.item.type === 'message' && completedTurnIds.has(row.item.message.id)"
                 @export-turn="exportTurnId = row.item.message.id; exportOpen = true"
+              />
+              <AssistantReply
+                v-else
+                :before-tools="row.item.tools"
+                :streaming="chatStore.isRunning && row.item.key === timelineItems.at(-1)?.key"
+                @review="reviewActivity"
               />
             </div>
           </template>
@@ -652,7 +669,7 @@ onUnmounted(() => {
             role="status"
           >
             <Loader :size="14" />
-            <span class="text-[12px] tabular-nums">{{ t("chat.bubble.thinking") }}</span>
+            <span class="max-w-[min(100%,60ch)] truncate text-[12px]">{{ t("chat.bubble.thinking") }}</span>
           </div>
         </template>
       </div>
@@ -668,12 +685,12 @@ onUnmounted(() => {
     <!-- 讨论结论转任务：只预填表单（来源=当前会话），触发方式仍是 manual -->
     <TaskForm v-model:open="taskFormOpen" :prefill="taskPrefill" />
 
-    <!-- 离底较远时出现，回到底部（MiMo 同构圆形按钮） -->
+    <!-- 阅读历史消息时可回到最新回复 -->
     <Button
       v-show="showJump"
       variant="ghost"
       size="icon"
-      class="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border-[var(--color-line-strong)] bg-[var(--color-composer-surface)] text-[var(--color-txt)] shadow-[var(--shadow-tip)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)]"
+      class="chat-jump absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border-[var(--color-line-strong)] bg-[var(--color-composer-surface)] text-[var(--color-txt)] shadow-[var(--shadow-tip)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)]"
       :aria-label="t('chat.scrollToBottom')"
       @click="scrollToBottom(true)"
     >
@@ -683,8 +700,36 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.chat-thread { gap: 16px; }
-.chat-turn-start { margin-top: 24px; }
+.chat-viewport { padding-block: 24px 12px; overscroll-behavior: contain; }
+.chat-thread { gap: 8px; min-width: 0; container-type: inline-size; }
+.chat-pending { flex: none; max-height: 80%; overflow: auto; overscroll-behavior: contain; }
+.chat-welcome { font-size: var(--font-size-sm); line-height: 1.6; text-wrap: balance; }
+.chat-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  color: var(--color-txt-strong);
+}
+.chat-wordmark svg { color: var(--color-accent); }
+.chat-welcome h1 { margin: 0; font-size: var(--font-size-2xl); font-weight: 600; color: var(--color-txt-strong); line-height: 1.4; }
+.chat-welcome p { margin: 8px 0; }
+.chat-jump { z-index: 6; }
+.chat-jump:hover { border-color: var(--color-accent); }
+@container conversation (max-height: 480px) {
+  .chat-viewport { padding-block: 12px 8px; }
+  .chat-wordmark { display: none; }
+}
+@container conversation (max-height: 365px) {
+  .chat-welcome p { display: none; }
+  .chat-welcome h1 { font-size: var(--font-size-lg); }
+}
+.chat-turn-start { margin-top: 20px; }
+@container (max-width: 480px) {
+  .chat-turn-start { margin-top: 12px; }
+}
 
 /* 时间线项：视口外跳过渲染与布局，长会话滚动/流式开销显著下降；
    contain-intrinsic-size 的 auto 关键字记住已渲染过的真实高度，滚动条保持稳定 */
@@ -718,12 +763,12 @@ onUnmounted(() => {
   display: none;
 }
 
-/* 刻度：按钮本体是 10px 高的隐形命中区（宽度盖住最长 34px 坡峰），横线用 ::before 画 */
+/* 刻度横线与可点击区域分离，避免将视觉宽度当成点击面积。 */
 .chat-ruler-tick {
   position: relative;
   flex: none;
-  width: 38px;
-  height: 10px;
+  width: calc(var(--chat-gutter) - 4px);
+  height: 16px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -733,14 +778,14 @@ onUnmounted(() => {
 .chat-ruler-tick::before {
   content: "";
   position: absolute;
-  left: 0;
+  left: 4px;
   top: 50%;
   transform: translateY(-50%);
   /* 宽度由 JS 按悬浮距离注入（--tick-w），基准 12px；width 过渡让坡度展开有动画 */
-  width: var(--tick-w, 12px);
-  height: 3px;
+  width: min(var(--tick-w, 12px), calc(100% - 4px));
+  height: 2px;
   border-radius: 2px;
-  background: var(--color-mut);
+  background: var(--color-line-strong);
   transition:
     width var(--motion-fast) var(--ease-enter),
     background-color var(--motion-fast) var(--ease-enter);
@@ -754,10 +799,15 @@ onUnmounted(() => {
 /* 当前视口所在消息：accent 高亮 */
 .chat-ruler-tick-active::before {
   background: var(--color-accent);
+  height: 3px;
 }
 
 .chat-ruler-tick-active:hover::before {
   background: var(--color-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-ruler-tick::before { transition: none; }
 }
 
 /* 刻度 tooltip：小标签（类型）+ 摘要正文（最多 2 行省略），纯展示不抢交互 */

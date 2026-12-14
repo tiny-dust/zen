@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { utilityProcess } from "electron";
-import type { AgentSession, AgentSessionConfig } from "@zen/agent-core";
-import type { AgentStreamEvent, PermissionMode } from "@zen/shared";
+import type { AgentSession, AgentSessionConfig } from "@vela/agent-core";
+import type { AgentStreamEvent, PermissionMode } from "@vela/shared";
 import { AgentRpc } from "./agent-rpc";
 import { installFetchBridge } from "./agent-fetch-bridge";
 import { terminateAgentCommands } from "./agent-process-cleanup";

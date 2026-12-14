@@ -11,9 +11,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { PROVIDER_PROTOCOLS } from "@zen/shared";
+import { PROVIDER_PROTOCOLS } from "@vela/shared";
 
-import type { ProviderProtocol } from "@zen/shared";
+import type { ProviderProtocol } from "@vela/shared";
 
 const { t } = useI18n();
 

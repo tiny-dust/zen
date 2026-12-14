@@ -1,4 +1,4 @@
-import type { WorkItem } from "@zen/shared";
+import type { WorkItem } from "@vela/shared";
 
 /**
  * 上游（飞书项目工单）状态：后端只在读到工单时写 `upstreamStatus` / `upstreamActive`，

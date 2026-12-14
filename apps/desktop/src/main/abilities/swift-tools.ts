@@ -2,15 +2,15 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { zenCacheRoot } from "../user-paths";
 
 const execFileAsync = promisify(execFile);
 
 /**
  * macOS Swift 小工具编译设施（语音 ASR / OCR / CUA 鼠标共用）。
- * - 源码内置在 TS 里，首次使用时用 swiftc 编译到 ~/.zen/cache/bin/，产物持久化复用；
+ * - 源码内置在 TS 里，首次使用时用 swiftc 编译到 ~/.vela/cache/bin/，产物持久化复用；
  * - 二进制名带源码 hash：源码升级后自动重编，不会用到旧产物；
  * - 编译失败（无 swiftc / 编译错误）缓存失败状态，本次会话内不再重试（不反复卡 UI）。
  * 仅 macOS 可用；其它平台 ensureSwiftTool 恒返回 null（安全降级）。
@@ -61,7 +61,7 @@ const failedTools = new Set<string>();
 const inflight = new Map<string, Promise<string | null>>();
 
 export function defaultSwiftCacheRoot(): string {
-  return join(homedir(), ".zen", "cache");
+  return zenCacheRoot();
 }
 
 /**

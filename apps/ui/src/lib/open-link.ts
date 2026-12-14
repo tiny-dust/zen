@@ -24,7 +24,7 @@ export async function openAppLink(url: string): Promise<void> {
     await browser.openUrl(value.startsWith("//") ? `https:${value}` : value);
     return;
   }
-  await window.zen?.app.openExternal(value);
+  await window.vela?.app.openExternal(value);
 }
 
 /** 在文档捕获阶段拦截 `<a href>`，统一走右栏浏览器，避免 Electron 把主窗口导航走 */

@@ -1,7 +1,7 @@
 import { BrowserWindow, globalShortcut } from "electron";
 
-import type { ShortcutBinding } from "@zen/shared";
-import { GLOBAL_SHORTCUT_COMMANDS } from "@zen/shared";
+import type { ShortcutBinding } from "@vela/shared";
+import { GLOBAL_SHORTCUT_COMMANDS } from "@vela/shared";
 
 /**
  * 应用级（系统全局）快捷键注册：

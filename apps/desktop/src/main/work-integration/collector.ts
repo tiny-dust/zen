@@ -3,12 +3,12 @@ import type {
   WorkExtractModelSelection,
   WorkIntegrationSettings,
   WorkSourceStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   WORK_DISABLED_SOURCE_IDS,
   WORK_PROJECT_NOT_CONFIGURED,
   WORK_SOURCE_DISABLED_REASON,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
 import { gateForSource } from "../lark/scopes";

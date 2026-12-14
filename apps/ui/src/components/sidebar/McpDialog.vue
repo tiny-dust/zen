@@ -29,7 +29,7 @@ import { useAgentStore } from "@/stores/agent";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { McpDiscoveredServer, McpServerConfig, McpTransport } from "@zen/shared";
+import type { McpDiscoveredServer, McpServerConfig, McpTransport } from "@vela/shared";
 
 const agentStore = useAgentStore();
 const chatStore = useChatStore();

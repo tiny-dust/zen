@@ -1,10 +1,10 @@
 /// <reference types="vite/client" />
 
-import type { ZenApi } from "./types/zen-api";
+import type { VelaApi } from "./types/zen-api";
 
 declare global {
   interface Window {
-    zen?: ZenApi;
+    vela?: VelaApi;
   }
 }
 

@@ -2,7 +2,7 @@
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Discussion, DiscussionPost } from "@zen/shared";
+import type { Discussion, DiscussionPost } from "@vela/shared";
 
 const testDb = new Database(":memory:");
 testDb.pragma("foreign_keys = ON");

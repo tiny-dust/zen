@@ -1,48 +1,24 @@
 import { BrowserWindow, ipcMain } from "electron";
 
-import { exportConfigFile, importConfigFile, previewConfigFile, type PortabilityGroup } from "./config-portability";
-import { showOpenDialogSafe, showSaveDialogSafe } from "./dialog-safe";
-
 import {
-  addModel,
-  addProvider,
-  listProviders,
-  removeModel,
-  updateModel,
-  updateProvider,
-} from "./model-db";
+  exportConfigFile, importConfigFile, mergePortableCatalog, portableCatalog, previewConfigFile,
+  type PortabilityGroup, type PortableCatalog,
+} from "./config-portability";
+import { showOpenDialogSafe, showSaveDialogSafe } from "./dialog-safe";
+import { listProviders } from "./model-db";
+import { PROMPT_PRESETS } from "./prompt-presets";
 import { getStoredAuthTokens } from "./user-ipc";
-import { loadAgentSettings, readMcpConfig, saveAgentSettings, writeMcpConfig } from "./zen-dir";
+import { loadAgentSettings, readMcpConfig, saveAgentSettings } from "./zen-dir";
 
-import type {
-  AgentSettings,
-  McpServerConfig,
-  ProviderModel,
-  ProviderSummary,
-  SyncResult,
-} from "@zen/shared";
+import type { AgentSettings, SyncResult } from "@vela/shared";
 
-/**
- * 配置云同步（GitHub 私密仓库）：
- * - 导出内容 = 供应器/模型元数据 + agent 设置 + MCP 配置。**不含任何 API Key**。
- * - 仓库：设置里的 syncRepo（缺省 zen-config），不存在时尝试创建（private）。
- * - 需要仓库写权限的 token：登录 scope 必须包含 repo（见 docs/auth/github-oauth-setup.md）。
- */
-
+/** 继续读取 v1 文件。只同步可迁移的元数据，审批、凭证、连接参数和自定义提示词留在本机。 */
 interface SyncPayload {
   version: 1;
   exportedAt: number;
-  providers: Array<{
-    id: string;
-    name: string;
-    protocol: ProviderSummary["protocol"];
-    baseUrl: string;
-    userAgent?: string;
-    enabled: boolean;
-    models: ProviderModel[];
-  }>;
-  agentSettings: AgentSettings;
-  mcpServers: McpServerConfig[];
+  providers: PortableCatalog["models"];
+  agentSettings: { prompt?: Pick<AgentSettings["prompt"], "presetId" | "version"> };
+  mcpServers: PortableCatalog["mcp"];
 }
 
 const GITHUB_API = "https://api.github.com";
@@ -57,13 +33,20 @@ function zenHeaders(token: string): Record<string, string> {
   };
 }
 
-async function ensureRepo(token: string, login: string, repoName: string): Promise<string> {
+async function ensureRepo(token: string, login: string, repoName: string, create: boolean): Promise<string> {
+  if (!/^[\w.-]{1,100}$/.test(repoName) || repoName === "." || repoName === "..") {
+    throw new Error("同步仓库名称无效");
+  }
   const check = await fetch(`${GITHUB_API}/repos/${login}/${repoName}`, {
     headers: zenHeaders(token),
   });
   if (check.ok) {
+    if ((await check.json() as { private?: boolean }).private !== true) {
+      throw new Error("仅支持使用私密仓库同步配置");
+    }
     return `${login}/${repoName}`;
   }
+  if (check.status !== 404 || !create) throw new Error(`无法访问同步仓库（HTTP ${check.status}）`);
   const created = await fetch(`${GITHUB_API}/user/repos`, {
     method: "POST",
     headers: zenHeaders(token),
@@ -72,6 +55,9 @@ async function ensureRepo(token: string, login: string, repoName: string): Promi
   if (!created.ok) {
     const detail = await created.text();
     throw new Error(`创建同步仓库失败（HTTP ${created.status}）：${detail.slice(0, 200)}`);
+  }
+  if ((await created.json() as { private?: boolean }).private !== true) {
+    throw new Error("无法确认新仓库为私密仓库，已停止上传");
   }
   return `${login}/${repoName}`;
 }
@@ -85,24 +71,21 @@ async function getLogin(token: string): Promise<string> {
   return data.login;
 }
 
-async function buildPayload(): Promise<SyncPayload> {
-  const providers = await listProviders();
-  const agentSettings = await loadAgentSettings();
-  const { servers } = await readMcpConfig();
+function syncPrompt(prompt: SyncPayload["agentSettings"]["prompt"]) {
+  if (!prompt || !PROMPT_PRESETS.some((preset) => preset.id === prompt.presetId)) return undefined;
+  const { presetId, version } = prompt;
+  return { presetId, version: version === "zh" || version === "en" ? version : "distilled" } as const;
+}
+
+async function buildPayload(settings: AgentSettings): Promise<SyncPayload> {
+  const [providers, { servers }] = await Promise.all([listProviders(), readMcpConfig()]);
+  const catalog = portableCatalog(providers, servers);
   return {
     version: 1,
     exportedAt: Date.now(),
-    providers: providers.map((provider) => ({
-      id: provider.id,
-      name: provider.name,
-      protocol: provider.protocol,
-      baseUrl: provider.baseUrl,
-      userAgent: provider.userAgent,
-      enabled: provider.enabled,
-      models: provider.models,
-    })),
-    agentSettings,
-    mcpServers: servers,
+    providers: catalog.models,
+    agentSettings: { prompt: syncPrompt(settings.prompt) },
+    mcpServers: catalog.mcp,
   };
 }
 
@@ -118,6 +101,8 @@ async function putConfigFile(
   });
   if (existing.ok) {
     sha = ((await existing.json()) as { sha?: string }).sha;
+  } else if (existing.status !== 404) {
+    throw new Error(`无法读取云端配置（HTTP ${existing.status}）`);
   }
   const content = Buffer.from(JSON.stringify(payload, null, 2), "utf8").toString("base64");
   const response = await fetch(`${GITHUB_API}/repos/${repo}/contents/${path}`, {
@@ -153,78 +138,29 @@ async function fetchConfigFile(token: string, repo: string): Promise<SyncPayload
   return JSON.parse(Buffer.from(data.content, "base64").toString("utf8")) as SyncPayload;
 }
 
-/** 导入合并：provider 按 id 更新/新建；agent 设置与 MCP 以云端为准 */
+/** 旧版文件可能含有本机专用字段，导入前与导出共用白名单。 */
 async function applyPayload(payload: SyncPayload): Promise<string> {
-  let providerCount = 0;
-  let modelCount = 0;
-  for (const remote of payload.providers ?? []) {
-    const existing = (await listProviders()).find((item) => item.id === remote.id);
-    if (existing) {
-      await updateProvider(remote.id, {
-        name: remote.name,
-        protocol: remote.protocol,
-        baseUrl: remote.baseUrl,
-        userAgent: remote.userAgent,
-        enabled: remote.enabled,
-      });
-    } else {
-      await addProvider({
-        name: remote.name,
-        protocol: remote.protocol,
-        baseUrl: remote.baseUrl,
-        userAgent: remote.userAgent,
-        enabled: remote.enabled,
-      });
-    }
-    providerCount += 1;
-
-    const provider = (await listProviders()).find((item) => item.name === remote.name);
-    if (!provider) {
-      continue;
-    }
-    const localIds = new Set(provider.models.map((item) => item.id));
-    for (const model of remote.models ?? []) {
-      if (localIds.has(model.id)) {
-        await updateModel({
-          providerId: provider.id,
-          id: model.id,
-          name: model.name,
-          enabled: model.enabled,
-          capabilities: model.capabilities,
-        });
-      } else {
-        await addModel({
-          providerId: provider.id,
-          id: model.id,
-          name: model.name,
-          enabled: model.enabled,
-          capabilities: model.capabilities,
-        });
-      }
-      modelCount += 1;
-    }
-    for (const local of provider.models) {
-      if (!(remote.models ?? []).some((item) => item.id === local.id)) {
-        await removeModel(provider.id, local.id);
-      }
-    }
+  if (payload?.version !== 1 || !Array.isArray(payload.providers) || !Array.isArray(payload.mcpServers)) {
+    throw new Error("同步文件格式异常");
   }
-  if (payload.agentSettings) {
-    await saveAgentSettings(payload.agentSettings);
+  const catalog = portableCatalog(payload.providers, payload.mcpServers);
+  const prompt = syncPrompt(payload.agentSettings?.prompt);
+  await mergePortableCatalog(catalog, new Set(["models", "mcp"]), true);
+  if (prompt) {
+    const current = await loadAgentSettings();
+    await saveAgentSettings({ prompt: { ...current.prompt, ...prompt } });
   }
-  if (Array.isArray(payload.mcpServers)) {
-    await writeMcpConfig(payload.mcpServers);
-  }
-  return `${providerCount} 个供应器 / ${modelCount} 个模型`;
+  const modelCount = catalog.models.reduce((count, provider) => count + provider.models.length, 0);
+  return `${catalog.models.length} 个供应器 / ${modelCount} 个模型`;
 }
 
-async function withToken(repoName: string): Promise<{ token: string; repo: string }> {
+async function withToken(repoName: string, create: boolean): Promise<{ token: string; repo: string }> {
   const token = await getStoredAuthTokens();
   if (!token) {
     throw new Error("未登录 GitHub，无法同步配置");
   }
   const login = await getLogin(token);
-  const repo = await ensureRepo(token, login, repoName || "zen-config");
+  const repo = await ensureRepo(token, login, repoName || "zen-config", create);
   return { token, repo };
 }
 
@@ -292,14 +228,15 @@ export function registerSyncIpc(getMainWindow: () => BrowserWindow | null): void
     } catch (error) { return failure(error); }
   });
 
-  ipcMain.handle("sync:upload", async (): Promise<SyncResult> => {
+  ipcMain.handle("sync:upload", async (event): Promise<SyncResult> => {
     try {
+      parentFor(event);
       const settings = await loadAgentSettings();
       if (!settings.syncEnabled) {
         return { ok: false, error: "配置云同步未开启，请在设置中开启后重试" };
       }
-      const { token, repo } = await withToken(settings.syncRepo ?? "zen-config");
-      const payload = await buildPayload();
+      const payload = await buildPayload(settings);
+      const { token, repo } = await withToken(settings.syncRepo ?? "zen-config", true);
       await putConfigFile(token, repo, payload);
       return { ok: true, repo, summary: `${payload.providers.length} 个供应器` };
     } catch (error) {
@@ -307,13 +244,14 @@ export function registerSyncIpc(getMainWindow: () => BrowserWindow | null): void
     }
   });
 
-  ipcMain.handle("sync:download", async (): Promise<SyncResult> => {
+  ipcMain.handle("sync:download", async (event): Promise<SyncResult> => {
     try {
+      parentFor(event);
       const settings = await loadAgentSettings();
       if (!settings.syncEnabled) {
         return { ok: false, error: "配置云同步未开启，请在设置中开启后重试" };
       }
-      const { token, repo } = await withToken(settings.syncRepo ?? "zen-config");
+      const { token, repo } = await withToken(settings.syncRepo ?? "zen-config", false);
       const payload = await fetchConfigFile(token, repo);
       const summary = await applyPayload(payload);
       broadcastAgentSettings(await loadAgentSettings());

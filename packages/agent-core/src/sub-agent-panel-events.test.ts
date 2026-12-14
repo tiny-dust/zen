@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 import { rewriteSubAgentPanelEvent } from "./agent-session";
 

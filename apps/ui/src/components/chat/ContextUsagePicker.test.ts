@@ -11,7 +11,7 @@ beforeEach(() => {
   localStorage.clear();
   pinia = createPinia();
   setActivePinia(pinia);
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     git: {
       info: vi.fn().mockResolvedValue({ repo: "zen", branch: "feature/test" }),
       status: vi.fn().mockResolvedValue(null),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { groupChanges, isConflictChange } from "./git";
 
-import type { GitFileChange } from "@zen/shared";
+import type { GitFileChange } from "@vela/shared";
 
 function change(partial: Partial<GitFileChange> & { path: string }): GitFileChange {
   return { x: " ", y: " ", add: 1, del: 0, untracked: false, ...partial };

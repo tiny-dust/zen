@@ -7,7 +7,7 @@ import VendorLogo from "@/components/brand/VendorLogo.vue";
 import { useExternalSessionsStore } from "@/stores/external-sessions";
 import { useRightPanelStore } from "@/stores/right-panel";
 
-import type { ExternalAgentClient } from "@zen/shared";
+import type { ExternalAgentClient } from "@vela/shared";
 
 /**
  * 轨道上的外部客户端入口（对照 nomi 的 Endpoint 轨道）：

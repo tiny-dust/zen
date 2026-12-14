@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { WorkSchedule } from "@zen/shared";
-import { parseWorkSchedule } from "@zen/shared";
+import type { WorkSchedule } from "@vela/shared";
+import { parseWorkSchedule } from "@vela/shared";
 
 import { minutesOfDayInShanghai, nextWindowStartAfter, scheduleWindowOf } from "./schedule";
 

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentSessionConfig } from "@zen/agent-core";
-import type { AgentNodeState, AgentStreamEvent, CuaAgentBridge, CuaAppAction } from "@zen/shared";
+import type { AgentSessionConfig } from "@vela/agent-core";
+import type { AgentNodeState, AgentStreamEvent, CuaAgentBridge, CuaAppAction } from "@vela/shared";
 import { AgentRpc } from "./agent-rpc";
 
 vi.mock("electron", () => ({ utilityProcess: { fork: vi.fn() } }));

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_AGENT_SETTINGS } from "@zen/shared";
+import { DEFAULT_AGENT_SETTINGS } from "@vela/shared";
 
 const state = vi.hoisted(() => ({ handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(), mode: "smart" }));
 vi.mock("electron", () => ({ BrowserWindow: {}, ipcMain: { handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => state.handlers.set(name, handler) } }));
-vi.mock("@zen/skills", () => ({ listSkillFiles: vi.fn(), listSkills: vi.fn(), readSkillFile: vi.fn(), readSkillPanel: vi.fn() }));
+vi.mock("@vela/skills", () => ({ listSkillFiles: vi.fn(), listSkills: vi.fn(), readSkillFile: vi.fn(), readSkillPanel: vi.fn() }));
 vi.mock("./cli-runtime", () => ({ detectCliRuntimes: vi.fn() }));
 vi.mock("./dialog-safe", () => ({ showOpenDialogSafe: vi.fn() }));
 vi.mock("./i18n", () => ({ currentLocale: vi.fn() }));

@@ -114,7 +114,7 @@ describe("ChatGPT dynamic OAuth", () => {
     expect(first).toMatchObject({ loggedIn: true, email: "zen@example.com" });
     const firstUrl = new URL(browser.openExternal.mock.calls[0]![0]);
     expect(firstUrl.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(firstUrl.searchParams.get("agent_name_hint")).toBe("Zen");
+    expect(firstUrl.searchParams.get("agent_name_hint")).toBe("Vela");
     expect(firstUrl.searchParams.get("ext_agent_host_id")).toMatch(/^urn:uuid:/);
     expect(requests[0]?.url).toBe("https://auth.openai.com/api/accounts/oauth/token");
     expect(requests[0]?.body.get("client_id")).toBe("oaiapp_zen");

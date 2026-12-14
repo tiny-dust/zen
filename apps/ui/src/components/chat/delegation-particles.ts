@@ -1,3 +1,4 @@
+import { reducedMotion } from "@/lib/motion";
 import type { LineState } from "@/components/chat/delegation-state";
 
 /**
@@ -34,10 +35,7 @@ type Palette = {
 /** 核心与每张卡之间的连线端点，单位是画布 CSS 像素（由组件测量后传入） */
 export type FanoutLayout = { caller: Point; ends: Point[] };
 
-/** 只画静态连线的系统偏好 */
-export function reducedMotion(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
+export { reducedMotion };
 
 function at(path: Path, t: number): Point {
   const u = 1 - t;

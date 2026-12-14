@@ -10,7 +10,7 @@ type Platform = "darwin" | "win32" | "linux";
  * 1) 把叠加键实际宽度写入 --titlebar-trail，头行据此给 tab/按钮留位；
  * 2) Linux 双击拖拽区最大化兜底（frameless drag region 不处理双击）。
  */
-const api = window.zen?.window ?? null;
+const api = window.vela?.window ?? null;
 const platform: Platform | null = api?.getPlatform() ?? null;
 
 /** 叠加键宽度兜底：Win11 三键 3×46；Linux Electron 自绘近似值，API 就绪后即校正 */
@@ -33,6 +33,7 @@ function overlayApi(): WindowControlsOverlayLike | null {
 /** 头行右侧预留原生三键宽度（--titlebar-trail，与 macOS 交通灯的 --titlebar-lead 对称） */
 function syncTrail() {
   const root = document.documentElement;
+  root.style.setProperty("--titlebar-lead", platform === "darwin" ? "72px" : "6px");
   if (platform === "darwin" || !api) {
     root.style.setProperty("--titlebar-trail", "0px");
     return;
@@ -80,6 +81,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("dblclick", onTitlebarDoubleClick);
   overlayApi()?.removeEventListener?.("geometrychange", syncTrail);
   window.removeEventListener("resize", syncTrail);
+  document.documentElement.style.removeProperty("--titlebar-lead");
   document.documentElement.style.setProperty("--titlebar-trail", "0px");
 });
 </script>

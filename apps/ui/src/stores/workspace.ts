@@ -1,7 +1,8 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { SessionGoal, SessionRecord, WorkspaceGroup } from "@zen/shared";
+import type { SessionGoal, SessionRecord, WorkspaceGroup } from "@vela/shared";
+import { sortSessionsByActivity } from "@/lib/workspace-order";
 
 const ACTIVE_KEY = "zen.activeWorkspace";
 const COLLAPSED_KEY = "zen.collapsedWorkspaces";
@@ -155,8 +156,24 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
+  /** 换目录只改变分组，保留原会话的置顶、时间、草稿和目标等字段。 */
+  function moveSessionLocal(sessionId: string, workspaceId: string) {
+    const target = groups.value.find((group) => group.id === workspaceId);
+    if (!target) return;
+    for (const group of groups.value) {
+      const index = group.sessions.findIndex((session) => session.id === sessionId);
+      if (index < 0) continue;
+      if (group === target) return;
+      const [record] = group.sessions.splice(index, 1);
+      if (!record) return;
+      record.workspaceId = workspaceId === COMMON_ID ? null : workspaceId;
+      target.sessions = sortSessionsByActivity([...target.sessions, record]);
+      return;
+    }
+  }
+
   async function refresh() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -171,7 +188,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function create(): Promise<boolean> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return false;
     }
@@ -192,7 +209,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function pin(id: string, pinned: boolean) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -201,7 +218,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   /** 工作区重命名（右键菜单）：只改侧栏显示名 */
   async function rename(id: string, name: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || !name.trim()) {
       return;
     }
@@ -209,7 +226,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function archive(id: string, archived: boolean) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -220,7 +237,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function remove(id: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -253,6 +270,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     touchSessionLocal,
     archiveSessionLocal,
     removeSessionLocal,
+    moveSessionLocal,
     refresh,
     create,
     pin,

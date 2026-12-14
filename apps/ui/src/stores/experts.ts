@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { ExpertAiOptimizedPrompt, ExpertAiSuggestion, ExpertAiTarget, ExpertProfile } from "@zen/shared";
+import type { ExpertAiOptimizedPrompt, ExpertAiSuggestion, ExpertAiTarget, ExpertProfile } from "@vela/shared";
 
 import { toPlain } from "@/lib/utils";
 import { i18n } from "@/locales";
@@ -21,7 +21,7 @@ export const useExpertsStore = defineStore("experts", () => {
   const byId = computed(() => new Map(experts.value.map((item) => [item.id, item])));
 
   async function load(force = false): Promise<ExpertProfile[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.experts) {
       return experts.value;
     }
@@ -43,7 +43,7 @@ export const useExpertsStore = defineStore("experts", () => {
   }
 
   async function loadTemplates(): Promise<ExpertProfile[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.experts) {
       return [];
     }
@@ -57,7 +57,7 @@ export const useExpertsStore = defineStore("experts", () => {
 
   /** 保存整份列表；失败抛错（调用方保留用户输入并提示） */
   async function save(next: ExpertProfile[]): Promise<ExpertProfile[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.experts) {
       throw new Error(i18n.global.t("settings.agent.experts.unavailable"));
     }
@@ -71,7 +71,7 @@ export const useExpertsStore = defineStore("experts", () => {
 
   /** AI 自动配置：只产建议不落盘；入参过 toPlain，避免响应式 Proxy 过桥克隆失败 */
   async function aiAutoConfig(target: ExpertAiTarget): Promise<ExpertAiSuggestion[]> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.experts) {
       throw new Error(i18n.global.t("settings.agent.experts.unavailable"));
     }
@@ -83,7 +83,7 @@ export const useExpertsStore = defineStore("experts", () => {
     expertId: string,
     target: ExpertAiTarget,
   ): Promise<ExpertAiOptimizedPrompt> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.experts) {
       throw new Error(i18n.global.t("settings.agent.experts.unavailable"));
     }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { groupMessageParts, groupTimelineMessages, summarizeTools } from "./message-groups";
 import type { ToolPart } from "./tool-part";
-import type { ChatMessage, ChatMessagePart } from "@zen/shared";
+import type { ChatMessage, ChatMessagePart } from "@vela/shared";
 
 function tool(id: string, toolName = "readFile", state: ToolPart["state"] = "ok"): ToolPart {
   return { type: "tool", toolCallId: id, toolName, state };

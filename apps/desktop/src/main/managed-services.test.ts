@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { observeExistingManagedService, managedServicePortAvailable, probeManagedService, spawnManagedService, terminateManagedService, verifyManagedServicePortOwnership } from "./managed-services-process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ManagedServiceDefinition } from "@zen/shared";
+import type { ManagedServiceDefinition } from "@vela/shared";
 import { ManagedServicesManager, type ManagedServicesDependencies, type ManagedServiceProcess } from "./managed-services";
 
 const roots: string[] = [];
@@ -400,7 +400,81 @@ describe("managed service safety and persistence", () => {
   });
 });
 
+describe("service process transitions", () => {
+  it("does not publish ready if the process exits during listener verification", async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 90001, output: new EventEmitter() });
+    const { manager, definition, stops } = await setup({
+      async spawn() { return child; },
+      async verifyPortOwnership() { child.emit("exit", 23); return true; },
+    });
+    await manager.save({ ...definition("web"), ports: [9010] });
+    expect(await manager.acquire({ definitionId: "web", consumerId: "A" })).toMatchObject({
+      ok: false, code: "startup-failed", error: expect.stringContaining("23"),
+    });
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "failed", consumers: [] }] });
+    expect(stops()).toBe(1);
+  });
+
+  it("keeps stopped generations terminal even when their child events arrive late", async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 90001, output: new EventEmitter() });
+    const { manager, definition, stops } = await setup({ async spawn() { return child; } });
+    await manager.save(definition("web"));
+    const first = await manager.acquire({ definitionId: "web", consumerId: "A" });
+    if (!first.ok) throw new Error(first.error);
+    await manager.stop({ instanceId: first.value.id });
+    child.emit("error", new Error("late error")); child.emit("exit", null);
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "exited", pids: [] }] });
+    expect(stops()).toBe(1);
+  });
+
+  it("records a successful one-shot command as exited instead of failed", async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 90001, output: new EventEmitter() });
+    const { manager, definition } = await setup({ async spawn() { return child; } });
+    await manager.save({ ...definition("build"), sourcePolicy: "unknown", trusted: false });
+    await manager.acquire({ definitionId: "build", consumerId: "A" });
+    child.emit("exit", 0);
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "exited", pids: [] }] });
+  });
+
+  it("rechecks a transiently unhealthy owned instance and verifies ownership before recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      let healthy = true; let owned = true;
+      const { manager, definition, starts } = await setup({
+        async probe() { return healthy; }, async verifyPortOwnership() { return owned; },
+      });
+      await manager.save({ ...definition("web"), ports: [9010] });
+      await manager.acquire({ definitionId: "web", consumerId: "A" });
+      healthy = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "unhealthy" }] });
+      healthy = true; owned = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "unhealthy" }] });
+      owned = true;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "ready", consumers: ["A"] }] });
+      expect(starts()).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe("real isolated managed process integration", () => {
+  it("reports a startup crash immediately and keeps its diagnostic output available", async () => {
+    const { manager, root, definition } = await setup({
+      spawn: spawnManagedService, terminate: terminateManagedService, async probe() { return false; },
+    });
+    await writeFile(join(root, "fail.cjs"), "console.error('fixture-crash'); process.exitCode = 37;");
+    const node = process.platform === "win32" ? `"${process.execPath}"` : "'" + process.execPath.replaceAll("'", "'\\''") + "'";
+    await manager.save({ ...definition("broken"), command: `${node} fail.cjs`, ports: [9010],
+      health: { type: "tcp", port: 9010, timeoutMs: 30000, intervalMs: 15000 } });
+    expect(await manager.acquire({ definitionId: "broken", consumerId: "A" })).toMatchObject({
+      ok: false, code: "startup-failed", error: expect.stringContaining("37"),
+    });
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({
+      value: [{ status: "failed", pids: [], output: expect.stringContaining("fixture-crash") }],
+    });
+  }, 10000);
   it("owns one detached process, retains ongoing logs and stops only after the final session leaves", async () => {
     const { manager, root, definition } = await setup({ spawn: spawnManagedService, terminate: terminateManagedService, portAvailable: managedServicePortAvailable, probe: probeManagedService, verifyPortOwnership: verifyManagedServicePortOwnership });
     const reserved = createServer(); await new Promise<void>(resolve => reserved.listen(0, "127.0.0.1", resolve));
@@ -421,6 +495,14 @@ describe("real isolated managed process integration", () => {
     expect((await manager.release({ instanceId: a.value.id, consumerId: "B" })).ok).toBe(true);
     expect(await probeManagedService(def, 500)).toBe(false);
     const list = await manager.list({ workspaceId: "workspace" }); expect(list.ok && list.value[0]?.status).toBe("exited");
+    const next = await manager.acquire({ definitionId: "auth", consumerId: "A" });
+    if (!next.ok) throw new Error(next.error);
+    const restarted = await manager.restart({ instanceId: next.value.id, sessionId: "A" });
+    if (!restarted.ok) throw new Error(restarted.error);
+    expect(restarted.value.id).not.toBe(next.value.id);
+    expect(await probeManagedService(def, 500)).toBe(true);
+    expect((await manager.stop({ instanceId: restarted.value.id, sessionId: "A" })).ok).toBe(true);
+    expect(await probeManagedService(def, 500)).toBe(false);
   }, 15000);
 });
 
@@ -849,6 +931,25 @@ it("revalidates persisted external observations on application recovery without 
   });
   expect(await restored.manager.acquire({ definitionId: "auth", consumerId: "B" })).toMatchObject({ ok: true, value: { id: a.value.id, ownership: "external", consumers: ["A", "B"] } });
   await restored.manager.shutdown(); expect(restored.stops()).toBe(0); expect(restored.starts()).toBe(0);
+});
+
+it("keeps a missing external checkout unverified without blocking unrelated service launches", async () => {
+  const initial = await setup({
+    async portAvailable() { return false; }, async observeExisting() { return { pids: [12345], identity: "original" }; },
+  });
+  await initial.manager.save({ ...initial.definition("external"), ports: [54321] });
+  const first = await initial.manager.acquire({ definitionId: "external", consumerId: "A" });
+  const definitions = await initial.manager.definitions({ workspaceId: "workspace" });
+  if (!first.ok || !definitions.ok) throw new Error("fixture failed");
+  const missing = { ...definitions.value[0]!, cwd: join(initial.root, "no-longer-present") };
+  const restored = await setup({
+    store: { load: () => ({ definitions: [missing], records: [{ instance: first.value, leases: {} }] }), save() {} },
+  });
+  await restored.manager.save(restored.definition("other"));
+  expect(await restored.manager.acquire({ definitionId: "other", consumerId: "B" })).toMatchObject({ ok: true });
+  expect(await restored.manager.list({ workspaceId: "workspace" })).toMatchObject({
+    value: [{ status: "unknown", controllable: false }, { status: "ready" }],
+  });
 });
 
 it("monitors external source identity without signaling a changed listener", async () => {

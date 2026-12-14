@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 
-import { buildToolSet, ResourceLock } from "@zen/agent-core";
-import { resolveDefaultShell, terminateAgentCommands } from "@zen/tools-terminal";
+import { buildToolSet, ResourceLock } from "@vela/agent-core";
+import { resolveDefaultShell, terminateAgentCommands } from "@vela/tools-terminal";
 
-import type { AgentSessionConfig } from "@zen/agent-core";
+import type { AgentSessionConfig } from "@vela/agent-core";
 
 type ToolSet = ReturnType<typeof buildToolSet>;
 

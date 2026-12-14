@@ -1,11 +1,11 @@
 {
-  "name": "@zen/mcp-client",
+  "name": "@vela/mcp-client",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
-    "@zen/shared": "workspace:*",
+    "@vela/shared": "workspace:*",
     "@modelcontextprotocol/client": "2.0.0",
     "@ai-sdk/mcp": "2.0.49",
     "zod": "4.6.2"

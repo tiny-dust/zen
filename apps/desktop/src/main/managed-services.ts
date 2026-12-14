@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { EventEmitter } from "node:events";
-import type { ManagedServiceAcknowledgeRequest, ManagedServiceAcquireRequest, ManagedServiceDefinition, ManagedServiceErrorCode, ManagedServiceInstance, ManagedServiceProtectRequest, ManagedServiceReleaseRequest, ManagedServiceResult, ManagedServiceScope, ManagedServiceStopRequest, ManagedServiceValidation, ManagedServiceValidationRequest } from "@zen/shared";
+import type { ManagedServiceAcknowledgeRequest, ManagedServiceAcquireRequest, ManagedServiceDefinition, ManagedServiceErrorCode, ManagedServiceInstance, ManagedServiceProtectRequest, ManagedServiceReleaseRequest, ManagedServiceResult, ManagedServiceScope, ManagedServiceStopRequest, ManagedServiceValidation, ManagedServiceValidationRequest } from "@vela/shared";
 import { ManagedServiceValidationLeases } from "./managed-service-validation";
 
 export interface ManagedServiceProcess extends EventEmitter { pid: number; output: EventEmitter }
@@ -35,7 +35,7 @@ export interface ManagedServicesDependencies {
   store?: ManagedServicesStore;
   broadcast?: (instances: ManagedServiceInstance[]) => void;
 }
-interface Entry extends ManagedServiceRecord { observation?: ManagedServiceObservation; knownPids?: Set<number>; process?: ManagedServiceProcess; token?: string; pinned?: boolean }
+interface Entry extends ManagedServiceRecord { observation?: ManagedServiceObservation; knownPids?: Set<number>; process?: ManagedServiceProcess; token?: string; pinned?: boolean; retryHealth?: boolean }
 const activeStatuses = new Set(["reserved", "starting", "ready", "unhealthy", "stopping", "cleanup-unconfirmed", "unknown"]);
 class ServiceFailure extends Error {
   constructor(public code: ManagedServiceErrorCode, message: string, public instanceId?: string, public validation?: ManagedServiceValidation) { super(message); }
@@ -51,7 +51,7 @@ export class ManagedServicesManager {
   private closeController = new AbortController();
   private recoveryError?: string;
   private logTimer?: ReturnType<typeof setTimeout>;
-  private healthTimer?: ReturnType<typeof setInterval>;
+  private healthTimer?: ReturnType<typeof setTimeout>;
   private validationTimer?: ReturnType<typeof setTimeout>;
   private validations = new ManagedServiceValidationLeases();
   constructor(private deps: ManagedServicesDependencies) {
@@ -76,20 +76,29 @@ export class ManagedServicesManager {
         await this.deps.coordinator.pinCheckout(entry.instance.repositoryPath, entry.instance.id); entry.pinned = true;
         if (entry.instance.ownership === "external") {
           this.startHealthMonitor();
-          const definition = this.definitionsMap.get(entry.instance.definitionId);
-          const current = definition ? await this.validate(definition) : undefined;
-          const observed = current?.trusted && current.sourcePolicy === "runtime" && current.ports.length && JSON.stringify(current) === entry.instance.configurationKey
-            ? await this.deps.observeExisting?.(current) : null;
-          if (observed && current && await this.deps.probe(current, 750)) {
-            entry.observation = observed; entry.instance.pids = [...observed.pids];
-            if (observed.version) entry.instance.version = observed.version;
-            entry.instance.status = "ready"; delete entry.instance.error;
-            this.startHealthMonitor();
+          try {
+            const current = await this.recoveredDefinition(entry);
+            const observed = current ? await this.deps.observeExisting?.(current) : null;
+            if (observed && current && await this.deps.probe(current, 750)) {
+              entry.observation = observed; entry.instance.pids = [...observed.pids];
+              if (observed.version) entry.instance.version = observed.version;
+              entry.instance.status = "ready"; delete entry.instance.error;
+            }
+          } catch (error) {
+            // A moved external project cannot block other workspaces at startup.
+            // Its own reservation stays unverified until the source is checked again.
+            entry.instance.error = error instanceof Error ? error.message : String(error);
           }
         }
       }
       if (this.entries.size) this.persist();
     } catch (error) { this.recoveryError = error instanceof Error ? error.message : String(error); }
+  }
+  private async recoveredDefinition(entry: Entry): Promise<ManagedServiceDefinition | undefined> {
+    const definition = this.definitionsMap.get(entry.instance.definitionId);
+    if (!definition?.trusted || definition.sourcePolicy !== "runtime" || !definition.ports.length) return;
+    const current = await this.validate(definition);
+    if (JSON.stringify(current) === entry.instance.configurationKey) return current;
   }
   private transaction<T>(action: () => Promise<T>): Promise<ManagedServiceResult<T>> {
     const next = this.pending.then(async () => {
@@ -204,7 +213,11 @@ export class ManagedServicesManager {
     return this.transaction(() => this.acquireRequest(request, workspaceId));
   }
   /** A command becomes shared only through an exact, trusted recipe in this workspace. */
-  async tryAcquireCommand(request: { command: string; cwd: string; workspaceId: string; consumerId: string; sessionId?: string; autoDefinition?: ManagedServiceDefinition | null }): Promise<ManagedServiceResult<ManagedServiceInstance> | null> {
+  async tryAcquireCommand(request: {
+    command: string; cwd: string; workspaceId: string; consumerId: string; sessionId?: string;
+    autoDefinition?: ManagedServiceDefinition | null;
+    projectFingerprint?: (workspaceRoot: string) => Promise<string | undefined>;
+  }): Promise<ManagedServiceResult<ManagedServiceInstance> | null> {
     const result = await this.transaction(async () => {
       let cwd: string;
       try { cwd = await realpath(request.cwd); } catch { return null; }
@@ -213,7 +226,13 @@ export class ManagedServicesManager {
         if (definition.workspaceId !== request.workspaceId || !definition.trusted || definition.sourcePolicy === "unknown" || definition.command !== request.command) continue;
         const current = await this.validate(definition);
         if (current.cwd !== cwd) continue;
-        if (definition.autoDetected && (!request.autoDefinition || request.autoDefinition.configurationVersion !== definition.configurationVersion)) {
+        // The catalog fingerprints the project and config files, while a terminal
+        // auto-recipe fingerprints just its script plus arguments. Compare like for like.
+        if (definition.id.startsWith("project-service:") && definition.configurationVersion) {
+          if ((definition.autoDetected && !request.autoDefinition)
+            || await request.projectFingerprint?.(current.workspaceRoot) !== definition.configurationVersion)
+            throw new ServiceFailure("conflict", "项目启动配置已变化，请在工作区服务中重新确认。");
+        } else if (definition.autoDetected && (!request.autoDefinition || request.autoDefinition.configurationVersion !== definition.configurationVersion)) {
           throw new ServiceFailure("conflict", "The detected package script changed; inspect its saved service before running or replacing it.");
         }
         matches.push(current);
@@ -301,9 +320,10 @@ export class ManagedServicesManager {
       this.assertValidationControl(this.validationGraph(entry), request.sessionId);
       await this.stopExplicit(entry);
       for (const other of this.entries.values()) {
-        if (other.instance.status !== "ready") continue;
+        if (other.instance.status !== "ready" && !(other.instance.status === "unhealthy" && other.retryHealth)) continue;
         const dependencies = this.order(other.instance.definitionId).slice(0, -1);
         if (dependencies.some(def => def.id === entry.instance.definitionId)) {
+          other.retryHealth = false;
           other.instance.status = "unhealthy"; other.instance.error = `Dependency ${entry.instance.name} was stopped.`;
         }
       }
@@ -404,7 +424,7 @@ export class ManagedServicesManager {
   async shutdown(): Promise<ManagedServiceResult<void>> {
     this.closing = true;
     this.closeController.abort();
-    clearTimeout(this.logTimer); clearInterval(this.healthTimer); clearTimeout(this.validationTimer);
+    clearTimeout(this.logTimer); clearTimeout(this.healthTimer); clearTimeout(this.validationTimer);
     this.validations.clear();
     return this.transaction(async () => {
       for (const entry of this.entries.values()) {
@@ -493,8 +513,13 @@ export class ManagedServicesManager {
       if (existing.instance.status !== "ready" && !(existing.instance.ownership === "external" && ["unhealthy", "unknown"].includes(existing.instance.status))) throw new ServiceFailure("conflict", `Existing instance is ${existing.instance.status}; inspect it before replacement.`, existing.instance.id);
       if ((!def.trusted || def.sourcePolicy === "unknown") && !existing.leases[consumerId]) throw new ServiceFailure("conflict", "Untrusted services cannot be shared across consumers.", existing.instance.id);
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
-      if (!await this.deps.probe(current, 750)) { existing.instance.status = "unhealthy"; this.persist(); this.emit(); throw new ServiceFailure("conflict", "Existing instance is not healthy.", existing.instance.id); }
+      if (!await this.deps.probe(current, 750)) {
+        existing.instance.status = "unhealthy"; existing.instance.error = "Existing instance is not healthy.";
+        existing.retryHealth = true;
+        this.persist(); this.emit(); throw new ServiceFailure("conflict", existing.instance.error, existing.instance.id);
+      }
       await this.verifyOwnership(existing, current);
+      if (existing.instance.status !== "ready") throw new ServiceFailure("conflict", existing.instance.error ?? "Service unavailable.", existing.instance.id);
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
       return existing;
     }
@@ -540,30 +565,50 @@ export class ManagedServicesManager {
         entry.instance.output = (entry.instance.output + String(data)).slice(-16000);
         if (!this.logTimer && !this.closing) this.logTimer = setTimeout(() => { this.logTimer = undefined; this.persist(); this.emit(); }, 250);
       });
-      child.on("exit", (code: number | null) => {
-        if (entry.instance.status === "stopping" || entry.instance.status === "cleanup-unconfirmed") return;
+      const startup = new AbortController();
+      const isCurrent = () => entry.process === child && !["stopping", "cleanup-unconfirmed"].includes(entry.instance.status);
+      child.once("exit", (code: number | null) => {
+        if (!isCurrent()) return;
+        const starting = entry.instance.status === "starting";
+        const finished = !starting && code === 0 && !def.ports.length && !def.health;
         // A shell exit alone says nothing about surviving descendants; cleanup is verified separately.
-        entry.instance.status = "unhealthy"; entry.instance.error = `Service shell exited (${code ?? "signal"}); verifying descendants.`;
+        entry.retryHealth = false;
+        entry.instance.status = finished ? "stopping" : "unhealthy";
+        if (finished) delete entry.instance.error;
+        else entry.instance.error = `服务进程已退出（${code === null ? "收到终止信号" : `退出码 ${code}`}），请查看服务日志。`;
+        // Starting is already inside the acquisition transaction. Wake its wait
+        // and leave rollback to that transaction, so cleanup never runs twice.
+        if (starting) { startup.abort(); return; }
         void this.transaction(async () => {
+          if (entry.process !== child || entry.instance.status === "cleanup-unconfirmed") return;
           // A dead service cannot retain a validation claim, including when descendant cleanup fails.
           this.validations.releaseInstance(entry.instance.id); this.emit();
-          await this.stopEntry(entry, true);
+          await this.stopEntry(entry, !finished);
         });
       });
-      child.on("error", (error: Error) => { entry.instance.status = "unhealthy"; entry.instance.error = error.message; this.persist(); this.emit(); });
-      this.persist();
+      child.on("error", (error: Error) => {
+        if (!isCurrent()) return;
+        startup.abort(); entry.retryHealth = false;
+        entry.instance.status = "unhealthy"; entry.instance.error = error.message; this.persist(); this.emit();
+      });
+      this.persist(); this.emit();
       const timeout = Math.min(60000, Math.max(50, def.health?.timeoutMs ?? 10000));
       const deadline = Date.now() + timeout;
+      const signal = AbortSignal.any([this.closeController.signal, startup.signal]);
       let healthy = false;
       do {
         if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
         healthy = await this.deps.probe(current, Math.max(1, Math.min(750, deadline - Date.now())));
         if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
         if (healthy || entry.instance.status !== "starting") break;
-        await sleep(Math.min(Math.max(10, def.health?.intervalMs ?? 100), Math.max(0, deadline - Date.now())), undefined, { signal: this.closeController.signal });
+        await sleep(Math.min(Math.max(10, def.health?.intervalMs ?? 100), Math.max(0, deadline - Date.now())), undefined, { signal })
+          .catch(error => { if (!startup.signal.aborted) throw error; });
+        if (startup.signal.aborted) break;
       } while (Date.now() < deadline);
-      if (!healthy || entry.instance.status !== "starting") throw new ServiceFailure("health-timeout", entry.instance.error ?? `Service health deadline exceeded (${timeout}ms).`, id);
+      if (entry.instance.status !== "starting") throw new ServiceFailure("startup-failed", entry.instance.error ?? "Service exited during startup.", id);
+      if (!healthy) throw new ServiceFailure("health-timeout", `服务在 ${timeout / 1000} 秒内未就绪，请核对监听地址、端口和服务日志。`, id);
       await this.verifyOwnership(entry, current);
+      if (entry.instance.status !== "starting") throw new ServiceFailure("startup-failed", entry.instance.error ?? "Service exited during startup.", id);
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
       entry.instance.status = "ready"; this.startHealthMonitor(); this.persist(); this.emit(); return entry;
     } catch (error) {
@@ -592,6 +637,7 @@ export class ManagedServicesManager {
     if (!entry.process || !this.deps.verifyPortOwnership) throw new ServiceFailure("startup-failed", "Listening process ownership cannot be verified.", entry.instance.id);
     entry.knownPids ??= new Set(entry.instance.pids);
     if (!await this.deps.verifyPortOwnership(definition, entry.process.pid, entry.knownPids)) {
+      entry.retryHealth = true;
       entry.instance.status = "unhealthy"; entry.instance.error = "A declared listening port does not belong to the managed process group.";
       this.persist(); this.emit();
       throw new ServiceFailure("port-conflict", entry.instance.error, entry.instance.id);
@@ -615,6 +661,7 @@ export class ManagedServicesManager {
     await this.stopEntry(entry, false, preserveValidation);
   }
   private async stopEntry(entry: Entry, failed = false, preserveValidation = false): Promise<void> {
+    entry.retryHealth = false;
     const directConsumers = Object.entries(entry.leases).filter(([, roots]) => roots.includes(entry.instance.id)).map(([consumer]) => consumer);
     if (entry.instance.ownership === "external") {
       // Detach bookkeeping only. No process handle is ever created for observed listeners.
@@ -687,23 +734,46 @@ export class ManagedServicesManager {
   private emit(): void { this.deps.broadcast?.(this.infos()); }
   private startHealthMonitor(): void {
     if (this.healthTimer || this.closing) return;
-    this.healthTimer = setInterval(() => {
-      void this.transaction(async () => {
+    // Schedule after the previous check settles. A slow startup, listener inventory
+    // or many services must not build up a queue ahead of stop/restart commands.
+    this.healthTimer = setTimeout(async () => {
+      await this.transaction(async () => {
+        let changed = false;
         for (const entry of this.entries.values()) {
           if (this.closing) break;
-          if (entry.instance.ownership === "external") {
-            if (!["ready", "unhealthy", "unknown"].includes(entry.instance.status)) continue;
-          } else if (entry.instance.status !== "ready" || !entry.process) continue;
-          const def = this.definitionsMap.get(entry.instance.definitionId);
-          if (!def) continue;
-          if (!await this.deps.probe(def, 750)) { entry.instance.status = "unhealthy"; entry.instance.error = "Service health check failed."; }
-          else if (!this.closing) {
-            try { await this.verifyOwnership(entry, def); }
-            catch (error) { entry.instance.status = "unhealthy"; entry.instance.error = error instanceof Error ? error.message : String(error); }
+          const instance = entry.instance;
+          const external = instance.ownership === "external";
+          if (external) {
+            if (!["ready", "unhealthy", "unknown"].includes(instance.status)) continue;
+          } else if (!entry.process || (instance.status !== "ready" && !(instance.status === "unhealthy" && entry.retryHealth))) continue;
+          const def = this.definitionsMap.get(instance.definitionId);
+          if (!def || (!external && !def.health && !def.ports.length)) continue;
+          const previous = instance.status;
+          const previousError = instance.error;
+          const previousIdentity = entry.observation?.identity;
+          const previousPids = instance.pids.join();
+          try {
+            if (external && !entry.observation && !await this.recoveredDefinition(entry)) continue;
+            const healthy = await this.deps.probe(def, 750);
+            if (this.closing || instance.status !== previous) continue;
+            if (!healthy) throw new Error("Service health check failed.");
+            await this.verifyOwnership(entry, def);
+            // A child exit while probing owns its own cleanup and error state.
+            if (!external && instance.status !== previous) continue;
+            entry.retryHealth = false;
+            instance.status = "ready"; delete instance.error;
+          } catch (error) {
+            if (!external && instance.status !== previous && !entry.retryHealth) continue;
+            entry.retryHealth = true;
+            instance.status = "unhealthy"; instance.error = error instanceof Error ? error.message : String(error);
           }
+          if (instance.status !== previous || instance.error !== previousError
+            || entry.observation?.identity !== previousIdentity || instance.pids.join() !== previousPids) changed = true;
         }
-        this.persist(); this.emit();
+        if (changed) { this.persist(); this.emit(); }
       });
+      this.healthTimer = undefined;
+      if ([...this.entries.values()].some(entry => activeStatuses.has(entry.instance.status))) this.startHealthMonitor();
     }, 5000);
     this.healthTimer.unref?.();
   }

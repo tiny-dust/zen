@@ -5,7 +5,7 @@ import FileLabel from "./FileLabel.vue";
 
 afterEach(() => {
   document.body.innerHTML = "";
-  delete (window as { zen?: unknown }).zen;
+  delete (window as { vela?: unknown }).vela;
 });
 
 describe("FileLabel", () => {
@@ -59,7 +59,7 @@ describe("FileLabel", () => {
   });
 
   it("opens the file context menu on right-click only for the link variant", async () => {
-    (window as { zen?: unknown }).zen = {
+    (window as { vela?: unknown }).vela = {
       shell: {
         openPath: vi.fn(),
         showInFolder: vi.fn(),

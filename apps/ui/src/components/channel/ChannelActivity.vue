@@ -22,7 +22,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-  detach = window.zen?.lark?.onChannelMessage?.(channelActivity.push);
+  detach = window.vela?.lark?.onChannelMessage?.(channelActivity.push);
   window.addEventListener("keydown", onKeydown);
 });
 

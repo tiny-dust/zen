@@ -9,8 +9,8 @@ import type {
   BrowserSettings,
   BrowserStatus,
   BrowserViewBounds,
-} from "@zen/shared";
-import { DEFAULT_BROWSER_SETTINGS } from "@zen/shared";
+} from "@vela/shared";
+import { DEFAULT_BROWSER_SETTINGS } from "@vela/shared";
 
 import { kernelLabels, surfaceBounds, withTimeout } from "./browser-utils";
 import { reportBrowserError } from "./error-report";

@@ -1,4 +1,4 @@
-import type { GitBranchCleanupResult, GitBranchCleanupSkipped } from "@zen/shared";
+import type { GitBranchCleanupResult, GitBranchCleanupSkipped } from "@vela/shared";
 
 import { git } from "./git-exec";
 import { describeGitError } from "./git-remote";

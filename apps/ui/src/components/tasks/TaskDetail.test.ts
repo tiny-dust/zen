@@ -6,7 +6,7 @@ import TaskDetail from "@/components/tasks/TaskDetail.vue";
 import { useTasksStore } from "@/stores/tasks";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { Task, TaskAttempt, TaskPlanState } from "@zen/shared";
+import type { Task, TaskAttempt, TaskPlanState } from "@vela/shared";
 
 /**
  * 任务详情：计划状态渲染、wait.kind 分支、批准失败提示、依赖门禁、验收与重做。
@@ -64,7 +64,7 @@ let planStateMap: Record<string, TaskPlanState> = {};
 const planStateFn = vi.fn(async (id: string) => planStateMap[id] ?? null);
 
 function stubZen(): void {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     tasks: {
       list: vi.fn(async () => ({ tasks: listTasks, queue: {} })),
       get,

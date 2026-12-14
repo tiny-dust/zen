@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
-import type { AuthState, DeviceCodeInfo } from "@zen/shared";
+import type { AuthState, DeviceCodeInfo } from "@vela/shared";
 
 import { i18n } from "@/locales";
 
@@ -30,7 +30,7 @@ export const useUserStore = defineStore("user", () => {
   }
 
   function bootstrap(): () => void {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return () => undefined;
     }
@@ -67,7 +67,7 @@ export const useUserStore = defineStore("user", () => {
   }
 
   async function login() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || loading.value) {
       return;
     }
@@ -91,7 +91,7 @@ export const useUserStore = defineStore("user", () => {
   }
 
   async function logout() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
@@ -105,7 +105,7 @@ export const useUserStore = defineStore("user", () => {
   }
 
   async function refreshProfile() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || refreshing.value || loading.value || !auth.value.loggedIn) {
       return;
     }

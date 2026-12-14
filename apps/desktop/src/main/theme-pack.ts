@@ -15,9 +15,9 @@ import {
   normalizeThemePack,
   packFromNomi,
   packToNomi,
-} from "@zen/shared";
+} from "@vela/shared";
 
-import type { CustomTheme, CustomThemePack, ThemeImagePickResult } from "@zen/shared";
+import type { CustomTheme, CustomThemePack, ThemeImagePickResult } from "@vela/shared";
 
 /**
  * 主题包读写：兼容 nomi 的两种格式。

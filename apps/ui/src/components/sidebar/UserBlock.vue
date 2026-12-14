@@ -125,12 +125,12 @@ function ensureLarkLoginListener() {
     return;
   }
   disposeLarkLogin =
-    window.zen?.lark?.onLoginEvent((event) => {
+    window.vela?.lark?.onLoginEvent((event) => {
       if (event.status === "url") {
         larkLoginPhase.value = "waiting";
         larkLoginUrl.value = event.url;
         // 授权页走系统浏览器，与设置页登录流程一致
-        void window.zen?.app.openSystemExternal(event.url);
+        void window.vela?.app.openSystemExternal(event.url);
       } else if (event.status === "done") {
         closeLoginDialog();
         void agentStore.refreshLark();
@@ -173,7 +173,7 @@ async function chooseLark() {
   larkLoginUrl.value = null;
   larkLoginPhase.value = "starting";
   try {
-    await window.zen?.lark?.login();
+    await window.vela?.lark?.login();
   } catch (error) {
     larkLoginPhase.value = "error";
     larkLoginError.value = error instanceof Error ? error.message : t("sidebar.user.larkLoginStartFailed");
@@ -202,7 +202,7 @@ function onAccountRowClick(kind: "github" | "lark") {
 
 function openLarkLoginUrl() {
   if (larkLoginUrl.value) {
-    void window.zen?.app.openSystemExternal(larkLoginUrl.value);
+    void window.vela?.app.openSystemExternal(larkLoginUrl.value);
   }
 }
 
@@ -250,7 +250,7 @@ const initials = computed(() => {
   if (shownLark.value && larkIdentity.value) {
     return larkIdentity.value.name.slice(0, 1).toUpperCase();
   }
-  return "Z";
+  return "V";
 });
 
 const shownAvatarUrl = computed(() => {

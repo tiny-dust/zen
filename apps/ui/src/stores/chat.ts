@@ -16,12 +16,13 @@ import type {
   SessionGoalStatus,
   SessionMode,
   SessionRecord,
-} from "@zen/shared";
-import { restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@zen/shared";
+} from "@vela/shared";
+import { restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@vela/shared";
 import { expandBrowserElementTokens } from "@/lib/browser-element";
 import { formatTokens } from "@/lib/format-tokens";
 import { parseSessionDraft } from "@/lib/session-draft";
 import type { SessionDraftState } from "@/lib/session-draft";
+import { toPlain } from "@/lib/utils";
 import { useAgentStore } from "@/stores/agent";
 import { useAgentProcessesStore } from "@/stores/agent-processes";
 import { useAgentsStore } from "@/stores/agents";
@@ -201,6 +202,7 @@ export const useChatStore = defineStore("chat", () => {
    * 切走的会话保留其问询卡，切回时恢复；主进程仍在等待应答，不能丢。
    */
   const stashedAsks = new Map<string, AskUserQuestionEvent[]>();
+  const stashedAnswers = new Map<string, Record<string, string>>();
   /**
    * 非当前会话的挂起审批暂存（含后台会话新到的 approval_request）：
    * 切走时把审批卡按旧 sessionId 暂存，切回时恢复——否则主进程还在等审批决定，
@@ -258,14 +260,18 @@ export const useChatStore = defineStore("chat", () => {
   function stashPendingAsks() {
     if (pendingAsks.value.length) {
       stashedAsks.set(sessionId.value, pendingAsks.value);
+      stashedAnswers.set(sessionId.value, askAnswers.value);
       pendingAsks.value = [];
+      askAnswers.value = {};
     }
   }
 
   /** 切入会话后：恢复该会话的挂起问询（无则清空，防串台） */
   function restorePendingAsks(id: string) {
     pendingAsks.value = stashedAsks.get(id) ?? [];
+    askAnswers.value = stashedAnswers.get(id) ?? {};
     stashedAsks.delete(id);
+    stashedAnswers.delete(id);
   }
 
   /** 切走当前会话前：挂起审批按旧 sessionId 暂存（主进程仍在等决定，不能丢） */
@@ -359,6 +365,16 @@ export const useChatStore = defineStore("chat", () => {
     insertActive.value ||
     ["thinking", "answering", "tool-running", "awaiting-approval"].includes(status.value),
   );
+  // IPC 成功只代表请求已送达，直到 paused 事件或本轮结束才撤掉确认计时器。
+  let pauseRequest = 0;
+  watch(pausePending, (pending, _, onCleanup) => {
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      pausePending.value = false;
+      statusText.value = i18n.global.t("chat.pauseUnconfirmed");
+    }, 6000);
+    onCleanup(() => clearTimeout(timer));
+  }, { flush: "sync" });
   /** 发送入口到用户消息落入时间线之间的等待，按会话隔离。 */
   const preparingSendIds = ref<Set<string>>(new Set());
   const isPreparing = computed(() => preparingSendIds.value.has(sessionId.value));
@@ -418,7 +434,7 @@ export const useChatStore = defineStore("chat", () => {
    * 空闲 = 立刻发送这一条（任务已在 cancelled/error 等终态结束，没人会再续发队列）。
    */
   async function insertQueued(id: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     const item = queue.queuedMessages.value.find((entry) => entry.id === id);
     // 已有插入在执行：第二条必须留在队列里等它结束，不能并发进入主进程
     if (insertActive.value) {
@@ -511,6 +527,7 @@ export const useChatStore = defineStore("chat", () => {
   /** 本轮运行起点：消息流里展示已运行时长（审批等待计入本轮） */
   const runStartedAt = ref<number | null>(null);
   const sessionStatusStore = useSessionStatusStore();
+  watch([sessionId, isRunning], () => { pausePending.value = false; }, { flush: "sync" });
   watch(isRunning, (running) => {
     runStartedAt.value = running ? (runStartedAt.value ?? Date.now()) : null;
     if (running && !pendingApproval.value && !pendingAsks.value.length) {
@@ -535,6 +552,7 @@ export const useChatStore = defineStore("chat", () => {
         askAnswers.value = {};
       }
       stashedAsks.delete(sessionId.value);
+      stashedAnswers.delete(sessionId.value);
     },
   );
   const hasMessages = computed(() => messages.value.length > 0);
@@ -600,7 +618,7 @@ export const useChatStore = defineStore("chat", () => {
 
   async function hasCodexOAuth(providerId: string) {
     try {
-      const auth = await window.zen?.models?.chatgptStatus(providerId);
+      const auth = await window.vela?.models?.chatgptStatus(providerId);
       return auth?.loggedIn === true && auth.profile === "codex";
     } catch {
       return false;
@@ -713,7 +731,7 @@ export const useChatStore = defineStore("chat", () => {
   let refreshGitSequence = 0;
   async function refreshGit() {
     const sequence = ++refreshGitSequence;
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.git) {
       return;
     }
@@ -741,7 +759,7 @@ export const useChatStore = defineStore("chat", () => {
   const autoTitleUserText = ref("");
 
   async function maybeAutoTitle() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || !autoTitleSessionId.value || autoTitleSessionId.value !== sessionId.value) {
       return;
     }
@@ -813,6 +831,7 @@ export const useChatStore = defineStore("chat", () => {
     pendingAsks,
     askAnswers,
     stashedAsks,
+    stashedAnswers,
     stashedApprovals,
     pendingToolArgs,
     filesRevision,
@@ -876,7 +895,7 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   function bootstrap(): () => void {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       status.value = "error";
       lastError.value = i18n.global.t("app.chat.bridgeNotInjected");
@@ -900,7 +919,7 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 从某条消息起截断其后所有分支（内存 + 落库），编辑插入/重试共用 */
   async function truncateFrom(messageId: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     const index = messages.value.findIndex((item) => item.id === messageId);
     if (index < 0) {
       return;
@@ -970,7 +989,7 @@ export const useChatStore = defineStore("chat", () => {
    * 返回新会话 id（失败返回空串，原因写进状态行），由调用方负责切过去。
    */
   async function forkFrom(messageId: string): Promise<string> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || !sessionId.value) {
       return "";
     }
@@ -1016,7 +1035,7 @@ export const useChatStore = defineStore("chat", () => {
 
   async function refreshGoalUsage(id: string, text: string): Promise<number> {
     const cached = goalUsageBySession.get(id) ?? 0;
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.session.getGoalRuntime) return cached;
     try {
       const runtime = await zen.session.getGoalRuntime(id);
@@ -1049,7 +1068,7 @@ export const useChatStore = defineStore("chat", () => {
 
   function notifyBackground(id: string, kind: "done" | "error" | "needsAction" | "goalPaused" | "stepLimit") {
     if (sessionId.value === id) return;
-    const request = window.zen?.session.notify?.(id, i18n.global.t(`chat.background.${kind}`));
+    const request = window.vela?.session.notify?.(id, i18n.global.t(`chat.background.${kind}`));
     void request?.catch(() => undefined);
   }
 
@@ -1101,9 +1120,9 @@ export const useChatStore = defineStore("chat", () => {
       if (sessionGoal.value?.text !== goal.text || sessionGoal.value.status !== "active") return;
       await setSessionGoal(paused);
     } else {
-      const latest = await window.zen?.session.snapshot(id);
+      const latest = await window.vela?.session.snapshot(id);
       if (latest?.session.goal?.text !== goal.text || latest.session.goal.status !== "active") return;
-      await window.zen?.session.setGoal(id, paused);
+      await window.vela?.session.setGoal(id, paused);
       useWorkspaceStore().updateSessionGoalLocal(id, paused);
     }
   }
@@ -1114,7 +1133,7 @@ export const useChatStore = defineStore("chat", () => {
     reason: AgentDoneReason,
   ): Promise<"scheduled" | "paused" | "none"> {
     if (reason !== "max_steps" || stashedQueues.get(id)?.length) return "none";
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) return "none";
     const opened = await zen.session.snapshot(id);
     const goal = opened?.session.goal;
@@ -1138,7 +1157,7 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   async function runBackgroundGoal(id: string, expectedGoalText: string) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || stashedQueues.get(id)?.length || stashedApprovals.has(id) || stashedAsks.get(id)?.length) return;
     if (sessionId.value === id) {
       const goal = sessionGoal.value;
@@ -1201,12 +1220,22 @@ export const useChatStore = defineStore("chat", () => {
   async function send(overrideText?: string, options?: SendOptions) {
     // 队列属于当前会话，不能等切换结束后再把它发到目标会话。
     if (options?.queued && (switchInFlight || isRunning.value)) return;
-    if (switchInFlight) await switchInFlight.catch(() => undefined);
+    if (switchInFlight) {
+      // 计划批准、继续等指令只属于原会话。普通输入也不能在切换失败时误发给原会话，
+      // 或把切换后恢复的另一份草稿当作本次提交。
+      if (overrideText != null || editAnchorId.value) return;
+      const previous = sessionId.value;
+      const seq = switchSeq;
+      const text = input.value;
+      await switchInFlight.catch(() => undefined);
+      if (seq !== switchSeq || previous === sessionId.value || text !== input.value ||
+          attachments.value.length || elementMarks.value.length) return;
+    }
     const id = sessionId.value;
     if (preparingSendIds.value.has(id)) return;
     if (
       !isRunning.value &&
-      window.zen &&
+      window.vela &&
       ((options?.queued?.item.text ?? overrideText ?? input.value).trim() ||
         (options?.queued ? options.queued.item.attachments?.length : attachments.value.length))
     ) {
@@ -1228,12 +1257,7 @@ export const useChatStore = defineStore("chat", () => {
     const queued = options?.queued;
     const continued = overrideText != null;
     const fromComposer = !queued && !continued;
-    const zen = window.zen;
-    // 会话切换进行中（点了别的会话/新建但状态还没落定）：等切换完成再读当前会话，
-    // 否则会把消息发给已被切走的旧会话（侧栏 loading 在旧会话上、消息区毫无反应）
-    if (switchInFlight) {
-      await switchInFlight.catch(() => undefined);
-    }
+    const zen = window.vela;
     const seq = switchSeq;
     const text = (queued?.item.text ?? overrideText ?? input.value).trim();
     const messageAttachments = queued ? (queued.item.attachments ?? []) : continued ? [] : attachments.value;
@@ -1281,6 +1305,7 @@ export const useChatStore = defineStore("chat", () => {
     // 只有用户提交 composer 内的历史编辑才截断分支。队列不读、不清编辑锚点。
     if (fromComposer && editAnchorId.value) {
       await truncateFrom(editAnchorId.value);
+      if (seq !== switchSeq) return;
       editAnchorId.value = "";
     } else if (continued) {
       editAnchorId.value = "";
@@ -1503,7 +1528,7 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   async function cancel() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || !isRunning.value) {
       return;
     }
@@ -1528,45 +1553,51 @@ export const useChatStore = defineStore("chat", () => {
     }
   }
 
+  function handleControlFailure(error?: string) {
+    if (error !== "session not running") {
+      // 通信失败不代表任务已停止，保留真实状态供用户重试。
+      statusText.value = error || i18n.global.t("app.chat.runFailed");
+      return;
+    }
+    status.value = "idle";
+    phase.value = "answering";
+    isPaused.value = false;
+    insertActive.value = false;
+    statusText.value = i18n.global.t("app.chat.stopped");
+    sessionStatusStore.set(sessionId.value, "done");
+  }
+
   async function pause() {
-    const zen = window.zen;
-    if (!zen || !isRunning.value) {
-      return;
-    }
-    // 已在暂停中：重复点击不再发请求，避免「多点几次才停」的错觉
-    if (pausePending.value) {
-      return;
-    }
+    const zen = window.vela;
+    if (!zen || !isRunning.value || pausePending.value) return;
+    const id = sessionId.value;
+    const request = ++pauseRequest;
     pausePending.value = true;
-    statusText.value = i18n.global.t("app.chat.pausing");
-    // 卡死的工具可能永远不给 paused 反馈：超时后明确告知，而不是静默无反应
-    const timer = setTimeout(() => {
-      if (pausePending.value) {
-        pausePending.value = false;
-        statusText.value = i18n.global.t("app.chat.pauseUnconfirmed");
-      }
-    }, 6000);
-    const result = await zen.agent.pause(sessionId.value).finally(() => clearTimeout(timer));
-    if (result.ok) {
-      return;
+    statusText.value = i18n.global.t("chat.pausing");
+    let result;
+    try {
+      result = await zen.agent.pause(id);
+    } catch (error) {
+      result = { ok: false, error: error instanceof Error ? error.message : undefined };
     }
+    if (result.ok || request !== pauseRequest || id !== sessionId.value || !pausePending.value) return;
     pausePending.value = false;
-    if (!result.ok && result.error === "session not running") {
-      // 与 cancel 同源的失联兜底：主进程已无 run，无法暂停，落终态避免卡死
-      status.value = "idle";
-      phase.value = "answering";
-      isPaused.value = false;
-      statusText.value = i18n.global.t("app.chat.stopped");
-      sessionStatusStore.set(sessionId.value, "done");
-    }
+    handleControlFailure(result.error);
   }
 
   async function resume() {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen || !isPaused.value) {
       return;
     }
-    await zen.agent.resume(sessionId.value);
+    const id = sessionId.value;
+    let result;
+    try {
+      result = await zen.agent.resume(id);
+    } catch (error) {
+      result = { ok: false, error: error instanceof Error ? error.message : undefined };
+    }
+    if (!result.ok && id === sessionId.value && isPaused.value) handleControlFailure(result.error);
   }
 
   /**
@@ -1609,12 +1640,17 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 首发消息前补建持久会话：沿用当前 id，避免 agent:run 因会话不在库里报 session not found */
   async function ensurePersistedSession(): Promise<boolean> {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) return false;
     if (sessionPersisted.value) return true;
     const id = sessionId.value;
     const workspaceId = sessionWorkspaceId.value;
     const model = sessionModel.value;
+    // 建库期间可切换会话，所有要补写的值都必须来自发起创建的草稿。
+    const plan = planModel.value;
+    const act = actModel.value;
+    const paired = pairMode.value;
+    const runtime = sessionRuntimeCli.value;
     const mode = sessionMode.value;
     const goal = sessionGoal.value;
     try {
@@ -1629,24 +1665,21 @@ export const useChatStore = defineStore("chat", () => {
           model.modelId,
         );
       }
-      if (planModel.value) await zen.session.setPhaseModel(id, "plan", planModel.value.providerId, planModel.value.modelId);
-      if (actModel.value) await zen.session.setPhaseModel(id, "act", actModel.value.providerId, actModel.value.modelId);
+      if (plan) await zen.session.setPhaseModel(id, "plan", plan.providerId, plan.modelId);
+      if (act) await zen.session.setPhaseModel(id, "act", act.providerId, act.modelId);
       // 补建时保留用户在本地草稿会话中切换的 P/A 状态
-      if (!pairMode.value) await zen.session.setPairMode(id, false);
+      if (!paired) await zen.session.setPairMode(id, false);
       // 未持久化阶段切过的会话模式同样补落库（interactive 是缺省，无需写）
       if (mode !== "interactive") {
         await zen.session.setMode(id, mode);
       }
       // 未持久化阶段选过的外部 CLI 底座同样补落库
-      if (sessionRuntimeCli.value) {
-        await zen.session.setRuntimeCli(id, sessionRuntimeCli.value);
+      if (runtime) {
+        await zen.session.setRuntimeCli(id, runtime);
       }
       // 未持久化阶段设定的会话目标同样补落库（过桥前先序列化成纯对象，防响应式 Proxy）
       if (goal) {
-        await zen.session.setGoal(
-          id,
-          JSON.parse(JSON.stringify(goal)) as SessionGoal,
-        );
+        await zen.session.setGoal(id, toPlain(goal));
       }
       return true;
     } catch (error) {
@@ -1676,7 +1709,7 @@ export const useChatStore = defineStore("chat", () => {
   async function doNewTask(workspaceId?: string, persist = true) {
     const workspaceStore = useWorkspaceStore();
     const target = workspaceId || sessionWorkspaceId.value;
-    const zen = window.zen;
+    const zen = window.vela;
     const inheritedModel = sessionModel.value ? { ...sessionModel.value } : null;
     // 正常新建时保留旧会话现场；删除后的重置不再保存已删除会话的草稿。
     if (persist) flushDraft();
@@ -1695,6 +1728,7 @@ export const useChatStore = defineStore("chat", () => {
       try {
         record = await zen.session.create(target, newId);
       } catch (error) {
+        if (seq !== switchSeq) return;
         lastError.value = i18n.global.t("app.chat.createSessionFailed", {
           error: error instanceof Error ? error.message : i18n.global.t("app.chat.unknownError"),
         });
@@ -1711,6 +1745,7 @@ export const useChatStore = defineStore("chat", () => {
         await zen.session.setModel(record.id, inheritedModel.providerId, inheritedModel.modelId);
         record = { ...record, modelProviderId: inheritedModel.providerId, modelId: inheritedModel.modelId };
       } catch (error) {
+        if (seq !== switchSeq) return;
         lastError.value = i18n.global.t("app.chat.createSessionFailed", {
           error: error instanceof Error ? error.message : i18n.global.t("app.chat.unknownError"),
         });
@@ -1733,6 +1768,7 @@ export const useChatStore = defineStore("chat", () => {
       stashedDrafts.delete(deletedId);
       stashedQueues.delete(deletedId);
       stashedAsks.delete(deletedId);
+      stashedAnswers.delete(deletedId);
       stashedApprovals.delete(deletedId);
       replySuggestions.value.delete(deletedId);
       retiredReplyRounds.delete(deletedId);
@@ -1792,11 +1828,13 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   async function doLoadSession(record: SessionRecord) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen) {
       return;
     }
     if (record.id === sessionId.value) {
+      // 慢请求还在等待时点回当前会话，用户最后一次选择仍应生效。
+      if (switchInFlight) switchSeq++;
       return;
     }
     // 切换前先同步落草稿：此时 sessionId 还是旧会话，输入内容归属正确；
@@ -1811,11 +1849,19 @@ export const useChatStore = defineStore("chat", () => {
 
     // 先读无副作用快照，等会话工作树加载完成后再切可见会话与浏览器 scope。
     let found: Awaited<ReturnType<typeof zen.session.open>> | null = null;
+    const deadline = Date.now() + SWITCH_TIMEOUT_MS;
     try {
       found = await withTimeout(
         zen.session.snapshot ? zen.session.snapshot(record.id) : zen.session.open(record.id),
         SWITCH_TIMEOUT_MS,
       );
+      if (!found || seq !== switchSeq) return;
+      trackGoalText(record.id, found.session.goal?.text ?? null);
+      // 快照、工作树和目标读取共用同一个超时预算，避免任一 IPC 卡住后锁死发送。
+      await withTimeout(Promise.all([
+        useSessionWorktreeStore().load(record.id),
+        found.session.goal ? refreshGoalUsage(record.id, found.session.goal.text) : undefined,
+      ]), Math.max(0, deadline - Date.now()));
     } catch (error) {
       // 主进程繁忙/超时：保留当前会话，明确告诉用户没切过去，不静默卡住
       if (seq === switchSeq) {
@@ -1824,26 +1870,7 @@ export const useChatStore = defineStore("chat", () => {
       }
       return;
     }
-    if (!found || seq !== switchSeq) {
-      // 打开失败，或等待期间用户又点了其他会话/新建：丢弃本次结果，
-      // 否则慢返回的旧请求会覆盖新会话（选中异常、输入框内容被换掉）
-      return;
-    }
-    try {
-      await useSessionWorktreeStore().load(record.id);
-    } catch (error) {
-      if (seq === switchSeq) {
-        lastError.value = error instanceof Error ? error.message : i18n.global.t("app.chat.unknownError");
-        statusText.value = lastError.value;
-      }
-      return;
-    }
     if (seq !== switchSeq) return;
-    trackGoalText(record.id, found.session.goal?.text ?? null);
-    if (found.session.goal) {
-      await refreshGoalUsage(record.id, found.session.goal.text);
-      if (seq !== switchSeq) return;
-    }
     // 切换窗口内用户继续输入：保留刚输入的内容，不被目标会话草稿覆盖
     const typedDuringSwitch = input.value !== inputAtSwitch;
     // 切走前快照：旧会话（此时 sessionId.value 还是旧 id）仍在后台运行时，
@@ -1948,7 +1975,7 @@ export const useChatStore = defineStore("chat", () => {
   async function setSessionModel(providerId: string | null, modelId: string | null) {
     const model = providerId && modelId ? { providerId, modelId } : null;
     sessionModel.value = model;
-    const zen = window.zen;
+    const zen = window.vela;
     if (zen && sessionPersisted.value) {
       await zen.session.setModel(sessionId.value, providerId, modelId);
     }
@@ -1957,8 +1984,10 @@ export const useChatStore = defineStore("chat", () => {
 
   async function setPhaseModel(phase: "plan" | "act", providerId: string | null, modelId: string | null) {
     const model = providerId && modelId ? { providerId, modelId } : null;
-    if (window.zen && sessionPersisted.value) {
-      await window.zen.session.setPhaseModel(sessionId.value, phase, providerId, modelId);
+    if (window.vela && sessionPersisted.value) {
+      const id = sessionId.value;
+      await window.vela.session.setPhaseModel(id, phase, providerId, modelId);
+      if (sessionId.value !== id) return;
     }
     if (phase === "plan") planModel.value = model;
     else actModel.value = model;
@@ -1973,7 +2002,7 @@ export const useChatStore = defineStore("chat", () => {
       return;
     }
     pairMode.value = enabled;
-    const zen = window.zen;
+    const zen = window.vela;
     if (zen && sessionPersisted.value) {
       await zen.session.setPairMode(sessionId.value, enabled);
     }
@@ -1985,7 +2014,7 @@ export const useChatStore = defineStore("chat", () => {
       return;
     }
     sessionMode.value = mode;
-    const zen = window.zen;
+    const zen = window.vela;
     if (zen && sessionPersisted.value) {
       await zen.session.setMode(sessionId.value, mode);
     }
@@ -1997,7 +2026,7 @@ export const useChatStore = defineStore("chat", () => {
       return;
     }
     sessionRuntimeCli.value = runtimeCli;
-    const zen = window.zen;
+    const zen = window.vela;
     if (zen && sessionPersisted.value) {
       await zen.session.setRuntimeCli(sessionId.value, runtimeCli);
     }
@@ -2010,24 +2039,26 @@ export const useChatStore = defineStore("chat", () => {
    * 传 IPC 会抛 "An object could not be cloned"（zen-005）。
    */
   async function setSessionGoal(goal: SessionGoal | null) {
+    const id = sessionId.value;
     const previous = sessionGoal.value;
     if (!goal?.autoContinue || goal.status !== "active" || previous?.text !== goal.text || !previous.autoContinue) {
       cancelGoalAutoTimer(sessionId.value);
       goalAutoRuns.delete(sessionId.value);
     }
-    sessionGoal.value = goal ? JSON.parse(JSON.stringify(goal)) as SessionGoal : null;
+    const value = toPlain(goal);
+    sessionGoal.value = value;
     trackGoalText(sessionId.value, sessionGoal.value?.text ?? null);
-    const zen = window.zen;
+    const zen = window.vela;
     if (zen) {
       if (sessionPersisted.value) {
-        await zen.session.setGoal(sessionId.value, sessionGoal.value);
+        await zen.session.setGoal(id, value);
       } else if (sessionGoal.value) {
         // 未落库的新会话先建库：否则目标只存在内存里，切走会话就丢了；
         // ensurePersistedSession 会把当前目标一并写库
-        await ensurePersistedSession();
+        if (!(await ensurePersistedSession())) return;
       }
     }
-    useWorkspaceStore().updateSessionGoalLocal(sessionId.value, sessionGoal.value);
+    useWorkspaceStore().updateSessionGoalLocal(id, value);
   }
 
   /** 仅切换目标状态（active/paused/blocked/complete），保留文本与预算 */
@@ -2052,26 +2083,16 @@ export const useChatStore = defineStore("chat", () => {
     if (workspaceId === sessionWorkspaceId.value) {
       return;
     }
-    const zen = window.zen;
+    const zen = window.vela;
+    const workspace = useWorkspaceStore();
     if (zen && sessionPersisted.value) {
-      await zen.session.setWorkspace(sessionId.value, workspaceId);
+      const id = sessionId.value;
+      await zen.session.setWorkspace(id, workspaceId);
+      workspace.moveSessionLocal(id, workspaceId);
+      if (id !== sessionId.value) return;
     }
     sessionWorkspaceId.value = workspaceId;
-    useWorkspaceStore().setActive(workspaceId);
-    if (zen && sessionPersisted.value) {
-      // 侧栏分组跟着迁移
-      useWorkspaceStore().removeSessionLocal(sessionId.value);
-      useWorkspaceStore().appendSessionLocal(workspaceId, {
-        id: sessionId.value,
-        title: sessionName.value,
-        workspaceId: workspaceId === "common" ? null : workspaceId,
-        draft: "",
-        pinned: false,
-        archived: false,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      });
-    }
+    workspace.setActive(workspaceId);
     void refreshGit();
     void useGitStore().refreshStatus();
     // 面板按工作区分桶：切换工作目录后右栏/终端/浏览器切到新工作区的现场

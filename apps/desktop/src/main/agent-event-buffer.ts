@@ -1,4 +1,4 @@
-import type { AgentStreamEvent } from "@zen/shared";
+import type { AgentStreamEvent } from "@vela/shared";
 
 type Delta = Extract<AgentStreamEvent, { type: "delta" | "reasoning_delta" }>;
 

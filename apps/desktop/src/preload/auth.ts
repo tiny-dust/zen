@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { AuthState, DeviceCodeInfo } from "@zen/shared";
+import type { AuthState, DeviceCodeInfo } from "@vela/shared";
 
 export const authApi = {
   auth: {

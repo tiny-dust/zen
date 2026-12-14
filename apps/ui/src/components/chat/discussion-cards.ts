@@ -1,5 +1,5 @@
 import type { TimelineItem } from "@/components/chat/message-groups";
-import type { DiscussionSummary } from "@zen/shared";
+import type { Discussion, DiscussionSummary } from "@vela/shared";
 
 /** 讨论从创建到结束始终保留一张卡：同一 id 只留 updatedAt 最新的一条。 */
 export function collectDiscussionCards(list: DiscussionSummary[]): DiscussionSummary[] {
@@ -50,4 +50,12 @@ export function mergeTimelineRows(
     cursor += 1;
   }
   return rows;
+}
+
+/** 计划轮数是上限。总结不新开轮次，整轮失败或中止时已保存的发言仍可查看。 */
+export function discussionRoundCount(item: DiscussionSummary | Discussion): number {
+  const posts = "posts" in item ? item.posts.length : item.postCount;
+  const agreed = item.roundSummaries?.some(record => record.round === item.completedRounds && record.consensusReached);
+  const hasCurrent = (item.status === "running" && !agreed) || posts > item.completedRounds * item.members.length;
+  return Math.min(item.rounds, item.completedRounds + Number(hasCurrent));
 }

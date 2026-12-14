@@ -2,8 +2,8 @@ import { tool } from "ai";
 import type { ToolSet } from "ai";
 import { z } from "zod";
 
-import { inspectImageFile, readImageBase64 } from "@zen/tools-fs";
-import type { CuaAppState, ProviderProtocol } from "@zen/shared";
+import { inspectImageFile, readImageBase64 } from "@vela/tools-fs";
+import type { CuaAppState, ProviderProtocol } from "@vela/shared";
 import type { AgentSessionConfig } from "./agent-config";
 import { protocolCarriesToolImages } from "./agent-image-tool";
 

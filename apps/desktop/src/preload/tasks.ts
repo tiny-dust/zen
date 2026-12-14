@@ -9,7 +9,7 @@ import type {
   TaskPlanState,
   TaskQueueInfo,
   TaskStreamEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /**
  * 持续任务：CRUD、执行控制（运行 / 暂停 / 取消 / 验收 / 退回 / 归档）、

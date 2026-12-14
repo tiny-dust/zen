@@ -2,9 +2,8 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import MessageBubble from "@/components/MessageBubble.vue";
-import { resetTranscriptViewForTests, setGlobalView } from "@/stores/transcript-view";
 
-import type { ChatMessage } from "@zen/shared";
+import type { ChatMessage } from "@vela/shared";
 
 vi.mock("@/stores/chat", () => ({
   useChatStore: () => ({
@@ -45,7 +44,7 @@ function mountMessage(message: ChatMessage, streaming = false, exportable = fals
 }
 
 describe("MessageBubble 终态与工具语义", () => {
-  it("只有当前思考段处于流式中，之前的思考段各自结束", () => {
+  it("流式回复仅显示一行当前动作，不在正文展示思考段", () => {
     const wrapper = mountMessage({
       id: "multi-reasoning", role: "assistant", content: "", createdAt: 1,
       parts: [
@@ -54,7 +53,8 @@ describe("MessageBubble 终态与工具语义", () => {
         { type: "reasoning", text: "second", done: false },
       ],
     }, true);
-    expect(wrapper.findAllComponents({ name: "Reasoning" }).map((node) => node.props("isStreaming"))).toEqual([false, true]);
+    expect(wrapper.findAllComponents({ name: "Reasoning" })).toHaveLength(0);
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1);
   });
   it("assistant 取消终态显示文字状态", () => {
     const wrapper = mountMessage({
@@ -110,7 +110,7 @@ describe("MessageBubble 终态与工具语义", () => {
     expect(danger.find('[role="alert"]').exists()).toBe(true);
   });
 
-  it("工具 part 展示动作/状态词与 denied 终态", () => {
+  it("工具 part 仅保留在消息数据中，列表不展示工具细节", () => {
     const wrapper = mountMessage({
       id: "a4",
       role: "assistant",
@@ -136,10 +136,23 @@ describe("MessageBubble 终态与工具语义", () => {
         },
       ],
     });
-    expect(wrapper.text()).toContain("写入文件");
-    expect(wrapper.text()).toContain("已拒绝");
-    expect(wrapper.text()).toContain("执行终端");
-    expect(wrapper.text()).toContain("已取消");
+    expect(wrapper.text()).not.toContain("写入文件");
+    expect(wrapper.text()).not.toContain("执行终端");
+    expect(wrapper.props("message").parts).toHaveLength(2);
+  });
+
+  it("运行中只用一行显示当前工具动作，正文保留而工具详情隐藏", () => {
+    const wrapper = mountMessage({
+      id: "live-tool", role: "assistant", content: "正在检查", createdAt: 1,
+      parts: [
+        { type: "text", text: "正在检查" },
+        { type: "tool", toolCallId: "call-1", toolName: "readFile", state: "running", args: { path: "src/a.ts" } },
+      ],
+    }, true);
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1);
+    expect(wrapper.find('[role="status"]').text()).toContain("读取文件");
+    expect(wrapper.find("response-stub").exists()).toBe(true);
+    expect(wrapper.find(".stub-tools").exists()).toBe(false);
   });
 
   it("user 消息以 tag 展示页面元素，正文隐藏 $el token", () => {
@@ -181,7 +194,7 @@ describe("MessageBubble 终态与工具语义", () => {
     expect(wrapper.find("svg.tabler-icon").exists()).toBe(true);
   });
 
-  it("正常 stop 显示弱化的已完成，不显示失败文案", () => {
+  it("正常 stop 只保留正文和操作，不展示完成状态及用量", () => {
     const wrapper = mountMessage({
       id: "a5",
       role: "assistant",
@@ -189,9 +202,9 @@ describe("MessageBubble 终态与工具语义", () => {
       createdAt: 1,
       meta: { run: { reason: "stop", step: 2, usage: { inputTokens: 1, outputTokens: 2 } } },
     });
-    expect(wrapper.text()).toContain("已完成");
-    expect(wrapper.text()).toContain("共 2 步");
-    expect(wrapper.text()).toContain("输入 1 / 输出 2");
+    expect(wrapper.text()).not.toContain("已完成");
+    expect(wrapper.text()).not.toContain("共 2 步");
+    expect(wrapper.text()).not.toContain("输入 1 / 输出 2");
     expect(wrapper.text()).not.toContain("运行失败");
     expect(wrapper.text()).not.toContain("已取消");
     expect(wrapper.text()).not.toContain("已达到步骤上限");
@@ -246,7 +259,7 @@ describe("MessageBubble 终态与工具语义", () => {
 describe("MessageBubble 文件引用", () => {
   afterEach(() => {
     document.body.innerHTML = "";
-    delete (window as { zen?: unknown }).zen;
+    delete (window as { vela?: unknown }).vela;
     revealFile.mockClear();
   });
 
@@ -268,7 +281,7 @@ describe("MessageBubble 文件引用", () => {
   });
 
   it("附件 chip 右键弹出文件菜单", async () => {
-    (window as { zen?: unknown }).zen = {
+    (window as { vela?: unknown }).vela = {
       shell: {
         openPath: vi.fn(),
         showInFolder: vi.fn(),
@@ -321,7 +334,7 @@ describe("MessageBubble 文件引用", () => {
       dataUrl: "data:image/png;base64,QUJD",
       size: 3,
     }));
-    (window as { zen?: unknown }).zen = { workspace: { previewFile } };
+    (window as { vela?: unknown }).vela = { workspace: { previewFile } };
     const wrapper = mountMessage({
       id: "u-img",
       role: "user",
@@ -351,7 +364,7 @@ describe("MessageBubble 文件引用", () => {
 
   it("缩略图加载失败回退文件 chip（附件信息不丢）", async () => {
     const previewFile = vi.fn(async () => ({ kind: "unsupported", size: 9 }));
-    (window as { zen?: unknown }).zen = { workspace: { previewFile } };
+    (window as { vela?: unknown }).vela = { workspace: { previewFile } };
     const wrapper = mountMessage({
       id: "u-img2",
       role: "user",
@@ -366,53 +379,49 @@ describe("MessageBubble 文件引用", () => {
   });
 });
 
-describe("会话详细程度对思考块的影响", () => {
-  const message = {
-    id: "m1",
-    sessionId: "s1",
-    role: "assistant",
-    content: "结论",
-    reasoning: "先想一下",
-    createdAt: 1,
-    sortIndex: 0,
-  } as unknown as ChatMessage;
-
-  afterEach(() => {
-    resetTranscriptViewForTests();
+describe("MessageBubble 正文展示", () => {
+  it("分段消息仅复制正文，工具记录和思考留在折叠区", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const wrapper = mountMessage({
+      id: "part-copy", role: "assistant", content: "", createdAt: 1,
+      parts: [
+        { type: "text", text: "第一段" },
+        { type: "reasoning", text: "过程" },
+        { type: "tool", toolCallId: "file", toolName: "readFile", state: "ok", output: "文件内容" },
+        { type: "text", text: "第二段" },
+      ],
+    });
+    try {
+      await wrapper.get('button[aria-label="复制消息"]').trigger("click");
+      expect(writeText).toHaveBeenCalledWith("第一段\n\n第二段");
+    } finally {
+      wrapper.unmount();
+      writeText.mockRestore();
+    }
   });
 
-  it("显示思考档渲染思考块", async () => {
-    setGlobalView("thinking");
-    const wrapper = mountMessage(message);
-    await flushPromises();
-    expect(wrapper.find("reasoning-stub").exists()).toBe(true);
+  it("只含工具结果时不提供无内容的复制入口", () => {
+    const wrapper = mountMessage({
+      id: "only-tool", role: "assistant", content: "", createdAt: 1,
+      parts: [{ type: "tool", toolCallId: "file", toolName: "readFile", state: "ok" }],
+    });
+    expect(wrapper.find(".message-footer [aria-label='复制消息']").exists()).toBe(false);
+    expect(wrapper.find(".activity-toggle").exists()).toBe(true);
     wrapper.unmount();
   });
 
-  it("精简档不渲染思考块，但正文保留", async () => {
-    setGlobalView("normal");
-    const wrapper = mountMessage(message);
-    await flushPromises();
-    // 思考块被过滤；正文由 Response stub 承载，这里只验证不误删其它分段
-    expect(wrapper.find("reasoning-stub").exists()).toBe(false);
-    expect(wrapper.find("response-stub").exists()).toBe(true);
-    wrapper.unmount();
-  });
-});
-
-describe("MessageBubble 阶段归属标注", () => {
-  it("助手正文连续展示，不重复头像与角色标题，模型仍可检查", () => {
+  it("助手正文连续展示，不重复头像、角色和模型标题", () => {
     const wrapper = mountMessage({
       id: "plain-assistant", role: "assistant", content: "检查完成", createdAt: 1,
       meta: { model: "Reasoner" }, parts: [{ type: "text", text: "检查完成" }],
     });
     expect(wrapper.find("img").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("Vela");
-    expect(wrapper.text()).toContain("Reasoner");
+    expect(wrapper.text()).not.toContain("Reasoner");
     wrapper.unmount();
   });
 
-  it("meta 带 phase/model 时显示 P · 计划 与实际模型名", () => {
+  it("meta 带 phase/model 时仍只显示正文", () => {
     const wrapper = mountMessage({
       id: "phase-plan",
       role: "assistant",
@@ -421,8 +430,8 @@ describe("MessageBubble 阶段归属标注", () => {
       meta: { phase: "plan", model: "Planner" },
       parts: [{ type: "text", text: "计划正文" }],
     });
-    expect(wrapper.text()).toContain("P · 计划");
-    expect(wrapper.text()).toContain("Planner");
+    expect(wrapper.text()).not.toContain("P · 计划");
+    expect(wrapper.text()).not.toContain("Planner");
     wrapper.unmount();
   });
 

@@ -10,7 +10,7 @@
  * 没有 agent id 的派发（旧轨迹、派发失败、被拒绝）不建组——不认识是谁执行的就不猜，
  * 这些条目只留在「全部」里。
  */
-import type { AgentTranscriptEntry, SubAgentStatus, ToolCallState } from "@zen/shared";
+import type { AgentTranscriptEntry, SubAgentStatus, ToolCallState } from "@vela/shared";
 
 import { toolDisplay } from "@/components/chat/tool-part";
 import { i18n } from "@/locales";

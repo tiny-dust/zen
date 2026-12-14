@@ -8,7 +8,7 @@ import { getDb } from "./model-db-connection";
 import { decryptSecret, encryptSecret } from "./secret";
 import { parseIdTokenClaims, verifyChatGptIdToken } from "./chatgpt-oauth-validation";
 
-import type { ChatGptAuthStatus } from "@zen/shared";
+import type { ChatGptAuthStatus } from "@vela/shared";
 
 /**
  * ChatGPT / Codex 授权，两套客户端并存：
@@ -491,7 +491,7 @@ export async function chatgptLogin(providerId: string): Promise<ChatGptAuthStatu
         nonce,
         code_challenge: challenge,
         code_challenge_method: "S256",
-        ...(previous ? {} : { agent_name_hint: "Zen" }),
+        ...(previous ? {} : { agent_name_hint: "Vela" }),
         ...(previous?.idToken ? { id_token_hint: previous.idToken } : {}),
         ...(previous?.email ? { login_hint: previous.email } : {}),
         ...(previous && !isAuthorized("zen", previous.scopes) ? { prompt: "consent" } : {}),

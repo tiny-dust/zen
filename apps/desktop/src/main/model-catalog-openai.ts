@@ -1,7 +1,7 @@
 import { caps, EFF_ALL, EFF_STD, MEDIA, REASON, TOOL, VISION } from "./model-catalog-seed";
 
 import type { CatalogSeed } from "./model-catalog-seed";
-import type { ModelCapabilities } from "@zen/shared";
+import type { ModelCapabilities } from "@vela/shared";
 
 export const OPENAI_SEEDS: CatalogSeed[] = [
   {

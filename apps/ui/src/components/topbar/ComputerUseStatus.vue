@@ -32,7 +32,7 @@ async function openSession(id: string) {
     <DropdownMenuTrigger as-child>
       <Button variant="ghost" size="sm" class="computer-use-trigger h-7 min-w-7 max-w-40 shrink-0 gap-1.5 px-1.5 text-[12px] font-normal text-[var(--color-accent)]" :aria-label="label" :title="label" data-testid="computer-use-trigger">
         <IconDeviceDesktop v-if="sessions.length" class="size-3.5 shrink-0" aria-hidden="true" />
-        <IconAlertTriangle v-else class="size-3.5 shrink-0 text-[var(--color-warn)]" aria-hidden="true" />
+        <IconAlertTriangle v-else class="size-3.5 shrink-0 text-[var(--agent-approval)]" aria-hidden="true" />
         <span class="computer-use-name min-w-0 truncate">{{ sessions.length ? firstApp : t('computerUse.title') }}</span>
         <span v-if="sessions.length > 1" class="shrink-0 text-[11px] tabular-nums">+{{ sessions.length - 1 }}</span>
       </Button>

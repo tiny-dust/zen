@@ -24,7 +24,7 @@ import { useAgentsStore } from "@/stores/agents";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
-import type { DiscussionSummary } from "@zen/shared";
+import type { DiscussionSummary } from "@vela/shared";
 
 import TraceAgentGroups from "./TraceAgentGroups.vue";
 import TraceGraph from "./TraceGraph.vue";
@@ -51,13 +51,13 @@ async function loadDiscussions() {
   discussions.value = [];
   if (!sessionId) return;
   try {
-    const next = await window.zen?.discussions?.list(sessionId);
+    const next = await window.vela?.discussions?.list(sessionId);
     if (chatStore.sessionId === sessionId) discussions.value = next ?? [];
   } catch { /* Trace remains available if discussion history cannot be loaded. */ }
 }
 watch(() => chatStore.sessionId, loadDiscussions, { immediate: true });
 onMounted(() => {
-  discussionUnsub = window.zen?.discussions?.onUpdated?.(item => {
+  discussionUnsub = window.vela?.discussions?.onUpdated?.(item => {
     if (item.sessionId !== chatStore.sessionId) return;
     discussions.value = [...discussions.value.filter(entry => entry.id !== item.id), item];
   });
@@ -132,30 +132,17 @@ function selectGroup(id: string) {
   selectedId.value = null;
 }
 
-/**
- * 宽屏查看：轨迹图按轮次横排，需要足够宽度才排得出多列。
- * 打开时临时收起中央区的会话信息列，把右侧面板拉到当前可用的最宽；
- * 退出时恢复信息列，面板宽度回到默认（拖宽仍然可用）。
- */
+/** 放大轨迹后回到用户原有栏宽，退出标签时也恢复。 */
 const wide = ref(false);
-let infoWasOpen = false;
-
+let normalWidth = 0;
 function toggleWide() {
   wide.value = !wide.value;
-  if (wide.value) {
-    infoWasOpen = layoutStore.sessionOpen;
-    if (layoutStore.sessionOpen) {
-      layoutStore.sessionOpen = false;
-    }
-    layoutStore.setRightWidth(Math.floor(window.innerWidth * 0.62));
-    return;
-  }
-  if (infoWasOpen) {
-    layoutStore.sessionOpen = true;
-    infoWasOpen = false;
-  }
-  layoutStore.setRightWidth(Math.floor(window.innerWidth / 2));
+  if (wide.value) normalWidth = layoutStore.rightWidth;
+  layoutStore.setRightWidth(wide.value ? Math.floor(window.innerWidth * 0.62) : normalWidth);
 }
+onUnmounted(() => {
+  if (wide.value) layoutStore.setRightWidth(normalWidth);
+});
 
 const splitActive = computed(
   () => view.value === "graph" || view.value === "timeline" || view.value === "thinking",

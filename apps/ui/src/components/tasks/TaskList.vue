@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import TaskCard from "./TaskCard.vue";
 
-import type { Task, TaskPlanState } from "@zen/shared";
+import type { Task, TaskPlanState } from "@vela/shared";
 
 /** 列表视图：卡片两列（容器窄时自动落成一列），与看板共用 TaskCard */
 defineProps<{

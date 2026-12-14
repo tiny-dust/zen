@@ -5,7 +5,7 @@ import { delimiter, dirname, join } from "node:path";
 
 import { McpBaseClient } from "./base";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 /** GUI 启动时补找包管理器与 Node，避免桌面环境 PATH 缺失。 */
 async function resolvePackageManagerInvocation(command: "npx" | "pnpm", env: NodeJS.ProcessEnv): Promise<{
@@ -169,7 +169,7 @@ export class McpStdioClient extends McpBaseClient {
     await this.request("initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
-      clientInfo: { name: "zen-desktop", version: "0.1.0" },
+      clientInfo: { name: "vela-desktop", version: "0.1.0" },
     });
     this.notify("notifications/initialized", {});
     this.connected = true;

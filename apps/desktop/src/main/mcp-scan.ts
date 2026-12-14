@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import type { McpDiscoveredServer, McpServerConfig } from "@zen/shared";
+import type { McpDiscoveredServer, McpServerConfig } from "@vela/shared";
 import {
   extractServerMap,
   parseJsonc,
@@ -25,7 +25,7 @@ import {
  * 坏文件/坏条目跳过不崩；跨来源按「名称 + 端点」去重合并。
  */
 
-export type { McpDiscoveredServer } from "@zen/shared";
+export type { McpDiscoveredServer } from "@vela/shared";
 
 function shortHash(text: string): string {
   let hash = 5381;

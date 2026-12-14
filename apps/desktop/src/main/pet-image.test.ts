@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PetGenerateInput, ProviderSummary } from "@zen/shared";
+import type { PetGenerateInput, ProviderSummary } from "@vela/shared";
 import { generatePetSprite } from "./pet-image";
 import { listProviders, loadProviderApiKey } from "./model-db";
 import { nativeImage } from "electron";

@@ -5,7 +5,7 @@ import type {
   AgentTreeSnapshot,
   ExpertProfile,
   SubAgentStatus,
-} from "@zen/shared";
+} from "@vela/shared";
 import { tool } from "ai";
 import type { ToolSet } from "ai";
 import { z } from "zod";
@@ -729,7 +729,7 @@ export class MultiAgentOrchestrator {
         }
         const result = raced;
         // 取消优先：被取消的 attempt 即便返回失败也不重试、不算 error
-        if (!result.ok && (isCancelRequested() || controller.signal.aborted)) {
+        if (isCancelRequested() || controller.signal.aborted) {
           this.markCancelled(agent, result.error || "已取消");
           return;
         }

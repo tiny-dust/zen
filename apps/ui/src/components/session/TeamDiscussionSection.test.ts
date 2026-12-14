@@ -3,7 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TeamDiscussionSection from "@/components/session/TeamDiscussionSection.vue";
 import { useChatStore } from "@/stores/chat";
-import type { SessionTeam } from "@zen/shared";
+import type { SessionTeam } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 let wrapper: ReturnType<typeof mount> | undefined;
@@ -12,7 +12,7 @@ const unsub = vi.fn();
 const team: SessionTeam = { id: "ta", sessionId: "a", name: "鉴权评审", members: [{ id: "e1", name: "实现", role: "实现" }, { id: "e2", name: "验证", role: "验证" }], createdAt: 1 };
 beforeEach(() => {
   localStorage.clear(); pinia = createPinia(); setActivePinia(pinia); useChatStore().sessionId = "a";
-  vi.stubGlobal("zen", { discussions: { listTeams: vi.fn(async () => []), onTeamUpdated: vi.fn((cb) => { update = cb; return unsub; }) } });
+  vi.stubGlobal("vela", { discussions: { listTeams: vi.fn(async () => []), onTeamUpdated: vi.fn((cb) => { update = cb; return unsub; }) } });
 });
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; disposePinia(pinia); vi.unstubAllGlobals(); localStorage.clear(); });
 const options = { attachTo: document.body, global: { stubs: { DiscussionSection: { template: '<div data-testid="discussion-stub" />' } } } };
@@ -44,7 +44,7 @@ it("开启后显示自动组队说明，不提供手工配置全局团队入口"
 
 it("加载期间收到团队事件不会被迟到的旧列表覆盖", async () => {
   let resolve: (teams: SessionTeam[]) => void = () => undefined;
-  const bridge = window.zen;
+  const bridge = window.vela;
   if (!bridge) throw new Error("测试需要已安装的会话接口桩");
   vi.mocked(bridge.discussions.listTeams).mockImplementation(() => new Promise((done) => { resolve = done; }));
   wrapper = mount(TeamDiscussionSection, options);

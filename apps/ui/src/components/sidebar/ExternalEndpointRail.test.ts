@@ -8,7 +8,7 @@ import { useRightPanelStore } from "@/stores/right-panel";
 
 import ExternalEndpointRail from "./ExternalEndpointRail.vue";
 
-import type { ExternalScanGroup, ExternalSessionsResult } from "@zen/shared";
+import type { ExternalScanGroup, ExternalSessionsResult } from "@vela/shared";
 
 const GROUPS: ExternalScanGroup[] = [
   { client: "claude", detected: true, count: 3 },
@@ -24,7 +24,7 @@ function result(): ExternalSessionsResult {
 
 // 只替换 zen 通道，保留真实 window（替换整个 window 会丢掉 Event 等构造器）
 function stubZen(list: () => Promise<ExternalSessionsResult>) {
-  (window as unknown as { zen: unknown }).zen = {
+  (window as unknown as { vela: unknown }).vela = {
     externalSessions: { list, trace: async () => ({ id: "", events: [], truncated: false }) },
   };
 }

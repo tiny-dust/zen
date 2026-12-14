@@ -7,7 +7,7 @@ import type {
   Workspace,
   WorkspaceFile,
   WorkspaceGroup,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export const workspaceApi = {
   workspace: {

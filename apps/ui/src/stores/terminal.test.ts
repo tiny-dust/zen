@@ -2,7 +2,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { TerminalSessionInfo } from "@zen/shared";
+import type { TerminalSessionInfo } from "@vela/shared";
 
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
@@ -21,7 +21,7 @@ let dataHandlers: DataHandler[] = [];
 function stubTerminalZen() {
   exitHandlers = [];
   dataHandlers = [];
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     terminal: {
       onData: vi.fn((handler: DataHandler) => {
         dataHandlers.push(handler);
@@ -124,7 +124,7 @@ describe("terminal bindWorkspaceScope 按工作区分桶", () => {
       ok: true,
       session: termOf(`t${create.mock.calls.length}`),
     }));
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       terminal: { shell: vi.fn().mockResolvedValue({ path: "/bin/sh", args: [], label: "sh" }), create },
     });
     const layout = useLayoutStore();
@@ -178,7 +178,7 @@ describe("terminal bindWorkspaceScope 按工作区分桶", () => {
     const listActivities = vi.fn(() => new Promise<Awaited<Parameters<typeof resolveSnapshot>[0]>>((resolve) => {
       resolveSnapshot = resolve;
     }));
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       terminal: {
         onData: vi.fn(() => () => undefined),
         onExit: vi.fn((handler: ExitHandler) => { exitHandlers.push(handler); return () => undefined; }),
@@ -207,7 +207,7 @@ describe("terminal bindWorkspaceScope 按工作区分桶", () => {
   it("新建及写入终端附带当前会话归属", async () => {
     const create = vi.fn().mockResolvedValue({ ok: true, session: termOf("t1") });
     const write = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       terminal: { shell: vi.fn().mockResolvedValue({ path: "/bin/zsh", args: [], label: "zsh" }), create, write },
     });
     const chat = useChatStore();
@@ -228,7 +228,7 @@ describe("关闭终端不被主进程拖住", () => {
     store.paneIds = ["1"];
 
     const kill = vi.fn(() => new Promise<{ ok: boolean }>(() => undefined));
-    vi.stubGlobal("zen", { terminal: { onData: vi.fn(), onExit: vi.fn(), kill } });
+    vi.stubGlobal("vela", { terminal: { onData: vi.fn(), onExit: vi.fn(), kill } });
 
     await expect(store.close("1")).resolves.toBeUndefined();
     expect(store.sessions.map((item) => item.id)).toEqual(["2"]);
@@ -240,7 +240,7 @@ it("isolates aggregate workcopy terminals from source PTYs even for the same ses
   const { useWorkspaceStore } = await import("@/stores/workspace");
   const { useSessionWorktreeStore } = await import("@/stores/session-worktree");
   let root = "/source";
-  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async () => root }, terminal: { write: vi.fn() } });
+  vi.stubGlobal("vela", { session: { worktree: async () => null, root: async () => root }, terminal: { write: vi.fn() } });
   const chat = useChatStore(); chat.sessionId = "a"; chat.sessionWorkspaceId = "workspace";
   useWorkspaceStore().groups = [{ id: "workspace", name: "Source", path: "/source", kind: "workspace", pinned: false, archived: false, createdAt: 1, sessions: [] }];
   const worktrees = useSessionWorktreeStore();
@@ -251,7 +251,7 @@ it("isolates aggregate workcopy terminals from source PTYs even for the same ses
   root = "/copies/a";
   await worktrees.load("a");
   await terminal.write("echo wrong", "source-pty");
-  expect(window.zen!.terminal.write).not.toHaveBeenCalled();
+  expect(window.vela!.terminal.write).not.toHaveBeenCalled();
   terminal.bindWorkspaceScope("workspace");
   expect(terminal.sessions).toEqual([]);
   terminal.sessions = [termOf("copy-pty")]; terminal.activeId = "copy-pty";
@@ -264,7 +264,7 @@ it("isolates aggregate workcopy terminals from source PTYs even for the same ses
 it("does not create, attach or open an external terminal after host root resolution fails", async () => {
   const { useSessionWorktreeStore } = await import("@/stores/session-worktree");
   const create = vi.fn(); const external = vi.fn();
-  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async () => { throw new Error("Missing aggregate checkout"); } }, terminal: { shell: async () => ({ path: "sh", args: [], label: "sh" }), create, openExternal: external } });
+  vi.stubGlobal("vela", { session: { worktree: async () => null, root: async () => { throw new Error("Missing aggregate checkout"); } }, terminal: { shell: async () => ({ path: "sh", args: [], label: "sh" }), create, openExternal: external } });
   const chat = useChatStore(); chat.sessionId = "a";
   const roots = useSessionWorktreeStore();
   await expect(roots.load("a")).rejects.toThrow("Missing aggregate checkout");
@@ -280,7 +280,7 @@ it("a newly started aggregate terminal attaches to its actual root bucket before
   const { useWorkspaceStore } = await import("@/stores/workspace");
   const { useSessionWorktreeStore } = await import("@/stores/session-worktree");
   let root = "/source";
-  vi.stubGlobal("zen", { session: { worktree: async () => null, root: async () => root }, terminal: {
+  vi.stubGlobal("vela", { session: { worktree: async () => null, root: async () => root }, terminal: {
     shell: async () => ({ path: "sh", args: [], label: "sh" }),
     create: async ({ cwd }: { cwd: string }) => { if (cwd !== "/copies/a") throw new Error("Wrong root"); return { ok: true, session: termOf("copy-pty") }; },
   } });

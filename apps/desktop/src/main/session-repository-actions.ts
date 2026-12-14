@@ -1,9 +1,9 @@
 import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import type { SessionRepositoryAction, SessionRepositoryActionResult, SessionRepositoryChange, WorkspaceOverview } from "@zen/shared";
+import type { SessionRepositoryAction, SessionRepositoryActionResult, SessionRepositoryChange, WorkspaceOverview } from "@vela/shared";
 
-import { commitChanges, pushWithUpstream } from "./git-ipc-write";
+import { commitChanges, pushWithUpstream, switchBranch } from "./git-ipc-write";
 import { git } from "./git-exec";
 import { getWorkspaceCoordinator, withWorkspaceMutation } from "./workspace-control";
 import { snapshot, inside, canonical } from "./workspace-repository-state";
@@ -156,17 +156,7 @@ export async function runSessionRepositoryAction(
         return { ok: true };
       }
       if (request.action === "checkout") {
-        const branch = request.branch?.trim();
-        if (!branch || branch.startsWith("-")) throw new Error("分支名称无效");
-        await git(row.executionPath, ["check-ref-format", "--branch", branch]);
-        const local = await git(row.executionPath, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
-        if (local) await git(row.executionPath, ["switch", "--no-guess", branch]);
-        else {
-          const remote = await git(row.executionPath, ["show-ref", "--verify", "--quiet", `refs/remotes/${branch}`]).then(() => true, () => false);
-          const slash = branch.indexOf("/");
-          if (!remote || slash < 1 || !branch.slice(slash + 1)) throw new Error("目标分支已不存在，请刷新后重试");
-          await git(row.executionPath, ["switch", "--track", "-c", branch.slice(slash + 1), branch]);
-        }
+        await switchBranch(row.executionPath, request.branch ?? "");
         return { ok: true };
       }
       throw new Error("仓库操作无效");

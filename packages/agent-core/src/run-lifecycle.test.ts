@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { AgentStreamEvent, BrowserAgentBridge, ExpertProfile } from "@zen/shared";
+import type { AgentStreamEvent, BrowserAgentBridge, ExpertProfile } from "@vela/shared";
 
 import { AgentSession } from "./index";
 

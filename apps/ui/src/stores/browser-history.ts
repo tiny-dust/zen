@@ -1,7 +1,7 @@
 import type { Ref } from "vue";
 import { computed } from "vue";
 
-import type { BrowserHistoryItem } from "@zen/shared";
+import type { BrowserHistoryItem } from "@vela/shared";
 
 import { i18n } from "@/locales";
 import { siteKey } from "@/lib/site-url";

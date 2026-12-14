@@ -1,6 +1,6 @@
-import { TEAM_MAX_MEMBERS, TEAM_MIN_MEMBERS } from "@zen/shared";
+import { TEAM_MAX_MEMBERS, TEAM_MIN_MEMBERS } from "@vela/shared";
 
-import type { ExpertTeam } from "@zen/shared";
+import type { ExpertTeam } from "@vela/shared";
 
 /** 团队编辑草稿：与 ExpertTeam 同构，但保留空串便于表单回填 */
 export interface TeamDraft {

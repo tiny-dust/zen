@@ -7,7 +7,7 @@ import type {
   AskUserQuestionEvent,
   ChatMessage,
   ChatRunSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { BackgroundTranscripts } from "@/stores/chat-background";
 import { createChatEventGateway } from "@/stores/chat-events";
@@ -41,6 +41,7 @@ function contextOf(): ChatEventContext {
     pendingAsks: ref<AskUserQuestionEvent[]>([]),
     askAnswers: ref<Record<string, string>>({}),
     stashedAsks: new Map<string, AskUserQuestionEvent[]>(),
+    stashedAnswers: new Map(),
     stashedApprovals: new Map(),
     pendingToolArgs: new Map<string, { toolName: string; args: unknown }>(),
     filesRevision: ref(0),
@@ -684,7 +685,7 @@ describe("createChatEventGateway askUser 暂存回答与统一提交", () => {
   function setup() {
     const ctx = contextOf();
     const resolveAsk = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal("zen", { agent: { resolveAsk } });
+    vi.stubGlobal("vela", { agent: { resolveAsk } });
     const gateway = createChatEventGateway(ctx);
     return { ctx, resolveAsk, ...gateway };
   }
@@ -820,6 +821,25 @@ describe("createChatEventGateway askUser 暂存回答与统一提交", () => {
     await answerAsk("a1", "A");
     expect(ctx.pendingAsks.value).toHaveLength(0);
     expect(ctx.askAnswers.value).toEqual({});
+  });
+
+  it("提交中切换会话，迟到的失败不写入新会话且不会重复提交", async () => {
+    const { ctx, resolveAsk, answerAsk } = setup();
+    ctx.pendingAsks.value = [askOf("a1")];
+    resolveAsk.mockRejectedValueOnce(new Error("未送达"));
+    const sent = answerAsk("a1", "第一份回答");
+    const duplicate = answerAsk("a1", "重复点击");
+    expect(ctx.pendingAsks.value).toHaveLength(1);
+    expect(ctx.askAnswers.value).toEqual({ a1: "第一份回答" });
+    ctx.sessionId.value = "s2";
+    ctx.pendingAsks.value = [askOf("a2")];
+    ctx.askAnswers.value = {};
+    await expect(sent).rejects.toThrow("未送达");
+    await duplicate;
+    expect(resolveAsk).toHaveBeenCalledTimes(1);
+    expect(ctx.pendingAsks.value.map(item => item.askId)).toEqual(["a2"]);
+    expect(ctx.askAnswers.value).toEqual({});
+    expect(ctx.statusText.value).toBe("");
   });
 
   it("主进程按 askId 拒绝回答时保留问题和答案", async () => {

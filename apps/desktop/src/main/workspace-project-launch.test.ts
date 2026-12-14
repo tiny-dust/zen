@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getSession, getWorkspace } from "./workspace-db";
+import { getSessionRecord, getWorkspace } from "./workspace-db";
 import { getManagedServicesManager } from "./managed-services-ipc";
 import { scanWorkspaceProjects } from "./workspace-project-plugins";
 import { getSessionWorktree } from "./session-worktree";
@@ -15,7 +15,7 @@ import { withWorkspaceMutation } from "./workspace-control";
 import { discoverManagedServiceCommand } from "./managed-services-command";
 import { resolveAggregateWorkcopyRoot } from "./workspace-workcopies";
 
-vi.mock("./workspace-db", () => ({ getSession: vi.fn(), getWorkspace: vi.fn() }));
+vi.mock("./workspace-db", () => ({ getSessionRecord: vi.fn(), getWorkspace: vi.fn() }));
 vi.mock("./managed-services-ipc", () => ({ getManagedServicesManager: vi.fn() }));
 vi.mock("./workspace-project-plugins", () => ({ scanWorkspaceProjects: vi.fn() }));
 vi.mock("./session-worktree", () => ({ getSessionWorktree: vi.fn() }));
@@ -30,7 +30,7 @@ let root = "";
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "zen-project-launch-"));
   vi.mocked(getWorkspace).mockReturnValue({ id: "w", path: root } as never);
-  vi.mocked(getSession).mockImplementation(id => id === "a" || id === "b" ? { session: { id, workspaceId: "w", archived: false } } as never : undefined);
+  vi.mocked(getSessionRecord).mockImplementation(id => id === "a" || id === "b" ? { id, workspaceId: "w", archived: false } as never : undefined);
   vi.mocked(getSessionWorktree).mockReturnValue({ repoPath: root, branch: "feature" } as never);
   vi.mocked(scanWorkspaceProjects).mockResolvedValue([{ path: root, repositoryPath: root, name: "web", relativePath: ".", pluginId: "vite", language: "TypeScript", framework: "Vite", icon: "node", commands: [{ name: "dev", command: "npm run dev", port: 5173 }] }]);
   vi.mocked(readWorkspaceOverview).mockResolvedValue({ changes: [] } as never);
@@ -90,7 +90,7 @@ describe("shared project service branch guard", () => {
     execFileSync("git", ["add", "README.md"], { cwd: root });
     execFileSync("git", ["commit", "-qm", "base"], { cwd: root });
     execFileSync("git", ["branch", "feature"], { cwd: root });
-    vi.mocked(getSession).mockImplementation(id => id === "a" || id === "b" ? { session: { id, workspaceId: "w", archived: id === "a" } } as never : undefined);
+    vi.mocked(getSessionRecord).mockImplementation(id => id === "a" || id === "b" ? { id, workspaceId: "w", archived: id === "a" } as never : undefined);
     const manager = { list: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "old", definitionId: "d", cwd: root, command: "npm run dev", status: "ready", consumers: ["a"], version: { branch: "main" }, ports: [5173] }] }),
       releaseConsumer: vi.fn().mockResolvedValue({ ok: true, value: undefined }), stop: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
       definitions: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "d", trusted: true, sourcePolicy: "runtime" }] }), save: vi.fn().mockResolvedValue({ ok: true, value: {} }), acquire: vi.fn().mockResolvedValue({ ok: true, value: { id: "next", ports: [5173] } }) };
@@ -98,14 +98,14 @@ describe("shared project service branch guard", () => {
     const result = await launchWorkspaceProjectCommand({ workspaceId: "w", sessionId: "b", projectPath: root, command: "npm run dev" });
     expect(result).toMatchObject({ ok: true, instanceId: "next" });
     expect(execFileSync("git", ["branch", "--show-current"], { cwd: root, encoding: "utf8" }).trim()).toBe("feature");
-    expect(manager.releaseConsumer).toHaveBeenCalledWith("a");
+    expect(manager.releaseConsumer).not.toHaveBeenCalled();
     expect(manager.stop).toHaveBeenCalledWith({ instanceId: "old", sessionId: "b" });
     expect(withWorkspaceMutation).toHaveBeenCalled();
   });
   it("keeps the old branch and process when local changes are present", async () => {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
     await writeFile(join(root, "local.txt"), "uncommitted\n");
-    vi.mocked(getSession).mockImplementation(id => id === "a" || id === "b" ? { session: { id, workspaceId: "w", archived: id === "a" } } as never : undefined);
+    vi.mocked(getSessionRecord).mockImplementation(id => id === "a" || id === "b" ? { id, workspaceId: "w", archived: id === "a" } as never : undefined);
     const stop = vi.fn();
     vi.mocked(getManagedServicesManager).mockReturnValue({ list: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "old", definitionId: "d", cwd: root, command: "npm run dev", status: "ready", consumers: ["a"], version: { branch: "main" }, ports: [5173] }] }), definitions: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "d", trusted: true, sourcePolicy: "runtime" }] }), stop } as never);
     const result = await launchWorkspaceProjectCommand({ workspaceId: "w", sessionId: "b", projectPath: root, command: "npm run dev" });
@@ -129,6 +129,37 @@ describe("cross-session runtime sharing", () => {
     vi.mocked(getManagedServicesManager).mockReturnValue(manager as never);
     return manager;
   }
+
+  it("applies an edited port to the command and health check, and recognizes the resulting service", async () => {
+    const manager = managerFor("npm run dev -- --port 6200", 6200);
+    const request = { workspaceId: "w", sessionId: "a", projectPath: root, command: "npm run dev", portOverride: 6200 };
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: true, ports: [6200] });
+    expect(scanWorkspaceProjects).toHaveBeenCalledWith(await realpath(root), root);
+    expect(readWorkspaceOverview).not.toHaveBeenCalled();
+    expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({
+      command: "npm run dev -- --port 6200", ports: [6200], health: { type: "tcp", port: 6200 },
+    }));
+    expect(await launchWorkspaceProjectCommand({ ...request, sessionId: "b" })).toMatchObject({
+      ok: false, code: "choice-required", ports: [6200],
+    });
+    expect(manager.acquire).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the failed generation so its process log can be inspected", async () => {
+    const manager = managerFor("npm run dev", 5173);
+    manager.acquire.mockResolvedValueOnce({ ok: false, instanceId: "broken", error: "failed to listen" } as never);
+    expect(await launchWorkspaceProjectCommand({ workspaceId: "w", sessionId: "a", projectPath: root, command: "npm run dev" }))
+      .toMatchObject({ ok: false, instanceId: "broken", error: "failed to listen" });
+  });
+
+  it("does not retain a previous shared trust declaration after a conservative relaunch", async () => {
+    const manager = managerFor("npm run dev", 5173);
+    const request = { workspaceId: "w", sessionId: "a", projectPath: root, command: "npm run dev" };
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: true });
+    manager.list.mockResolvedValueOnce({ ok: true, value: [] });
+    expect(await launchWorkspaceProjectCommand({ ...request, runtimePolicy: "conservative" })).toMatchObject({ ok: true });
+    expect(manager.save).toHaveBeenLastCalledWith(expect.objectContaining({ trusted: false, sourcePolicy: "unknown" }));
+  });
 
   it.each([
     ["spring-maven", "spring-boot:run", process.platform === "win32" ? "mvnw.cmd spring-boot:run" : "./mvnw spring-boot:run", 8080],

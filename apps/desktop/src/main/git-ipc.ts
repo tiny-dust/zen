@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
 
-import type { GitRepository } from "@zen/shared";
+import type { GitRepository } from "@vela/shared";
 
 import { discoverGitRepositories } from "./git-discovery";
 import { registerGitQueryIpc } from "./git-ipc-query";

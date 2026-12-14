@@ -1,6 +1,6 @@
-# Zen
+# Vela
 
-Zen — 极致精简，专注编程。面向代码编程场景的 AI Agent 桌面端工具。
+Vela — 极致精简，专注编程。面向代码编程场景的 AI Agent 桌面端工具。
 
 ## 核心能力
 
@@ -25,7 +25,7 @@ Zen — 极致精简，专注编程。面向代码编程场景的 AI Agent 桌�
 ## 目录结构
 
 ```
-zen/
+vela/
 ├── apps/
 │   ├── desktop/          # Electron 主进程 + preload
 │   └── ui/               # Vue 3 渲染进程

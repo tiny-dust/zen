@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { completedExportTurn } from "@zen/shared";
-import type { ChatMessage } from "@zen/shared";
+import { completedExportTurn } from "@vela/shared";
+import type { ChatMessage } from "@vela/shared";
 
 import { escapeHtml, renderMarkdownLite, renderSessionHtml, renderSessionMarkdown } from "./session-export";
 

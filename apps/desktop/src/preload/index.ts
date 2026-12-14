@@ -39,9 +39,9 @@ import { workflowApi } from "./workflow";
 
 export type { AppInfo } from "./app";
 
-// 装配 window.zen：各 API 域按拆分前 zen 字面量的属性顺序合并，
+// 装配 window.vela：各 API 域按拆分前字面量的属性顺序合并，
 // 方法实现与 shape 逐字保留，消费方无感知。
-const zen = {
+const vela = {
   ...appApi,
   ...gitApi,
   ...imagesApi,
@@ -83,6 +83,6 @@ const zen = {
   ...systemAbilitiesApi,
 };
 
-contextBridge.exposeInMainWorld("zen", zen);
+contextBridge.exposeInMainWorld("vela", vela);
 
-export type ZenApi = typeof zen;
+export type VelaApi = typeof vela;

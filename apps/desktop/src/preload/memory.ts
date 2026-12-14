@@ -16,7 +16,7 @@ import type {
   MemoryView,
   PersonaConsolidationApplyResult,
   PersonaConsolidationResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 export const memoryApi = {
   memory: {

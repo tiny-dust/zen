@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, mkdir, writeFile, unlink, lstat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import type { WorkspaceProject, WorkspaceProjectPlugin, WorkspaceProjectScan } from "@zen/shared";
+import type { WorkspaceProject, WorkspaceProjectPlugin, WorkspaceProjectScan } from "@vela/shared";
 import { zenRoot } from "./zen-dir";
 
 const skip = new Set([".git", "node_modules", ".nuxt", ".next", ".output", "dist", "build", "target", ".venv", "venv", "__pycache__", ".gradle", ".idea", ".mimocode", ".codex", ".cursor", ".vscode", ".turbo", "coverage"]);
@@ -169,6 +169,14 @@ export async function scanWorkspaceProjectCatalog(workspaceRoot: string): Promis
   }
   return { projects: projects.sort((a, b) => a.relativePath.localeCompare(b.relativePath)), truncated: cursor < queue.length, scannedDirectories: inspected };
 }
-export async function scanWorkspaceProjects(workspaceRoot: string): Promise<WorkspaceProject[]> {
-  return (await scanWorkspaceProjectCatalog(workspaceRoot)).projects;
+export async function scanWorkspaceProjects(workspaceRoot: string, selectedPath?: string): Promise<WorkspaceProject[]> {
+  if (!selectedPath) return (await scanWorkspaceProjectCatalog(workspaceRoot)).projects;
+  // A launch re-reads only the selected recipe. Enforce the catalog's containment,
+  // symlink and excluded-directory rules even when the renderer supplies the path.
+  const root = await realpath(workspaceRoot);
+  if (!isAbsolute(selectedPath) || !within(root, selectedPath)
+    || relative(root, selectedPath).split(sep).some(part => skip.has(part))
+    || await realpath(selectedPath) !== selectedPath) return [];
+  const project = await projectAt(root, selectedPath, new Set(await readdir(selectedPath)), await listProjectPlugins());
+  return project ? [project] : [];
 }

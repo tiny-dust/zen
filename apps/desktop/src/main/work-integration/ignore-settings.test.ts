@@ -13,7 +13,7 @@ import {
   ignoreMatchKeyOf,
   MAX_WORK_IGNORE_SOURCES,
   WORK_IGNORE_SOURCE_MAX_CHARS,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { readWorkIntegrationSettings, writeWorkIntegrationSettings } from "./settings";
 

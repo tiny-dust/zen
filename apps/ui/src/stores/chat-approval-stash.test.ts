@@ -12,7 +12,7 @@ import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
 import { useSessionStatusStore } from "@/stores/session-status";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { SessionRecord } from "@zen/shared";
+import type { SessionRecord } from "@vela/shared";
 
 const agentRun = vi.fn();
 const agentInsert = vi.fn();
@@ -32,7 +32,7 @@ function sessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecord {
 }
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
@@ -96,7 +96,7 @@ afterEach(() => {
 describe("审批卡随会话暂存/恢复", () => {
   it("切走带挂起审批的会话再切回：审批卡恢复，不再卡死在等审批", async () => {
     const chat = useChatStore();
-    const zen = window.zen;
+    const zen = window.vela;
 
     // 会话 A 运行中收到审批请求（前台路径）
     const aId = chat.sessionId;
@@ -137,7 +137,7 @@ describe("审批卡随会话暂存/恢复", () => {
 
   it("后台会话新到的 approval_request 记入暂存：切回时恢复审批卡", async () => {
     const chat = useChatStore();
-    const zen = window.zen;
+    const zen = window.vela;
     const sessionStatus = useSessionStatusStore();
 
     // 当前在 A；后台会话 B 收到审批请求
@@ -213,7 +213,7 @@ describe("发起对话即置顶（本地 updatedAt 同步）", () => {
   it("在低置底的历史会话中发送：workspace 分组内该会话排序到未置顶区顶部", async () => {
     const chat = useChatStore();
     const workspaceStore = useWorkspaceStore();
-    const zen = window.zen;
+    const zen = window.vela;
 
     // 组内已有更新的会话在前
     workspaceStore.groups = [

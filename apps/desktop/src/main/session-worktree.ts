@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import type { SessionWorktree } from "@zen/shared";
+import type { SessionWorktree } from "@vela/shared";
 
 import { git } from "./git-exec";
 import { getDb } from "./model-db-connection";
@@ -35,7 +35,7 @@ function projectPathInWorktree(row: WorktreeRow): string {
 
 function assertManagedWorktree(row: WorktreeRow): void {
   if (resolve(row.worktree_path) !== worktreePathFor(row.session_id)) {
-    throw new Error("会话工作树路径不在 Zen 管理目录内");
+    throw new Error("会话工作树路径不在 Vela 管理目录内");
   }
   const subdir = relative(row.repo_path, row.project_path);
   if (isAbsolute(subdir) || subdir === ".." || subdir.startsWith(`..${sep}`)) {

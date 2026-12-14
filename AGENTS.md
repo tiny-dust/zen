@@ -1,20 +1,17 @@
 # AGENTS.md
 
-## 会话启动（强制）
+## 开发与验证
 
-每次对话开始、在写任何代码之前，必须先加载并调用以下三个技能：
+- 每个开发任务先应用 `coder`，包括专项任务和子任务。同一任务已加载且未变化时沿用。Web 项目随后应用 `design-atlas`，按现有设计定稿实施，只读任务仅评审。
+- 写代码前核对现有实现、调用方、测试和项目偏好。只处理当前需求，优先复用、组合或兼容扩展。交付说明复用依据、实际验证和未验证项。
+- 查调用链或影响范围时，优先通过 `codebase-memory` 查询可用的代码图谱，或使用有效的本地索引。工具缺失或查无结果时定向读源码。文本、配置和只读盘点可直接查找。
+- 按改动验证受影响行为。已启用索引且相关源码有变化时刷新。规模或枚举审计时再运行 `--check`，只读任务不建库、不刷新。
 
-1. **`coder`** — 开发总入口。铁律（禁止额外编程、不要预想未来、代码整齐、中低级可读）、查询索引、Vue3/TS 规范路由。`node ~/.agents/skills/coder/scripts/query.js --root .`；有索引先 query，变更后 `--refresh`，收工 `--check`。
-2. **`ask-matt`** — 技能/流程路由。判断当前任务该走 grill / implement / diagnose / 哪条主流程，避免乱切流程。
-3. **`codebase-memory`** — 结构查询。用 `list_projects` / `search_graph` / `trace_path` / `query_graph` 理清调用链与影响面，避免无目标 grep。
+## 协作
 
-技能路径以本机实际安装为准（常见：`~/.agents/skills/`、`~/.config/mimocode/skills/`、项目 `.mimocode/skills/`）。
+独立且文件归属不冲突的子任务并行处理，主线程负责拆分、整合与验收。写入同一文件的任务合并或串行。
 
-## 协作方式（必须遵守）
-
-- **多 agent 并行优先**：任务可拆分为互不冲突的子任务（不同模块/文件）时，必须拆给多个子 agent 并行开发，而不是单线程串行做完；主线程负责拆分、整合与验收。文件归属冲突的子任务应合并或串行，避免并发写同一文件。
-
-## 铁律（必须遵守）
+## 平台兼容
 
 ### 跨三方系统可运行
 
@@ -31,12 +28,12 @@
 
 ## 项目速览
 
-Zen：Electron + Vue3 + better-sqlite3 的 AI 编程桌面端。
+Vela：Electron + Vue3 + better-sqlite3 的 AI 编程桌面端。
 
 - `apps/desktop`：主进程（IPC、模型 DB、Agent）
 - `apps/ui`：渲染层（shadcn-vue / Pinia）
 - `packages/shared`：跨端类型
-- UI 规范：`docs/design/UI_STYLE.md`（MiMo 深色 token，禁止组件内写死色值）
+- UI 以 `DESIGN.md` 和 `apps/ui/src/styles.css` 的语义令牌为准。桌面沿用图标菜单、会话列表、正文和检查面板四栏。组件复用语义变量，禁止写死色值。
 
 ## 模型配置相关约定
 
@@ -44,3 +41,15 @@ Zen：Electron + Vue3 + better-sqlite3 的 AI 编程桌面端。
 - 模型：启用开关、自定义标记、上下文长度、能力开关（工具/推理/视觉/媒体）、推理强度多选
 - 市区模型能力落 SQLite（`catalog_models`），添加自定义模型时按 ID 拆分匹配（如 `VW2TTQCH/deepseek-v4-flash` → `deepseek-v4-flash`）
 - 知名厂商 Logo 资源放在 `apps/ui/src/components/brand/`
+
+
+<!-- atlas-policy:v1 -->
+<!-- spec: DESIGN.md -->
+<!-- sha256: 21c12744d97171c0564eb9064273eb0e304d2702bb42b55d40f0075cd7f84fb8 -->
+<!-- decision: b422019ba88039ceaa9f673060ae2e0c8ba384dc056cb8253e53b3f9322c9c5b -->
+### Web 设计约束
+本应用每次开发先使用 coder，Web 界面任务再使用 design-atlas。先读[设计定稿](<DESIGN.md>)并核对实际实现，再编码。
+即使当前模型没有这两个技能，也须先查已有组件、调用方、服务和工具。优先复用与兼容扩展，新增须说明缺口。
+按定稿的主题、令牌、排版和交互实现。不得另建平行系统或擅自重定方向。变更定稿须记录依据和影响。
+交付前核对规范与实际界面，回归旧调用和关键状态。报告复用位置、验证结果与未覆盖项。
+<!-- /atlas-policy:v1 -->

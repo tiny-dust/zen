@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { AgentServiceInfo, ProcessStat } from "@zen/shared";
+import type { AgentServiceInfo, ProcessStat } from "@vela/shared";
 
 import { i18n } from "@/locales";
 import { useAgentProcessesStore } from "@/stores/agent-processes";
@@ -68,7 +68,7 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
    * 读不到就不写——UI 据此显示「不可用」，不填 0。
    */
   async function refreshStats() {
-    if (!window.zen?.services) {
+    if (!window.vela?.services) {
       return;
     }
     const pids = items.value.flatMap((item) => item.pids);
@@ -77,7 +77,7 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
       return;
     }
     try {
-      const list = await window.zen.services.stats(pids);
+      const list = await window.vela.services.stats(pids);
       stats.value = Object.fromEntries(list.map((stat) => [String(stat.pid), stat]));
     } catch {
       stats.value = {};
@@ -120,18 +120,18 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
       .map((pid) => stats.value[String(pid)])
       .filter((stat): stat is ProcessStat => stat != null);
     if (!samples.length) {
-      return t("app.services.statsUnavailable");
+      return t("shell.statsUnavailable");
     }
     const parts: string[] = [];
     if (samples.every((stat) => stat.cpuPercent != null)) {
       const cpu = samples.reduce((sum, stat) => sum + (stat.cpuPercent ?? 0), 0);
-      parts.push(t("app.services.cpuPercent", { value: cpu.toFixed(1) }));
+      parts.push(t("shell.cpuPercent", { value: cpu.toFixed(1) }));
     }
     if (samples.length === item.pids.length && samples.every((stat) => stat.rssBytes != null)) {
       const rss = samples.reduce((sum, stat) => sum + (stat.rssBytes ?? 0), 0);
-      parts.push(t("app.services.memoryUsage", { value: formatBytes(rss) }));
+      parts.push(t("shell.memoryUsage", { value: formatBytes(rss) }));
     }
-    return parts.length ? parts.join(" · ") : t("app.services.statsUnavailable");
+    return parts.length ? parts.join(" · ") : t("shell.statsUnavailable");
   }
 
   function apply(list: AgentServiceInfo[]) {
@@ -149,20 +149,20 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
   }
 
   function bindEvents() {
-    if (unbind || !window.zen?.services) {
+    if (unbind || !window.vela?.services) {
       return () => undefined;
     }
-    unbind = window.zen.services.onChange((list) => apply(list));
+    unbind = window.vela.services.onChange((list) => apply(list));
     void refresh();
     return () => undefined;
   }
 
   async function refresh() {
-    if (!window.zen?.services) {
+    if (!window.vela?.services) {
       return;
     }
     try {
-      apply(await window.zen.services.list());
+      apply(await window.vela.services.list());
       error.value = "";
     } catch {
       // 面板打开瞬间 IPC 失败：保留旧数据，等下次推送
@@ -170,12 +170,12 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
   }
 
   async function kill(id: string) {
-    if (!window.zen?.services) {
+    if (!window.vela?.services) {
       return { ok: false, error: i18n.global.t("app.services.ipcUnavailable") };
     }
     killingIds.value = { ...killingIds.value, [id]: true };
     try {
-      const result = await window.zen.services.kill(id);
+      const result = await window.vela.services.kill(id);
       if (result.ok) {
         items.value = items.value.filter((item) => item.id !== id);
         if (expandedId.value === id) {

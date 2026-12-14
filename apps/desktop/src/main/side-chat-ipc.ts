@@ -10,7 +10,7 @@ import type {
   SideChatModelRef,
   SideChatRecord,
   SideChatStreamEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { runAgentRequest } from "./agent-runner";
 import {

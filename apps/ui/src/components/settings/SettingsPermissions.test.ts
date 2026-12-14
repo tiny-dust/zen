@@ -18,7 +18,7 @@ function stubZen() {
     approvalReviewer: "off",
     ...partial,
   }));
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     agent: {
       setSettings,
       getSettings: vi.fn(),

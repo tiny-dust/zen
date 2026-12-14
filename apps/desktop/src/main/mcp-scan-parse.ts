@@ -1,4 +1,4 @@
-import type { McpServerConfig, McpTransport } from "@zen/shared";
+import type { McpServerConfig, McpTransport } from "@vela/shared";
 
 /**
  * 各工具 MCP 配置的容错解析：JSON / JSONC / TOML 子集，

@@ -1,15 +1,15 @@
 {
-  "name": "@zen/desktop",
-  "version": "0.6.23",
+  "name": "@vela/desktop",
+  "version": "0.7.8",
   "private": true,
   "productName": "Vela",
-  "desktopName": "zen.desktop",
+  "desktopName": "vela.desktop",
   "main": "out/main/index.js",
   "bin": {
-    "zen-cli": "./src/cli/zen-cli.mjs"
+    "vela-cli": "./src/cli/vela-cli.mjs"
   },
   "build": {
-    "appId": "com.zen.desktop",
+    "appId": "com.vela.desktop",
     "productName": "Vela",
     "directories": {
       "output": "release"
@@ -19,8 +19,8 @@
     ],
     "extraResources": [
       {
-        "from": "src/cli/zen-cli.mjs",
-        "to": "cli/zen-cli.mjs"
+        "from": "src/cli/vela-cli.mjs",
+        "to": "cli/vela-cli.mjs"
       },
       {
         "from": "../../resources/templates",
@@ -44,7 +44,7 @@
         "nsis"
       ],
       "icon": "build/icon.png",
-      "executableName": "zen"
+      "executableName": "vela"
     },
     "linux": {
       "target": [
@@ -53,7 +53,7 @@
       "icon": "build/icon.png",
       "category": "Development",
       "syncDesktopName": true,
-      "executableName": "zen"
+      "executableName": "vela"
     },
     "npmRebuild": false,
     "asarUnpack": [
@@ -87,13 +87,13 @@
     "@lydell/node-pty-win32-arm64": "1.2.0-beta.15",
     "@lydell/node-pty-win32-x64": "1.2.0-beta.15",
     "@mozilla/readability": "0.6.0",
-    "@zen/agent-core": "workspace:*",
-    "@zen/mcp-client": "workspace:*",
-    "@zen/shared": "workspace:*",
-    "@zen/skills": "workspace:*",
-    "@zen/tools-browser": "workspace:*",
-    "@zen/tools-terminal": "workspace:*",
-    "@zen/tools-fs": "workspace:*",
+    "@vela/agent-core": "workspace:*",
+    "@vela/mcp-client": "workspace:*",
+    "@vela/shared": "workspace:*",
+    "@vela/skills": "workspace:*",
+    "@vela/tools-browser": "workspace:*",
+    "@vela/tools-terminal": "workspace:*",
+    "@vela/tools-fs": "workspace:*",
     "better-sqlite3": "13.0.3",
     "electron-updater": "6.8.9",
     "jsdom": "27.0.0",
@@ -114,7 +114,7 @@
     "vite": "7.3.6",
     "vitest": "5.0.0"
   },
-  "description": "Zen — 极致精简，专注编程的 AI Agent 桌面端",
+  "description": "Vela — 极致精简，专注编程的 AI Agent 桌面端",
   "author": {
     "name": "Reynold"
   }

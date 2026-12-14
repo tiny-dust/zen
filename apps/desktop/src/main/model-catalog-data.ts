@@ -1,4 +1,4 @@
-import type { CatalogModel, CatalogVendor } from "@zen/shared";
+import type { CatalogModel, CatalogVendor } from "@vela/shared";
 
 import { ANTHROPIC_SEEDS, DEEPSEEK_SEEDS, GOOGLE_SEEDS } from "./model-catalog-west";
 import {

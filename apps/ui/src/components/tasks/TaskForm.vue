@@ -34,7 +34,7 @@ import {
 import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-import type { Task, TaskCategory, TaskInput, TaskPriority, TaskToolClass, TaskTrigger } from "@zen/shared";
+import type { Task, TaskCategory, TaskInput, TaskPriority, TaskToolClass, TaskTrigger } from "@vela/shared";
 import type { TaskPrefill } from "@/lib/tasks";
 
 /**

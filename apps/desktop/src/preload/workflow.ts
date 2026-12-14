@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 
-import type { WorkflowGraph } from "@zen/agent-core";
+import type { WorkflowGraph } from "@vela/agent-core";
 
 type WorkflowSnapshot = {
   graph: WorkflowGraph;

@@ -34,7 +34,7 @@ it("shows workspace shared services alongside current session terminal processes
     { id: "legacy-other", sessionId: "other", label: "Other terminal", command: "node b.js", cwd: "/workspace", startedAt: 1, pids: [2] },
   ];
   const managed = (id: string, consumers: string[]) => ({ id, definitionId: id, workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace", name: id, command: "node server.js", status: "ready", ports: [], pids: [3], creatorSessionId: "other", consumers, output: "ready", startedAt: 1, configurationKey: "v1" });
-  vi.stubGlobal("zen", { managedServices: { list: async () => ({ ok: true, value: [managed("Shared auth", ["current", "other", "keepalive:shared"]), managed("Other auth", ["other"]), { ...managed("My retained service", ["keepalive:retained"]), creatorSessionId: "current" }] }), onChange: () => () => {} } });
+  vi.stubGlobal("vela", { managedServices: { list: async () => ({ ok: true, value: [managed("Shared auth", ["current", "other", "keepalive:shared"]), managed("Other auth", ["other"]), { ...managed("My retained service", ["keepalive:retained"]), creatorSessionId: "current" }] }), onChange: () => () => {} } });
   const wrapper = mount(ServicesSection, { global: { plugins: [pinia] } });
   await flushPromises();
   expect(wrapper.text()).toContain("My terminal");
@@ -53,7 +53,7 @@ it("does not repeat a terminated service generation after restart in environment
   pinia = createPinia(); setActivePinia(pinia);
   const chat = useChatStore(); chat.sessionId = "current"; chat.sessionWorkspaceId = "workspace";
   const base = { definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace", command: "node server.js", ports: [], pids: [3], creatorSessionId: "current", consumers: ["current"], output: "ready", configurationKey: "v1" };
-  vi.stubGlobal("zen", { managedServices: { list: async () => ({ ok: true, value: [
+  vi.stubGlobal("vela", { managedServices: { list: async () => ({ ok: true, value: [
     { ...base, id: "old", name: "Auth old generation", status: "exited", startedAt: 1 },
     { ...base, id: "new", name: "Auth current generation", status: "ready", startedAt: 2 },
   ] }), onChange: () => () => {} } });

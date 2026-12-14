@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { CreateSessionTeamInput, ExpertProfile, SessionTeam } from "@zen/shared";
+import type { CreateSessionTeamInput, ExpertProfile, SessionTeam } from "@vela/shared";
 
 import { zenRoot } from "./zen-dir";
 

@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
-import type { ZenApi } from "@/types/zen-api";
+import type { VelaApi } from "@/types/zen-api";
 import type {
   ExternalAgentClient,
   ExternalClientCapability,
@@ -10,13 +10,13 @@ import type {
   ExternalScanGroup,
   ExternalSessionSummary,
   ExternalTraceEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 主进程桥：类型与 apps/desktop/src/preload/external-sessions.ts、zen-api 的 externalSessions 段一致 */
-type ExternalBridge = ZenApi["externalSessions"];
+type ExternalBridge = VelaApi["externalSessions"];
 
 function bridge(): ExternalBridge | null {
-  return window.zen?.externalSessions ?? null;
+  return window.vela?.externalSessions ?? null;
 }
 
 function message(err: unknown): string {
@@ -303,7 +303,7 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     const api = bridge();
     const body = text.trim();
     if (!api) {
-      return { ok: false, error: "window.zen.externalSessions unavailable" };
+      return { ok: false, error: "window.vela.externalSessions unavailable" };
     }
     if (!selectedId.value) {
       return { ok: false, error: "no session selected" };

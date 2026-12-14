@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { onScopeDispose, ref, shallowRef } from "vue";
 
-import type { ManagedServiceDefinition, ManagedServiceInstance, ManagedServiceResult } from "@zen/shared";
+import type { ManagedServiceDefinition, ManagedServiceInstance, ManagedServiceResult, WorkspaceProjectLaunchRequest, WorkspaceProjectLaunchResult } from "@vela/shared";
 
 import { i18n } from "@/locales";
 
@@ -27,8 +27,8 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
 
   function bindEvents() {
     if (!clock) clock = setInterval(() => { now.value = Date.now(); }, 1000);
-    if (unbind || !window.zen?.managedServices?.onChange) return;
-    unbind = window.zen.managedServices.onChange((list) => {
+    if (unbind || !window.vela?.managedServices?.onChange) return;
+    unbind = window.vela.managedServices.onChange((list) => {
       eventVersion++;
       const next: Record<string, ManagedServiceInstance[]> = Object.fromEntries(Object.keys(instancesByWorkspace.value).map((id) => [id, []]));
       for (const item of list) (next[item.workspaceId] ??= []).push(item);
@@ -45,8 +45,8 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
     const events = eventVersion;
     if (select && workspaceId.value !== id) {
       scopeVersion++;
-      definitions.value = [];
-      instances.value = [];
+      definitions.value = definitionsByWorkspace.value[id] ?? [];
+      instances.value = instancesByWorkspace.value[id] ?? [];
       pending.value = false;
       actionErrors.value = {};
     }
@@ -54,10 +54,10 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
     loading.value = true;
     error.value = "";
     try {
-      if (!window.zen?.managedServices) throw new Error(i18n.global.t("workspaceManagement.unavailable"));
+      if (!window.vela?.managedServices) throw new Error(i18n.global.t("workspaceManagement.unavailable"));
       const [recipes, running] = await Promise.all([
-        window.zen.managedServices.definitions({ workspaceId: id }),
-        window.zen.managedServices.list({ workspaceId: id }),
+        window.vela.managedServices.definitions({ workspaceId: id }),
+        window.vela.managedServices.list({ workspaceId: id }),
       ]);
       if (workspaceRequests.get(id) !== request || lifetime !== lifetimeVersion) return;
       if (recipes.ok) {
@@ -75,6 +75,29 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
       if (request === version) error.value = cause instanceof Error ? cause.message : String(cause);
     } finally {
       if (request === version) loading.value = false;
+    }
+  }
+
+  // Catalog starts share the same lock as restarts and stops. A returned question
+  // is not a failure: the catalog presents it next to the initiating command.
+  async function launchProject(request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult> {
+    if (pending.value) return { ok: false, code: "conflict", error: i18n.global.t("workspaceManagement.loading") };
+    const scope = scopeVersion;
+    pending.value = true;
+    error.value = "";
+    try {
+      if (!window.vela?.workspaceManagement?.launchProjectCommand) throw new Error(i18n.global.t("workspaceManagement.unavailable"));
+      const result = await window.vela.workspaceManagement.launchProjectCommand(request);
+      if (scope === scopeVersion && (result.ok || (result.code !== "trust-required" && result.code !== "choice-required"))) {
+        await load(request.workspaceId, { select: false });
+      }
+      return result;
+    } catch (cause) {
+      // A failed IPC response does not prove that the host never started a process.
+      if (scope === scopeVersion) await load(request.workspaceId, { select: false });
+      return { ok: false, code: "conflict", error: cause instanceof Error ? cause.message : String(cause) };
+    } finally {
+      if (scope === scopeVersion) pending.value = false;
     }
   }
 
@@ -105,8 +128,8 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
   }
 
   function api() {
-    if (!window.zen?.managedServices) throw new Error(i18n.global.t("workspaceManagement.unavailable"));
-    return window.zen.managedServices;
+    if (!window.vela?.managedServices) throw new Error(i18n.global.t("workspaceManagement.unavailable"));
+    return window.vela.managedServices;
   }
 
   function instancesForWorkspace(id: string) { return instancesByWorkspace.value[id] ?? instances.value.filter((item) => item.workspaceId === id); }
@@ -145,5 +168,5 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
   }
   onScopeDispose(dispose);
 
-  return { workspaceId, definitions, instances, instancesForWorkspace, definitionsForWorkspace, error, loading, pending, focusedId, actionErrors, validationFor, protectedByOther, protect, renewValidation, releaseValidation, bindEvents, load, save, remove, acquire, release, stop, restart, acknowledge, dispose };
+  return { workspaceId, definitions, instances, instancesForWorkspace, definitionsForWorkspace, error, loading, pending, focusedId, actionErrors, validationFor, protectedByOther, protect, renewValidation, releaseValidation, bindEvents, load, launchProject, save, remove, acquire, release, stop, restart, acknowledge, dispose };
 });

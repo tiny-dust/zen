@@ -68,7 +68,7 @@ export function useComposerFiles(options: ComposerFilesOptions) {
   let fileDialogContext: ReturnType<typeof captureContext> | null = null;
 
   async function loadPathPreview(att: { id: string; path: string }) {
-    const zen = window.zen;
+    const zen = window.vela;
     if (!zen?.workspace?.previewFile) return;
     const request = { path: att.path };
     pendingPreviews.set(att.id, request);
@@ -175,11 +175,11 @@ export function useComposerFiles(options: ComposerFilesOptions) {
 
   /**
    * 文件真实路径解析：pathForFile 拿不到（部分拖放来源/web 环境返回空）时
-   * 把内容落盘到 ~/.zen/cache 兜底——否则附件无路径，Agent 读不到、图片也不加载
+   * 把内容落盘到 ~/.vela/cache 兜底——否则附件无路径，Agent 读不到、图片也不加载
    * （与粘贴通道同一兜底策略）。
    */
   async function resolveFilePath(file: File): Promise<string> {
-    const zen = window.zen;
+    const zen = window.vela;
     let path = zen ? zen.pathForFile(file) : "";
     if (path || !zen?.cache?.savePaste) {
       return path;
@@ -215,7 +215,7 @@ export function useComposerFiles(options: ComposerFilesOptions) {
     if (files.length && isCurrent(owner)) onFilesAdded?.("picker");
   }
 
-  /** 粘贴板：文本交给编辑器默认行为；文件/图像作为附件（无路径时落到 ~/.zen/cache） */
+  /** 粘贴板：文本交给编辑器默认行为；文件/图像作为附件（无路径时落到 ~/.vela/cache） */
   async function onPaste(event: ClipboardEvent) {
     const data = event.clipboardData;
     if (!data) {

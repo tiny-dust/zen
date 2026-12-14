@@ -7,10 +7,10 @@
  * 因此节点时间按「已知耗时（reasoning.ms）+ 顺序虚拟游标」推算，
  * 工具调用只有位置没有跨度，剩余时间落在「生成与等待」里。
  */
-import type { AgentDoneReason, AgentRunStatus } from "@zen/shared";
-import type { ChatMessage, ChatMessagePart, ToolCallState } from "@zen/shared";
+import type { AgentDoneReason, AgentRunStatus } from "@vela/shared";
+import type { ChatMessage, ChatMessagePart, ToolCallState } from "@vela/shared";
 
-import { getMessageRun } from "@zen/shared";
+import { getMessageRun } from "@vela/shared";
 
 import { toolDisplay } from "@/components/chat/tool-part";
 import { i18n } from "@/locales";

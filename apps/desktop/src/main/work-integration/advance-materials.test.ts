@@ -2,8 +2,8 @@ import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WorkDocSource, WorkIntegrationSettings, WorkItemSource } from "@zen/shared";
-import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@zen/shared";
+import type { WorkDocSource, WorkIntegrationSettings, WorkItemSource } from "@vela/shared";
+import { DEFAULT_WORK_INTEGRATION_SETTINGS } from "@vela/shared";
 
 const state = vi.hoisted(() => ({
   db: null as Database.Database | null,

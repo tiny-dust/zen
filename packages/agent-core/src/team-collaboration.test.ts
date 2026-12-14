@@ -46,14 +46,15 @@ describe("团队讨论工具门控", () => {
     const tools = buildToolSet(".", config.emit, "a", config,
       { waitForUserAnswer: async () => "", emitAskEvent: () => undefined, emitAskResolved: () => undefined },
       { onDiscussionState: (state) => states.push(state) });
-    await tools.discuss!.execute!({ topic: "设计取舍", teamId: "team-a" }, { toolCallId: "a", messages: [], context: undefined });
+    const result = await tools.discuss!.execute!({ topic: "设计取舍", teamId: "team-a" }, { toolCallId: "a", messages: [], context: undefined });
     expect(states).toEqual(["running", "failed"]);
+    expect(result).toMatchObject({ ok: false, output: expect.stringContaining("共同结论") });
   });
   it("讨论有待定问题时逐项问用户，全部回答后才发放完成状态", async () => {
     const { config } = setup(true);
     config.discussionBridge = { run: async () => ({
       topic: "方案", status: "completed", rounds: 3, completedRounds: 3, members: ["前端", "后端"],
-      conclusion: { consensus: [], disagreements: [], actions: [], openQuestions: ["先做哪一端？", "要兼容旧数据吗？"] }, absent: [],
+      conclusion: { consensus: ["先确认范围再开发"], disagreements: [], actions: [], openQuestions: ["先做哪一端？", "要兼容旧数据吗？"] }, absent: [],
     }) };
     const states: Array<{ state: string; questions?: string[] }> = [];
     const answered: string[] = [];

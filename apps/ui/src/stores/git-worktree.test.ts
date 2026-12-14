@@ -32,7 +32,7 @@ import { useGitStore } from "./git";
 const discover = vi.fn();
 
 function stubZen() {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     git: {
       discover,
       status: vi.fn(async () => ({ branch: "main", files: [] })),

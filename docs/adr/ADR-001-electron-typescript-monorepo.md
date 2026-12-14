@@ -1,4 +1,4 @@
-# ADR-001: Electron + TypeScript pnpm Monorepo（产品名 Zen）
+# ADR-001: Electron + TypeScript pnpm Monorepo（产品名 Vela）
 
 - 状态: Accepted
 - 日期: 2026-09-12

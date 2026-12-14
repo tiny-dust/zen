@@ -12,7 +12,7 @@ import { Tag } from "@/components/ui/tag";
 import { SUB_AGENT_STATUS_META, subAgentControlMessage, useAgentsStore } from "@/stores/agents";
 
 import type { AgentNode } from "@/stores/agents";
-import type { AgentTranscriptEntry, ChatMessagePart, ToolCallState } from "@zen/shared";
+import type { AgentTranscriptEntry, ChatMessagePart, ToolCallState } from "@vela/shared";
 
 /**
  * 右栏 Agents 面板：全宽展示所选子 Agent 的消息流，渲染组件与主信息流一致
@@ -268,7 +268,7 @@ async function onRetry() {
   <div class="flex h-full min-h-0 flex-col" :aria-label="t('panels.agentMessages')">
     <!-- 面板头：是谁 / 什么状态 / 跑了多久 / 并发额度，切换条紧随其后 -->
     <header class="flex flex-none flex-col gap-1.5 border-b border-[var(--color-line-soft)] pb-2">
-      <div class="flex min-w-0 items-center gap-2 px-1 text-[var(--font-size-sm)] text-[var(--color-mut)]">
+      <div class="flex min-w-0 items-center gap-2 px-1 text-[length:var(--font-size-sm)] text-[var(--color-mut)]">
         <FeatureIcon name="agent" class="size-3.5 flex-none" />
         <span v-if="selected" class="min-w-0 truncate font-medium text-[var(--color-txt-strong)]">
           {{ selected.name }}
@@ -288,7 +288,7 @@ async function onRetry() {
         </Tag>
         <span
           v-if="selected && elapsedLabel(selected)"
-          class="flex-none tabular-nums text-[var(--font-size-xs)] text-[var(--color-dim)]"
+          class="flex-none tabular-nums text-[length:var(--font-size-xs)] text-[var(--color-dim)]"
           :title="selected.error || selected.result || ''"
         >
           {{ elapsedLabel(selected) }}
@@ -296,7 +296,7 @@ async function onRetry() {
         <button
           v-if="selected && canCancel"
           type="button"
-          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
           :disabled="cancelling"
           :aria-label="t('app.agents.cancelAgent')"
           @click="onCancel"
@@ -307,7 +307,7 @@ async function onRetry() {
         <button
           v-if="selected && canRetry"
           type="button"
-          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]"
+          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]"
           :aria-label="t('panels.retryAgent')"
           @click="onRetry"
         >
@@ -331,7 +331,7 @@ async function onRetry() {
           type="button"
           role="tab"
           :aria-selected="node.id === selectedId"
-          class="flex h-6 flex-none items-center gap-1 rounded-full px-2 text-[var(--font-size-xs)] font-normal transition-colors"
+          class="flex h-6 flex-none items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] font-normal transition-colors"
           :class="
             node.id === selectedId
               ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
@@ -405,7 +405,7 @@ async function onRetry() {
           <!-- 问询：子 Agent 反过来问人的内容，右对齐气泡 -->
           <div v-else-if="seg.kind === 'ask'" class="flex w-full justify-end">
             <div
-              class="flex max-w-[min(760px,85%)] items-start gap-1.5 rounded-[var(--radius-lg)] border border-[var(--color-line)] bg-[var(--color-side-sel)] px-3.5 py-2 text-[var(--font-size-md)] text-[var(--color-txt-strong)]"
+              class="flex max-w-[min(760px,85%)] items-start gap-1.5 rounded-[var(--radius-lg)] border border-[var(--color-line)] bg-[var(--color-side-sel)] px-3.5 py-2 text-[length:var(--font-size-md)] text-[var(--color-txt-strong)]"
             >
               <MessageCircleQuestion class="mt-0.5 size-3.5 flex-none text-[var(--color-accent)]" aria-hidden="true" />
               <span class="min-w-0 whitespace-pre-wrap break-words">{{ seg.text }}</span>

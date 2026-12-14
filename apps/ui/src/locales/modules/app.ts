@@ -34,7 +34,11 @@ export default {
       agentGone: "该子 Agent 不在当前会话中",
       notRetryable: "该子 Agent 当前状态不可重试",
     },
+    skill: { empty: "选择一个技能查看说明和文件。" },
     services: {
+      empty: "当前工作区没有运行中的服务。",
+      outputTitle: "终端输出",
+      outputPending: "等待服务输出…",
       ipcUnavailable: "服务 IPC 不可用",
       killFailed: "关闭失败",
       durationSeconds: "{n} 秒",
@@ -265,7 +269,11 @@ export default {
       agentGone: "This sub-agent is not part of the current session",
       notRetryable: "This sub-agent cannot be retried in its current state",
     },
+    skill: { empty: "Select a skill to view its instructions and files." },
     services: {
+      empty: "No services are running in this workspace.",
+      outputTitle: "Terminal output",
+      outputPending: "Waiting for service output…",
       ipcUnavailable: "Services IPC unavailable",
       killFailed: "Failed to stop",
       durationSeconds: "{n}s",

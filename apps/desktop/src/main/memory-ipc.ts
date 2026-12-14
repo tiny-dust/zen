@@ -1,7 +1,7 @@
 import { mergeNotesIntoFacts } from "./memory-merge";
 import { BrowserWindow, ipcMain } from "electron";
 
-import { MEMORY_CATEGORIES } from "@zen/shared";
+import { MEMORY_CATEGORIES } from "@vela/shared";
 import type {
   ConversationMemoryList,
   ConversationMemoryState,
@@ -15,7 +15,7 @@ import type {
   MemoryView,
   PersonaConsolidationApplyResult,
   PersonaConsolidationResult,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import {
   appendMemoryNote,

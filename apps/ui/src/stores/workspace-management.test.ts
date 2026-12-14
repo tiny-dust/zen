@@ -18,10 +18,38 @@ beforeEach(() => { setActivePinia(createPinia()); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("workspace management scope", () => {
+  it("reloads only selector metadata if the selected session was moved", async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error("Error invoking remote method 'workspace-management:overview': Error: WORKSPACE_SESSION_UNAVAILABLE"))
+      .mockResolvedValue({ ...overview("workspace"), sessions: [{ id: "valid", title: "Remaining" }], changes: [{ sessionId: "valid" }], repositories: [{ id: "secret" }] });
+    vi.stubGlobal("vela", { workspaceManagement: { overview: read } });
+    const store = useWorkspaceManagementStore();
+    await store.load("workspace", "moved");
+    expect(read).toHaveBeenLastCalledWith("workspace");
+    expect(store.error).toBe("");
+    expect(store.overview).toMatchObject({ sessions: [{ id: "valid" }], repositories: [], changes: [] });
+  });
+
+  it("stops polling a disconnected directory, and resumes after a successful recheck", async () => {
+    const read = vi.fn().mockResolvedValueOnce(overview("w"))
+      .mockRejectedValueOnce(new Error("WORKSPACE_DIRECTORY_DENIED")).mockResolvedValue(overview("w"));
+    vi.stubGlobal("vela", { workspaceManagement: { directory: async () => "/w", overview: read } });
+    const store = useWorkspaceManagementStore();
+    await store.load("w");
+    await store.load("w", "", { silent: true });
+    expect(store.directoryIssue).toBe("denied");
+    expect(store.overview).toBeNull();
+    expect(store.directoryReady).toBe(false);
+    await store.load("w", "", { silent: true });
+    expect(read).toHaveBeenCalledTimes(2);
+    await store.load("w");
+    expect(store.directoryIssue).toBeUndefined();
+    expect(store.directoryReady).toBe(true);
+    expect(store.overview?.root).toBe("/w");
+  });
   it("refreshes silently without hiding current data or clearing a mutation error", async () => {
     const refresh = deferred<ReturnType<typeof overview>>();
     let loads = 0;
-    vi.stubGlobal("zen", { workspaceManagement: { overview: () => ++loads === 1 ? Promise.resolve(overview("workspace")) : refresh.promise } });
+    vi.stubGlobal("vela", { workspaceManagement: { overview: () => ++loads === 1 ? Promise.resolve(overview("workspace")) : refresh.promise } });
     const store = useWorkspaceManagementStore();
     await store.load("workspace");
     store.error = "Checkout was refused";
@@ -58,7 +86,7 @@ describe("workspace management scope", () => {
 
   it("discards a late overview from the previous workspace", async () => {
     const old = deferred<ReturnType<typeof overview>>();
-    vi.stubGlobal("zen", { workspaceManagement: { overview: (id: string) => id === "first" ? old.promise : Promise.resolve(overview(id)) } });
+    vi.stubGlobal("vela", { workspaceManagement: { overview: (id: string) => id === "first" ? old.promise : Promise.resolve(overview(id)) } });
     const store = useWorkspaceManagementStore();
     const first = store.load("first");
     await store.load("second");
@@ -69,7 +97,7 @@ describe("workspace management scope", () => {
   });
 
   it("clears old data immediately and shows a failed load for the new scope", async () => {
-    vi.stubGlobal("zen", { workspaceManagement: { overview: async (id: string) => {
+    vi.stubGlobal("vela", { workspaceManagement: { overview: async (id: string) => {
       if (id === "broken") throw new Error("workspace removed");
       return overview(id);
     } } });
@@ -82,7 +110,7 @@ describe("workspace management scope", () => {
 
   it("does not let an old file diff replace the newly selected file", async () => {
     const old = deferred<string>();
-    vi.stubGlobal("zen", { workspaceManagement: {
+    vi.stubGlobal("vela", { workspaceManagement: {
       overview: async (id: string) => overview(id),
       diff: (_id: string, _repo: string, path: string) => path === "old.ts" ? old.promise : Promise.resolve("+new"),
     } });
@@ -98,7 +126,7 @@ describe("workspace management scope", () => {
 
   it("keeps backend checkout conflicts visible and clears them after a successful retry", async () => {
     let blocked = true;
-    vi.stubGlobal("zen", { workspaceManagement: {
+    vi.stubGlobal("vela", { workspaceManagement: {
       overview: async (id: string) => overview(id),
       checkout: async () => blocked ? { ok: false, error: "writer session still active" } : { ok: true },
     } });

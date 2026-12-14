@@ -19,7 +19,7 @@ import {
 import { useAgentStore } from "@/stores/agent";
 import { useSettingsStore } from "@/stores/settings";
 
-import type { PromptViewVersion } from "@zen/shared";
+import type { PromptViewVersion } from "@vela/shared";
 
 defineProps<{
   /** 小屏底栏：只显示 agent icon，名称进 title */

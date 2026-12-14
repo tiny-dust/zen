@@ -18,7 +18,7 @@ import type {
   DiscussionPost,
   DiscussionSummary,
   ExpertProfile,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const SID = "s1";
 
@@ -116,7 +116,7 @@ interface StubOptions {
   retrySummary?: (id: string) => Promise<Discussion>;
 }
 
-/** window.zen 桩：讨论接口按内存数据模拟主进程，另带 experts / workspace / tasks 供子组件用 */
+/** window.vela 桩：讨论接口按内存数据模拟主进程，另带 experts / workspace / tasks 供子组件用 */
 function stubZen(options: StubOptions = {}) {
   const list = vi.fn(async () => [...(options.summaries ?? [])]);
   const get = vi.fn(async (id: string) => options.details?.[id] ?? null);
@@ -153,7 +153,7 @@ function stubZen(options: StubOptions = {}) {
     return unsubscribe;
   });
 
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     discussions: { create: created, list, get, cancel, finish, retrySummary, onUpdated },
     experts: { list: vi.fn(async () => EXPERTS), save: vi.fn(async (rows) => rows), templates: vi.fn(async () => []) },
     workspace: { list: vi.fn(async () => []) },

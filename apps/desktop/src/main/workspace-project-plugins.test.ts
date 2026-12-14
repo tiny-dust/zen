@@ -34,6 +34,24 @@ describe("workspace project detector plugins", () => {
     await writeFile(join(outside, "package.json"), "{}");
     await symlink(outside, join(root, "linked"));
     expect(await scanWorkspaceProjects(root)).toEqual([]);
+    const canonical = await realpath(root);
+    expect(await scanWorkspaceProjects(root, join(canonical, "linked"))).toEqual([]);
+    expect(await scanWorkspaceProjects(root, join(canonical, "node_modules", "hidden"))).toEqual([]);
+    expect(await scanWorkspaceProjects(root, await realpath(outside))).toEqual([]);
+  });
+
+  it("revalidates the selected command against fresh disk contents at launch", async () => {
+    const root = await realpath(await fixture());
+    const app = join(root, "app");
+    await mkdir(app);
+    await writeFile(join(root, "package.json"), "{}");
+    const manifest = join(app, "package.json");
+    await writeFile(manifest, JSON.stringify({ scripts: { dev: "vite" } }));
+    const catalog = await scanWorkspaceProjects(root);
+    expect(catalog).toHaveLength(2);
+    expect(await scanWorkspaceProjects(root, app)).toEqual(catalog.filter(item => item.path === app));
+    await writeFile(manifest, JSON.stringify({ scripts: { start: "vite" } }));
+    expect(await scanWorkspaceProjects(root, app)).toMatchObject([{ commands: [{ name: "start" }] }]);
   });
 
   it("recognizes a simple Python entry point without a manifest", async () => {

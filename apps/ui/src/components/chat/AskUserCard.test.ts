@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import AskUserCard from "@/components/chat/AskUserCard.vue";
 import { useChatStore } from "@/stores/chat";
 
-import type { AskUserOptionPriority, AskUserQuestionEvent } from "@zen/shared";
+import type { AskUserOptionPriority, AskUserQuestionEvent } from "@vela/shared";
 
 const resolveAsk = vi.fn().mockResolvedValue({ ok: true });
 
@@ -32,7 +32,7 @@ function store() {
 
 beforeEach(() => {
   resolveAsk.mockClear();
-  vi.stubGlobal("zen", { agent: { resolveAsk } });
+  vi.stubGlobal("vela", { agent: { resolveAsk } });
   const chat = store();
   chat.pendingAsks = [];
   chat.askAnswers = {};

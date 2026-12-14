@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SkillPanelHost from "@/components/chat/SkillPanelHost.vue";
 import { useSkillUsageStore } from "@/stores/skill-usage";
 
-import type { ChatMessage, SkillPanelInfo } from "@zen/shared";
+import type { ChatMessage, SkillPanelInfo } from "@vela/shared";
 
 const chatState = vi.hoisted(() => ({
   sessionId: "s1",

@@ -1,21 +1,12 @@
 <script setup lang="ts">
-import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconPlayerPause as Pause, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap, IconCopy as Copy, IconDownload as Download, IconRefresh as RefreshCw } from "@tabler/icons-vue";
-import { computed, onUnmounted, ref, watch } from "vue";
+import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap, IconCopy as Copy, IconDownload as Download, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { showsReasoning, useTranscriptView } from "@/stores/transcript-view";
-
-import { Loader } from "@/components/ai-elements/loader";
-import {
-  Reasoning,
-  ReasoningContent,
-  ReasoningTrigger,
-} from "@/components/ai-elements/reasoning";
-import { Response } from "@/components/ai-elements/response";
+import AssistantReply from "@/components/chat/AssistantReply.vue";
 import ContextCompactCard from "@/components/chat/ContextCompactCard.vue";
 import ToolCallCard from "@/components/chat/ToolCallCard.vue";
-import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
-import { groupMessageParts } from "@/components/chat/message-groups";
+import type { ToolPart } from "@/components/chat/tool-part";
 import FileTag from "@/components/files/FileTag.vue";
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
@@ -29,72 +20,26 @@ import type { ComposerElementMark } from "@/lib/browser-element";
 import type {
   BrowserElementRef,
   ChatMessage,
-  ChatMessagePart,
   ChatRunSummary,
   ToolCallMessageMeta,
-} from "@zen/shared";
-import { getMessageRun } from "@zen/shared";
+} from "@vela/shared";
+import { getMessageRun } from "@vela/shared";
 
 const props = defineProps<{
   message: ChatMessage;
+  beforeTools?: ToolPart[];
+  afterTools?: ToolPart[];
   streaming?: boolean;
   exportable?: boolean;
 }>();
 
-const emit = defineEmits<{ exportTurn: [] }>();
+const emit = defineEmits<{ exportTurn: []; review: [] }>();
 
 const { t } = useI18n();
 
 const chatStore = useChatStore();
 
-/** 会话详细程度：精简/极简不显示思考块（思考仍保留在数据里，随时可切回查看） */
-const { view: transcriptView } = useTranscriptView(() => chatStore.sessionId);
-const showReasoning = computed(() => showsReasoning(transcriptView.value));
-
 const rightPanel = useRightPanelStore();
-
-/** 按时间顺序的分段：新消息用 parts，旧消息按「思考 → 正文」合成 */
-const parts = computed<ChatMessagePart[]>(() => {
-  if (props.message.parts?.length) {
-    return props.message.parts;
-  }
-  const legacy: ChatMessagePart[] = [];
-  if (props.message.reasoning) {
-    legacy.push({
-      type: "reasoning",
-      text: props.message.reasoning,
-      ms: props.message.reasoningMs,
-    });
-  }
-  if (props.message.content) {
-    legacy.push({ type: "text", text: props.message.content });
-  }
-  return legacy;
-});
-
-const displayParts = computed(() =>
-  groupMessageParts(parts.value).filter((part) => part.type !== "reasoning" || showReasoning.value),
-);
-
-/** 分段后是否还有正文/工具：决定思考块默认展开与自动收起 */
-function hasTextAfter(index: number): boolean {
-  return parts.value.slice(index + 1).some((part) => part.type === "text" || part.type === "tool");
-}
-
-/** 思考块流式进行中：未显式 done，且仍是流式消息的最后一段 reasoning */
-function reasoningStreaming(index: number): boolean {
-  const part = parts.value[index];
-  if (part?.type !== "reasoning") {
-    return false;
-  }
-  if (part.done === true) {
-    return false;
-  }
-  return props.streaming === true && index === parts.value.length - 1;
-}
-
-const reasoningSeconds = (part: Extract<ChatMessagePart, { type: "reasoning" }>) =>
-  part.ms === undefined ? undefined : Math.ceil(part.ms / 1000);
 
 const attachmentParts = computed(() => {
   const meta = props.message.meta as { attachments?: Array<{ name: string; path?: string }> } | undefined;
@@ -228,7 +173,7 @@ const runSummary = computed<ChatRunSummary | null>(() => {
 
 type RunBanner = {
   label: string;
-  tone: "ok" | "err" | "warn" | "mut";
+  tone: "err" | "warn";
   icon: typeof Check;
   detail?: string;
 };
@@ -243,13 +188,7 @@ const runBanner = computed<RunBanner | null>(() => {
     return null;
   }
   if (reason === "stop") {
-    // 正常完成也给一行语义，但用弱色，避免成为噪音
-    return {
-      label: t("chat.bubble.runDone"),
-      tone: "mut",
-      icon: Check,
-      detail: summary.step != null ? t("chat.bubble.totalSteps", { n: summary.step }) : undefined,
-    };
+    return null;
   }
   if (reason === "cancelled") {
     return {
@@ -281,8 +220,6 @@ const runToneClass = computed(() => {
       return "text-[var(--color-danger-fg)]";
     case "warn":
       return "text-[var(--color-accent-2)]";
-    case "ok":
-      return "text-[var(--color-ok)]";
     default:
       return "text-[var(--color-mut)]";
   }
@@ -330,73 +267,23 @@ function formatTime(ts: number): string {
     : t("chat.bubble.dateWithTime", { m: date.getMonth() + 1, d: date.getDate(), time: hm });
 }
 
-/**
- * 头部行里的模型名：只在该条消息确知时显示——消息自带 meta.model，或正在流式生成的这条
- * （用当前生效模型）。历史消息无法回溯当时模型，宁愿不显示也不臆测。
- */
-const headModel = computed(() => {
-  const meta = props.message.meta as { model?: unknown } | undefined;
-  if (typeof meta?.model === "string" && meta.model) {
-    return meta.model;
-  }
-  return props.streaming ? chatStore.effectiveModel?.model.name ?? "" : "";
-});
-
-/**
- * 该条消息属于 P/A 哪一段：只认主进程随 phase_start / 消息 meta 落下的记录。
- * 旧消息没有这段记录时不补猜标签。
- */
-const headPhase = computed<"plan" | "act" | null>(() => {
-  const meta = props.message.meta as { phase?: unknown } | undefined;
-  return meta?.phase === "plan" || meta?.phase === "act" ? meta.phase : null;
-});
-
 const copied = ref(false);
-
-/** 流式运行时长：每秒跳动的已运行时间，让用户知道回复仍在进行 */
-const elapsedText = ref("");
-let elapsedTimer: number | undefined;
-
-function formatElapsed(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) {
-    return t("chat.bubble.secondsShort", { n: seconds });
-  }
-  return t("chat.bubble.minutesSeconds", { m: Math.floor(seconds / 60), s: String(seconds % 60).padStart(2, "0") });
-}
-
-function stopElapsedTimer() {
-  if (elapsedTimer !== undefined) {
-    window.clearInterval(elapsedTimer);
-    elapsedTimer = undefined;
-  }
-}
-
-watch(
-  () => props.streaming,
-  (active) => {
-    stopElapsedTimer();
-    if (!active) {
-      elapsedText.value = "";
-      return;
-    }
-    const startedAt = chatStore.runStartedAt ?? Date.now();
-    const tick = () => {
-      elapsedText.value = formatElapsed(Date.now() - startedAt);
-    };
-    tick();
-    elapsedTimer = window.setInterval(tick, 1000);
-  },
-  { immediate: true },
-);
-
-onUnmounted(stopElapsedTimer);
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+onBeforeUnmount(() => clearTimeout(copiedTimer));
+// 分段回复可能没有旧版 content 字段。复制和朗读只取展示的正文，不带思考和工具结果。
+const actionText = computed(() => {
+  const message = props.message;
+  if (message.role !== "assistant") return message.content;
+  const blocks = message.parts?.flatMap(part => part.type === "text" && part.text ? [part.text] : []);
+  return blocks?.length ? blocks.join("\n\n") : message.content;
+});
 
 async function copyContent() {
   try {
-    await navigator.clipboard.writeText(props.message.content);
+    await navigator.clipboard.writeText(actionText.value);
     copied.value = true;
-    setTimeout(() => {
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
       copied.value = false;
     }, 1500);
   } catch {
@@ -423,7 +310,7 @@ const { supported: ttsSupported, speakingId: ttsSpeakingId, toggle: toggleTts } 
 
 async function speakMessage() {
   try {
-    await toggleTts(props.message.id, props.message.content);
+    await toggleTts(props.message.id, actionText.value);
   } catch (error) {
     chatStore.statusText =
       error instanceof Error && error.message !== "EMPTY"
@@ -450,7 +337,7 @@ const imageThumbs = ref(new Map<string, string>());
 watch(
   () => attachmentParts.value.filter((att) => att.path && isImageAttachment(att)).map((att) => att.path),
   async (paths) => {
-    const zen = window.zen;
+    const zen = window.vela;
     const wanted = new Set(paths);
     for (const [path] of imageThumbs.value) {
       if (!wanted.has(path)) {
@@ -503,7 +390,6 @@ async function ocrAttachment(path: string) {
 </script>
 
 <template>
-  <!-- A compact neutral surface distinguishes the user's request from the open answer. -->
   <div v-if="message.role === 'user'" class="message-user flex w-full flex-col items-end gap-1">
     <div class="message-user-body">
       <!-- 插入执行徽标：打断原任务、以最高权重先执行 -->
@@ -569,7 +455,7 @@ async function ocrAttachment(path: string) {
             v-if="ocrSupported"
             variant="ghost"
             size="icon-xs"
-            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100"
+            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100 group-focus-within/th:opacity-100"
             :disabled="ocrRecognizing"
             :aria-label="t('system-abilities.ocr.recognize')"
             :title="ocrRecognizing ? t('system-abilities.ocr.recognizing') : t('system-abilities.ocr.recognizeTitle')"
@@ -595,15 +481,16 @@ async function ocrAttachment(path: string) {
     </div>
 
     <!-- Hover and keyboard focus reveal actions without moving the message content. -->
-    <div class="message-actions flex items-center gap-1 pr-1 text-[var(--color-dim)]">
+    <div class="message-actions flex items-center gap-1 pr-1 text-[var(--color-mut)]" :data-copied="copied">
       <time
-        class="text-[11px]"
+        class="mr-1 text-[12px] tabular-nums"
         :datetime="new Date(message.createdAt).toISOString()"
         :title="formatTime(message.createdAt)"
       >
         {{ formatTime(message.createdAt) }}
       </time>
       <Button
+        v-if="actionText"
         variant="ghost"
         size="icon-xs"
         class="rounded-md hover:text-[var(--color-txt-strong)]"
@@ -663,95 +550,32 @@ async function ocrAttachment(path: string) {
     </div>
   </div>
 
-  <div v-else class="message-assistant flex min-w-0 max-w-full flex-col items-start gap-2">
-    <template v-for="part in displayParts" :key="part.key">
-      <Reasoning
-        v-if="part.type === 'reasoning'"
-        class="w-full min-w-0 max-w-full"
-        :is-streaming="reasoningStreaming(part.index)"
-        :duration="reasoningSeconds(part)"
-        :default-open="!hasTextAfter(part.index) && reasoningStreaming(part.index)"
-      >
-        <ReasoningTrigger class="w-fit max-w-full text-[12px]" />
-        <ReasoningContent :content="part.text" class="mt-2 min-w-0 text-[12px] reasoning-dim" />
-      </Reasoning>
-
-      <Response
-        v-else-if="part.type === 'text'"
-        :content="part.text"
-        :streaming="streaming && part.index === parts.length - 1"
-        class="md-content w-full min-w-0 max-w-full"
-      />
-
-      <!-- fresh：本消息仍在流式时，新出现的委派才播放派发动画；历史回放不重播 -->
-      <ToolCallGroup v-else :tools="part.tools" :fresh="streaming" />
-    </template>
-
-    <!-- 运行状态行：loader + 已运行时长 + 暂停/继续，结束后消失 -->
-    <div
-      v-if="streaming"
-      class="flex items-center gap-1.5 text-[var(--color-mut)]"
-      role="status"
-    >
-      <Loader :size="14" />
-      <span class="text-[12px] tabular-nums">
-        {{ parts.length ? t("chat.bubble.running") : t("chat.bubble.thinking") }} · {{ elapsedText || t("chat.bubble.secondsShort", { n: 0 }) }}
-      </span>
-      <Button
-        v-if="!chatStore.isPaused"
-        variant="ghost"
-        size="icon-xs"
-        class="rounded-md hover:text-[var(--color-txt-strong)]"
-        :aria-label="t('chat.bubble.pauseRun')"
-        :title="t('chat.bubble.pause')"
-        @click="chatStore.pause()"
-      >
-        <Pause class="size-3.5" />
-      </Button>
-      <Button
-        v-else
-        variant="ghost"
-        size="icon-xs"
-        class="rounded-md hover:text-[var(--color-txt-strong)]"
-        :aria-label="t('chat.bubble.resumeRun')"
-        :title="t('chat.resume')"
-        @click="chatStore.resume()"
-      >
-        <Play class="size-3.5" />
-      </Button>
-    </div>
+  <div v-else class="message-assistant flex min-w-0 max-w-full flex-col items-start">
+    <AssistantReply
+      :key="message.id"
+      :message="message"
+      :before-tools="beforeTools"
+      :after-tools="afterTools"
+      :streaming="streaming"
+      @review="emit('review')"
+    />
 
     <!-- 页脚：run 终态（图标+文字+用量）与操作行同一行，读完状态就能顺手复制/重试 -->
-    <div v-if="!streaming" class="message-footer flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--color-dim)]"
-      :data-attention="!!runBanner && runSummary?.reason !== 'stop'"
+    <div v-if="!streaming" class="message-footer flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-1 text-[var(--color-mut)]"
+      :data-attention="!!runBanner || canContinueGoal || copied || ttsSpeakingId === message.id"
     >
-      <span v-if="headPhase || headModel" class="flex min-w-0 items-center gap-1.5 text-[11px]">
-        <span v-if="headPhase" :title="headPhase === 'plan' ? t('chat.bubble.phasePlanHint') : t('chat.bubble.phaseActHint')">
-          {{ headPhase === "plan" ? t("chat.bubble.phasePlanTag") : t("chat.bubble.phaseActTag") }}
-        </span>
-        <span v-if="headModel" class="truncate">{{ headModel }}</span>
-      </span>
-      <time class="text-[11px]" :datetime="new Date(message.createdAt).toISOString()" :title="formatTime(message.createdAt)">
-        {{ formatTime(message.createdAt) }}
-      </time>
       <span
         v-if="runBanner"
-        class="flex min-w-0 items-center gap-x-1.5 text-[12px]"
+        class="message-status flex min-w-0 max-w-full items-start gap-x-1.5 text-[12px] [overflow-wrap:anywhere]"
         :class="runToneClass"
         role="status"
       >
         <component :is="runBanner.icon" class="size-3.5 shrink-0" aria-hidden="true" />
-        <span class="font-medium">{{ runBanner.label }}</span>
-        <span v-if="runBanner.detail" class="min-w-0 truncate text-[var(--color-mut)]">{{ runBanner.detail }}</span>
-        <span
-          v-if="runSummary?.usage"
-          class="text-[11px] tabular-nums text-[var(--color-dim)]"
-        >
-          {{ t("chat.bubble.usageLine", { input: runSummary.usage.inputTokens, output: runSummary.usage.outputTokens }) }}
-        </span>
+        <span class="shrink-0 font-medium">{{ runBanner.label }}</span>
+        <span v-if="runBanner.detail" class="min-w-0 text-[var(--color-mut)]">{{ runBanner.detail }}</span>
       </span>
-      <span v-else class="flex-none" aria-hidden="true" />
       <Button
+        v-if="actionText"
         variant="ghost"
         size="icon-xs"
         class="rounded-md hover:text-[var(--color-txt-strong)]"
@@ -795,7 +619,7 @@ async function ocrAttachment(path: string) {
       </Button>
       <!-- 朗读：TTS 播报本条消息（平台不支持时隐藏；播放中变停止） -->
       <Button
-        v-if="ttsSupported"
+        v-if="ttsSupported && actionText"
         variant="ghost"
         size="icon-xs"
         class="rounded-md transition-colors"
@@ -840,17 +664,19 @@ async function ocrAttachment(path: string) {
 </template>
 
 <style scoped>
+.message-user { container-type: inline-size; }
+
 .message-user-body {
   min-width: 0;
   width: fit-content;
-  max-width: 70%;
-  padding: 8px 12px;
+  max-width: min(84%, 68ch);
+  padding: 10px 16px;
   border-radius: var(--chat-bubble-radius);
-  background: var(--color-menu-hover);
+  border-end-end-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-side));
   color: var(--color-txt-strong);
   font-size: var(--font-size-md);
   line-height: 1.6;
-  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
@@ -859,27 +685,37 @@ async function ocrAttachment(path: string) {
   gap: 12px;
 }
 
+.message-footer { width: 100%; margin-top: -4px; }
+.message-status {
+  width: 100%;
+  border-inline-start: 2px solid currentColor;
+  padding: 4px 8px;
+  line-height: 1.6;
+}
+.message-status svg { margin-top: 2px; }
+
 .message-assistant :deep(.md-content) {
   font-size: var(--font-size-md);
   line-height: 1.6;
-  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
 .message-assistant :deep(pre) {
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-inline: contain;
 }
 
 .message-actions,
 .message-footer {
-  min-height: 24px;
+  min-height: var(--control-h-xs);
   opacity: 0;
   transition: opacity var(--motion-fast);
 }
 
 .message-user:hover .message-actions,
 .message-user:focus-within .message-actions,
+.message-actions[data-copied="true"],
 .message-assistant:hover .message-footer,
 .message-assistant:focus-within .message-footer,
 .message-footer[data-attention="true"] {
@@ -892,8 +728,8 @@ async function ocrAttachment(path: string) {
   .message-footer { opacity: 1; }
 }
 
-@media (max-width: 600px) {
-  .message-user-body { max-width: min(456px, 100%); }
+@container (max-width: 520px) {
+  .message-user-body { max-width: 92%; padding: 8px 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

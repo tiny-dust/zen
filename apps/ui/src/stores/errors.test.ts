@@ -2,7 +2,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ErrorReportAnalysis, ErrorReportRecord } from "@zen/shared";
+import type { ErrorReportAnalysis, ErrorReportRecord } from "@vela/shared";
 
 import { buildFixPrompt, useErrorsStore } from "@/stores/errors";
 
@@ -29,7 +29,7 @@ function stubErrorsZen() {
   listMock.mockReset();
   analyzeMock.mockReset();
   clearMock.mockReset();
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     errors: {
       list: listMock,
       analyze: analyzeMock,

@@ -143,7 +143,7 @@ export function imageMediaTypeOf(path: string): string | undefined {
 
 /** 浏览器截图缓存目录（main 侧 browser-content 写同一目录） */
 export function screenshotCacheDir(): string {
-  return toSlash(join(homedir(), ".zen", "cache", "screenshots"));
+  return toSlash(join(homedir(), ".vela", "cache", "screenshots"));
 }
 
 function isInsideDir(dir: string, target: string): boolean {
@@ -161,7 +161,7 @@ export interface ImageFileInfo {
 }
 
 export interface InspectImageOptions {
-  /** 允许的图片目录（默认工作区 + ~/.zen/cache/screenshots；测试可注入） */
+  /** 允许的图片目录（默认工作区 + ~/.vela/cache/screenshots；测试可注入） */
   allowedDirs?: string[];
 }
 
@@ -187,7 +187,7 @@ export async function inspectImageFile(
     options.allowedDirs ?? [toSlash(normalize(workspaceRoot)), screenshotCacheDir()];
   if (!allowedDirs.some((dir) => isInsideDir(dir, fullPath))) {
     throw new Error(
-      `not_allowed_path: ${display} 不在允许的图片目录内（工作区或 ~/.zen/cache/screenshots）`,
+      `not_allowed_path: ${display} 不在允许的图片目录内（工作区或 ~/.vela/cache/screenshots）`,
     );
   }
   let info;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { AgentTranscriptEntry, ChatMessage, ChatMessagePart } from "@zen/shared";
+import type { AgentTranscriptEntry, ChatMessage, ChatMessagePart } from "@vela/shared";
 
 import { buildTraceDocument } from "./document";
 import { buildTraceGroups, subGroupId } from "./groups";

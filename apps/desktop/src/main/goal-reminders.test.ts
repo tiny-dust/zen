@@ -1,8 +1,8 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { normalizeSessionGoal } from "@zen/shared";
-import type { WorkspaceGroup } from "@zen/shared";
+import { normalizeSessionGoal } from "@vela/shared";
+import type { WorkspaceGroup } from "@vela/shared";
 
 import { checkGoalReminders } from "./goal-reminders";
 

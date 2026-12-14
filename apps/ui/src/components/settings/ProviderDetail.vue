@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { PROVIDER_PROTOCOLS } from "@zen/shared";
+import { PROVIDER_PROTOCOLS } from "@vela/shared";
 
 import type {
   CatalogModel,
@@ -29,7 +29,7 @@ import type {
   ProviderModel,
   ProviderProtocol,
   ProviderSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const props = defineProps<{
   provider: ProviderSummary;
@@ -84,7 +84,6 @@ const formTemplate = ref<CatalogModel | null>(null);
 const formPresetId = ref("");
 const editingModel = ref<ProviderModel | null>(null);
 const knownIds = computed(() => new Set(props.provider.models.map((item) => item.id)));
-const enabledModelCount = computed(() => props.provider.models.filter((item) => item.enabled).length);
 
 // ChatGPT 账号登录状态（仅 chatgpt-oauth 供应商展示）
 const chatgpt = ref<ChatGptAuthStatus | null>(null);
@@ -114,12 +113,12 @@ const isCodex = computed(() => isChatGpt.value || (
 async function refreshChatGptStatus() {
   const currentRequest = ++statusRequestId;
   const providerId = props.provider.id;
-  if (!isChatGpt.value || !window.zen?.models) {
+  if (!isChatGpt.value || !window.vela?.models) {
     chatgpt.value = null;
     return;
   }
   try {
-    const status = await window.zen.models.chatgptStatus(providerId);
+    const status = await window.vela.models.chatgptStatus(providerId);
     if (currentRequest === statusRequestId && providerId === props.provider.id) chatgpt.value = status;
   } catch {
     if (currentRequest === statusRequestId) chatgpt.value = null;
@@ -132,13 +131,13 @@ async function refreshChatGptStatus() {
  * 用户点一次刷新即可完成「过期 → 重新授权」。
  */
 async function onRefreshAuth() {
-  if (refreshing.value || !window.zen?.models) {
+  if (refreshing.value || !window.vela?.models) {
     return;
   }
   refreshing.value = true;
   authError.value = null;
   try {
-    const result = await window.zen.models.chatgptRefresh(props.provider.id);
+    const result = await window.vela.models.chatgptRefresh(props.provider.id);
     chatgpt.value = result.status;
     if (result.error) authError.value = result.error;
     // 保留失效原因：发起授权本身不应把「为什么需要重新授权」的提示清掉
@@ -153,7 +152,7 @@ async function onRefreshAuth() {
 
 /** options.keepError：由「刷新→失效」链路调用时保留失效原因，不清成空 */
 async function onCodexStart(options?: { keepError?: boolean }) {
-  if (codexStarting.value || !window.zen?.models) {
+  if (codexStarting.value || !window.vela?.models) {
     return;
   }
   codexStarting.value = true;
@@ -161,7 +160,7 @@ async function onCodexStart(options?: { keepError?: boolean }) {
     authError.value = null;
   }
   try {
-    const result = await window.zen.models.codexLoginStart(props.provider.id);
+    const result = await window.vela.models.codexLoginStart(props.provider.id);
     codexAuthorizeUrl.value = result.authorizeUrl;
   } catch (error) {
     authError.value = error instanceof Error ? error.message : t("settings.models.codexLoginFailed");
@@ -171,13 +170,13 @@ async function onCodexStart(options?: { keepError?: boolean }) {
 }
 
 async function onCodexComplete() {
-  if (codexCompleting.value || !codexCallback.value.trim() || !window.zen?.models) {
+  if (codexCompleting.value || !codexCallback.value.trim() || !window.vela?.models) {
     return;
   }
   codexCompleting.value = true;
   authError.value = null;
   try {
-    await window.zen.models.codexLoginComplete(props.provider.id, codexCallback.value);
+    await window.vela.models.codexLoginComplete(props.provider.id, codexCallback.value);
     codexCallback.value = "";
     codexAuthorizeUrl.value = "";
     await refreshChatGptStatus();
@@ -203,12 +202,12 @@ async function copyAuthorizeUrl() {
 
 async function onChatGptLogout() {
   authError.value = null;
-  if (!window.zen?.models) {
+  if (!window.vela?.models) {
     await refreshChatGptStatus();
     return;
   }
   try {
-    await window.zen.models.chatgptLogout(props.provider.id);
+    await window.vela.models.chatgptLogout(props.provider.id);
   } catch {
     authError.value = t("settings.models.codexLogoutWarning");
   } finally {
@@ -329,15 +328,14 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-3.5">
+  <div class="@container/provider flex min-w-0 flex-col gap-4">
     <header class="flex items-center justify-between gap-3 border-b border-[var(--color-line)] pb-3">
-      <div class="flex items-center gap-2.5">
+      <div class="flex min-w-0 items-center gap-3">
         <VendorLogo :vendor="provider.name" :size="22" />
         <div>
-          <div class="text-[14px] font-semibold text-[var(--color-txt-strong)]">{{ form.name || provider.name }}</div>
+          <h3 class="m-0 text-[16px] font-semibold text-[var(--color-txt-strong)] [overflow-wrap:anywhere]">{{ form.name || provider.name }}</h3>
           <div class="text-[12px] text-[var(--color-mut)]">
             {{ form.enabled ? t("settings.models.enabled") : t("settings.models.disabled") }}
-            · {{ t("settings.models.modelCount", { enabled: enabledModelCount, total: provider.models.length }) }}
           </div>
         </div>
       </div>
@@ -349,8 +347,8 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
       />
     </header>
 
-    <div class="flex flex-col gap-2">
-      <span class="text-[12px] font-medium text-[var(--color-txt)]">{{ t("settings.models.connectionSection") }}</span>
+    <div class="grid min-w-0 grid-cols-1 gap-3 @[500px]/provider:grid-cols-2">
+      <span class="col-span-full text-[14px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.models.connectionSection") }}</span>
       <div :class="fieldStack">
         <Label for="pd-protocol" :class="stackLabel">{{ t("settings.models.protocol") }}</Label>
         <Select v-model="form.protocol" @update:model-value="markDirty">
@@ -370,14 +368,14 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
         <Label for="pd-name" :class="stackLabel">{{ t("settings.models.name") }}</Label>
         <Input id="pd-name" v-model="form.name" :class="ctrl" @input="markDirty" />
       </div>
-      <div :class="fieldStack">
+      <div class="col-span-full" :class="fieldStack">
         <Label for="pd-base" :class="stackLabel">{{ t("settings.models.baseUrlLabel") }}</Label>
         <Input id="pd-base" v-model="form.baseUrl" :class="ctrl" @input="markDirty" />
       </div>
       <!-- Codex / ChatGPT 账号：登录态与手动回调都收在一张卡里 -->
       <div
         v-if="isChatGpt"
-        class="flex min-w-0 flex-col gap-2 rounded-[8px] border px-2.5 py-2"
+        class="col-span-full flex min-w-0 flex-col gap-2 rounded-[8px] border px-2.5 py-2"
         :class="chatgpt?.loggedIn
           ? 'border-[color-mix(in_srgb,var(--color-accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
           : 'border-[var(--color-line)] bg-[var(--color-sunken)]'"
@@ -473,7 +471,7 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
       </div>
     </div>
 
-    <div class="flex justify-end gap-1.5 border-t border-[var(--color-line)] pt-3">
+    <div class="flex flex-wrap justify-end gap-1.5 border-t border-[var(--color-line)] pt-3">
       <Button variant="ghost" size="sm" @click="onCancel">{{ t("common.cancel") }}</Button>
       <Button size="sm" @click="onSave">{{ t("common.save") }}</Button>
     </div>

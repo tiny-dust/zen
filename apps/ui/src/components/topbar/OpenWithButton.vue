@@ -26,15 +26,15 @@ const workdir = computed(() => workspaceStore.pathOf(chatStore.sessionWorkspaceI
 const visible = computed(() => Boolean(workdir.value));
 
 onMounted(async () => {
-  if (!window.zen?.shell) {
+  if (!window.vela?.shell) {
     return;
   }
-  openers.value = await window.zen.shell.listOpeners();
+  openers.value = await window.vela.shell.listOpeners();
 });
 
 async function openWith(id: string) {
   const path = workdir.value;
-  const zen = window.zen;
+  const zen = window.vela;
   if (!path || !zen?.shell || busyId.value) {
     return;
   }

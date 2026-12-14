@@ -91,7 +91,7 @@ describe("主题包归一与选择值", () => {
 });
 
 describe("与 nomi 主题包的字段映射", () => {
-  it("nomi 的 --cd-* token 换回 Zen 名字，未知 token 丢弃", async () => {
+  it("nomi 的 --cd-* token 换回 Vela 名字，未知 token 丢弃", async () => {
     const { packFromNomi } = await import("../index");
     const pack = packFromNomi({
       format: 2,

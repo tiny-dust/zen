@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChatMessage } from "@zen/shared";
+import type { ChatMessage } from "@vela/shared";
 
 import { buildTraceDocument } from "./document";
 

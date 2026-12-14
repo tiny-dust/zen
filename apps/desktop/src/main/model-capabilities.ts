@@ -1,4 +1,4 @@
-import type { ModelCapabilities } from "@zen/shared";
+import type { ModelCapabilities } from "@vela/shared";
 
 import { matchCatalogModel } from "./model-catalog";
 

@@ -8,7 +8,7 @@ import { extractServerMap, parseJsonc, parseToml, toConfig } from "./mcp-scan-pa
 import { buildCandidates, type ScanContext } from "./mcp-scan-providers";
 import { scanMcpSources } from "./mcp-scan";
 
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 const roots: string[] = [];
 

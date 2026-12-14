@@ -5,7 +5,7 @@ import { IconExternalLink as ExternalLink, IconRefresh as RefreshCw } from "@tab
 
 import { Button } from "@/components/ui/button";
 
-import type { ProviderUsageSnapshot } from "@zen/shared";
+import type { ProviderUsageSnapshot } from "@vela/shared";
 
 const props = defineProps<{
   providerId: string;
@@ -37,7 +37,7 @@ async function refresh() {
   loading.value = true;
   error.value = null;
   try {
-    const models = window.zen?.models;
+    const models = window.vela?.models;
     if (!models) throw new Error(t("settings.models.codexUsageError"));
     const result = await models.getUsage(props.providerId);
     if (currentRequest === requestId) usage.value = result;
@@ -54,7 +54,7 @@ function openOfficialUsage() {
   const url = props.accountMode
     ? "https://chatgpt.com/settings/usage"
     : "https://platform.openai.com/usage";
-  void window.zen?.app.openSystemExternal(url);
+  void window.vela?.app.openSystemExternal(url);
 }
 
 watch(() => props.providerId, () => {

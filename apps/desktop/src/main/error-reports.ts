@@ -10,7 +10,7 @@ import type {
   ErrorReportPayload,
   ErrorReportRecord,
   ErrorReportSource,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { zenRoot } from "./zen-dir";
 
@@ -33,10 +33,10 @@ const ERROR_REPORT_KINDS: readonly ErrorReportKind[] = [
   "render-process-gone",
 ];
 
-/** 应用代码帧特征：asar/打包资源、monorepo 源码目录、@zen/* 工作区包、zen/dist 产物；
+/** 应用代码帧特征：asar/打包资源、monorepo 源码目录、@vela/* 工作区包、zen/dist 产物；
  * dev 渲染层堆栈是 http://localhost:<port>/src/... 源码 URL，/src/ 路径与 .vue 模块同样视为应用帧 */
 const APP_FRAME_PATTERN =
-  /(app\.asar|resources[\\/]app|apps[\\/](?:desktop|ui)|packages[\\/]agent-core|@zen[\\/][\w.-]+|zen[\\/]dist|localhost:\d+\/src\/|\/src\/[\w./-]+\.(?:vue|ts)|[\w-]+\.vue(?:\?|$))/;
+  /(app\.asar|resources[\\/]app|apps[\\/](?:desktop|ui)|packages[\\/]agent-core|@(?:zen|vela)[\\/][\w.-]+|(?:zen|vela)[\\/]dist|localhost:\d+\/src\/|\/src\/[\w./-]+\.(?:vue|ts)|[\w-]+\.vue(?:\?|$))/;
 
 /** 网络类环境错误：连接拒绝/超时、域名解析失败、DNS */
 const NETWORK_ERROR_PATTERN = /(ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|getaddrinfo|DNS)/i;
@@ -230,7 +230,7 @@ export function analyzeErrorReport(record: ErrorReportRecord): ErrorReportAnalys
       softwareRelated: true,
       confidence: "high",
       reason: appFrame
-        ? `堆栈命中 Zen 应用代码帧（${appFrame.slice(0, 160)}），大概率是软件自身缺陷`
+        ? `堆栈命中 Vela 应用代码帧（${appFrame.slice(0, 160)}），大概率是软件自身缺陷`
         : "错误消息为典型代码缺陷（调用不存在的方法/读写空属性等），大概率是软件自身缺陷",
     };
   }

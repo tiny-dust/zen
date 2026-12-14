@@ -1,4 +1,4 @@
-import type { BrowserElementRef } from "@zen/shared";
+import type { BrowserElementRef } from "@vela/shared";
 import { useRightPanelStore } from "@/stores/right-panel";
 
 /** composer 内的页面元素引用：正文里以 `$el:<id>` 链接形式存在 */

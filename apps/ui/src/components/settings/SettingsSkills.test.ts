@@ -12,7 +12,7 @@ beforeEach(() => {
   setActivePinia(pinia);
   pickDirectory.mockReset().mockResolvedValue(null);
   setSettings.mockReset().mockImplementation(async (partial) => ({ skillExtraPaths: [], ...partial }));
-  vi.stubGlobal("zen", { agent: { listSkills: async () => [], pickDirectory, setSettings } });
+  vi.stubGlobal("vela", { agent: { listSkills: async () => [], pickDirectory, setSettings } });
 });
 afterEach(() => { disposePinia(pinia); vi.unstubAllGlobals(); });
 

@@ -9,7 +9,7 @@ import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
 import { useSettingsStore } from "@/stores/settings";
 
-import type { AppLocale, ProviderSummary } from "@zen/shared";
+import type { AppLocale, ProviderSummary } from "@vela/shared";
 
 const provider: ProviderSummary = {
   id: "p1", name: "Test", protocol: "openai-chat", baseUrl: "", enabled: true,
@@ -20,7 +20,7 @@ const provider: ProviderSummary = {
 beforeEach(() => {
   localStorage.clear();
   setActivePinia(createPinia());
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     models: {
       list: vi.fn().mockResolvedValue([provider]),
       selection: vi.fn().mockResolvedValue({ providerId: "p1", modelId: "m1" }),
@@ -49,6 +49,27 @@ function buttonByText(wrapper: ReturnType<typeof mount>, text: string) {
 }
 
 describe("ModelPicker 自动选择文案", () => {
+  it("供应商被禁用后移出候选列表，当前筛选回到可用的供应商", async () => {
+    const models = useModelsStore();
+    const other: ProviderSummary = {
+      ...provider, id: "p2", name: "Other", models: [{ id: "m2", name: "Alternate", enabled: true }],
+    };
+    const available = [{ ...provider }, other];
+    models.providers = available;
+    vi.mocked(window.vela!.models.list).mockResolvedValue(available);
+    const wrapper = mount(ModelPicker);
+    await wrapper.get("button").trigger("click");
+    await flushPromises();
+    const list = () => wrapper.get('[role="listbox"]').text();
+    expect(list()).toContain("Reasoner");
+    models.providers[0]!.enabled = false;
+    await flushPromises();
+    expect(list()).not.toContain("Test");
+    expect(list()).not.toContain("Reasoner");
+    expect(list()).toContain("Alternate");
+    wrapper.unmount();
+  });
+
   it.each([
     ["zh-CN", "自动选择模型", "每次发送前，从已启用模型中按请求选择"],
     ["en-US", "Auto-select model", "Choose from enabled models before each send"],
@@ -90,6 +111,39 @@ describe("ModelPicker 自动选择文案", () => {
 });
 
 describe("ModelPicker 小屏头像组", () => {
+  it("四栏布局中按会话列宽度展示模型，拖宽后重排，Esc 焦点返回触发器", async () => {
+    const pane = document.createElement("div");
+    pane.className = "conversation-pane";
+    document.body.appendChild(pane);
+    const rect = vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(288, 80, 420, 540));
+    const wrapper = mount(ModelPicker, { attachTo: pane });
+    try {
+      vi.spyOn(wrapper.element, "getBoundingClientRect").mockReturnValue(new DOMRect(548, 490, 108, 28));
+      const trigger = wrapper.get("button");
+      await trigger.trigger("click");
+      await flushPromises();
+      const menu = wrapper.get('[role="listbox"]');
+      const panel = menu.element as HTMLElement;
+      expect(panel.style.width).toBe("388px");
+      expect(panel.style.left).toBe("-244px");
+      expect(panel.style.maxHeight).toBe("394px");
+      expect(menu.get(".grid").classes()).toContain("grid-cols-1");
+      expect(trigger.attributes("aria-expanded")).toBe("true");
+      rect.mockReturnValue(new DOMRect(288, 80, 632, 540));
+      window.dispatchEvent(new Event("resize"));
+      await wrapper.vm.$nextTick();
+      expect(panel.style.width).toBe("520px");
+      expect(panel.style.left).toBe("-164px");
+      expect(menu.get(".grid").classes()).not.toContain("grid-cols-1");
+      await menu.get("input").trigger("keydown", { key: "Escape" });
+      expect(trigger.attributes("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(trigger.element);
+    } finally {
+      wrapper.unmount();
+      pane.remove();
+    }
+  });
+
   it("触发器靠近右边缘时，菜单向左收回窗口内", async () => {
     const wrapper = mount(ModelPicker);
     vi.spyOn(wrapper.element, "getBoundingClientRect").mockReturnValue(
@@ -145,7 +199,7 @@ describe("ModelPicker P/A 二级 tab", () => {
       { id: "m2", name: "Executor", enabled: true },
     ] }];
     models.providers = providers;
-    vi.mocked(window.zen!.models.list).mockResolvedValue(providers);
+    vi.mocked(window.vela!.models.list).mockResolvedValue(providers);
     // 设置页配置：Plan 全局默认为 Executor
     settings.settings = {
       ...settings.settings,

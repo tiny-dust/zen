@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type { PetTrayAction } from "../main/pet-tray-window";
 
-contextBridge.exposeInMainWorld("zen", {
+contextBridge.exposeInMainWorld("vela", {
   petTray: {
     hide: (): Promise<void> => ipcRenderer.invoke("pet:tray-close"),
     openSession: (sessionId: string): Promise<void> => ipcRenderer.invoke("pet:tray-open-session", sessionId),

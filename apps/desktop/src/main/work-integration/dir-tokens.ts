@@ -3,8 +3,8 @@ import type { Dirent } from "node:fs";
 import { readdirSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
-import type { RemoteWorkMemoryDirectory } from "@zen/shared";
-import { WORK_DIR_TOKEN_PATTERN } from "@zen/shared";
+import type { RemoteWorkMemoryDirectory } from "@vela/shared";
+import { WORK_DIR_TOKEN_PATTERN } from "@vela/shared";
 
 import { isDirectory, isWithinRoot, listMemory } from "./memory";
 import { readWorkIntegrationSettings } from "./settings";

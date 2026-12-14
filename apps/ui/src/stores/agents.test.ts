@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { subAgentControlMessage, useAgentsStore } from "@/stores/agents";
 
-import type { AgentNodeState } from "@zen/shared";
+import type { AgentNodeState } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 
@@ -109,7 +109,7 @@ describe("agents store 子任务取消与重试互斥", () => {
         }),
     );
     const retrySubAgent = vi.fn(async () => ({ ok: true }));
-    vi.stubGlobal("zen", { agent: { cancelSubAgent, retrySubAgent } });
+    vi.stubGlobal("vela", { agent: { cancelSubAgent, retrySubAgent } });
 
     const pendingCancel = store.cancel(agent);
     expect(store.cancelStateOf(agent)?.phase).toBe("cancelling");
@@ -134,7 +134,7 @@ describe("agents store 子任务取消与重试互斥", () => {
       code: "cleanup_failed",
       error: "执行未确认停止",
     }));
-    vi.stubGlobal("zen", { agent: { cancelSubAgent } });
+    vi.stubGlobal("vela", { agent: { cancelSubAgent } });
 
     const result = await store.cancel(agent);
 
@@ -149,7 +149,7 @@ describe("agents store 子任务取消与重试互斥", () => {
 
   it("preload 未暴露取消通道：如实报不支持，不假装已停止", async () => {
     const { store, agent } = mountRunning();
-    vi.stubGlobal("zen", { agent: { retrySubAgent: vi.fn() } });
+    vi.stubGlobal("vela", { agent: { retrySubAgent: vi.fn() } });
 
     const result = await store.cancel(agent);
 
@@ -162,7 +162,7 @@ describe("agents store 子任务取消与重试互斥", () => {
   it("节点到达终态后清掉取消态，重试不再被拦住", async () => {
     const { store, agent } = mountRunning();
     const cancelSubAgent = vi.fn(async () => ({ ok: true }));
-    vi.stubGlobal("zen", { agent: { cancelSubAgent } });
+    vi.stubGlobal("vela", { agent: { cancelSubAgent } });
 
     await store.cancel(agent);
     expect(store.canRetry(agent)).toBe(false);
@@ -186,7 +186,7 @@ describe("agents store 子任务取消与重试互斥", () => {
       code: "cancel_in_progress",
       error: "上一次执行仍在清理中，请等取消完成后再重试",
     }));
-    vi.stubGlobal("zen", { agent: { retrySubAgent } });
+    vi.stubGlobal("vela", { agent: { retrySubAgent } });
 
     const result = await store.retry(node({ status: "cancelled" }));
 

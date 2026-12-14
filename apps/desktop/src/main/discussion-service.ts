@@ -10,7 +10,7 @@ import type {
   DiscussionStatus,
   DiscussionSummary,
   ExpertProfile,
-} from "@zen/shared";
+} from "@vela/shared";
 import {
   DISCUSSION_DEFAULT_ROUNDS,
   DISCUSSION_MAX_MEMBERS,
@@ -19,7 +19,7 @@ import {
   DISCUSSION_MIN_ROUNDS,
   DISCUSSION_POST_MAX_CHARS,
   DISCUSSION_TOPIC_MAX_CHARS,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { mapWithLimit, raceAbort } from "./discussion-concurrency";
 import {
@@ -31,6 +31,7 @@ import {
   charLength,
   errorText,
   normalizeConclusion,
+  normalizeRoundSummary,
   summarizeParticipation,
   truncateChars,
 } from "./discussion-prompts";
@@ -340,7 +341,7 @@ export class DiscussionService {
         if (this.runs.get(handle.discussionId) === handle) {
           this.runs.delete(handle.discussionId);
         }
-        this.pending.delete(handle.discussionId);
+        if (this.pending.get(handle.discussionId) === running) this.pending.delete(handle.discussionId);
       });
     this.pending.set(handle.discussionId, running);
   }
@@ -412,21 +413,31 @@ export class DiscussionService {
         .map((post) => `${post.memberName}：${truncateChars(post.text.replace(/\s+/g, " "), 150).text}`)
         .join("；");
       let roundSummary = fallbackSummary;
+      let consensusReached = false;
+      let consensus: string[] = [];
       try {
         const generated = await raceAbort(this.deps.complete(buildRoundSummaryPrompt(current, round, posts)), handle.controller.signal);
-        if (generated.trim()) roundSummary = truncateChars(generated.trim(), 500).text;
+        const assessment = normalizeRoundSummary(generated);
+        if (assessment.summary) roundSummary = assessment.summary;
+        consensus = assessment.consensus;
+        // 有缺席或失败成员时，主持人的判断不能冒充全员已达成共识。
+        consensusReached = assessment.consensusReached && succeeded === current.members.length;
       } catch {
         // 阶段总结失败不抹去已经落库的成员观点，保留可回看的摘要。
       }
       if (!this.isCurrent(handle)) return;
       updateGuarded(handle.discussionId, handle.generation, {
         completedRounds: round,
-        roundSummaries: [...(current.roundSummaries ?? []), { round, summary: roundSummary, createdAt: Date.now() }],
+        roundSummaries: [...(current.roundSummaries ?? []), { round, summary: roundSummary, consensusReached, consensus, createdAt: Date.now() }],
       });
       for (const post of posts) if (post.status === "ok") {
         this.markMember(handle, { memberId: post.memberId, status: round < discussion.rounds ? "exchanging" : "done", round });
       }
       this.emitSummary(handle.discussionId);
+      if (consensusReached) {
+        await this.summarize(handle);
+        return;
+      }
     }
     if (!this.isCurrent(handle)) {
       return;

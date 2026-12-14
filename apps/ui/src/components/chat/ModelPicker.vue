@@ -5,7 +5,7 @@ import { classes } from "rattail";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { isResumableCliRuntime, type CliRuntimeId, type SessionCliBinding } from "@zen/shared";
+import { isResumableCliRuntime, type CliRuntimeId, type SessionCliBinding } from "@vela/shared";
 
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
@@ -15,7 +15,7 @@ import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
 import { useSettingsStore } from "@/stores/settings";
 
-defineProps<{
+const props = defineProps<{
   /** 小屏底栏：只显示厂商 icon，完整名称进 title */
   compact?: boolean;
 }>();
@@ -28,7 +28,7 @@ const cliRuntimes = ref<Array<{ id: CliRuntimeId; label: string; path: string | 
 const cliBinding = ref<SessionCliBinding | null>(null);
 const modelsStore = useModelsStore();
 const settingsStore = useSettingsStore();
-const { providers, autoRoute, lastRouting } = storeToRefs(modelsStore);
+const { enabledModels, autoRoute, lastRouting } = storeToRefs(modelsStore);
 // 会话级模型覆盖与 P/A 阶段配置都在 chat store：切换只影响当前会话
 const { effectiveSelection, planModel, actModel, pairMode, sessionMode, activeModelSelection } =
   storeToRefs(chatStore);
@@ -48,7 +48,7 @@ async function loadCliBinding(): Promise<void> {
     cliBinding.value = null;
     return;
   }
-  await window.zen?.session
+  await window.vela?.session
     ?.getCliBinding?.(chatStore.sessionId, runtime)
     .then((binding) => {
       cliBinding.value = binding;
@@ -63,7 +63,7 @@ watch(
     if (tab !== "external") return;
     void loadCliBinding();
     if (cliRuntimes.value.length) return;
-    void window.zen?.agent
+    void window.vela?.agent
       .cliRuntimes?.()
       .then((list) => {
         cliRuntimes.value = list;
@@ -97,7 +97,7 @@ const currentRuntimeResumable = computed(
 /** 选中即切会话底座；再点一次回到 API 模型 */
 /** 清除厂商续聊绑定：续聊失败（stale/invalid）后必须能重来，否则会话会被永久卡住 */
 async function resetCliBinding() {
-  const zen = window.zen;
+  const zen = window.vela;
   if (!zen) return;
   // 只清当前底座那一槽：另一个 CLI 的绑定保持可续聊
   await zen.session.clearCliBinding(chatStore.sessionId, chatStore.sessionRuntimeCli ?? undefined);
@@ -116,6 +116,8 @@ const searchEl = ref<InstanceType<typeof Input> | null>(null);
 /** 弹层向上展开：按触发器到窗口顶部的距离限制高度，短窗口下也不溢出画面 */
 const maxHeight = ref(0);
 const panelLeft = ref(0);
+const panelWidth = ref(520);
+const stackProviders = computed(() => props.compact || panelWidth.value < 460);
 
 const tabs = computed(() => [
   { id: "model" as const, label: t("chat.model.tabModel") },
@@ -265,19 +267,11 @@ const displayedSelection = computed(() =>
 );
 
 const enabledGroups = computed(() =>
-  providers.value
-    .map((p) => ({
-      id: p.id,
-      name: p.name,
-      models: p.models.filter((m) => m.enabled),
-    }))
-    .filter((g) => g.models.length > 0),
+  [...new Map(enabledModels.value.map(({ provider }) => [provider.id, provider])).values()],
 );
 
 const allModels = computed(() =>
-  enabledGroups.value.flatMap((g) =>
-    g.models.map((m) => ({ providerId: g.id, providerName: g.name, model: m })),
-  ),
+  enabledModels.value.map(({ provider, model }) => ({ providerId: provider.id, providerName: provider.name, model })),
 );
 
 const recentModels = computed(() => {
@@ -454,21 +448,34 @@ function pickTab(id: "model" | "phases" | "sub" | "external") {
   }
 }
 
-/** 可用高度 = 触发器顶边到窗口顶边的距离（弹层与其保留 8px 间距），上限 440px */
-function syncMaxHeight() {
-  const rect = rootEl.value?.getBoundingClientRect();
-  const top = rect?.top ?? 0;
-  maxHeight.value = Math.max(180, Math.min(440, Math.round(top - 16)));
-  // 底栏右侧触发器的菜单向左收回，保留窗口两侧 16px 的空间。
-  const width = Math.min(520, window.innerWidth - 32);
-  const left = rect?.left ?? 0;
-  panelLeft.value = Math.max(16 - left, Math.min(0, window.innerWidth - 16 - left - width));
+// 四栏可独立拖动，视口不变时也要避开会裁切浮层的会话边缘。
+function syncPanelBounds() {
+  const el = rootEl.value;
+  if (!el || !open.value) return;
+  const anchor = el.getBoundingClientRect();
+  const pane = el.closest(".conversation-pane")?.getBoundingClientRect();
+  const left = (pane?.width ? pane.left : 0) + 16;
+  const right = (pane?.width ? pane.right : window.innerWidth) - 16;
+  const top = pane?.height ? pane.top : 0;
+  maxHeight.value = Math.max(128, Math.min(440, Math.floor(anchor.top - top - 16)));
+  panelWidth.value = Math.max(0, Math.min(520, right - left));
+  panelLeft.value = Math.max(left - anchor.left, Math.min(0, right - anchor.left - panelWidth.value));
 }
+
+watch(open, (visible, _, onCleanup) => {
+  const el = rootEl.value;
+  if (!visible || !el || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(syncPanelBounds);
+  observer.observe(el);
+  const pane = el.closest(".conversation-pane");
+  if (pane) observer.observe(pane);
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
 
 function toggleOpen() {
   open.value = !open.value;
   if (open.value) {
-    syncMaxHeight();
+    syncPanelBounds();
     void modelsStore.refresh();
     if (!activeProviderId.value && displayedSelection.value.providerId) {
       activeProviderId.value = displayedSelection.value.providerId;
@@ -485,26 +492,28 @@ function onDocClick(event: MouseEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && open.value) {
     open.value = false;
+    rootEl.value?.querySelector("button")?.focus();
   }
 }
 
 onMounted(() => {
   document.addEventListener("mousedown", onDocClick);
   document.addEventListener("keydown", onKeydown);
-  window.addEventListener("resize", syncMaxHeight);
+  window.addEventListener("resize", syncPanelBounds);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("mousedown", onDocClick);
   document.removeEventListener("keydown", onKeydown);
-  window.removeEventListener("resize", syncMaxHeight);
+  window.removeEventListener("resize", syncPanelBounds);
 });
 
-watch(providers, () => {
-  if (open.value && !activeProviderId.value && enabledGroups.value[0]) {
-    activeProviderId.value = enabledGroups.value[0].id;
+watch([enabledGroups, open], ([groups, visible]) => {
+  if (!visible || activeProviderId.value === "recent") return;
+  if (!groups.some((group) => group.id === activeProviderId.value)) {
+    activeProviderId.value = groups[0]?.id ?? null;
   }
 });
 
@@ -524,16 +533,18 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="rootEl" class="relative min-w-0">
+  <div ref="rootEl" class="relative min-w-0 max-w-[280px]">
     <Button
       variant="ghost"
       class="inline-flex items-center rounded-lg text-[var(--color-txt-strong)] hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-55"
       :class="compact
         ? ['h-7 justify-center', distinctPhaseModels ? 'min-w-7 gap-0 px-1.5' : 'size-7']
-        : 'max-w-[280px] gap-1.5 px-1.5 py-1 text-[12px]'"
+        : 'max-w-full gap-1.5 px-1.5 py-1 text-[12px]'"
       :disabled="!enabledGroups.length"
       :title="triggerTitle"
       :aria-label="triggerAria"
+      aria-haspopup="listbox"
+      :aria-expanded="open"
       @click="toggleOpen"
     >
       <!-- 小屏双模型：头像组（计划 / 执行 两个品牌图标叠放） -->
@@ -591,12 +602,12 @@ defineExpose({
 
     <div
       v-if="open"
-      class="absolute bottom-[calc(100%+8px)] left-0 z-[var(--z-popup)] flex w-[min(520px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
-      :style="{ maxHeight: `${maxHeight}px`, left: `${panelLeft}px` }"
+      class="absolute bottom-[calc(100%+8px)] z-[var(--z-popup)] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
+      :style="{ maxHeight: `${maxHeight}px`, left: `${panelLeft}px`, width: `${panelWidth}px` }"
       role="listbox"
       :aria-label="t('chat.model.select')"
     >
-      <div class="flex flex-none gap-3.5 border-b border-[var(--color-line)] px-3.5 pt-2.5">
+      <div class="flex flex-none gap-3.5 overflow-x-auto border-b border-[var(--color-line)] px-3.5 pt-2.5">
         <Button
           v-for="tab in tabs"
           :key="tab.id"
@@ -703,20 +714,21 @@ defineExpose({
             variant="ghost"
             class="h-6 min-w-0 flex-1 text-[12px] text-[var(--color-txt-strong)] placeholder:text-[var(--color-dim)]"
             type="search"
+            :aria-label="activePhase ? t('chat.model.searchForPhase', { phase: phaseLabel }) : t('chat.model.search')"
             :placeholder="activePhase ? t('chat.model.searchForPhase', { phase: phaseLabel }) : t('chat.model.search')"
           />
         </div>
 
         <!-- 列各占一行/一列且可收缩（minmax(0,1fr)）：列表超长时在自身容器内滚动，不再溢出弹层 -->
         <div
-          class="grid min-h-0 flex-1"
-          :class="compact
+          class="grid min-h-36 flex-1"
+          :class="stackProviders
             ? 'grid-cols-1 grid-rows-[auto_minmax(0,1fr)]'
             : 'grid-cols-[168px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]'"
         >
           <nav
             class="flex min-h-0 gap-0.5 overflow-auto bg-[var(--color-sunken)] p-1.5"
-            :class="compact ? 'flex-row border-b border-[var(--color-line)]' : 'flex-col border-r border-[var(--color-line)]'"
+            :class="stackProviders ? 'flex-row border-b border-[var(--color-line)]' : 'flex-col border-r border-[var(--color-line)]'"
             :aria-label="t('chat.model.providers')"
           >
             <Button variant="ghost" :class="railClass('recent')" @click="selectProvider('recent')">

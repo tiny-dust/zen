@@ -14,8 +14,8 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentSession } from "@zen/agent-core";
-import type { Task, TaskAttempt, TaskPlanState } from "@zen/shared";
+import type { AgentSession } from "@vela/agent-core";
+import type { Task, TaskAttempt, TaskPlanState } from "@vela/shared";
 
 /**
  * 任务流水线独立验收（本批语义：写型任务先规划、批准后执行）。

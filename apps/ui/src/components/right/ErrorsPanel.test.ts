@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ErrorsPanel from "@/components/right/ErrorsPanel.vue";
 import { useErrorsStore } from "@/stores/errors";
 
-import type { ErrorReportRecord } from "@zen/shared";
+import type { ErrorReportRecord } from "@vela/shared";
 
 function recordOf(id: string, patch: Partial<ErrorReportRecord> = {}): ErrorReportRecord {
   return {
@@ -29,7 +29,7 @@ function stubErrorsZen() {
   listMock.mockReset();
   analyzeMock.mockReset();
   clearMock.mockReset();
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     errors: {
       list: listMock,
       analyze: analyzeMock,

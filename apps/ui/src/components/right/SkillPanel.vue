@@ -9,7 +9,7 @@ import { Tag } from "@/components/ui/tag";
 import { useAgentStore } from "@/stores/agent";
 import { useRightPanelStore } from "@/stores/right-panel";
 
-import type { SkillFileInfo } from "@zen/shared";
+import type { SkillFileInfo } from "@vela/shared";
 
 /**
  * 右栏「技能」面板：输入框技能 tag 点击后打开，展示该技能目录文件与文档正文。

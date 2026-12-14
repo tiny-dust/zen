@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import type { PermissionMode } from "@zen/shared";
+import type { PermissionMode } from "@vela/shared";
 
 /**
  * 三种权限模式图标（自绘几何，不依赖厂商资源）：

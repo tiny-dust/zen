@@ -35,6 +35,13 @@ function response(status: number, data?: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
 
+/** 在当前请求发出后控制响应时机，模拟慢网下返回顺序与操作顺序不一致。 */
+function holdNextResponse() {
+  let resolve!: (result: ReturnType<typeof response>) => void;
+  fetchMock.mockImplementationOnce(() => new Promise((release) => { resolve = release; }));
+  return (data: unknown, status = 200) => resolve(response(status, data));
+}
+
 const updatedAt = Date.UTC(2026, 4, 6, 3, 20);
 const workItem = {
   id: "w1", title: "整理飞书任务", status: "todo", ownerName: "张三", dueAt: updatedAt,
@@ -69,6 +76,7 @@ const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
   if (path === "/api/pair") {
     return response(200, { deviceId: pairing.deviceId, deviceName: pairing.deviceName, token });
   }
+  if (path === "/api/logout") return response(204);
   // 已配对且桌面给了操作权限：下面的用例要真正走到写请求，才能验证 403 的处理。
   if (path === "/api/status") {
     if (statusFailure) return response(statusFailure, { error: "relay down" });
@@ -140,7 +148,7 @@ async function ready() {
 let storedPairing: typeof pairing | null;
 
 beforeEach(() => {
-  vi.stubEnv("VITE_ZEN_RELAY_URL", "");
+  vi.stubEnv("VITE_VELA_RELAY_URL", "");
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("WebSocket", MockSocket);
   fetchMock.mockClear();
@@ -217,6 +225,67 @@ describe("useRemote 403 处理", () => {
     expect(app.api.error.value).toBe("配对已失效，请重新配对。");
     expect(pairingStore.remove).not.toHaveBeenCalled();
     expect(storedPairing).toEqual(pairing);
+  });
+});
+
+describe("useRemote 异步状态隔离", () => {
+  it("解除配对清空草稿、问询和目录，旧设备的响应不能在重新配对后恢复", async () => {
+    const { api } = await ready();
+    api.setDraft("未发送");
+    MockSocket.instances.at(-1)!.emit({ type: "ask", sessionId: "s1", ask: { askId: "a", question: "待答" } });
+    fetchMock.mockResolvedValueOnce(response(200, { models: [{ modelId: "old" }] }));
+    await api.refreshCatalog();
+    expect(api.asks.value).toHaveLength(1);
+    expect(api.catalog.value.models).toHaveLength(1);
+    const release = holdNextResponse();
+    const pending = api.refreshTasks();
+    await api.disconnect();
+    expect(api.drafts.value).toEqual({});
+    expect(api.asks.value).toEqual([]);
+    expect(api.catalog.value).toEqual({ models: [], tools: [], skills: [] });
+    await api.pair(origin, "12345678");
+    release({ tasks: [{ id: "old", title: "旧任务" }] });
+    await pending;
+    expect(api.tasks.value).toEqual([]);
+  });
+
+  it("发送后切到另一个会话，旧会话的回读不会中断新会话快照", async () => {
+    const { api } = await ready();
+    const sent = holdNextResponse();
+    const sending = api.send("你好");
+    const opened = holdNextResponse();
+    const switching = api.selectSession("s2");
+    sent({ ok: true });
+    expect(await sending).toBe(true);
+    opened({ session: { ...session, id: "s2" }, messages: [{ id: "m2", role: "user", content: "新会话" }] });
+    await switching;
+    expect(api.selected.value?.id).toBe("s2");
+    expect(api.messages.value[0]?.content).toBe("新会话");
+  });
+
+  it("消息已发送时，列表刷新失败仍返回发送成功并提示刷新错误", async () => {
+    const { api } = await ready();
+    fetchMock.mockResolvedValueOnce(response(200, { ok: true }))
+      .mockResolvedValueOnce(response(200, sessionDetail))
+      .mockResolvedValueOnce(response(503));
+    expect(await api.send("你好")).toBe(true);
+    expect(api.error.value).toContain("503");
+  });
+
+  it("加载历史期间收到的增量不被较早的消息页覆盖", async () => {
+    const { api } = await ready();
+    const socket = MockSocket.instances.at(-1)!;
+    socket.emit({ type: "status", online: true });
+    await flushPromises();
+    const delta = (text: string) => socket.emit({ type: "event", sessionId: "s1", event: { type: "delta", text } });
+    api.olderCursor.value = "1";
+    delta("正在");
+    const older = holdNextResponse();
+    const pending = api.loadOlder();
+    delta("处理");
+    older({ session, messages: [{ id: "old", role: "user", content: "旧消息" }] });
+    await pending;
+    expect(api.messages.value.map((item) => item.content)).toEqual(["旧消息", "正在处理"]);
   });
 });
 
@@ -444,6 +513,39 @@ describe("useRemote 飞书收集（只读）", () => {
 });
 
 describe("useRemote 飞书收集（筛选与写操作）", () => {
+  it("快速切换筛选后忽略旧列表和分页响应", async () => {
+    const { api } = await ready();
+    await api.refreshWorkItems();
+    const more = holdNextResponse();
+    const loadingMore = api.loadMoreWorkItems();
+    const filter = holdNextResponse();
+    const filtering = api.setWorkFilter("advancing");
+    workFeed = { ...workFeed, items: [{ ...workItem, id: "w3", status: "pending_confirm" }], nextCursor: null };
+    await api.setWorkFilter("pending_confirm");
+    expect(api.workMoreLoading.value).toBe(false);
+    filter({ ...workFeed, items: [{ ...workItem, id: "w4" }] });
+    await filtering;
+    more({ ...workFeed, items: [{ ...workItem, id: "w5" }], nextCursor: "cursor-2" });
+    await loadingMore;
+    expect(api.workItems.value.map((item) => item.id)).toEqual(["w3"]);
+    expect(api.workNextCursor.value).toBeNull();
+  });
+
+  it("前一个筛选失败时不提前关闭当前加载态或显示过期错误", async () => {
+    const { api } = await ready();
+    const older = holdNextResponse();
+    const first = api.refreshWorkItems();
+    const newer = holdNextResponse();
+    const second = api.setWorkFilter("advancing");
+    older({}, 500);
+    await first;
+    expect(api.workError.value).toBe("");
+    expect(api.workItemsLoading.value).toBe(true);
+    newer(workFeed);
+    await second;
+    expect(api.workItemsLoading.value).toBe(false);
+  });
+
   it("切换 Tab 带 status 重拉，回到全部时不带 status", async () => {
     const app = await ready();
     await app.api.setWorkFilter("advancing");

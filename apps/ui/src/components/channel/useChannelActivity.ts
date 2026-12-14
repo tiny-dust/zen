@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import type { Ref } from "vue";
 
-import type { LarkChannelMessage } from "@zen/shared";
+import type { LarkChannelMessage } from "@vela/shared";
 
 /**
  * 顶部渠道浮层状态（飞书入站群消息）。

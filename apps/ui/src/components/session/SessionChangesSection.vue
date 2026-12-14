@@ -2,7 +2,7 @@
 import { IconGitBranch as GitBranch, IconRefresh as Refresh } from "@tabler/icons-vue";
 import { computed, ref, toRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import type { SessionRepositoryChange } from "@zen/shared";
+import type { SessionRepositoryChange } from "@vela/shared";
 import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
 import SessionRepositoryRow from "@/components/session/SessionRepositoryRow.vue";
 import { Button } from "@/components/ui/button";
@@ -13,11 +13,18 @@ import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 const { t } = useI18n();
 const chat = useChatStore();
-const changes = useSessionChanges(toRef(chat, "sessionWorkspaceId"), () => chat.sessionId ?? "");
-const { rows, error, feedback, loading, busy } = changes;
+const workspaces = useWorkspaceStore();
+const workspace = computed(() => workspaces.groups.find(group => group.id === chat.sessionWorkspaceId));
+const root = computed(() => workspace.value?.path);
+// A draft has an ID before it is saved. Only its owning workspace can supply repository changes.
+const savedSession = computed(() => root.value && workspace.value?.sessions.some(item => item.id === chat.sessionId) ? chat.sessionId : "");
+const changes = useSessionChanges(toRef(chat, "sessionWorkspaceId"), savedSession, root);
+const { rows, error, notice, feedback, loading, busy } = changes;
+const fileCount = computed(() => rows.value.reduce((total, row) => total + row.files.length, 0));
 const open = ref(true);
 const section = ref<HTMLElement | null>(null);
 let returnRepositoryPath = "";
@@ -32,7 +39,7 @@ const dialogOpen = computed({ get: () => !!action.value, set: (value: boolean) =
 const filteredBranches = computed(() => branches.value.filter(name => name.toLowerCase().includes(filter.value.trim().toLowerCase())));
 const dialogTitle = computed(() => t(`sessionEnvironment.${action.value === "checkout" ? "chooseBranch" : action.value === "commit" ? "confirmCommit" : action.value === "push" ? "confirmPush" : "confirmHandoff"}`));
 const dialogDescription = computed(() => action.value === "checkout" ? (target.value?.executionPath ?? "") : t(`sessionEnvironment.${action.value === "commit" ? "commitHint" : action.value === "push" ? "pushHint" : "handoffHint"}`, { count: target.value?.files.length ?? 0 }));
-watch(() => `${chat.sessionWorkspaceId}:${chat.sessionId}`, () => { action.value = ""; target.value = null; returnRepositoryPath = ""; branchRevision++; });
+watch([() => chat.sessionWorkspaceId, savedSession, root, notice], () => { action.value = ""; target.value = null; returnRepositoryPath = ""; branchRevision++; });
 
 function restoreActionFocus(event: Event) {
   event.preventDefault();
@@ -58,14 +65,24 @@ function openRepository(row: SessionRepositoryChange) {
 
 async function choose(row: SessionRepositoryChange, next: typeof action.value) {
   returnRepositoryPath = row.repositoryPath;
+  if (next === "commit") {
+    const selection = chat.effectiveSelection;
+    await changes.act(
+      { ...row, files: [...row.files] },
+      "commit",
+      undefined,
+      selection.providerId && selection.modelId ? { providerId: selection.providerId, modelId: selection.modelId } : undefined,
+    );
+    return;
+  }
   target.value = { ...row, files: [...row.files] };
   action.value = next; filter.value = ""; branchError.value = ""; branches.value = [];
   const revision = ++branchRevision;
   if (next !== "checkout") return;
   branchLoading.value = true;
   try {
-    if (!window.zen?.git?.branches) throw new Error(t("sessionEnvironment.unavailable"));
-    const result = await window.zen.git.branches(row.executionPath);
+    if (!window.vela?.git?.branches) throw new Error(t("sessionEnvironment.unavailable"));
+    const result = await window.vela.git.branches(row.executionPath);
     if (revision !== branchRevision) return;
     branches.value = [...new Set([...result.local, ...result.remote].filter(item => item.name !== "HEAD" && item.name !== row.branch).map(item => item.name))];
   } catch (cause) {
@@ -89,12 +106,13 @@ async function execute(branch?: string) {
 <template>
   <section ref="section" class="flex min-w-0 flex-col" data-testid="session-changes" data-environment-section="changes">
     <div class="flex items-center">
-      <SessionSectionHead class="min-w-0 flex-1" :icon="GitBranch" :title="t('sessionEnvironment.changes')" :open="open" @toggle="open = !open" />
-      <Button variant="ghost" size="icon-xs" :aria-label="t('sessionEnvironment.refresh')" :disabled="loading || busy" @click="changes.refresh()"><Refresh class="size-3 text-[var(--color-dim)]" :class="loading ? 'animate-spin' : ''" /></Button>
+      <SessionSectionHead class="min-w-0 flex-1" :icon="GitBranch" :title="t('sessionEnvironment.changes')" :count="fileCount ? t('sessionEnvironment.changesCount', { count: fileCount }) : undefined" :open="open" @toggle="open = !open" />
+      <Button variant="ghost" size="icon-xs" :aria-label="t('sessionEnvironment.refresh')" :disabled="!savedSession || loading || busy" @click="changes.refresh()"><Refresh class="size-3 text-[var(--color-dim)]" :class="loading ? 'animate-spin' : ''" /></Button>
     </div>
-    <div v-if="open" class="mt-0.5 flex min-w-0 flex-col gap-1">
+    <div v-if="open" class="mt-1 flex min-w-0 flex-col gap-1.5">
       <p v-if="loading && !rows.length" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.loading') }}</p>
-      <p v-else-if="!rows.length && !error" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.empty') }}</p>
+      <p v-else-if="notice" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]" role="status">{{ notice }}</p>
+      <p v-else-if="!rows.length && !error" class="m-0 pl-7 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.empty') }}</p>
       <template v-for="row in rows" :key="`${chat.sessionId}:${row.repositoryId}:${row.executionPath}`">
         <SessionRepositoryRow :row="row" :disabled="busy" @open="openRepository(row)" @action="choose(row, $event)" />
         <p v-if="row.error" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-err)]" role="alert">{{ row.error }}</p>

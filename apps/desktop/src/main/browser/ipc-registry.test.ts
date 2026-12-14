@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import type { BrowserStatus } from "@zen/shared";
+import type { BrowserStatus } from "@vela/shared";
 
 /**
  * 崩溃恢复（shutdownBrowserService → 懒建新注册表）后，IPC 必须操作「当前」注册表：

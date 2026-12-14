@@ -14,7 +14,7 @@ import {
 export { shutdownScheduler } from "./scheduler";
 
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
-import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun } from "@zen/shared";
+import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskRun } from "@vela/shared";
 
 /**
  * 定时任务 IPC：list / list-runs / create / update / remove / toggle / run-now。

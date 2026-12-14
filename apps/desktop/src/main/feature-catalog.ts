@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
 
-import type { FeatureCatalogEntry, FeatureCatalogResult, FeatureStatus } from "@zen/shared";
+import type { FeatureCatalogEntry, FeatureCatalogResult, FeatureStatus } from "@vela/shared";
 
 /**
  * 可选能力目录（运行时分发，竞品 DimAgent 的 feature catalog）：

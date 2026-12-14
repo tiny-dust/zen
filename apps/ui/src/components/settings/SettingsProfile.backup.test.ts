@@ -31,7 +31,7 @@ beforeEach(() => {
     previewImport: vi.fn().mockResolvedValue({ ok: true, preview: { sections: [] } }),
     applyImport: vi.fn().mockResolvedValue({ ok: true }),
   };
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     sync,
     lark: { onLoginEvent: vi.fn().mockReturnValue(() => undefined) },
   });

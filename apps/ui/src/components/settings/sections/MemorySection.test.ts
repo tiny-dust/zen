@@ -81,7 +81,7 @@ function stubZen(
   conversations: Record<string, unknown>,
   memoryExtra: Record<string, unknown> = {},
 ) {
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     models: { list: vi.fn().mockResolvedValue([provider]) },
     memory: {
       ...memoryExtra,
@@ -279,7 +279,7 @@ describe("MemorySection consolidation model selection", () => {
   it("waits for a model choice before requesting a preview", async () => {
     const list = vi.fn().mockResolvedValue([provider, { ...provider, id: "provider-2", name: "Second Provider" }]);
     const consolidatePersonaPreview = vi.fn().mockResolvedValue({ ok: true, before: "旧档案", after: "新档案" });
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       models: { list },
       memory: {
         get: vi.fn().mockResolvedValue({ user: { notes: [note] }, device: { groups: [] } }),

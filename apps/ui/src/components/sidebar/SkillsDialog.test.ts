@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SkillsDialog from "@/components/sidebar/SkillsDialog.vue";
 
 import type { VueWrapper } from "@vue/test-utils";
-import type { SkillMarketHit, SkillSummary, SkillUpdateInfo } from "@zen/shared";
+import type { SkillMarketHit, SkillSummary, SkillUpdateInfo } from "@vela/shared";
 
 let pinia: ReturnType<typeof createPinia>;
 
@@ -61,7 +61,7 @@ function stubZen(overrides: Partial<ZenMock> = {}): ZenMock {
     uninstall: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   };
-  vi.stubGlobal("zen", {
+  vi.stubGlobal("vela", {
     agent: {
       listSkills: zen.listSkills,
       setSettings: zen.setSettings,
@@ -227,8 +227,8 @@ describe("SkillsDialog 更新反馈", () => {
       }),
     });
     // 覆盖为缺少 marketUpdate 的 skills 段
-    const original = (window as { zen?: Record<string, unknown> }).zen!;
-    vi.stubGlobal("zen", {
+    const original = (window as { vela?: Record<string, unknown> }).vela!;
+    vi.stubGlobal("vela", {
       ...original,
       skills: { marketCheckUpdates: (original.skills as Record<string, unknown>).marketCheckUpdates },
     });
@@ -327,7 +327,7 @@ describe("SkillsDialog 状态文案", () => {
   it("刷新中显示进行中提示，缺少上游检测通道时提示已刷新本地技能", async () => {
     const zen = stubZen();
     // skills 段不含 marketCheckUpdates
-    vi.stubGlobal("zen", {
+    vi.stubGlobal("vela", {
       agent: {
         listSkills: zen.listSkills,
         setSettings: zen.setSettings,
@@ -373,7 +373,7 @@ describe("SkillsDialog 状态文案", () => {
     expect(wrapper.text()).toContain("DNS 解析失败");
 
     // 修复上游后点「刷新」：新一轮结果覆盖上一轮的错误状态
-    const zen2 = (window as { zen?: { skills?: { marketCheckUpdates?: unknown } } }).zen!;
+    const zen2 = (window as { vela?: { skills?: { marketCheckUpdates?: unknown } } }).vela!;
     (zen2.skills as { marketCheckUpdates: unknown }).marketCheckUpdates = vi.fn().mockResolvedValue({
       ok: true,
       items: [updateInfo(skillA, true), updateInfo(skillB, false)],
@@ -451,7 +451,7 @@ describe("SkillsDialog 市场与卸载", () => {
     expect(buttonByText(wrapper, "安装").exists()).toBe(true);
 
     // 名称与本地技能命中时显示已安装徽标
-    const zen = (window as { zen?: { skills?: { marketSearch?: unknown } } }).zen!;
+    const zen = (window as { vela?: { skills?: { marketSearch?: unknown } } }).vela!;
     (zen.skills as { marketSearch: unknown }).marketSearch = vi.fn().mockResolvedValue({
       ok: true,
       items: [{ ...hit, id: "hit-2", skillId: "coder", name: "Coder" }],
@@ -473,7 +473,7 @@ describe("SkillsDialog 市场与卸载", () => {
     expect(wrapper.text()).toContain("搜索失败");
     wrapper.unmount();
 
-    vi.stubGlobal("zen", undefined);
+    vi.stubGlobal("vela", undefined);
     wrapper = await openDialog();
     await openMarket(wrapper);
     await buttonByText(wrapper, "搜索").trigger("click");

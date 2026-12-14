@@ -1,6 +1,6 @@
 import { app, Menu, nativeImage, Tray } from "electron";
 
-import type { ComputerUseState } from "@zen/shared";
+import type { ComputerUseState } from "@vela/shared";
 import type { MainLocale } from "./i18n";
 
 export interface ComputerUseTrayActions {

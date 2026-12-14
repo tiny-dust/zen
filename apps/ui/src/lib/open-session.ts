@@ -13,8 +13,9 @@ export async function openSessionById(sessionId: string): Promise<boolean> {
   for (const group of workspaceStore.groups) {
     const record = group.sessions.find((item) => item.id === sessionId);
     if (record) {
-      workspaceStore.setActive(group.id);
       await chatStore.loadSession(record);
+      if (chatStore.sessionId !== sessionId) return false;
+      workspaceStore.setActive(group.id);
       return true;
     }
   }

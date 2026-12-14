@@ -7,7 +7,7 @@ import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
 import { planApprovable, planVisible } from "@/lib/tasks";
 
-import type { TaskPlanState } from "@zen/shared";
+import type { TaskPlanState } from "@vela/shared";
 
 /**
  * 执行计划卡：状态完全来自主进程 tasks:plan-state，本组件只做映射与展示。

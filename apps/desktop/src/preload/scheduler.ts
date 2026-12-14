@@ -5,7 +5,7 @@ import type {
   ScheduledTaskInput,
   ScheduledTaskRun,
   ScheduledTaskRunEvent,
-} from "@zen/shared";
+} from "@vela/shared";
 
 /** 定时/计划任务：任务 CRUD、运行历史、立即执行与状态变化订阅 */
 export const schedulerApi = {

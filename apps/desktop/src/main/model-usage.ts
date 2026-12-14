@@ -10,7 +10,7 @@ import type {
   UsageLedgerModel,
   UsageLedgerSession,
   UsageTotals,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 

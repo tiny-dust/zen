@@ -1,5 +1,5 @@
 /**
- * Zen 桌面端 MCP 客户端：统一面覆盖三种传输方式。
+ * Vela 桌面端 MCP 客户端：统一面覆盖三种传输方式。
  * - stdio：本地子进程，行分隔 JSON-RPC（McpStdioClient）
  * - sse：HTTP+SSE 旧版远程协议（McpHttpClient）
  * - http：Streamable HTTP 新版远程协议（McpHttpClient）
@@ -9,7 +9,7 @@ import { McpHttpClient } from "./http";
 import { McpStdioClient } from "./stdio";
 
 import type { McpClient } from "./base";
-import type { McpServerConfig } from "@zen/shared";
+import type { McpServerConfig } from "@vela/shared";
 
 export { McpStdioClient } from "./stdio";
 export { McpHttpClient } from "./http";

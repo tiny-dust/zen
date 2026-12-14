@@ -1,5 +1,5 @@
-import type { WorkExtractModelCheckResult } from "@zen/shared";
-import { normalizeWorkExtractModel } from "@zen/shared";
+import type { WorkExtractModelCheckResult } from "@vela/shared";
+import { normalizeWorkExtractModel } from "@vela/shared";
 
 import { completeOnce, describeCompletionTarget } from "../model-api";
 import { classifyExtractFailure } from "./collector";

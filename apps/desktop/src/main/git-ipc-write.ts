@@ -9,7 +9,7 @@ import type { CompletionModel } from "./git-commit-ai";
 import { git } from "./git-exec";
 import { removeWorktree } from "./git-worktrees";
 
-import type { GitCommitBatch, GitSyncResult, WorktreeRemoveResult } from "@zen/shared";
+import type { GitCommitBatch, GitSyncResult, WorktreeRemoveResult } from "@vela/shared";
 
 /** git 子进程失败时的可读信息（execFile 错误带 stderr） */
 function gitErrorText(error: unknown, fallback: string): string {
@@ -94,6 +94,8 @@ export interface GitCommitResult {
   error?: string;
   output?: string;
   message?: string;
+  /** A local commit succeeded but the optional push failed. Retrying commit would duplicate the operation. */
+  pushError?: string;
   /** 提交信息走了兜底生成时的 AI 失败原因 */
   aiNote?: string;
 }
@@ -151,7 +153,12 @@ export async function commitChanges(
     }
     const commitOut = await git(workdir, [...(options.scopedPaths ? ["--literal-pathspecs"] : []), "commit", "-m", trimmed, ...(options.scopedPaths ? ["--only", "--", ...paths] : [])]);
     if (push) {
-      const pushOut = await pushWithUpstream(workdir);
+      let pushOut: string;
+      try {
+        pushOut = await pushWithUpstream(workdir);
+      } catch (error) {
+        return { ok: true, message: trimmed, output: commitOut.trim(), pushError: gitErrorText(error, "推送失败"), ...(aiNote ? { aiNote } : {}) };
+      }
       return {
         ok: true,
         message: trimmed,
@@ -165,14 +172,33 @@ export async function commitChanges(
   }
 }
 
-/** 推送当前分支：-u 兼容首推（无上游时自动建立 tracking，已设置时幂等）。
- *  remote 名取仓库第一个 remote（通常 origin），无 remote 时回落普通 push 交由 git 报错 */
+/** 推送当前分支；优先使用该分支的远端配置，不把任意第一个 remote 当作目标。 */
 export async function pushWithUpstream(workdir: string): Promise<string> {
-  const remotes = await git(workdir, ["remote"]).catch(() => "");
-  const remote = remotes.split("\n")[0]?.trim();
-  return remote
-    ? git(workdir, ["push", "-u", remote, "HEAD"])
-    : git(workdir, ["push"]);
+  const branch = (await git(workdir, ["symbolic-ref", "--quiet", "--short", "HEAD"])).trim();
+  const remotes = (await git(workdir, ["remote"])).split("\n").map(name => name.trim()).filter(Boolean);
+  const configured = async (key: string) => (await git(workdir, ["config", "--get", key]).catch(() => "")).trim();
+  const remote = await configured(`branch.${branch}.pushRemote`) || await configured("remote.pushDefault") ||
+    await configured(`branch.${branch}.remote`) || (remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : "");
+  if (!remote || !remotes.includes(remote)) throw new Error("未找到明确的推送远端，请先为当前分支设置远端");
+  const merge = await configured(`branch.${branch}.merge`);
+  const destination = merge.startsWith("refs/heads/") ? merge : `refs/heads/${branch}`;
+  return git(workdir, ["push", "-u", remote, `HEAD:${destination}`]);
+}
+
+/** 只切换确实存在的分支，避免 `git checkout <name>` 把同名文件恢复。 */
+export async function switchBranch(workdir: string, name: string): Promise<void> {
+  const branch = name.trim();
+  if (!branch || branch.startsWith("-")) throw new Error("分支名称无效");
+  await git(workdir, ["check-ref-format", "--branch", branch]);
+  const local = await git(workdir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
+  if (local) {
+    await git(workdir, ["switch", "--no-guess", branch]);
+    return;
+  }
+  const remote = await git(workdir, ["show-ref", "--verify", "--quiet", `refs/remotes/${branch}`]).then(() => true, () => false);
+  const slash = branch.indexOf("/");
+  if (!remote || slash < 1 || !branch.slice(slash + 1)) throw new Error("目标分支不存在，请刷新后重试");
+  await git(workdir, ["switch", "--track", "-c", branch.slice(slash + 1), branch]);
 }
 
 /** 写入组：stage / unstage / commit / push / checkout / commit-batched / ai-message / create-branch / worktree-remove */
@@ -251,7 +277,7 @@ export function registerGitWriteIpc(): void {
       }
       const workdir = cwd || process.cwd();
       try {
-        await git(workdir, ["checkout", branch]);
+        await switchBranch(workdir, branch);
         return { ok: true };
       } catch (error) {
         const err = error as { stderr?: string; message?: string };
@@ -336,7 +362,14 @@ export function registerGitWriteIpc(): void {
       }
       const workdir = cwd || process.cwd();
       try {
-        await git(workdir, from ? ["checkout", "-b", branch, from] : ["checkout", "-b", branch]);
+        await git(workdir, ["check-ref-format", "--branch", branch]);
+        if (from) {
+          await git(workdir, ["check-ref-format", "--branch", from]);
+          const local = await git(workdir, ["show-ref", "--verify", "--quiet", `refs/heads/${from}`]).then(() => true, () => false);
+          const remote = await git(workdir, ["show-ref", "--verify", "--quiet", `refs/remotes/${from}`]).then(() => true, () => false);
+          if (!local && !remote) throw new Error("基分支不存在，请刷新后重试");
+        }
+        await git(workdir, from ? ["switch", "-c", branch, from] : ["switch", "-c", branch]);
         return { ok: true };
       } catch (error) {
         const err = error as { stderr?: string; message?: string };

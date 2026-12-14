@@ -10,7 +10,7 @@ import type {
   ProviderSummary,
   SetModelsEnabledInput,
   UpdateModelInput,
-} from "@zen/shared";
+} from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 import {
@@ -139,23 +139,27 @@ export async function listProviders(): Promise<ProviderSummary[]> {
   return rows.map((row) => toProviderSummary(row, listModels(row.id)));
 }
 
+function storedSelection() {
+  return getDb()
+    .prepare(`SELECT provider_id, model_id FROM model_selection WHERE id = 1`)
+    .get() as { provider_id: string | null; model_id: string | null } | undefined;
+}
+
 export async function getSelection(): Promise<
   ModelSelection & { provider?: ProviderSummary; model?: ProviderModel }
 > {
-  const row = getDb()
-    .prepare(`SELECT provider_id, model_id FROM model_selection WHERE id = 1`)
-    .get() as { provider_id: string | null; model_id: string | null } | undefined;
-
-  const providers = await listProviders();
-  const provider = providers.find((p) => p.id === row?.provider_id) ?? providers.find((p) => p.enabled) ?? providers[0];
+  const row = storedSelection();
+  const providers = (await listProviders()).filter((item) => item.enabled);
+  const available = providers.filter((item) => item.models.some((model) => model.enabled));
+  const provider = available.find((item) => item.id === row?.provider_id)
+    ?? available[0] ?? providers.find((item) => item.id === row?.provider_id) ?? providers[0];
   if (!provider) {
     return { providerId: null, modelId: null };
   }
   const enabledModels = provider.models.filter((m) => m.enabled);
-  const model =
-    provider.models.find((m) => m.id === row?.model_id && m.enabled) ??
-    enabledModels[0] ??
-    provider.models[0];
+  // 同名模型可出现在多个供应商中，不能套用另一家供应商保存的选择。
+  const model = (provider.id === row?.provider_id ? enabledModels.find((m) => m.id === row.model_id) : undefined)
+    ?? enabledModels[0];
   return {
     providerId: provider.id,
     modelId: model?.id ?? null,
@@ -332,8 +336,8 @@ export async function addModel(input: AddModelInput): Promise<ProviderSummary> {
 
   const modelId = upsertModelRow(input.providerId, input);
 
-  const selection = await getSelection();
-  if (!selection.modelId || selection.providerId !== input.providerId) {
+  const selection = storedSelection();
+  if (input.enabled !== false && (!selection?.model_id || selection.provider_id !== input.providerId)) {
     await setSelection(input.providerId, modelId);
   }
 
@@ -398,11 +402,11 @@ export async function addModels(input: AddModelsInput): Promise<ProviderSummary>
       upsertModelRow(input.providerId, item);
     }
   });
-  const first = rows[0];
-  if (first) {
+  if (rows.length) {
     tx();
-    const selection = await getSelection();
-    if (!selection.modelId || selection.providerId !== input.providerId) {
+    const first = rows.find((item) => item.enabled !== false);
+    const selection = storedSelection();
+    if (first && (!selection?.model_id || selection.provider_id !== input.providerId)) {
       await setSelection(input.providerId, first.id.trim());
     }
   }

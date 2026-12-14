@@ -5,7 +5,7 @@ import { createPinia, setActivePinia, type Pinia } from "pinia";
 import { useOverlayGeometry } from "@/composables/useOverlayGeometry";
 import { useBrowserStore } from "@/stores/browser";
 
-import type { BrowserViewBounds } from "@zen/shared";
+import type { BrowserViewBounds } from "@vela/shared";
 
 /** 快照 rect：getBoundingClientRect 打桩返回值 */
 function fakeRect(x: number, y: number, width: number, height: number): DOMRect {
@@ -157,11 +157,11 @@ describe("browser store viewRect 记录", () => {
     store = useBrowserStore();
     store.showHome = false;
     setBounds = vi.fn();
-    (window as { zen?: unknown }).zen = { browser: { setBounds } };
+    (window as { vela?: unknown }).vela = { browser: { setBounds } };
   });
 
   afterEach(() => {
-    delete (window as { zen?: unknown }).zen;
+    delete (window as { vela?: unknown }).vela;
     store.viewRect = null;
     store.showHome = true;
     document.body.innerHTML = "";
