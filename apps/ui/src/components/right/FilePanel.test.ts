@@ -39,6 +39,7 @@ it("opens the folders for nested search results temporarily and keeps room for a
   await wrapper.findAll("button").find(item => item.text().includes("readme.md"))!.trigger("click");
   expect(wrapper.find("session-changes-section-stub").exists()).toBe(false);
   expect(wrapper.get('[data-slot="resizable-panel-group"]').attributes("data-orientation")).toBe("vertical");
+  vi.stubGlobal("innerWidth", 1600);
   useLayoutStore().setRightWidth(650);
   await wrapper.vm.$nextTick();
   expect(wrapper.get('[data-slot="resizable-panel-group"]').attributes("data-orientation")).toBe("horizontal");

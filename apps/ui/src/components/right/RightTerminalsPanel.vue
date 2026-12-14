@@ -75,8 +75,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-2" :aria-label="t('panels.terminalSessions')">
-    <div class="flex flex-none items-center gap-0.5">
-      <span class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]">
+    <div class="flex flex-none items-center gap-1 border-b border-[var(--color-line)] pb-2">
+      <SquareTerminal class="mr-1 size-4 text-[var(--color-mut)]" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--color-txt-strong)]">
         {{ t("panels.terminalsCount", { n: sessions.length }) }}
       </span>
       <Button
@@ -91,6 +92,7 @@ onBeforeUnmount(() => {
       <Button
         variant="ghost"
         size="icon-xs"
+        :disabled="!activeId"
         :aria-label="t('panels.restartTerminal')"
         :title="t('panels.restartTerminal')"
         @click="onRestart"
@@ -110,7 +112,8 @@ onBeforeUnmount(() => {
 
     <p
       v-if="error"
-      class="m-0 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-err)]"
+      role="alert"
+      class="m-0 font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-err)] [overflow-wrap:anywhere]"
     >
       {{ error }}
     </p>
@@ -119,28 +122,24 @@ onBeforeUnmount(() => {
       <div
         v-for="(item, index) in sessions"
         :key="item.id"
-        class="group/term flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1"
+        class="group/term flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2"
         :class="
           item.id === activeId
             ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
             : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]'
         "
       >
-        <span
-          class="h-3.5 w-0.5 flex-none rounded-full"
-          :class="item.id === activeId ? 'bg-[var(--color-accent)]' : 'bg-transparent'"
-          aria-hidden="true"
-        />
-        <SquareTerminal class="size-3.5 flex-none" aria-hidden="true" />
+        <span class="size-1.5 flex-none rounded-full" :class="item.id === activeId ? 'bg-[var(--color-accent)]' : 'bg-[var(--color-dim)]'" aria-hidden="true" />
         <Button
           variant="ghost"
           class="h-auto min-w-0 flex-1 justify-start rounded-none px-0 text-left font-normal text-[12px] md:text-[12px] hover:bg-transparent dark:hover:bg-transparent hover:text-inherit"
           :title="item.cwd"
+          :aria-current="item.id === activeId ? 'true' : undefined"
           @click="showInRightPanel(item.id)"
         >
-          {{ terminalStore.displayName(item.id, index) }}
+          <span class="truncate">{{ terminalStore.displayName(item.id, index) }}</span>
         </Button>
-        <span v-if="item.id === activeId" class="flex-none text-[10px] text-[var(--color-accent)]">
+        <span v-if="item.id === activeId" class="flex-none text-[12px] text-[var(--color-accent)]">
           {{ statusLabel(item) }}
         </span>
         <Button
@@ -155,9 +154,10 @@ onBeforeUnmount(() => {
         </Button>
       </div>
 
-      <p v-if="!sessions.length" class="m-0 px-1 py-2 text-[12px] text-[var(--color-dim)]">
-        {{ t("panels.noTerminals") }}
-      </p>
+    </div>
+    <div v-if="!sessions.length" class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
+      <p class="m-0 text-[13px] text-[var(--color-mut)]">{{ t("panels.noTerminals") }}</p>
+      <Button size="sm" variant="outline" @click="onCreateTerminal"><Plus />{{ t("panels.newTerminal") }}</Button>
     </div>
 
     <div

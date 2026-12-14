@@ -11,30 +11,26 @@ vi.mock("@/stores/terminal", () => ({ useTerminalStore: () => ({ ensureForWorksp
 
 function mountBar() {
   return mount(AppTitlebar, {
-    props: { isWide: true },
     global: {
       plugins: [i18n],
       stubs: {
         Button: { template: "<button v-bind=\"$attrs\"><slot /></button>" },
-        SessionSwitcher: true,
         SystemInfoButton: true,
         OpenWithButton: true,
-        RightPanelTabs: true,
         WindowControls: true,
       },
     },
   });
 }
 
-describe("AppTitlebar 三段与下方分栏对齐", () => {
-  it("左段宽度 = 轨道 + 会话面板，右段宽度 = 右栏宽度", () => {
+describe("AppTitlebar 工作区上下文与窗口控件", () => {
+  it("左段与会话面板对齐，页签移入右栏", () => {
     const layout = useLayoutStore();
     const wrapper = mountBar();
 
     const left = wrapper.get('[data-zone="left"]');
-    const right = wrapper.get('[data-zone="right"]');
     expect(left.attributes("style")).toContain(`width: ${NAV_RAIL_W + layout.panelWidth}px`);
-    expect(right.attributes("style")).toContain(`width: ${layout.rightWidth}px`);
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
 
     wrapper.unmount();
   });
@@ -51,12 +47,12 @@ describe("AppTitlebar 三段与下方分栏对齐", () => {
     wrapper.unmount();
   });
 
-  it("会话面板收起时左段只剩轨道宽度", () => {
+  it("会话面板收起后提供新建入口", () => {
     const layout = useLayoutStore();
     layout.toggleLeft();
     const wrapper = mountBar();
 
-    expect(wrapper.get('[data-zone="left"]').attributes("style")).toContain(`width: ${NAV_RAIL_W}px`);
+    expect(wrapper.find(`button[aria-label="${i18n.global.t("shell.newChat")}"]`).exists()).toBe(true);
 
     wrapper.unmount();
   });
@@ -78,10 +74,8 @@ describe("AppTitlebar 三段与下方分栏对齐", () => {
 
     const left = wrapper.get('[data-zone="center-left"]');
     const actions = wrapper.get('[data-zone="center-actions"]');
-    // 左组贴内容区左边界：会话名可下拉
-    expect(left.find("session-switcher-stub").exists()).toBe(true);
-    // 右组贴内容区右边界：新建/会话信息/在 App 打开/终端
-    expect(actions.find(`button[aria-label="${t("shell.newChat")}"]`).exists()).toBe(true);
+    expect(actions.find("[data-session-info-trigger]").exists()).toBe(true);
+    expect(actions.find(`button[aria-label="${t("shell.newChat")}"]`).exists()).toBe(false);
     expect(actions.find(`button[aria-label="${t("shell.terminal")}"]`).exists()).toBe(true);
 
     // 顺序：左组在前、操作组在后，中间没有别的同级节点

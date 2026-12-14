@@ -73,18 +73,18 @@ describe("AppRail 分类轨道", () => {
     wrapper.unmount();
   });
 
-  it("轨道宽 70px、图标 22px（图标放大便于点击）", async () => {
+  it("轨道宽 54px、图标 20px（图标放大便于点击）", async () => {
     const wrapper = mountRail();
     await flushPromises();
 
-    expect(NAV_RAIL_W).toBe(70);
+    expect(NAV_RAIL_W).toBe(54);
     const rail = wrapper.get('[data-testid="app-rail"]');
     expect(rail.attributes("style")).toContain(`width: ${NAV_RAIL_W}px`);
 
     for (const label of [t("sidebar.backToChat"), t("sidebar.skills"), t("sidebar.activity")]) {
       const icon = wrapper.get(`button[aria-label="${label}"] svg`);
-      expect(icon.attributes("width")).toBe("22");
-      expect(icon.attributes("height")).toBe("22");
+      expect(icon.attributes("width")).toBe("20");
+      expect(icon.attributes("height")).toBe("20");
     }
 
     wrapper.unmount();

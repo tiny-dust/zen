@@ -346,9 +346,9 @@ watch(
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-1.5 px-2 pb-2">
+  <div class="browser-pane flex min-h-0 flex-1 flex-col gap-2">
     <!-- 浏览器地址栏壳：左 导航 · 中 地址 · 右 操作（relative 承载设置弹层） -->
-    <div class="relative flex flex-none items-center gap-1">
+    <div class="browser-toolbar relative flex flex-none items-center gap-1">
       <div class="flex flex-none items-center gap-0.5">
         <Button
           variant="ghost"
@@ -382,11 +382,11 @@ watch(
         </Button>
       </div>
 
-      <div class="relative min-w-0 flex-1">
+      <div class="browser-address relative min-w-0 flex-1">
         <form class="contents" @submit.prevent="onSubmitUrl">
           <div
             ref="urlBarContainer"
-            class="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-composer-surface)] px-2 [-webkit-app-region:no-drag]"
+            class="flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-sunken)] px-2 focus-within:border-[var(--ring)] [-webkit-app-region:no-drag]"
             :class="suggestOpen && suggestions.length ? 'rounded-b-none border-b-0' : ''"
           >
             <Globe class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
@@ -522,7 +522,7 @@ watch(
       <div
         v-if="settingsOpen"
         ref="browserSettingsLayer"
-        class="absolute top-full right-0 z-[var(--z-popup)] mt-1 w-72 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] p-2.5 shadow-[var(--shadow-menu)]"
+        class="absolute top-full right-0 z-[var(--z-popup)] mt-1 max-h-[60vh] w-72 max-w-full overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-raise)] p-3 shadow-[var(--shadow-menu)]"
       >
         <div class="mb-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
           {{ t("panels.browserSettings") }}
@@ -673,9 +673,9 @@ watch(
     <!-- 新标签 / 历史页 -->
     <div
       v-if="showHome"
-      class="min-h-0 flex-1 overflow-auto rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] p-2"
+      class="min-h-0 flex-1 overflow-auto border-t border-[var(--color-line)] pt-3"
     >
-      <div class="mb-2 flex items-center gap-1.5 text-[12px] text-[var(--color-mut)]">
+      <div class="mb-2 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-mut)]">
         <Search class="size-3.5" aria-hidden="true" />
         <span class="flex-none">{{ t("panels.historyLinks") }}</span>
         <Tag
@@ -748,7 +748,7 @@ watch(
             <Button
               variant="ghost"
               size="icon-sm"
-              class="hidden flex-none self-start text-[var(--color-dim)] hover:text-[var(--color-del)] group-hover:inline-flex focus-visible:inline-flex"
+              class="flex-none self-start text-[var(--color-dim)] opacity-0 hover:text-[var(--color-del)] group-hover:opacity-100 focus-visible:opacity-100"
               :aria-label="t('panels.deleteBookmark')"
               :title="t('panels.deleteBookmark')"
               @click="browserStore.removeBookmark(item.url)"
@@ -833,3 +833,16 @@ watch(
     </div>
   </div>
 </template>
+
+<style scoped>
+.browser-pane { container: browser / inline-size; }
+/* Give the URL its own row before navigation controls can squeeze it out. */
+@container browser (max-width: 480px) {
+  .browser-toolbar { flex-wrap: wrap; justify-content: space-between; }
+  .browser-address { order: 1; flex-basis: 100%; }
+}
+@container browser (max-width: 260px) {
+  .browser-toolbar > div:not(.browser-address) { gap: 0; }
+  .browser-toolbar > div:not(.browser-address) > button { width: 22px; }
+}
+</style>

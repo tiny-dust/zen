@@ -1,3 +1,4 @@
+import { useWorkbenchPageStore } from "@/stores/workbench-page";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,7 +100,7 @@ describe("AppSidebar 会话搜索", () => {
   it("输入关键词：会话区切换为结果列表，显示标题与所属组名小字", async () => {
     const wrapper = await mountSidebar();
 
-    const input = wrapper.find('input[aria-label="搜索会话"]');
+    const input = wrapper.find('input[aria-label="搜索项目与会话"]');
     expect(input.exists()).toBe(true);
     await input.setValue("调试");
     await settleDebounce();
@@ -116,7 +117,7 @@ describe("AppSidebar 会话搜索", () => {
 
   it("点击结果直接打开该会话", async () => {
     const wrapper = await mountSidebar();
-    const input = wrapper.find('input[aria-label="搜索会话"]');
+    const input = wrapper.find('input[aria-label="搜索项目与会话"]');
     await input.setValue("调试");
     await settleDebounce();
 
@@ -135,7 +136,7 @@ describe("AppSidebar 会话搜索", () => {
   it("无结果显示「未找到匹配会话」", async () => {
     search.mockResolvedValueOnce([]);
     const wrapper = await mountSidebar();
-    const input = wrapper.find('input[aria-label="搜索会话"]');
+    const input = wrapper.find('input[aria-label="搜索项目与会话"]');
     await input.setValue("不存在的词");
     await settleDebounce();
 
@@ -145,7 +146,7 @@ describe("AppSidebar 会话搜索", () => {
 
   it("纯空格不触发查询，保持原会话分区", async () => {
     const wrapper = await mountSidebar();
-    const input = wrapper.find('input[aria-label="搜索会话"]');
+    const input = wrapper.find('input[aria-label="搜索项目与会话"]');
     await input.setValue("   ");
     await settleDebounce();
 
@@ -157,7 +158,7 @@ describe("AppSidebar 会话搜索", () => {
 
   it("Esc 清空关键词，恢复原会话分区", async () => {
     const wrapper = await mountSidebar();
-    const input = wrapper.find('input[aria-label="搜索会话"]');
+    const input = wrapper.find('input[aria-label="搜索项目与会话"]');
     await input.setValue("调试");
     await settleDebounce();
     expect(wrapper.text()).toContain("Vue 调试记录");
@@ -168,6 +169,37 @@ describe("AppSidebar 会话搜索", () => {
     expect((input.element as HTMLInputElement).value).toBe("");
     expect(wrapper.text()).toContain("公共区");
     expect(wrapper.text()).toContain("工作区");
+    wrapper.unmount();
+  });
+
+  it("搜索项目时可直接进入管理，项目和会话同时命中不重复", async () => {
+    const wrapper = await mountSidebar();
+    await wrapper.get('input[type=search]').setValue("项目一");
+    await settleDebounce();
+    expect(wrapper.findAll("button").filter(row => row.text().includes(workspaceHit.title))).toHaveLength(1);
+    const project = wrapper.get('button[title="/tmp/ws1"]');
+    await project.trigger("click");
+    expect(useWorkbenchPageStore().workspaceId).toBe("ws-1");
+    wrapper.unmount();
+  });
+
+  it("丢弃防抖期间返回的旧响应，失败可以重试", async () => {
+    let finish!: (value: SessionRecord[]) => void;
+    search.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("unavailable"));
+    const wrapper = await mountSidebar();
+    const input = wrapper.get('input[type=search]');
+    await input.setValue("旧查询");
+    await settleDebounce();
+    await input.setValue("新查询");
+    finish([commonHit]);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain(commonHit.title);
+    await settleDebounce();
+    expect(wrapper.text()).toContain("会话搜索失败");
+    await wrapper.get('[role="status"] button').trigger("click");
+    await settleDebounce();
+    expect(wrapper.text()).toContain(commonHit.title);
     wrapper.unmount();
   });
 });
