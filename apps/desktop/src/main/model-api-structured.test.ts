@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ProviderSummary } from "@zen/shared";
+import type { ProviderSummary } from "@vela/shared";
 
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
 vi.mock("./model-catalog", () => ({ matchCatalogModel: () => ({ model: null }) }));
@@ -74,6 +74,39 @@ describe("completeOnceWithUsage：结构化输出与结束原因", () => {
     await completeOnceWithUsage("hi");
 
     expect(requestBody(fetchMock)).not.toHaveProperty("response_format");
+  });
+
+  it("gpt-6-sol 的最低推理档不发送不支持的 minimal", async () => {
+    provider.protocol = "openai-responses";
+    provider.models.push({
+      id: "gpt-6-sol",
+      name: "GPT-6 Sol",
+      enabled: true,
+      capabilities: { reasoning: true, reasoningEfforts: ["minimal", "low", "medium"] },
+    });
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { reasoning?: { effort?: string } };
+      return body.reasoning?.effort === "minimal"
+        ? new Response(
+            JSON.stringify({
+              error: { message: "Unsupported value: 'minimal' is not supported with the 'gpt-6-sol' model" },
+            }),
+            { status: 400 },
+          )
+        : new Response('data: {"type":"response.output_text.delta","delta":"ok"}\n\ndata: {"type":"response.completed"}\n\n', {
+            status: 200,
+          });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(
+        completeOnceWithUsage("hi", { modelId: "gpt-6-sol", reasoningEffort: "lowest" }),
+      ).resolves.toMatchObject({ text: "ok" });
+      expect(requestBody(fetchMock).reasoning).toEqual({ effort: "low" });
+    } finally {
+      provider.models.pop();
+      provider.protocol = "openai-chat";
+    }
   });
 
   it("chat 结束原因 length：归一化为 length（判截断用）", async () => {

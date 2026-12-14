@@ -21,7 +21,7 @@ import type {
   ModelCapabilities,
   ProviderProtocol,
   ProviderSummary,
-} from "@zen/shared";
+} from "@vela/shared";
 
 const DEFAULT_UA = "zen-desktop";
 
@@ -350,7 +350,11 @@ async function resolveCompletion(options?: {
   }
   const effort =
     options?.reasoningEffort === "lowest"
-      ? lowestReasoningEffort(caps.reasoningEfforts)
+      ? lowestReasoningEffort(
+          modelId === "gpt-6-sol"
+            ? caps.reasoningEfforts?.filter((item) => item !== "minimal")
+            : caps.reasoningEfforts,
+        )
       : options?.reasoningEffort;
   const headers: Record<string, string> =
     protocol === "anthropic-messages"
