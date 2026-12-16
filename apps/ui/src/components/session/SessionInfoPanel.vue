@@ -11,14 +11,10 @@ import SessionChangesSection from "@/components/session/SessionChangesSection.vu
 import ServicesSection from "@/components/session/ServicesSection.vue";
 import TaskListSection from "@/components/session/TaskListSection.vue";
 import TeamDiscussionSection from "@/components/session/TeamDiscussionSection.vue";
-import { Button } from "@/components/ui/button";
-import WorkspaceContext from "@/components/workspace/WorkspaceContext.vue";
 import { countSessionTrace } from "@/lib/trace/document";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useLayoutStore } from "@/stores/layout";
-import { useSessionWorktreeStore } from "@/stores/session-worktree";
-import { useWorkspaceStore } from "@/stores/workspace";
 
 withDefaults(
   defineProps<{
@@ -33,62 +29,127 @@ const { t } = useI18n();
 const chatStore = useChatStore();
 const rightPanel = useRightPanelStore();
 const { messages } = storeToRefs(chatStore);
-const workspaces = useWorkspaceStore();
-const worktrees = useSessionWorktreeStore();
-const workspace = computed(() => workspaces.groups.find(group => group.id === chatStore.sessionWorkspaceId && group.kind !== "common"));
-const executionPath = computed(() => worktrees.cwd(chatStore.sessionId, workspace.value?.path ?? undefined));
 
+/** 入口行：轮次数 · 工具调用数（与 Nomi 的「运行轨迹 N 轮 · M 工具」同构） */
 const traceCount = computed(() => countSessionTrace(messages.value));
 
 function openTrace() {
   rightPanel.ensureTab("trace");
   useLayoutStore().infoOpen = false;
 }
-
 </script>
 
 <template>
   <aside
-    class="environment flex min-h-0 min-w-0 flex-col"
-    :class="{ 'h-full overflow-hidden': !embedded }"
+    class="docked-rail flex min-w-0 flex-col overflow-hidden"
+    :class="embedded ? 'is-embedded' : 'h-full'"
     :aria-label="t('shell.sessionInfo')"
     data-select-text
   >
-    <WorkspaceContext
-      v-if="workspace"
-      class="shrink-0 border-b border-[var(--color-line)] px-4 py-3"
-      :name="workspace.name"
-      :path="executionPath"
-    />
-    <div class="environment-sections" :class="{ 'min-h-0 flex-1 overflow-y-auto': !embedded }">
-      <SessionChangesSection />
-      <section class="flex min-w-0 flex-col" data-environment-section="trace">
-        <Button
-          variant="ghost"
-          class="h-8 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-1 text-[13px] font-medium leading-5 text-[var(--color-txt-strong)] hover:bg-[var(--color-side-hover)]"
-          @click="openTrace"
-        >
-          <RouteIcon class="size-4 shrink-0 text-[var(--color-mut)]" aria-hidden="true" />
-          <span class="shrink-0">{{ t("trace.sessionTraceRow") }}</span>
-          <span class="min-w-0 flex-1 truncate text-end text-[12px] font-normal tabular-nums text-[var(--color-mut)]">
-            {{ t("trace.sessionTraceSummary", { turns: traceCount.turns, tools: traceCount.tools }) }}
-          </span>
-          <IconChevronRight class="size-3.5 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
-        </Button>
+    <div class="rail-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+      <!-- 1. 更改与运行轨迹 (同一 rail-section) -->
+      <section class="rail-section">
+        <SessionChangesSection />
+        <div class="trace-link" data-environment-section="trace" @click="openTrace">
+          <div class="sec-head-left flex items-center gap-[7px]">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#96a0af" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 4.5h5.5a2.5 2.5 0 0 1 0 5H6a2.5 2.5 0 0 0 0 5h7"/>
+            </svg>
+            <span style="font-size:12px;color:var(--text-secondary, #96a0af);">{{ t("trace.sessionTraceRow") }}</span>
+          </div>
+          <div class="trace-right tabular flex items-center gap-1 font-[family-name:var(--font-mono)] text-[11.5px] text-[#96a0af]">
+            <span>{{ t("trace.sessionTraceSummary", { turns: traceCount.turns, tools: traceCount.tools }) }}</span>
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m6 4 4 4-4 4"/></svg>
+          </div>
+        </div>
       </section>
-      <TaskListSection data-environment-section="tasks" />
-      <ReferencesSection data-environment-section="references" />
-      <ServicesSection />
-      <AgentsSection />
-      <TeamDiscussionSection />
+
+      <!-- 2. 任务清单 -->
+      <section class="rail-section">
+        <TaskListSection />
+      </section>
+
+      <!-- 3. 参考 (扁平化列表) -->
+      <section class="rail-section">
+        <ReferencesSection />
+      </section>
+
+      <!-- 4. 后台进程 (去重降噪，状态分级) -->
+      <section class="rail-section">
+        <ServicesSection />
+      </section>
+
+      <section class="rail-section">
+        <AgentsSection />
+      </section>
+
+      <!-- 5. 团队讨论 -->
+      <section class="rail-section" style="border-bottom:none;">
+        <TeamDiscussionSection />
+      </section>
     </div>
+
+    <!-- Pinned Bottom Utility Bar -->
     <EnvInfoSection />
   </aside>
 </template>
 
 <style scoped>
-.environment { container: environment / inline-size; }
-.environment-sections { padding-inline: 12px; scrollbar-width: thin; }
-.environment-sections > section { padding-block: 10px; }
-.environment-sections > section + section { border-top: 1px solid var(--color-line-soft); }
+/* 1:1 对齐 vela.html 的 CSS 变量与结构 */
+.docked-rail {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-rail, #14171d);
+  color: var(--text-primary, #e6eaf0);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.docked-rail.is-embedded {
+  max-height: min(720px, var(--reka-popover-content-available-height, 80vh));
+}
+
+.rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 细滚动条 */
+.rail-scroll::-webkit-scrollbar { width: 4px; }
+.rail-scroll::-webkit-scrollbar-track { background: transparent; }
+.rail-scroll::-webkit-scrollbar-thumb {
+  background: rgba(150, 160, 175, 0.16);
+  border-radius: 99px;
+}
+
+/* Clean Hairline-Separated Section */
+.rail-section {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border-hair, rgba(255, 255, 255, 0.065));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Trace Compact Row */
+.trace-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  margin: 0 -4px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.trace-link:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.045));
+}
 </style>

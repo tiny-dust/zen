@@ -99,10 +99,10 @@ function extraLine(node: AgentNode): string {
       @toggle="open = !open"
     />
 
-    <div v-if="open" class="mt-1 flex flex-col gap-1">
+    <div v-if="open" class="mt-0 flex min-w-0 flex-col gap-1.5">
       <p
         v-if="controlError"
-        class="m-0 break-words px-1 text-[11px] text-[var(--color-err)]"
+        class="m-0 break-words px-1 text-[10.5px] text-[var(--color-err)]"
         role="alert"
       >
         {{ controlError }}
@@ -111,7 +111,7 @@ function extraLine(node: AgentNode): string {
         v-for="node in nodes"
         :key="node.id"
         variant="ghost"
-        class="h-auto min-h-7 w-full justify-start gap-2 rounded-[var(--radius-sm)] px-1 py-1 text-left font-normal hover:bg-[var(--color-menu-hover)]"
+        class="h-auto min-h-8 w-full justify-start gap-2 rounded-[6px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-2 py-[6px] text-left font-normal hover:bg-[var(--color-side-hover)] dark:hover:bg-[var(--color-side-hover)]"
         :title="t('shell.agentTaskTitle', { task: node.task })"
         @click="openMessages(node)"
       >
@@ -124,7 +124,7 @@ function extraLine(node: AgentNode): string {
           ]"
           aria-hidden="true"
         />
-        <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]">
+        <span class="min-w-0 flex-1 truncate text-[length:var(--font-size-xs)] text-[var(--color-txt)]">
           {{ node.name }}
         </span>
         <Tag
@@ -137,10 +137,10 @@ function extraLine(node: AgentNode): string {
           {{ node.expert.name }}
           <template v-if="node.expert.model"> · {{ node.expert.model }}</template>
         </Tag>
-        <span v-if="extraLine(node)" class="flex-none text-[10px] text-[var(--color-dim)]">
+        <span v-if="extraLine(node)" class="flex-none text-[10.5px] text-[var(--color-dim)]">
           {{ extraLine(node) }}
         </span>
-        <span class="flex-none text-[10px] text-[var(--color-mut)]">
+        <span class="flex-none text-[10.5px] text-[var(--color-mut)]">
           {{ meta(node.status).label }}
         </span>
         <SquareTerminal
@@ -150,7 +150,7 @@ function extraLine(node: AgentNode): string {
         />
         <span
           v-if="cancelFailed(node)"
-          class="max-w-[140px] flex-none truncate text-[10px] text-[var(--color-err)]"
+          class="max-w-[140px] flex-none truncate text-[10.5px] text-[var(--color-err)]"
           :title="cancelFailed(node)"
           role="alert"
         >
@@ -165,7 +165,7 @@ function extraLine(node: AgentNode): string {
           :class="
             isCancelling(node)
               ? 'cursor-not-allowed text-[var(--color-dim)] opacity-50'
-              : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]'
+              : 'text-[var(--color-mut)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt)]'
           "
           :title="isCancelling(node) ? t('app.agents.cancelling') : t('app.agents.cancelAgent')"
           :aria-label="t('app.agents.cancelAgent')"
@@ -178,7 +178,7 @@ function extraLine(node: AgentNode): string {
           v-if="canRetry(node)"
           role="button"
           tabindex="0"
-          class="flex-none rounded-[var(--radius-sm)] p-0.5 text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]"
+          class="flex-none rounded-[var(--radius-sm)] p-0.5 text-[var(--color-mut)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt)]"
           :title="t('common.retry')"
           :aria-label="t('shell.retryAgent')"
           @click.stop="onRetry(node)"

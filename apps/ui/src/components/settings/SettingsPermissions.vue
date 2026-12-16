@@ -11,7 +11,7 @@ import SandboxSection from "@/components/settings/sections/SandboxSection.vue";
 </script>
 
 <template>
-  <div class="flex flex-col gap-6 [&>section+section]:border-t [&>section+section]:border-[var(--color-line)] [&>section+section]:pt-6">
+  <div class="flex flex-col gap-5">
     <PermissionSection />
     <ApprovalSection />
     <SandboxSection />

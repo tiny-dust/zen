@@ -380,36 +380,6 @@ describe("MessageBubble 文件引用", () => {
 });
 
 describe("MessageBubble 正文展示", () => {
-  it("分段消息仅复制正文，工具记录和思考留在折叠区", async () => {
-    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const wrapper = mountMessage({
-      id: "part-copy", role: "assistant", content: "", createdAt: 1,
-      parts: [
-        { type: "text", text: "第一段" },
-        { type: "reasoning", text: "过程" },
-        { type: "tool", toolCallId: "file", toolName: "readFile", state: "ok", output: "文件内容" },
-        { type: "text", text: "第二段" },
-      ],
-    });
-    try {
-      await wrapper.get('button[aria-label="复制消息"]').trigger("click");
-      expect(writeText).toHaveBeenCalledWith("第一段\n\n第二段");
-    } finally {
-      wrapper.unmount();
-      writeText.mockRestore();
-    }
-  });
-
-  it("只含工具结果时不提供无内容的复制入口", () => {
-    const wrapper = mountMessage({
-      id: "only-tool", role: "assistant", content: "", createdAt: 1,
-      parts: [{ type: "tool", toolCallId: "file", toolName: "readFile", state: "ok" }],
-    });
-    expect(wrapper.find(".message-footer [aria-label='复制消息']").exists()).toBe(false);
-    expect(wrapper.find(".activity-toggle").exists()).toBe(true);
-    wrapper.unmount();
-  });
-
   it("助手正文连续展示，不重复头像、角色和模型标题", () => {
     const wrapper = mountMessage({
       id: "plain-assistant", role: "assistant", content: "检查完成", createdAt: 1,
@@ -447,4 +417,17 @@ describe("MessageBubble 正文展示", () => {
     expect(wrapper.text()).not.toContain("A · 执行");
     wrapper.unmount();
   });
+});
+
+it("历史用户消息还原应用、网页和文件引用，不暴露内部标识", () => {
+  const wrapper = mountMessage({
+    id: "mention", role: "user", createdAt: 1,
+    content: "比较 [@Figma](computer-use:com.figma.Desktop) 和 [@首页](browser-tab:tab-1 https://example.com/) $index.ts",
+  });
+  expect(wrapper.text()).toContain("Figma");
+  expect(wrapper.text()).toContain("首页");
+  expect(wrapper.text()).toContain("index.ts");
+  expect(wrapper.text()).not.toContain("computer-use:");
+  expect(wrapper.text()).not.toContain("https://");
+  wrapper.unmount();
 });

@@ -1293,6 +1293,7 @@ describe("专家讨论桥", () => {
         rounds: 2,
       }),
       [],
+      { providerId: "p1", modelId: "m1" },
     );
     expect(discussionService.whenSettled).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({

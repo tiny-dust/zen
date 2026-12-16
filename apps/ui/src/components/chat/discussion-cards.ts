@@ -34,12 +34,27 @@ export function mergeTimelineRows(
   const rows: ChatTimelineRow[] = [];
   let cursor = 0;
   let lastTime = Number.NEGATIVE_INFINITY;
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const at = item.type === "message" ? item.message.createdAt : lastTime;
     while (cursor < sorted.length && sorted[cursor]!.createdAt < at) {
       const summary = sorted[cursor]!;
       rows.push({ type: "discussion", key: `discussion-${summary.id}`, summary });
       cursor += 1;
+    }
+    // 直播时助手消息先创建，回放时通常在结束后才落库。当前回复发起的
+    // 圆桌始终置于这条消息之前，避免进度行及最终答复被推到看板上方。
+    if (item.type === "message" && item.message.role === "assistant" && cursor < sorted.length) {
+      const next = items[index + 1];
+      const until = next?.type === "message" ? next.message.createdAt : next ? at : Infinity;
+      const topics = new Set(item.message.parts?.flatMap(part => {
+        if (part.type !== "tool" || part.toolName !== "discuss") return [];
+        const topic = (part.args as { topic?: unknown } | undefined)?.topic;
+        return typeof topic === "string" ? [topic.trim()] : [];
+      }));
+      while (cursor < sorted.length && sorted[cursor]!.createdAt < until && topics.has(sorted[cursor]!.topic)) {
+        const summary = sorted[cursor++]!;
+        rows.push({ type: "discussion", key: `discussion-${summary.id}`, summary });
+      }
     }
     rows.push({ type: "item", key: `item-${item.key}`, item });
     lastTime = at;

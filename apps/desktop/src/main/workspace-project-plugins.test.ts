@@ -2,13 +2,26 @@ import { mkdtemp, mkdir, realpath, rm, writeFile, symlink } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { scanWorkspaceProjects, validateProjectPlugin } from "./workspace-project-plugins";
+import { scanWorkspaceProjectCatalog, scanWorkspaceProjects, validateProjectPlugin } from "./workspace-project-plugins";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function fixture() { const root = await mkdtemp(join(tmpdir(), "zen-project-scan-")); roots.push(root); return root; }
 
 describe("workspace project detector plugins", () => {
+  it("retains nested repository headers without requiring a runnable manifest at each level", async () => {
+    const root = await realpath(await fixture());
+    const repo = join(root, "platform", "apps");
+    const service = join(repo, "auth");
+    await mkdir(join(root, ".git"));
+    await mkdir(service, { recursive: true });
+    await writeFile(join(repo, ".git"), "gitdir: ../metadata");
+    await writeFile(join(service, "package.json"), "{}");
+    const scan = await scanWorkspaceProjectCatalog(root);
+    expect(scan.repositoryPaths).toEqual([root, repo]);
+    expect(scan.projects).toMatchObject([{ path: service, repositoryPath: repo }]);
+  });
+
   it("discovers nested Vue, Nuxt, Spring Boot and Python projects with every package script", async () => {
     const root = await fixture();
     const vue = join(root, "console", "web"); const nuxt = join(root, "docs"); const java = join(root, "auth"); const python = join(root, "worker");

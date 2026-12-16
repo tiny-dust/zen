@@ -10,7 +10,6 @@ import {
   isWorkAccessDayPolicy,
   MAX_WORK_DOC_SOURCES,
   normalizeWorkExtractModel,
-  normalizeWorkIgnoreSources,
   normalizeWorkLinkUrl,
   normalizeWorkProjectKey,
   normalizeWorkProjectUrl,
@@ -140,10 +139,6 @@ function pickKnownFields(raw: unknown): Partial<WorkIntegrationSettings> {
     picked.projectName = name ? name.slice(0, MAX_LABEL) : null;
   } else if (record["projectName"] === null) {
     picked.projectName = null;
-  }
-  // 忽略项：存在就按白名单归一化（非数组视为脏配置，落回默认三项；空数组是合法值）
-  if (record["ignoreSources"] !== undefined) {
-    picked.ignoreSources = normalizeWorkIgnoreSources(record["ignoreSources"]);
   }
   // 文档来源：新字段优先，旧字段 `sources` 只作为迁移来源读取一次
   if (Array.isArray(record["docSources"])) {

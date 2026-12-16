@@ -44,6 +44,9 @@ import type {
   BrowserActionResult,
   BrowserConsoleEntry,
   BrowserElementRef,
+  BrowserAnnotationFrame,
+  BrowserAnnotationHit,
+  BrowserAnnotationScroll,
   BrowserEvalResult,
   BrowserExtractResult,
   BrowserHistoryItem,
@@ -305,6 +308,8 @@ export interface VelaApi {
     openSystemExternal(url: string): Promise<{ ok: boolean; error?: string }>;
   };
   shell: {
+    mentionApps?(): Promise<import("@vela/shared").MentionApp[]>;
+    defaultBrowserTabs?(): Promise<import("@vela/shared").MentionTabs>;
     listOpeners(): Promise<DesktopOpener[]>;
     openWith(openerId: string, path: string): Promise<{ ok: boolean; error?: string }>;
     showInFolder(path: string): Promise<{ ok: boolean; error?: string }>;
@@ -321,13 +326,14 @@ export interface VelaApi {
     discover(root: string): Promise<GitRepository[]>;
     info(cwd?: string): Promise<{ repo: string; branch: string }>;
     worktrees(cwd: string | string[], currentPath?: string): Promise<WorktreeListResult>;
+    createWorktree(repoPath: string, branch: string): Promise<{ ok: boolean; path?: string; error?: string }>;
     removeWorktree(repoPath: string, worktreePath: string): Promise<WorktreeRemoveResult>;
-    stage(cwd: string | undefined, paths: string[]): Promise<GitSyncResult>;
-    unstage(cwd: string | undefined, paths: string[]): Promise<GitSyncResult>;
+    stage(cwd: string, paths: string[]): Promise<GitSyncResult>;
+    unstage(cwd: string, paths: string[]): Promise<GitSyncResult>;
     status(cwd?: string): Promise<GitStatus | null>;
     diff(cwd: string | undefined, path: string, staged?: boolean): Promise<string | null>;
     commit(
-      cwd: string | undefined,
+      cwd: string,
       message: string,
       files: string[],
       options?: {
@@ -338,30 +344,30 @@ export interface VelaApi {
         model?: GitCompletionModel;
       },
     ): Promise<{ ok: boolean; error?: string; output?: string; message?: string; aiNote?: string; pushError?: string }>;
-    push(cwd?: string): Promise<{ ok: boolean; error?: string; output?: string }>;
+    push(cwd: string): Promise<{ ok: boolean; error?: string; output?: string }>;
     /** 刷新远端状态，返回当前分支 ahead/behind（无上游时缺省） */
-    fetch(cwd?: string): Promise<GitSyncResult>;
+    fetch(cwd: string): Promise<GitSyncResult>;
     /** 拉取并合并上游（无上游时报清晰错误；冲突时返回冲突文件列表） */
-    pull(cwd?: string): Promise<GitSyncResult>;
+    pull(cwd: string): Promise<GitSyncResult>;
     /** 合并指定分支：冲突时不自动 commit，返回冲突文件列表 */
-    merge(cwd: string | undefined, branch: string): Promise<GitSyncResult>;
+    merge(cwd: string, branch: string): Promise<GitSyncResult>;
     /** 中止进行中的合并 */
-    mergeAbort(cwd?: string): Promise<GitSyncResult>;
+    mergeAbort(cwd: string): Promise<GitSyncResult>;
     /** 撤回工作区改动：files 为空撤回全部（不可恢复，UI 侧需二次确认） */
-    discard(cwd: string | undefined, files?: string[]): Promise<GitSyncResult>;
+    discard(cwd: string, files?: string[]): Promise<GitSyncResult>;
     /** 贮藏当前变更（-u 含未跟踪文件；message 可选） */
-    stashPush(cwd: string | undefined, message?: string): Promise<GitSyncResult>;
+    stashPush(cwd: string, message?: string): Promise<GitSyncResult>;
     /** 应用贮藏：apply 保留条目，pop 应用成功后删除 */
-    stashApply(cwd: string | undefined, index: number, mode?: "apply" | "pop"): Promise<GitSyncResult>;
+    stashApply(cwd: string, index: number, mode?: "apply" | "pop"): Promise<GitSyncResult>;
     /** 贮藏列表 */
     stashList(cwd?: string): Promise<GitStashEntry[]>;
     /** 删除指定贮藏 */
-    stashDrop(cwd: string | undefined, index: number): Promise<GitSyncResult>;
-    log(cwd?: string, ref?: string): Promise<GitLogEntry[]>;
+    stashDrop(cwd: string, index: number): Promise<GitSyncResult>;
+    log(cwd?: string, ref?: string, skip?: number): Promise<GitLogEntry[]>;
     commitDetail(cwd: string | undefined, hash: string): Promise<GitCommitDetail | null>;
     commitFileDiff(cwd: string | undefined, hash: string, path: string): Promise<string | null>;
     commitBatched(
-      cwd: string | undefined,
+      cwd: string,
       files: string[],
       options?: { push?: boolean; model?: GitCompletionModel },
     ): Promise<{
@@ -371,16 +377,16 @@ export interface VelaApi {
       /** AI 规划失败原因：非空表示批次是目录兜底分组而非按内容分组 */
       planNote?: string;
     }>;
-    aiMessage(cwd?: string, model?: GitCompletionModel): Promise<string>;
+    aiMessage(cwd: string, model?: GitCompletionModel, draft?: string): Promise<string>;
     createBranch(
-      cwd: string | undefined,
+      cwd: string,
       name: string,
       /** 基分支（本地或远程分支名）：缺省从当前 HEAD 创建 */
       base?: string,
     ): Promise<{ ok: boolean; error?: string }>;
     branches(cwd?: string): Promise<GitBranches>;
-    cleanupBranches(cwd: string | undefined, confirmed: boolean): Promise<GitBranchCleanupResult>;
-    checkout(cwd: string | undefined, name: string): Promise<{ ok: boolean; error?: string }>;
+    cleanupBranches(cwd: string, confirmed: boolean): Promise<GitBranchCleanupResult>;
+    checkout(cwd: string, name: string): Promise<{ ok: boolean; error?: string }>;
     pr(cwd?: string): Promise<GitPullRequest | null>;
   };
   auth: {
@@ -541,6 +547,10 @@ export interface VelaApi {
     }): Promise<{ ok: boolean; path?: string; error?: string }>;
     roots(): Promise<{ root: string; paste: string; screenshots: string }>;
     clearTemporary(): Promise<{ ok: boolean; error?: string }>;
+  };
+  plugins: {
+    list(): Promise<import("@vela/shared").LocalPlugin[]>;
+    setEnabled(id: string, revision: string, enabled: boolean): Promise<import("@vela/shared").LocalPlugin[]>;
   };
   skills: {
     marketSearch(query: string): Promise<{
@@ -799,7 +809,10 @@ export interface VelaApi {
   };
   pathForFile(file: File): string;
   browser: {
-    /** 校正当前工作区的内嵌浏览器 scope（会话切换时由右栏面板 watch 驱动；preload 边界维护） */
+    newTab?(): Promise<BrowserStatus>;
+    selectTab?(id: string): Promise<BrowserStatus>;
+    closeTab?(id: string): Promise<BrowserStatus>;
+    /** 校正当前工作区的内嵌浏览器 scope（会话切换确认后由 chat store 同步） */
     setScope(scope: string): void;
     status(): Promise<BrowserStatus>;
     ensureRunning(): Promise<BrowserStatus>;
@@ -827,6 +840,8 @@ export interface VelaApi {
     performance(): Promise<BrowserPerformanceMetrics>;
     screenshot(): Promise<BrowserScreenshotResult>;
     evaluate(expression: string): Promise<BrowserEvalResult>;
+    annotationFrame(input?: BrowserAnnotationScroll): Promise<BrowserAnnotationFrame>;
+    annotationHit(input: BrowserAnnotationHit): Promise<BrowserElementRef | null>;
     pickStart(): Promise<{ ok: boolean; error?: string }>;
     pickStop(): Promise<{ ok: boolean }>;
     getSettings(): Promise<BrowserSettings>;
@@ -880,7 +895,8 @@ export interface VelaApi {
     list(): Promise<AgentServiceInfo[]>;
     /** 真实进程指标采样；读不到的 pid 不会出现在结果里 */
     stats(pids: number[]): Promise<ProcessStat[]>;
-    kill(id: string): Promise<{ ok: boolean; error?: string }>;
+    kill(id: string, force?: boolean): Promise<{ ok: boolean; error?: string }>;
+    killProcess(sessionId: string, toolCallId: string, force?: boolean): Promise<{ ok: boolean; error?: string }>;
     onChange(handler: (services: AgentServiceInfo[]) => void): () => void;
   };
   /** 聊天区图片背景：主进程负责选图、校验与复制，渲染层只拿文件名与 data URL */
@@ -1031,11 +1047,15 @@ export interface VelaApi {
   features: {
     list(): Promise<import("@vela/shared").FeatureCatalogResult>;
   };
-  /** 语音输入（ASR）：点击开始/结束，转写文本回填输入框；probe 不支持时按钮隐藏 */
+  /** 语音输入（ASR）：点击开始/结束，转写文本回填输入框 */
   voice: {
     probe(): Promise<AbilityProbe>;
-    start(locale?: string): Promise<VoiceStartResult>;
+    start(locale?: string, workspaceName?: string): Promise<VoiceStartResult>;
     stop(): Promise<VoiceTranscribeResult>;
+    cancel(): Promise<void>;
+    openSettings(permission: "speech" | "microphone"): Promise<void>;
+    onLevel(handler: (value: number) => void): () => void;
+    onEnded(handler: () => void): () => void;
     /** 录音期间实时中间结果（partial 字幕）；返回取消订阅函数 */
     onPartial(handler: (text: string) => void): () => void;
   };
@@ -1055,6 +1075,7 @@ export interface VelaApi {
   /** CUA 桌面自动化：agent 工具域（cuaEnabled 总开关控制），此处仅 probe */
   cua: {
     probe(): Promise<ComputerUseProbe>;
+    preview(id: string, token: string): Promise<string | null>;
     state(): Promise<ComputerUseState>;
     stop(id?: string): Promise<CuaActionResult>;
     onChanged(handler: (state: ComputerUseState) => void): () => void;

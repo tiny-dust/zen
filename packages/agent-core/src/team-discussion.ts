@@ -28,6 +28,7 @@ export async function runTeamDiscussion(
   const { id } = await bridge.start(input);
   let completed = false;
   let lastProgress = 0;
+  let lastStatus: string | undefined;
   let failure: unknown;
   try {
     while (Date.now() - started < DISCUSSION_DEADLINE_MS) {
@@ -38,7 +39,8 @@ export async function runTeamDiscussion(
         if (!result.outcome) throw new Error("讨论结束但缺少结果");
         return result.outcome;
       }
-      if (Date.now() - lastProgress >= 10_000) {
+      if (result.status !== lastStatus || Date.now() - lastProgress >= 10_000) {
+        lastStatus = result.status;
         progress?.(`团队讨论进行中（${result.status}），可随时停止`);
         lastProgress = Date.now();
       }

@@ -1,5 +1,3 @@
-import type { BrowserElementRef } from "@vela/shared";
-
 import { withTimeout } from "./browser-utils";
 import { BrowserViewManager } from "./browser-view";
 
@@ -51,20 +49,6 @@ export class BrowserCdpClient extends BrowserViewManager {
         ts: Date.now(),
       });
       return;
-    }
-    if (method === "Runtime.bindingCalled") {
-      const payload = params as { name?: string; payload?: string };
-      if (payload.name === "zenElementPicked" && typeof payload.payload === "string") {
-        try {
-          const ref = JSON.parse(payload.payload) as BrowserElementRef;
-          this.setStatus({ picking: false });
-          for (const listener of this.pickListeners) {
-            listener(ref);
-          }
-        } catch {
-          // ignore
-        }
-      }
     }
   }
 

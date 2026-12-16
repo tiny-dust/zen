@@ -51,9 +51,10 @@ function statusLabel(value: WorkItem["status"]): string {
 /** 项目工单徽标：类型（需求 / 缺陷）+ 工单状态 */
 interface ProjectBadge {
   key: string;
-  kind: "requirement" | "defect" | "other";
+  kind: "requirement" | "defect" | "task" | "other";
   label: string;
   status: string | null;
+  version: string | null;
 }
 
 /**
@@ -69,9 +70,16 @@ function projectBadgesOf(item: WorkItem): ProjectBadge[] {
     const segments = source.sourceName.split("·");
     const rawKind = segments[0] === "飞书项目" ? (segments[1] ?? "").trim() : "";
     const kind: ProjectBadge["kind"] =
-      rawKind === "需求" ? "requirement" : rawKind === "缺陷" ? "defect" : "other";
+      rawKind === "需求"
+        ? "requirement"
+        : rawKind === "缺陷"
+          ? "defect"
+          : rawKind === "任务"
+            ? "task"
+            : "other";
     const status = /状态：([^；;]+)/.exec(source.excerpt)?.[1]?.trim() || null;
-    const key = `${kind}:${status ?? ""}`;
+    const version = /版本：([^；;]+)/.exec(source.excerpt)?.[1]?.trim() || null;
+    const key = `${kind}:${status ?? ""}:${version ?? ""}`;
     if (badges.has(key)) {
       continue;
     }
@@ -80,8 +88,10 @@ function projectBadgesOf(item: WorkItem): ProjectBadge[] {
         ? t("workIntegration.projectKind.requirement")
         : kind === "defect"
           ? t("workIntegration.projectKind.defect")
-          : rawKind || t("workIntegration.projectKind.item");
-    badges.set(key, { key, kind, label, status });
+          : kind === "task"
+            ? t("workIntegration.projectKind.task")
+            : rawKind || t("workIntegration.projectKind.item");
+    badges.set(key, { key, kind, label, status, version });
   }
   return [...badges.values()];
 }
@@ -90,7 +100,11 @@ const projectBadges = computed(() => projectBadgesOf(props.item));
 
 /** 与分类徽标同一套视觉：描边 + 图标 + 文字，颜色取现有令牌 */
 function projectIcon(badge: ProjectBadge) {
-  return badge.kind === "defect" ? BugIcon : badge.kind === "requirement" ? FileTextIcon : TagIcon;
+  return badge.kind === "defect"
+    ? BugIcon
+    : badge.kind === "requirement" || badge.kind === "task"
+      ? FileTextIcon
+      : TagIcon;
 }
 
 function projectChipClass(badge: ProjectBadge): string {
@@ -99,6 +113,9 @@ function projectChipClass(badge: ProjectBadge): string {
   }
   if (badge.kind === "defect") {
     return "border-[var(--color-line)] text-[var(--color-accent-2)]";
+  }
+  if (badge.kind === "task") {
+    return "border-[var(--color-line)] text-[var(--color-ok)]";
   }
   return "border-[var(--color-line)] text-[var(--color-mut)]";
 }
@@ -181,6 +198,9 @@ function onKindChange(event: Event) {
             {{ badge.label }}
             <span v-if="badge.status" :data-project-item-status="badge.status" class="text-[var(--color-mut)]">
               · {{ badge.status }}
+            </span>
+            <span v-if="badge.version" data-upstream-version class="text-[var(--color-dim)]">
+              · {{ badge.version }}
             </span>
           </Tag>
           <p class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">

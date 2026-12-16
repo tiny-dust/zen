@@ -378,7 +378,10 @@ function blocksFor(behavior: Behavior, isChild: boolean, seq: number): string[] 
   }
   if (behavior === "approve-terminal") {
     return seq === 1
-      ? toolCall("runTerminal", { command: "echo probe > approval-probe.txt" }, "call_terminal_probe")
+      ? toolCall("runTerminal", {
+          command: "echo probe > approval-probe.txt",
+          progressLabel: "写入测试文件以验证审批流程",
+        }, "call_terminal_probe")
       : textBlocks("rejected");
   }
   if (behavior === "write-then-read") {
@@ -1004,8 +1007,23 @@ describe("AgentSession 工具事件与审批", () => {
     });
     try {
       await session.start("审批探针");
+      const body = JSON.parse(requestBodies.at(-1) ?? "{}") as { tools: unknown[] };
+      expect(body.tools).toContainEqual(expect.objectContaining({
+        function: expect.objectContaining({
+          name: "runTerminal",
+          parameters: expect.objectContaining({
+            properties: expect.objectContaining({ progressLabel: expect.objectContaining({ type: "string" }) }),
+            required: ["command"],
+          }),
+        }),
+      }));
+      const input = { command: "echo probe > approval-probe.txt" };
+      expect(events.find(event => event.type === "tool_start")).toMatchObject({
+        toolName: "runTerminal", args: { ...input, progressLabel: "写入测试文件以验证审批流程" },
+      });
+      if (withGate) expect(gate).toHaveBeenCalledWith(expect.objectContaining({ input }));
       const request = events.find((event) => event.type === "approval_request");
-      expect(request).toBeDefined();
+      expect(request?.request.input).toEqual(input);
       expect(session.getRunState().waitingApproval).toBe(true);
       expect(spawn).not.toHaveBeenCalled();
       expect(gate).toHaveBeenCalledTimes(withGate ? 1 : 0);

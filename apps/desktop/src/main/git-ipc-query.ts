@@ -24,11 +24,9 @@ const MAX_WORKTREE_REPOS = 50;
 
 function parseNumstat(output: string): Map<string, { add: number; del: number }> {
   const map = new Map<string, { add: number; del: number }>();
-  for (const line of output.split("\n")) {
-    if (!line.trim()) {
-      continue;
-    }
-    const [add = "-", del = "-", path = ""] = line.split("\t");
+  for (const line of output.split("\0")) {
+    const [add = "-", del = "-", ...parts] = line.split("\t");
+    const path = parts.join("\t");
     if (!path) {
       continue;
     }
@@ -38,11 +36,6 @@ function parseNumstat(output: string): Map<string, { add: number; del: number }>
     });
   }
   return map;
-}
-
-/** 重命名路径 "old -> new" 取新路径 */
-function normalizeDiffPath(path: string): string {
-  return path.includes(" -> ") ? (path.split(" -> ").pop() ?? "") : path;
 }
 
 /** 未跟踪文件按行数计入新增（上限 2000，避免超大文件拖慢 status）。
@@ -65,13 +58,13 @@ export function registerGitQueryIpc(): void {
   ipcMain.handle("git:status", async (_event, cwd?: string): Promise<GitStatus | null> => {
     const workdir = cwd || process.cwd();
     try {
-      const branch = (await git(workdir, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      const branch = (await git(workdir, ["symbolic-ref", "--short", "HEAD"])
+        .catch(() => git(workdir, ["rev-parse", "--abbrev-ref", "HEAD"]))).trim();
       const [porcelain, unstaged, staged, upstream, mergeHead] = await Promise.all([
-        // -uall：未跟踪目录展开到具体文件（与 VS Code 变更列表一致，默认只给 `?? dir/`）；
-        // quotepath=false：中文/特殊字符路径按原样输出，不夹 \xNN 转义与引号
-        git(workdir, ["-c", "core.quotepath=false", "status", "--porcelain", "-uall"]),
-        git(workdir, ["diff", "--numstat"]),
-        git(workdir, ["diff", "--cached", "--numstat"]),
+        // NUL 分隔保留中文、制表符和带箭头的路径。重命名分解为增删，便于精确暂存和展示 diff。
+        git(workdir, ["status", "--porcelain", "-uall", "--no-renames", "-z"]),
+        git(workdir, ["diff", "--numstat", "--no-renames", "-z"]),
+        git(workdir, ["diff", "--cached", "--numstat", "--no-renames", "-z"]),
         // 左=上游独有（落后），右=本地独有（待推送）；无上游时为空
         git(workdir, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]).catch(() => ""),
         // MERGE_HEAD 存在即合并进行中（冲突解决后未提交也算）：UI 借此展示合并横幅/中止入口
@@ -82,16 +75,13 @@ export function registerGitQueryIpc(): void {
       const unstagedStat = parseNumstat(unstaged);
       const stagedStat = parseNumstat(staged);
       const files: GitFileChange[] = [];
-      for (const line of porcelain.split("\n")) {
+      for (const line of porcelain.split("\0")) {
         if (line.length < 4) {
           continue;
         }
         const x = line[0] ?? " ";
         const y = line[1] ?? " ";
-        let path = line.slice(3);
-        if (path.includes(" -> ")) {
-          path = path.split(" -> ").pop()!;
-        }
+        const path = line.slice(3);
         const untracked = x === "?" && y === "?";
         let add = 0;
         let del = 0;
@@ -123,7 +113,7 @@ export function registerGitQueryIpc(): void {
     async (_event, cwd: string | undefined, path: string, staged = false): Promise<string | null> => {
       const workdir = cwd || process.cwd();
       try {
-        const args = ["diff", "--no-color"];
+        const args = ["--literal-pathspecs", "diff", "--no-color"];
         if (staged) {
           args.push("--cached");
         }
@@ -146,18 +136,18 @@ export function registerGitQueryIpc(): void {
         "for-each-ref",
         "refs/heads",
         "refs/remotes",
-        "--format=%(HEAD)\t%(refname:short)\t%(refname)\t%(symref)",
+        "--format=%(HEAD)\t%(refname:short)\t%(refname)\t%(symref)\t%(upstream:short)",
       ]);
       const local: GitBranchInfo[] = [];
       const remote: GitBranchInfo[] = [];
       for (const line of out.split("\n")) {
-        const [head = "", short = "", refname = "", symref = ""] = line.split("\t");
+        const [head = "", short = "", refname = "", symref = "", upstream = ""] = line.split("\t");
         const name = short.trim();
         if (!name || symref.trim()) {
           continue;
         }
         if (refname.startsWith("refs/heads/")) {
-          local.push({ name, current: head.trim() === "*" });
+          local.push({ name, current: head.trim() === "*", ...(upstream ? { upstream } : {}) });
         } else if (refname.startsWith("refs/remotes/") && !name.endsWith("/HEAD")) {
           const slash = name.indexOf("/");
           remote.push({
@@ -235,12 +225,13 @@ export function registerGitQueryIpc(): void {
 
   ipcMain.handle(
     "git:log",
-    async (_event, cwd?: string, ref?: string): Promise<GitLogEntry[]> => {
+    async (_event, cwd?: string, ref?: string, skip = 0): Promise<GitLogEntry[]> => {
+      if (!Number.isSafeInteger(skip) || skip < 0 || (ref && (typeof ref !== "string" || ref.startsWith("-")))) return [];
       const workdir = cwd || process.cwd();
       const SEP = "\u001f";
       // ref 指向具体分支时按该分支取历史；缺省 --all 画全部分支泳道。
       // ref 以 "-" 开头会被 git 当作旗标解析，直接拒绝（fail fast）。
-      const range = ref && !ref.startsWith("-") ? [ref] : ["--all"];
+      const range = ref ? [ref] : ["--all"];
       try {
         // 缺省按提交时间排序（与 VS Code 图谱一致）：HEAD 所在分支的链紧跟 merge 展示；
         // git 本身保证父提交不会先于子提交出现，泳道算法不受影响
@@ -249,7 +240,10 @@ export function registerGitQueryIpc(): void {
           ...range,
           "--date=unix",
           `--pretty=format:%H${SEP}%P${SEP}%an${SEP}%at${SEP}%s${SEP}%D`,
+          "--date-order",
           "--max-count=200",
+          `--skip=${skip}`,
+          "--",
         ]);
         return output
           .split("\n")
@@ -301,8 +295,9 @@ export function registerGitQueryIpc(): void {
             "--no-commit-id",
             "-r",
             "--root",
-            "-m",
-            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            "-z",
             "--numstat",
             hash,
           ]),
@@ -311,40 +306,23 @@ export function registerGitQueryIpc(): void {
             "--no-commit-id",
             "-r",
             "--root",
-            "-m",
-            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            "-z",
             "--name-status",
             hash,
           ]),
         ]);
         const [hashOut = "", parentsRaw = "", author = "", authorEmail = "", authorTime = "0", committer = "", committerEmail = "", committerTime = "0", subject = "", ...bodyRest] = infoRaw.split(SEP);
 
-        const stats = new Map<string, { add: number; del: number }>();
-        for (const line of numstat.split("\n")) {
-          if (!line.trim()) {
-            continue;
-          }
-          const [add = "-", del = "-", path = ""] = line.split("\t");
-          if (!path) {
-            continue;
-          }
-          stats.set(normalizeDiffPath(path), {
-            add: add === "-" ? 0 : Number(add) || 0,
-            del: del === "-" ? 0 : Number(del) || 0,
-          });
-        }
+        const stats = parseNumstat(numstat);
         const files: GitCommitFile[] = [];
-        for (const line of nameStatus.split("\n")) {
-          if (!line.trim()) {
-            continue;
-          }
-          const [status = "M", ...rest] = line.split("\t");
-          const path = normalizeDiffPath(rest.join("\t"));
-          if (!path) {
-            continue;
-          }
+        const entries = nameStatus.split("\0");
+        for (let i = 0; i + 1 < entries.length; i += 2) {
+          const path = entries[i + 1];
+          if (!path) continue;
           const stat = stats.get(path) ?? { add: 0, del: 0 };
-          files.push({ path, status: status.slice(0, 1), add: stat.add, del: stat.del });
+          files.push({ path, status: entries[i] ?? "M", ...stat });
         }
         return {
           hash: hashOut || hash,
@@ -381,7 +359,7 @@ export function registerGitQueryIpc(): void {
       try {
         const output = await git(
           workdir,
-          ["diff-tree", "--no-commit-id", "--root", "-p", "-m", "--first-parent", hash, "--", path],
+          ["--literal-pathspecs", "diff-tree", "--no-commit-id", "--root", "-p", "--diff-merges=first-parent", hash, "--", path],
           DIFF_LIMIT * 2,
         );
         return output.length > DIFF_LIMIT ? `${output.slice(0, DIFF_LIMIT)}\n… diff 已截断` : output;

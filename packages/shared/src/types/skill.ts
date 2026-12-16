@@ -92,3 +92,18 @@ export interface SkillPanelMetrics {
   outputTokens: number | null;
   cacheHitRate: number | null;
 }
+
+/** Local plugin metadata only. Commands, headers and environment stay in the desktop process. */
+export interface LocalPlugin {
+  id: string;
+  version: string;
+  name: string;
+  marketplace: string;
+  description: string;
+  revision: string;
+  codexEnabled?: boolean;
+  enabled: boolean;
+  skills: string[];
+  servers: string[];
+  hostOnly: string[];
+}

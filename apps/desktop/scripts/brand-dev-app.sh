@@ -49,6 +49,7 @@ ensure_plist_key() {
   /usr/libexec/PlistBuddy -c "Set :${key} ${value}" "$PLIST" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :${key} string ${value}" "$PLIST"
 }
+ensure_plist_key NSAppleEventsUsageDescription "选择默认浏览器标签页时，Vela 需要读取打开的标签页标题和地址。"
 ensure_plist_key NSMicrophoneUsageDescription "Vela 需要使用麦克风进行语音输入识别"
 ensure_plist_key NSSpeechRecognitionUsageDescription "Vela 需要语音识别权限将语音转为文字"
 

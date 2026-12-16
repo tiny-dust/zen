@@ -1,0 +1,36 @@
+export default {
+  "zh-CN": {
+    completed: "已完成：{action}", current: "当前：{action}", analyzing: "正在分析结果 · {action}",
+    doing: "正在{action}", preparing: "准备{action}", writing: "正在撰写回复",
+    understanding: "正在梳理需求", inspect: "正在检查失败原因", continuing: "正在整理下一步",
+    approval: "等待你审批", answer: "等待你回答", parallel: "另有 {count} 项进行中",
+    recent: "刚完成 · {action}", outcome: "{action} · {state}", exitCode: "退出码 {code}",
+    planned: "已规划 {count} 项任务", checklist: "清单 {done}/{total} 项已完成", next: "待办「{task}」", details: "查看过程",
+    lock: { terminal: "等待终端空闲", write: "等待写入权限释放", browser: "等待浏览器空闲" },
+    summarizing: "汇总圆桌意见", computer: "操作应用", services: "查看工作区服务", browser: "检查网页",
+    terminal: {
+      test: "运行测试", build: "构建项目", lint: "检查代码规范", typecheck: "检查类型",
+      git: "执行 Git 操作", docs: "读取飞书文档", search: "搜索项目文件", read: "查看文件",
+      install: "安装依赖", start: "启动服务", edit: "修改文件", other: "执行终端命令",
+      diff: "对比代码改动", status: "检查仓库状态", history: "查看提交记录", script: "运行脚本",
+      stats: "统计文本大小", environment: "检查命令是否可用", directory: "创建目录", lark: "调用飞书服务", network: "发送网络请求",
+    },
+  },
+  "en-US": {
+    completed: "Completed · {action}", current: "Now · {action}", analyzing: "Reviewing results · {action}",
+    doing: "In progress · {action}", preparing: "Preparing · {action}", writing: "Writing a reply",
+    understanding: "Reviewing the request", inspect: "Checking what went wrong", continuing: "Planning the next step",
+    approval: "Waiting for your approval", answer: "Waiting for your answer", parallel: "{count} more in progress",
+    recent: "Just finished · {action}", outcome: "{action} · {state}", exitCode: "Exit code {code}",
+    planned: "Planned {count} tasks", checklist: "Checklist · {done}/{total} done", next: "Pending · {task}", details: "Activity",
+    lock: { terminal: "Waiting for the terminal", write: "Waiting for the write lock", browser: "Waiting for the browser" },
+    summarizing: "Summarize the discussion", computer: "Use app", services: "Check workspace services", browser: "Inspect page",
+    terminal: {
+      test: "Run tests", build: "Build project", lint: "Lint code", typecheck: "Check types",
+      git: "Run Git", docs: "Read Feishu document", search: "Search project files", read: "Review files",
+      install: "Install dependencies", start: "Start service", edit: "Edit files", other: "Run terminal command",
+      diff: "Compare changes", status: "Check repository status", history: "Review commits", script: "Run script",
+      stats: "Measure text size", environment: "Locate executable", directory: "Create directory", lark: "Use Feishu", network: "Send request",
+    },
+  },
+};

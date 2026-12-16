@@ -45,12 +45,14 @@ import { startGoalReminders, shutdownGoalReminders } from "./goal-reminders";
 import { resolveWorkspaceDir } from "./sandbox";
 import { resolveSessionWorktreeRoot } from "./session-worktree";
 import { registerWorkspaceIpc } from "./workspace-ipc";
+import { pluginSkillPaths } from "./codex-plugins";
 import { registerMcpIpc, shutdownMcp } from "./mcp-ipc";
 import { registerSyncIpc } from "./config-sync";
 import { registerBrowserIpc } from "./browser/ipc";
+import { setBrowserHostWindowProvider } from "./browser/host-window";
 import {
   attachBrowserWindow,
-  getBrowserService,
+  getBrowserRegistry,
   hideAllBrowserViews,
   releaseBrowserUiBinding,
   shutdownBrowserService,
@@ -67,7 +69,7 @@ import { shutdownTerminalService } from "./terminal/service";
 import { startCliServer, stopCliServer } from "./cli-server";
 import { recordErrorReport, registerErrorReportsIpc } from "./error-reports";
 import { registerFeatureCatalogIpc } from "./feature-catalog";
-import { initZenDir, loadAgentSettings, sessionCacheDir, zenRoot } from "./zen-dir";
+import { ensureSessionCacheDir, initZenDir, loadAgentSettings, zenRoot } from "./zen-dir";
 import { migrateLegacyData } from "./startup-migration";
 import { initDeviceMemory } from "./memory";
 import { registerMemoryIpc } from "./memory-ipc";
@@ -174,7 +176,7 @@ const remote = new RemoteBridge({
     const settings = await loadAgentSettings();
     const [providers, skills, tools] = await Promise.all([
       listProviders(),
-      listSkills(settings.skillExtraPaths).catch(() => []),
+      pluginSkillPaths(settings.skillExtraPaths).then(listSkills).catch(() => []),
       enabledMcpTools().catch(() => []),
     ]);
     return {
@@ -355,7 +357,8 @@ function createWindow(): BrowserWindow {
     const url = details.url || "";
     if (/^https?:\/\//i.test(url)) {
       // 网页一律进右侧浏览器面板，不拉起系统浏览器、也不导航主窗口
-      void getBrowserService()
+      const registry = getBrowserRegistry();
+      void registry.newTab(registry.currentScope())
         .open(url)
         .catch(() => undefined);
       return { action: "deny" };
@@ -611,7 +614,7 @@ function registerIpc(): void {
       const agentSettings = await loadAgentSettings();
       return (await resolveWorkspaceDir(projectPath, agentSettings.sandboxMode)).dir;
     }
-    return sessionCacheDir(sessionId);
+    return ensureSessionCacheDir(sessionId);
   }
 
   // 公共区会话没有工作区：文件写在会话缓存目录，右侧文件面板需要同一个基准
@@ -786,7 +789,7 @@ app.whenReady().then(async () => {
   registerWorkspaceManagementIpc(isSessionBusy, broadcast);
   registerManagedServicesIpc(broadcast);
   registerGitIpc();
-  registerShellIpc();
+  registerShellIpc(() => mainWindow?.webContents);
   registerAgentIpc(broadcast, async (mode) => {
     await Promise.all([
       updateAgentProcessesPermissionMode(mode),
@@ -796,7 +799,7 @@ app.whenReady().then(async () => {
   });
   registerAgentServicesIpc(initAgentServices(broadcast));
   registerImageIpc();
-  registerMcpIpc();
+  registerMcpIpc(() => mainWindow?.webContents);
   registerCacheIpc();
   registerExpertIpc();
   // 专家团队：具名成员集合（成员引用专家 id），派活仍由主 Agent 走 spawnAgent
@@ -815,11 +818,12 @@ app.whenReady().then(async () => {
   registerErrorReportsIpc(broadcast);
   registerSyncIpc(() => mainWindow);
   registerUpdaterIpc();
+  setBrowserHostWindowProvider(() => mainWindow);
   registerBrowserIpc(broadcast);
   registerTerminalIpc(broadcast);
   registerMemoryIpc();
   // 系统能力四件套：语音输入 / TTS / OCR / CUA（probe 驱动 UI 显隐，平台不支持自动隐藏）
-  registerSystemAbilitiesIpc();
+  registerSystemAbilitiesIpc(() => mainWindow?.webContents);
   registerComputerUseIpc({
     broadcast,
     open: () => {
@@ -873,6 +877,8 @@ app.whenReady().then(async () => {
   void initUserState();
 
   app.on("activate", () => {
+    // macOS may reactivate the app while its managed services are already shutting down.
+    if (quitCleanupStarted) return;
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow();
     }

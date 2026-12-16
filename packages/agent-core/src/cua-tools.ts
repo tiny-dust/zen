@@ -60,11 +60,11 @@ export function createCuaTools(workspaceRoot: string, config: AgentSessionConfig
       toModelOutput,
     });
     if (observe) toolSet.cuaObserve = tool({
-      description: "Observe the selected app without input or changing focus. Returns accessibility text, a fresh snapshotId and screenshot where supported. Read the returned state before each action. Background capability is reported explicitly; coordinate input may require foreground use.",
+      description: "Observe the selected app without input or changing focus. Returns accessibility text, a fresh snapshotId and screenshot where supported. Read the returned state before each action. The pointer is private to this run and window.",
       inputSchema: z.object({}), execute: async () => observe(), toModelOutput,
     });
     if (act) toolSet.cuaAct = tool({
-      description: "Act only in the selected app using the latest snapshotId. Prefer elementId for semantic click/type. type with elementId replaces the control's entire value; without elementId it simulates keyboard input into the focused control. Text is limited to 16000 UTF-16 code units. x/y and drag toX/toY are window-relative DIP. key uses modifiers joined by '+'. Scroll requires direction and amount. Returns a fresh post-action state to verify the effect; do not reuse prior element ids. Background semantic actions are preferred; coordinate fallback may use foreground input.",
+      description: "Act only in the selected app using the latest snapshotId. Prefer elementId for semantic click/type. type with elementId replaces the control's entire value; without elementId it simulates keyboard input into the focused control. Text is limited to 16000 UTF-16 code units. x/y and drag toX/toY are window-relative DIP. key uses modifiers joined by '+'. Scroll requires direction and amount. Returns a fresh post-action state to verify the effect; do not reuse prior element ids. Inputs target only this app in the background. Delivery does not prove that the app accepted input. If ignored, try a semantic action or ask for manual takeover. Never use system input as a fallback.",
       inputSchema: appActionSchema,
       execute: async input => config.planReadOnly ? { ok: false, error: "计划阶段只读，不能操作桌面应用" } : act(input),
       toModelOutput,
@@ -75,7 +75,7 @@ export function createCuaTools(workspaceRoot: string, config: AgentSessionConfig
     });
     toolSet.cuaStatus = tool({
       description:
-        "Check desktop automation availability (backend: macOS CGEvent tool / Windows PowerShell / Linux xdotool).",
+        "Check desktop automation availability (backend: macOS Accessibility / Windows window messages / X11 XSendEvent).",
       inputSchema: z.object({}),
       execute: async () => cuaBridge.status(),
     });
@@ -121,7 +121,7 @@ export function createCuaTools(workspaceRoot: string, config: AgentSessionConfig
     });
     toolSet.cuaMouseClick = tool({
       description:
-        "Click inside the selected app. Defaults to left button; x/y are window-relative DIP coordinates. Prefer cuaAct with a fresh snapshotId.",
+        "Click inside the selected app. Defaults to left button. Supply window-relative DIP x/y or reuse the last virtual pointer in this window. Prefer cuaAct with a fresh snapshotId.",
       inputSchema: z.object({
         button: z.enum(["left", "right", "middle"]).optional().describe("Default left"),
         x: z.number().optional(),

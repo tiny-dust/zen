@@ -20,11 +20,9 @@ const chat = useChatStore();
 const workspaces = useWorkspaceStore();
 const workspace = computed(() => workspaces.groups.find(group => group.id === chat.sessionWorkspaceId));
 const root = computed(() => workspace.value?.path);
-// A draft has an ID before it is saved. Only its owning workspace can supply repository changes.
 const savedSession = computed(() => root.value && workspace.value?.sessions.some(item => item.id === chat.sessionId) ? chat.sessionId : "");
 const changes = useSessionChanges(toRef(chat, "sessionWorkspaceId"), savedSession, root);
 const { rows, error, notice, feedback, loading, busy } = changes;
-const fileCount = computed(() => rows.value.reduce((total, row) => total + row.files.length, 0));
 const open = ref(true);
 const section = ref<HTMLElement | null>(null);
 let returnRepositoryPath = "";
@@ -38,7 +36,7 @@ let branchRevision = 0;
 const dialogOpen = computed({ get: () => !!action.value, set: (value: boolean) => { if (!value && !busy.value) { action.value = ""; branchRevision++; } } });
 const filteredBranches = computed(() => branches.value.filter(name => name.toLowerCase().includes(filter.value.trim().toLowerCase())));
 const dialogTitle = computed(() => t(`sessionEnvironment.${action.value === "checkout" ? "chooseBranch" : action.value === "commit" ? "confirmCommit" : action.value === "push" ? "confirmPush" : "confirmHandoff"}`));
-const dialogDescription = computed(() => action.value === "checkout" ? (target.value?.executionPath ?? "") : t(`sessionEnvironment.${action.value === "commit" ? "commitHint" : action.value === "push" ? "pushHint" : "handoffHint"}`, { count: target.value?.files.length ?? 0 }));
+const dialogDescription = computed(() => action.value === "checkout" ? (target.value?.executionPath ?? "") : t(`sessionEnvironment.${action.value === "commit" ? "commitHint" : action.value === "push" ? "pushHint" : "handoffHint"}` , { count: target.value?.files.length ?? 0 }));
 watch([() => chat.sessionWorkspaceId, savedSession, root, notice], () => { action.value = ""; target.value = null; returnRepositoryPath = ""; branchRevision++; });
 
 function restoreActionFocus(event: Event) {
@@ -57,7 +55,6 @@ function openRepository(row: SessionRepositoryChange) {
     return;
   }
   feedback.value = "";
-  // Open immediately; select the execution copy rather than the shared source.
   useRightPanelStore().ensureTab("git");
   useLayoutStore().infoOpen = false;
   void git.selectRepository(row.executionPath);
@@ -104,15 +101,26 @@ async function execute(branch?: string) {
 </script>
 
 <template>
-  <section ref="section" class="flex min-w-0 flex-col" data-testid="session-changes" data-environment-section="changes">
-    <div class="flex items-center">
-      <SessionSectionHead class="min-w-0 flex-1" :icon="GitBranch" :title="t('sessionEnvironment.changes')" :count="fileCount ? t('sessionEnvironment.changesCount', { count: fileCount }) : undefined" :open="open" @toggle="open = !open" />
-      <Button variant="ghost" size="icon-xs" :aria-label="t('sessionEnvironment.refresh')" :disabled="!savedSession || loading || busy" @click="changes.refresh()"><Refresh class="size-3 text-[var(--color-dim)]" :class="loading ? 'animate-spin' : ''" /></Button>
-    </div>
-    <div v-if="open" class="mt-1 flex min-w-0 flex-col gap-1.5">
-      <p v-if="loading && !rows.length" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.loading') }}</p>
-      <p v-else-if="notice" class="m-0 px-1 text-[12px] leading-5 text-[var(--color-dim)]" role="status">{{ notice }}</p>
-      <p v-else-if="!rows.length && !error" class="m-0 pl-7 text-[12px] leading-5 text-[var(--color-dim)]">{{ t('sessionEnvironment.empty') }}</p>
+  <div ref="section" class="flex min-w-0 flex-col gap-2" data-testid="session-changes">
+    <SessionSectionHead :icon="GitBranch" :title="t('sessionEnvironment.changes')" :open="open" @toggle="open = !open">
+      <template #actions>
+        <button
+          type="button"
+          class="icon-btn"
+          :title="t('sessionEnvironment.refresh')"
+          :aria-label="t('sessionEnvironment.refresh')"
+          :disabled="!savedSession || loading || busy"
+          @click.stop="changes.refresh()"
+        >
+          <Refresh class="size-[13px]" :class="loading ? 'animate-spin' : ''" />
+        </button>
+      </template>
+    </SessionSectionHead>
+
+    <div v-if="open" class="flex min-w-0 flex-col gap-1.5">
+      <p v-if="loading && !rows.length" class="m-0 text-[11.5px] leading-[1.45] text-[var(--color-dim)]">{{ t('sessionEnvironment.loading') }}</p>
+      <p v-else-if="notice" class="m-0 text-[11.5px] leading-[1.45] text-[var(--color-dim)]" role="status">{{ notice }}</p>
+      <p v-else-if="!rows.length && !error" class="m-0 text-[11.5px] leading-[1.45] text-[var(--color-dim)]">{{ t('sessionEnvironment.empty') }}</p>
       <template v-for="row in rows" :key="`${chat.sessionId}:${row.repositoryId}:${row.executionPath}`">
         <SessionRepositoryRow :row="row" :disabled="busy" @open="openRepository(row)" @action="choose(row, $event)" />
         <p v-if="row.error" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-err)]" role="alert">{{ row.error }}</p>
@@ -120,6 +128,7 @@ async function execute(branch?: string) {
       <p v-if="error" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-err)]" role="alert">{{ error }}</p>
       <p v-if="feedback" class="m-0 px-1 text-[11px] leading-4 text-[var(--color-mut)]" role="status">{{ feedback }}</p>
     </div>
+
     <Dialog v-model:open="dialogOpen">
       <DialogContent class="max-w-sm gap-3 border-[var(--color-line)] bg-[var(--color-popover)] p-4" :show-close-button="!busy" @close-auto-focus="restoreActionFocus">
         <DialogTitle class="text-[14px] text-[var(--color-txt-strong)]">{{ dialogTitle }}</DialogTitle>
@@ -140,5 +149,22 @@ async function execute(branch?: string) {
         </div>
       </DialogContent>
     </Dialog>
-  </section>
+  </div>
 </template>
+
+<style scoped>
+.icon-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary, #96a0af);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.icon-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.045));
+  color: var(--text-primary, #e6eaf0);
+}
+</style>

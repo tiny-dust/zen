@@ -42,8 +42,8 @@ function compareHits(a: { path: string; hits: number }, b: { path: string; hits:
 
 /**
  * 按元素源码线索检索工作区源码文件：返回相对 root 的路径（最多 3 个）。
- * 匹配为不区分大小写的子串包含；命中 ≥2 的前 3 个优先，
- * 若全部只有单命中但最强线索（hints[0]：id/testid）有命中，则返回前 2 个单命中文件。
+ * 匹配独立标识符，命中 ≥2 的前 3 个优先，
+ * 若只有单命中但最强线索（hints[0]）足够具体，则返回前 2 个单命中文件。
  */
 export async function resolveElementSourceFiles(
   hints: string[],
@@ -53,7 +53,10 @@ export async function resolveElementSourceFiles(
     return [];
   }
   const normalized = [...new Set(hints.map((h) => h.trim().toLowerCase()).filter(Boolean))];
-  if (!normalized.length) {
+  // Generic action IDs such as save/cancel are used in many unrelated packages.
+  // Keep them for corroboration, but never attach files based on one short word.
+  const distinctive = (normalized[0]?.length ?? 0) >= 8 || /[-_]/.test(normalized[0] ?? "");
+  if (!normalized.length || (normalized.length === 1 && !distinctive)) {
     return [];
   }
 
@@ -79,7 +82,7 @@ export async function resolveElementSourceFiles(
           continue;
         }
         await walk(full);
-      } else if (entry.isFile() && SOURCE_EXTS.has(extname(entry.name).toLowerCase())) {
+      } else if (entry.isFile() && !/\.d\.[cm]?ts$/i.test(entry.name) && SOURCE_EXTS.has(extname(entry.name).toLowerCase())) {
         files.push(full);
       }
     }
@@ -87,7 +90,10 @@ export async function resolveElementSourceFiles(
   await walk(root);
 
   const scored: Array<{ path: string; hits: number; firstHintHit: boolean }> = [];
-  const firstHint = normalized[0] ?? "";
+  const patterns = normalized.map(hint => {
+    const literal = hint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("(?:^|[^a-z0-9_-])" + literal + "(?![a-z0-9_-])", "i");
+  });
   for (const file of files) {
     let content: string;
     try {
@@ -99,18 +105,13 @@ export async function resolveElementSourceFiles(
     } catch {
       continue;
     }
-    const lower = content.toLowerCase();
-    let hits = 0;
-    for (const hint of normalized) {
-      if (lower.includes(hint)) {
-        hits += 1;
-      }
-    }
+    const matched = patterns.map(pattern => pattern.test(content));
+    const hits = matched.filter(Boolean).length;
     if (hits > 0) {
       scored.push({
         path: relative(root, file),
         hits,
-        firstHintHit: firstHint !== "" && lower.includes(firstHint),
+        firstHintHit: distinctive && matched[0] === true,
       });
     }
   }

@@ -28,3 +28,13 @@ export interface PromptPreset {
   /** 预览区默认展示版本 */
   defaultView?: PromptViewVersion;
 }
+
+/** 设置、输入框与实际注入都使用同一版本，兼容没有提炼版的预设。 */
+export function resolvePresetVersion(preset: PromptPreset, requested?: PromptViewVersion): PromptViewVersion {
+  const options = [requested, preset.defaultView, "distilled", "zh", "en"] as const;
+  return options.find((version) => version && typeof preset.versions?.[version] === "string" && preset.versions[version]) ?? "distilled";
+}
+
+export function promptVersionKey(presetId: string, version: PromptViewVersion): string {
+  return `${presetId}:${version}`;
+}

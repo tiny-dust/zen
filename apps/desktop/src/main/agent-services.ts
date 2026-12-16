@@ -1,31 +1,28 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { promisify } from "node:util";
 
 import type { ServicesAgentBridge } from "@vela/agent-core";
-import { parseGroupPids, terminateAgentCommands } from "@vela/tools-terminal";
 import type { AgentServiceInfo } from "@vela/shared";
+import { serviceMembers, serviceSnapshot, signalServiceMembers, type ServiceOwner } from "./agent-service-processes";
 
-const execFileAsync = promisify(execFile);
+export { parseGroupPids } from "@vela/tools-terminal";
+export { parseWindowsDescendantPids } from "./agent-service-processes";
 
-interface TrackedService {
+type StopResult = { ok: boolean; error?: string };
+interface TrackedService extends ServiceOwner {
   id: string;
   sessionId: string;
+  toolCallId?: string;
   command: string;
-  /** 友好展示名（信息面板只显示它，完整命令在悬停/右栏查看） */
   label: string;
   cwd: string;
-  startedAt: number;
-  /** 启动 shell 的 pid（POSIX 上也是进程组 id；Windows 上用于后代链查询） */
-  pgid: number;
-  /** settle 检出的存活进程；list 时刷新，空数组表示尚未 settle */
-  pids: number[];
-  /** 终端输出尾部（runTerminal 的 outputTail 累计，仅保留尾部限量） */
   output: string;
+  stopping?: boolean;
+  timedOut?: boolean;
 }
 
 /** 输出保留上限（字符）：够看启动日志与最近报错，不撑爆 IPC 载荷 */
 const OUTPUT_TAIL_LIMIT = 8000;
+const STOP_WAIT_MS = 2000;
 
 /**
  * 从命令提炼展示名：去掉 `cd ... &&` / 环境变量前缀，丢弃参数里以 - 开头的项，
@@ -39,47 +36,6 @@ export function serviceLabel(command: string): string {
   const meaningful = tokens.filter((token, index) => index === 0 || !token.startsWith("-"));
   const label = meaningful.slice(0, 3).join(" ");
   return label || command.trim().slice(0, 40);
-}
-
-export { parseGroupPids } from "@vela/tools-terminal";
-
-/** Windows CIM 快照：从启动 shell 和已知存活后代沿 ParentProcessId 追踪。 */
-export function parseWindowsDescendantPids(
-  stdout: string,
-  shellPid: number,
-  knownPids: number[] = [],
-): number[] {
-  const value: unknown = JSON.parse(stdout.replace(/^\uFEFF/, ""));
-  if (!Array.isArray(value)) {
-    throw new Error("Invalid CIM process list");
-  }
-  const children = new Map<number, number[]>();
-  const livePids = new Set<number>();
-  for (const item of value) {
-    if (!item || typeof item !== "object" || !("ProcessId" in item) || !("ParentProcessId" in item)
-      || !Number.isSafeInteger(item.ProcessId) || item.ProcessId <= 0
-      || !Number.isSafeInteger(item.ParentProcessId) || item.ParentProcessId < 0) {
-      throw new Error("Invalid CIM process entry");
-    }
-    const siblings = children.get(item.ParentProcessId) ?? [];
-    siblings.push(item.ProcessId);
-    children.set(item.ParentProcessId, siblings);
-    livePids.add(item.ProcessId);
-  }
-  const queue = [shellPid, ...knownPids.filter((pid) => livePids.has(pid) && pid !== shellPid)];
-  const visited = new Set(queue);
-  for (let i = 0; i < queue.length; i++) {
-    const parent = queue[i]!;
-    for (const child of children.get(parent) ?? []) {
-      if (visited.has(child)) {
-        continue;
-      }
-      visited.add(child);
-      queue.push(child);
-    }
-  }
-  // 已知子进程的父进程可能已退出，CIM 仍保留其 ParentProcessId；保留这些子进程。
-  return [...new Set(queue.slice(1))].filter((pid) => livePids.has(pid));
 }
 
 /**
@@ -105,183 +61,147 @@ export class AgentServicesRegistry {
     };
   }
 
-  track(request: { sessionId: string; command: string; cwd: string; pid: number }): void {
-    if (!Number.isInteger(request.pid) || request.pid <= 0) {
-      return;
-    }
+  track(request: Parameters<ServicesAgentBridge["track"]>[0]): void {
+    if (!Number.isSafeInteger(request.pid) || request.pid <= 1 || request.pid === process.pid) return;
+    const registeredAt = Date.now();
     this.entries.set(request.pid, {
       id: randomUUID(),
       sessionId: request.sessionId,
+      toolCallId: request.toolCallId,
       command: request.command,
       label: serviceLabel(request.command),
       cwd: request.cwd,
-      startedAt: Date.now(),
+      startedAt: request.startedAt ?? registeredAt,
+      registeredAt,
       pgid: request.pid,
-      pids: [],
+      members: new Map(),
       output: "",
     });
   }
 
-  /**
-   * 终端输出尾部更新（agent-runner 从 runTerminal 的 tool_progress.outputTail 转发）：
-   * 归到该会话最近登记的服务条目；节流 500ms 推送，避免高频流刷爆 IPC。
-   */
+  /** 终端输出尾部更新，节流 500ms 推送，避免高频流刷爆 IPC。 */
   appendOutput(sessionId: string, tail: string): void {
-    if (!sessionId || !tail) {
-      return;
-    }
+    if (!sessionId || !tail) return;
     let target: TrackedService | null = null;
     for (const entry of this.entries.values()) {
-      if (entry.sessionId !== sessionId) {
-        continue;
-      }
-      if (!target || entry.startedAt >= target.startedAt) {
-        target = entry;
-      }
+      if (entry.sessionId !== sessionId || entry.settledAt !== undefined) continue;
+      if (!target || entry.startedAt >= target.startedAt) target = entry;
     }
-    if (!target) {
-      return;
-    }
+    if (!target) return;
     target.output = tail.slice(-OUTPUT_TAIL_LIMIT);
     const now = Date.now();
-    if (now - this.lastOutputEmitAt < 500) {
-      return;
-    }
+    if (now - this.lastOutputEmitAt < 500) return;
     this.lastOutputEmitAt = now;
     this.emit();
   }
 
-  /** runTerminal 结束：进程组仍有存活者（不含已死的 shell）→ 收集为长驻服务 */
+  /** shell 退出后，从进程组或 Windows 父子链补查仍在运行的服务。 */
   async settle(pid: number): Promise<void> {
     const entry = this.entries.get(pid);
-    if (!entry) {
-      return;
-    }
-    const survivors = (await this.detectGroupPids(pid)).filter((item) => item !== pid);
-    if (!survivors.length) {
-      this.entries.delete(pid);
-      return;
-    }
-    entry.pids = survivors;
-    this.emit();
+    if (!entry) return;
+    entry.settledAt ??= Date.now();
+    if (!entry.stopping) await this.refresh([entry]);
   }
 
-  /** 刷新存活状态并返回当前长驻服务清单（只含已 settle 且仍有存活进程的条目） */
   async list(): Promise<AgentServiceInfo[]> {
     await this.refresh();
     return this.infos();
   }
 
-  /** 关闭服务：POSIX 终止进程组；Windows 终止已跟踪的后代进程树。 */
-  async kill(id: string): Promise<{ ok: boolean; error?: string }> {
-    const entry = Array.from(this.entries.values()).find((item) => item.id === id);
-    if (!entry) {
-      return { ok: false, error: "service not found" };
-    }
-    await this.killGroup(entry);
-    this.entries.delete(entry.pgid);
-    this.emit();
-    return { ok: true };
+  async kill(id: string, force = false): Promise<StopResult> {
+    const entry = [...this.entries.values()].find(item => item.id === id);
+    return entry ? this.stop([entry], force) : { ok: false, error: "service not found" };
   }
 
-  /** 应用退出：清掉所有登记的服务，避免 Zen 退出后继续运行。 */
+  /** 工具事件没有 PID。只按精确归属查登记表，覆盖 shell 执行中和交接后的服务。 */
+  async killProcess(sessionId: string, toolCallId: string, force = false): Promise<StopResult> {
+    const matches = [...this.entries.values()].filter(item => item.sessionId === sessionId && item.toolCallId === toolCallId);
+    if (!toolCallId || matches.length !== 1) return { ok: false, error: "无法确认该终端进程的归属或进程尚未启动" };
+    return this.stop(matches, force);
+  }
+
+  /** 应用退出也共享一次前后快照，不对已退出的 shell 或历史 PID 盲发信号。 */
   async shutdown(): Promise<void> {
     this.stopSweep();
-    const roots = [...this.entries.values()].flatMap((entry) =>
-      process.platform === "win32" ? [entry.pgid, ...entry.pids] : [entry.pgid]);
-    // 全部服务共享一次5秒预算与进程快照；只有确认停止后才丢弃登记信息。
-    await terminateAgentCommands(roots);
-    this.entries.clear();
+    const result = await this.stop([...this.entries.values()], false);
+    this.stopSweep();
+    if (!result.ok) throw new Error(result.error);
   }
 
-  private async detectGroupPids(pgid: number, knownPids: number[] = []): Promise<number[]> {
-    if (process.platform === "win32") {
-      try {
-        // Windows 不保留 POSIX 进程组；CIM 的 ParentProcessId 在父进程退出后仍可追溯。
-        const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-          "ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId) -Compress"],
-        { timeout: 5000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
-        return parseWindowsDescendantPids(stdout, pgid, knownPids);
-      } catch {
-        return [];
-      }
+  private async stop(entries: TrackedService[], force: boolean): Promise<StopResult> {
+    if (!entries.length) return { ok: true };
+    if (entries.some(entry => entry.stopping)) return { ok: false, error: "正在停止，请稍后重试" };
+    if (force && entries.some(entry => !entry.timedOut)) return { ok: false, error: "请先尝试正常停止" };
+    for (const entry of entries) {
+      entry.stopping = true;
+      entry.timedOut = false;
     }
     try {
-      const { stdout } = await execFileAsync("ps", ["-axo", "pid=,pgid=,stat="]);
-      return parseGroupPids(stdout, pgid);
-    } catch {
-      return [];
-    }
-  }
-
-  private async killWindowsDescendants(entry: TrackedService): Promise<void> {
-    const pids = await this.detectGroupPids(entry.pgid, entry.pids);
-    for (const pid of pids) {
-      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"]).catch(() => undefined);
-    }
-  }
-
-  private async killGroup(entry: TrackedService): Promise<void> {
-    if (process.platform === "win32") {
-      await this.killWindowsDescendants(entry);
-      return;
-    }
-    const pgid = entry.pgid;
-    try {
-      process.kill(-pgid, "SIGTERM");
-    } catch {
-      // 组已不存在
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    try {
-      const { stdout } = await execFileAsync("ps", ["-axo", "pid=,pgid=,stat="]);
-      const remaining = parseGroupPids(stdout, pgid);
-      for (const pid of remaining) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // 已退出
+      const probe = async () => {
+        const snapshot = await serviceSnapshot();
+        const pids = new Set<number>();
+        for (const entry of entries) {
+          if (this.entries.get(entry.pgid) !== entry) throw new Error("进程登记已变更");
+          entry.members = serviceMembers(entry, snapshot);
+          for (const pid of entry.members.keys()) pids.add(pid);
+        }
+        return [...pids];
+      };
+      const targets = await probe();
+      if (targets.length) {
+        await signalServiceMembers(targets, force);
+        const deadline = Date.now() + STOP_WAIT_MS;
+        while ((await probe()).length) {
+          if (Date.now() >= deadline) {
+            for (const entry of entries) entry.timedOut = !force && entry.members.size > 0;
+            return { ok: false, error: force ? "强制结束后仍有存活进程" : "[stop-timeout] 进程未正常退出，请确认是否强制结束" };
+          }
+          await new Promise(resolve => setTimeout(resolve, 200));
         }
       }
+      for (const entry of entries) this.entries.delete(entry.pgid);
+      return { ok: true };
     } catch {
-      // ps 失败时组多半已消失
-    }
-  }
-
-  /** 刷新各条目存活进程；无存活者 → 移除；有变化 → 推送 */
-  private async refresh(): Promise<void> {
-    let changed = false;
-    for (const [pgid, entry] of Array.from(this.entries)) {
-      if (!entry.pids.length) {
-        continue;
-      }
-      const pids = (await this.detectGroupPids(pgid, entry.pids)).filter((item) => item !== pgid);
-      if (pids.length) {
-        if (pids.length !== entry.pids.length || pids.some((pid, index) => pid !== entry.pids[index])) {
-          entry.pids = pids;
-          changed = true;
-        }
-      } else {
-        this.entries.delete(pgid);
-        changed = true;
-      }
-    }
-    if (changed) {
+      return { ok: false, error: "无法核实进程归属或确认退出，请刷新后重试" };
+    } finally {
+      for (const entry of entries) entry.stopping = false;
       this.emit();
     }
   }
 
+  /** 探测失败保留登记并在下次补查，不能把空输出或权限故障当成进程已结束。 */
+  private async refresh(entries = [...this.entries.values()].filter(entry => entry.settledAt !== undefined && !entry.stopping)): Promise<void> {
+    if (!entries.length) return;
+    const snapshot = await serviceSnapshot().catch(() => null);
+    let changed = false;
+    for (const entry of entries) {
+      if (this.entries.get(entry.pgid) !== entry || entry.stopping) continue;
+      const before = entry.members;
+      try {
+        if (!snapshot) continue;
+        entry.members = serviceMembers(entry, snapshot);
+        if (!entry.members.size) this.entries.delete(entry.pgid);
+        if (before.size !== entry.members.size || [...before.keys()].some(pid => !entry.members.has(pid))) changed = true;
+      } catch {
+        // An uncertain process identity cannot be adopted or signalled.
+      }
+    }
+    if (changed) this.emit();
+    else if (this.entries.size) this.startSweep();
+  }
+
   private infos(): AgentServiceInfo[] {
     return Array.from(this.entries.values())
-      .filter((entry) => entry.pids.length > 0)
+      .filter(entry => entry.settledAt !== undefined && entry.members.size > 0)
       .map((entry) => ({
         id: entry.id,
         sessionId: entry.sessionId,
+        toolCallId: entry.toolCallId,
         command: entry.command,
         label: entry.label,
         cwd: entry.cwd,
         startedAt: entry.startedAt,
-        pids: [...entry.pids],
+        pids: [...entry.members.keys()],
         output: entry.output || undefined,
       }));
   }
@@ -297,9 +217,7 @@ export class AgentServicesRegistry {
 
   /** 服务存活期间周期清扫：服务自行退出后从面板消失 */
   private startSweep(): void {
-    if (this.sweepTimer) {
-      return;
-    }
+    if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => {
       void this.refresh();
     }, 15_000);

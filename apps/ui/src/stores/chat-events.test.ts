@@ -277,6 +277,28 @@ describe("createChatEventGateway plan_draft", () => {
 });
 
 describe("createChatEventGateway phase_start", () => {
+  it("按阶段记录规划用时，不提前结束整轮或复用规划的开始时间", () => {
+    const ctx = contextOf();
+    ctx.onRunFinished = vi.fn();
+    const gateway = createChatEventGateway(ctx);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      gateway.handleStreamEvent({ type: "phase_start", sessionId: "s1", phase: "plan" });
+      gateway.handleStreamEvent({ type: "step_start", sessionId: "s1", step: 1 });
+      gateway.handleStreamEvent({ type: "delta", sessionId: "s1", text: "计划" });
+      now.mockReturnValue(4000);
+      gateway.handleStreamEvent({ type: "phase_start", sessionId: "s1", phase: "act" });
+      now.mockReturnValue(4500);
+      gateway.handleStreamEvent({ type: "step_start", sessionId: "s1", step: 1 });
+      expect(ctx.messages.value[0]!.meta?.run).toMatchObject({ startedAt: 1000, endedAt: 4000, reason: "stop" });
+      expect(ctx.messages.value[1]!.meta?.run).toMatchObject({ startedAt: 4500 });
+      expect(ctx.messages.value[1]!.meta?.run).not.toHaveProperty("endedAt");
+      expect(ctx.onRunFinished).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("进入执行段时断开气泡，工具事件另起消息", () => {
     const ctx = contextOf();
     const gateway = createChatEventGateway(ctx);

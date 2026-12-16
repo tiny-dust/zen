@@ -46,6 +46,7 @@ vi.mock("./workspace-db", () => ({
 import { listRepoWorktrees, removeWorktree } from "./git-worktrees";
 import { registerGitQueryIpc } from "./git-ipc-query";
 import { registerGitWriteIpc } from "./git-ipc-write";
+import { getWorkspaceCoordinator } from "./workspace-control";
 import { findSessionIdByWorktreePath } from "./session-worktree";
 
 import type { RepoWorktree, WorktreeListResult } from "@vela/shared";
@@ -276,7 +277,7 @@ describe("删除工作树", () => {
     expect((await stat(locked)).isDirectory()).toBe(true);
   });
 
-  it("Zen 绑定的工作树委托现有移除逻辑并清理绑定记录", async () => {
+  it("面板不得移除会话绑定的工作树，仍可通过会话流程移除并清理绑定", async () => {
     const sessionId = "session-one";
     sessions.add(sessionId);
     const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 20);
@@ -292,11 +293,92 @@ describe("删除工作树", () => {
       .run(sessionId, repo, repo, zenPath, "zen/session-one", Date.now());
 
     expect((await findByPath(zenPath))?.sessionId).toBe(sessionId);
+    await expect(invoke("git:worktree-remove", repo, zenPath)).resolves.toMatchObject({
+      ok: false, error: expect.stringContaining("会话"),
+    });
     expect(findSessionIdByWorktreePath(zenPath)).toBe(sessionId);
+    expect((await stat(zenPath)).isDirectory()).toBe(true);
 
-    await expect(removeWorktree(repo, zenPath)).resolves.toEqual({ ok: true });
+    const { removeSessionWorktree } = await import("./session-worktree");
+    await removeSessionWorktree(sessionId);
     await expect(stat(zenPath)).rejects.toBeTruthy();
     expect(conn.prepare("SELECT COUNT(*) AS n FROM session_worktrees").get()).toMatchObject({ n: 0 });
+  });
+});
+
+describe("工作树写入 IPC", () => {
+  it("原仓有会话、修改和服务时只锁定目标工作树，且不释放原仓占用", async () => {
+    const linked = join(base, "linked");
+    addWorktree(linked, "feat/remove");
+    const coordinator = getWorkspaceCoordinator();
+    const token = await coordinator.begin({ ownerId: "repo-session", workspaceRoot: repo, paths: [repo] });
+    try {
+      await writeFile(join(repo, "readme.txt"), "session changes");
+      await coordinator.pinCheckout(repo, "repo-service");
+      await expect(invoke("git:worktree-remove", repo, `${linked}/../linked`)).resolves.toEqual({ ok: true });
+      expect(coordinator.hasActiveOperationsAt(repo)).toBe(true);
+      expect(await findByPath(linked)).toBeUndefined();
+      expect(runGit(repo, "status", "--porcelain")).toContain("readme.txt");
+    } finally {
+      coordinator.unpinCheckout(repo, "repo-service");
+      await coordinator.finish(token, true);
+    }
+  });
+
+  it("目标工作树会话或服务占用返回结构化错误，不移除登记", async () => {
+    const linked = join(base, "busy");
+    addWorktree(linked, "feat/busy");
+    const coordinator = getWorkspaceCoordinator();
+    const token = await coordinator.begin({ ownerId: "target-session", workspaceRoot: linked, paths: [linked] });
+    try {
+      await expect(invoke("git:worktree-remove", repo, `${linked}/.`)).resolves.toMatchObject({
+        ok: false, error: expect.stringContaining("target-session"),
+      });
+    } finally {
+      await coordinator.finish(token, true);
+    }
+    await coordinator.pinCheckout(linked, "target-service");
+    try {
+      await expect(invoke("git:worktree-remove", repo, linked)).resolves.toMatchObject({
+        ok: false, error: expect.stringContaining("target-service"),
+      });
+    } finally {
+      coordinator.unpinCheckout(linked, "target-service");
+    }
+    expect(await findByPath(linked)).toMatchObject({ missing: false });
+  });
+
+  it("仅清理指定缺失工作树，保留其他缺失登记", async () => {
+    const target = join(base, "missing"), other = join(base, "other");
+    addWorktree(target, "feat/missing");
+    addWorktree(other, "feat/other");
+    await rm(target, { recursive: true });
+    await rm(other, { recursive: true });
+    await expect(invoke("git:worktree-remove", repo, target)).resolves.toEqual({ ok: true, pruned: true });
+    expect(await findByPath(target)).toBeUndefined();
+    expect(await findByPath(other)).toMatchObject({ missing: true });
+  });
+
+  it("从选定工作树的 HEAD 创建分支，安全目录与分支名无关，不切换原工作树", async () => {
+    const linked = join(base, "selected");
+    addWorktree(linked, "feat/selected");
+    runGit(linked, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "selected");
+    await writeFile(join(linked, "local.txt"), "keep");
+    const result = await invoke<{ ok: boolean; path: string }>("git:worktree-create", linked, "feat/panel");
+    expect(result.ok).toBe(true);
+    expect(result.path).toMatch(new RegExp("panel-[a-f0-9-]+$"));
+    expect(resolve(result.path, "..")).toBe(worktreesRoot);
+    expect(await findByPath(result.path)).toMatchObject({ branch: "feat/panel", head: runGit(linked, "rev-parse", "HEAD") });
+    expect(runGit(linked, "branch", "--show-current")).toBe("feat/selected");
+    expect(runGit(linked, "status", "--porcelain")).toContain("local.txt");
+    expect(runGit(result.path, "status", "--porcelain")).toBe("");
+  });
+
+  it("拒绝非法、已存在的分支，不新增工作树", async () => {
+    for (const branch of [undefined, 12, "", "-bad", "../escape", "@{-1}", "main"]) {
+      await expect(invoke("git:worktree-create", repo, branch)).resolves.toMatchObject({ ok: false, error: expect.any(String) });
+    }
+    expect(await worktreesOf()).toHaveLength(1);
   });
 });
 

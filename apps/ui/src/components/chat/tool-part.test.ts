@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import { toolDisplay, toolStateLabel, toolStatusLine } from "@/components/chat/tool-part";
 
 describe("toolDisplay", () => {
+  it("圆桌工具在阶段、执行详情与轨迹中均有明确名称", () => {
+    expect(toolDisplay("createTeam", {}).label).toBe("组建讨论团队");
+    expect(toolDisplay("listTeams", {}).label).toBe("查看讨论团队");
+    expect(toolDisplay("discuss", {}).label).toBe("进行圆桌讨论");
+  });
+
   it("浏览器工具映射为中文 label", () => {
     expect(toolDisplay("browserStatus", {})).toMatchObject({ label: "查看浏览器状态" });
     expect(toolDisplay("browserSnapshot", {})).toMatchObject({ label: "截取页面结构" });

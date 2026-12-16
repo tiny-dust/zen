@@ -10,6 +10,8 @@ function project(pluginId: string, name: string, command: string, script = "") {
 it.each([
   ["vite", "dev", "npm run dev", "vite", "npm run dev -- --port 5200"],
   ["vue-vite", "dev", "pnpm run dev", "vite --host ::1", "pnpm run dev --port 5200"],
+  ["vue-vite", "dev", "npm run dev", "vp dev", "npm run dev -- --port 5200"],
+  ["vue-vite", "dev", "npm run dev", "vp build", null],
   ["nuxt", "dev", "yarn run dev", "nuxi dev", "yarn run dev --port 5200"],
   ["vite", "preview", "bun run preview", "vite preview", "bun run preview --port 5200"],
   ["spring-maven", "spring-boot:run", "mvn spring-boot:run", "", "mvn spring-boot:run -Dspring-boot.run.arguments=--server.port=5200"],

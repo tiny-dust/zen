@@ -211,30 +211,77 @@ describe("workspace management in the right panel", () => {
     expect(panel.workspaceTargetId).toBe("workspace-A");
     expect(useLayoutStore().rightCollapsed).toBe(false);
   });
-  it("keeps an open management panel on the newly selected workspace", () => {
+  it("does not carry a management tab, targets, layout or a late file reveal into another workspace", () => {
     const panel = useRightPanelStore();
-    panel.bindWorkspaceScope("workspace-A");
-    panel.openWorkspace("workspace-A");
+    const layout = useLayoutStore();
+    panel.bindWorkspaceScope("A", "one");
+    panel.revealFile("/A/file.ts");
+    panel.openSkill("A skill", "/A/skill");
+    panel.openDiscussion({ sessionId: "one", discussionId: "boardA" });
+    panel.openWorkspace("A");
+    layout.setRightWidth(373);
+    layout.toggleRight();
 
-    panel.bindWorkspaceScope("workspace-B");
-    expect(panel.activeTab?.kind).toBe("workspace");
-    expect(panel.workspaceTargetId).toBe("workspace-B");
-    expect(panel.tabs.filter((tab) => tab.kind === "workspace")).toHaveLength(1);
+    panel.bindWorkspaceScope("B", "two");
+    expect(panel.tabs.map(tab => tab.id)).toEqual(["files"]);
+    expect(panel.workspaceTargetId).toBe("");
+    expect(panel.pendingReveal).toBe("");
+    expect(panel.skillPreview).toBeNull();
+    expect(panel.discussionTarget).toBeNull();
+    expect(layout.rightCollapsed).toBe(false);
+    expect(layout.rightWidth).toBe(480);
+    panel.openWorkspace("B");
+    panel.ensureTab("git");
 
-    panel.bindWorkspaceScope("workspace-A");
-    expect(panel.activeTab?.kind).toBe("workspace");
-    expect(panel.workspaceTargetId).toBe("workspace-A");
-    expect(panel.tabs.filter((tab) => tab.kind === "workspace")).toHaveLength(1);
+    panel.bindWorkspaceScope("A", "one");
+    expect(panel.activeId).toBe("workspace");
+    expect(panel.workspaceTargetId).toBe("A");
+    expect(panel.pendingReveal).toBe("/A/file.ts");
+    expect(panel.skillPreview).toEqual({ name: "A skill", dir: "/A/skill" });
+    expect(panel.discussionTarget?.discussionId).toBe("boardA");
+    expect(layout.rightCollapsed).toBe(true);
+    expect(layout.rightWidth).toBe(373);
+    panel.bindWorkspaceScope("B", "two");
+    expect(panel.activeId).toBe("git");
+    expect(panel.workspaceTargetId).toBe("B");
   });
 
-  it("restores the management target with its workspace tab bucket", () => {
+  it("keeps temporary trace sizing and narrow info popups out of the next workspace", () => {
     const panel = useRightPanelStore();
-    panel.bindWorkspaceScope("workspace-A"); panel.openWorkspace("workspace-A");
-    panel.bindWorkspaceScope("workspace-B");
-    expect(panel.workspaceTargetId).toBe("workspace-B");
-    expect(panel.hasKind("workspace")).toBe(true);
-    panel.bindWorkspaceScope("workspace-A");
-    expect(panel.workspaceTargetId).toBe("workspace-A");
-    expect(panel.activeTab?.kind).toBe("workspace");
+    const layout = useLayoutStore();
+    panel.bindWorkspaceScope("A");
+    layout.setRightWidth(359);
+    layout.enterTraceFocus();
+    layout.infoOpen = true;
+    expect(layout.sessionOpen).toBe(false);
+    panel.bindWorkspaceScope("B");
+    expect(layout.sessionOpen).toBe(true);
+    expect(layout.infoOpen).toBe(false);
+    layout.sessionOpen = false;
+    panel.bindWorkspaceScope("A");
+    expect(layout.sessionOpen).toBe(true);
+    expect(layout.rightWidth).toBe(359);
+    panel.bindWorkspaceScope("B");
+    expect(layout.sessionOpen).toBe(false);
+  });
+
+  it("restores side conversations only for their workspace and parent session even while collapsed", () => {
+    const panel = useRightPanelStore();
+    panel.bindWorkspaceScope("A", "one");
+    panel.ensureSideChat({ id: "a", title: "A" });
+    useLayoutStore().toggleRight();
+    panel.bindWorkspaceScope("B", "one");
+    expect(panel.sideChatTabIds).toEqual([]);
+    panel.ensureSideChat({ id: "b", title: "B" });
+    panel.bindWorkspaceScope("A", "two");
+    expect(panel.sideChatTabIds).toEqual([]);
+    panel.bindWorkspaceScope("A", "one");
+    expect(panel.sideChatTabIds).toEqual(["side-chat:a"]);
+    expect(panel.activeId).toBe("side-chat:a");
+    panel.bindWorkspaceScope("", "three");
+    expect(panel.workspaceScope).toBe("common");
+    expect(panel.sideChatTabIds).toEqual([]);
+    panel.bindWorkspaceScope("B", "one");
+    expect(panel.activeId).toBe("side-chat:b");
   });
 });

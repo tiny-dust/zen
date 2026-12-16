@@ -1,6 +1,14 @@
 import { ipcRenderer } from "electron";
 
 export const skillsApi = {
+  plugins: {
+    list() {
+      return ipcRenderer.invoke("plugins:list");
+    },
+    setEnabled(id: string, revision: string, enabled: boolean) {
+      return ipcRenderer.invoke("plugins:set-enabled", id, revision, enabled);
+    },
+  },
   skills: {
     marketSearch(query: string) {
       return ipcRenderer.invoke("skills:market-search", query);

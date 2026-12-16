@@ -34,6 +34,9 @@ vi.mock("electron", () => {
       );
       return this;
     }
+    removeListener(event: string, cb: (...args: unknown[]) => void) {
+      return this.off(event, cb);
+    }
     emit(event: string, ...args: unknown[]) {
       for (const cb of [...(this.listeners.get(event) ?? [])]) {
         cb(...args);
@@ -43,7 +46,8 @@ vi.mock("electron", () => {
   }
 
   class MockContents extends Emitter {
-    id = 1;
+    id = shared.views.length + 1;
+    mainFrame = { executeJavaScript: vi.fn(async () => true) };
     url = "about:blank";
     destroyed = false;
     session = new Emitter();
@@ -90,7 +94,7 @@ vi.mock("electron", () => {
     visible = false;
     bounds: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
-    constructor() {
+    constructor(readonly options: { webPreferences: { partition: string } }) {
       shared.views.push(this);
     }
     setBounds(bounds: Rect) {
@@ -182,7 +186,7 @@ vi.mock("../error-reports", () => ({
   registerErrorReportsIpc: () => undefined,
 }));
 vi.mock("./password-capture", () => ({ installPasswordCapture: () => undefined }));
-vi.mock("./passwords", () => ({ listStoredPasswords: () => [], revealPassword: async () => null }));
+vi.mock("./passwords", () => ({ listStoredPasswords: vi.fn(() => []), revealPassword: vi.fn(async () => null) }));
 vi.mock("../cache-ipc", () => ({ screenshotCacheDir: () => "/tmp/zen-test-shots" }));
 vi.mock("../zen-dir", () => ({
   loadBrowserSettings: async () => ({
@@ -218,9 +222,10 @@ interface StateProbe {
 }
 
 interface ViewProbe {
+  options: { webPreferences: { partition: string } };
   visible: boolean;
   bounds: Rect;
-  webContents: { destroyed: boolean; emit(event: string, ...args: unknown[]): boolean };
+  webContents: { url: string; mainFrame: { executeJavaScript: () => Promise<boolean> }; destroyed: boolean; emit(event: string, ...args: unknown[]): boolean };
   getVisible(): boolean;
 }
 
@@ -260,7 +265,145 @@ beforeEach(() => {
   shutdownBrowserService();
 });
 
+describe("多标签浏览器", () => {
+  it("点击结果通过隔离世界送达一次，停止或导航后迟到的拾取结果丢弃", async () => {
+    const registry = getBrowserRegistry();
+    const tab = registry.bindScope("ws-a");
+    const view = await startVisible(tab, new BrowserWindow({ width: 1440, height: 900 }));
+    const listener = vi.fn();
+    tab.onElementPicked(listener);
+    let resolve!: (value: string) => void;
+    const execute = vi.fn(async (world: number, [{ code }]: [{ code: string }]) => {
+      expect(world).toBeGreaterThan(999);
+      if (code === "window.__velaPickResult") {
+        return new Promise<string>(done => { resolve = done; });
+      }
+      return "started";
+    });
+    Object.assign(view.webContents, { executeJavaScriptInIsolatedWorld: execute });
+    try {
+      expect(await tab.startElementPick()).toEqual({ ok: true });
+      expect(tab.getStatus().picking).toBe(true);
+      expect(execute.mock.calls[0]?.[1][0].code).toContain("window.velaElementPicked = resolve");
+      resolve(JSON.stringify({ selector: "#save" }));
+      await vi.waitFor(() => expect(listener).toHaveBeenCalledWith({ selector: "#save" }));
+      expect(tab.getStatus().picking).toBe(false);
+      for (const stop of ["manual", "navigation", "tab", "workspace"]) {
+        await tab.startElementPick();
+        if (stop === "manual") await tab.stopElementPick();
+        else if (stop === "tab") registry.newTab("ws-a");
+        else if (stop === "workspace") registry.bindScope("ws-b");
+        else view.webContents.emit("did-start-navigation", { isMainFrame: true, url: "https://example.test/" });
+        resolve(JSON.stringify({ selector: "#stale" }));
+        await vi.waitFor(() => expect(tab.getStatus().picking).toBe(false));
+        registry.selectTab("ws-a", tab.tabId);
+      }
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      registry.disposeAll();
+    }
+  });
+
+  it("手动和自动填充只读当前工作区，切换标签后即使解密完成也不会填入旧页面", async () => {
+    const vault = await import("./passwords");
+    const registry = getBrowserRegistry();
+    const tab = registry.bindScope("ws-a");
+    const host = new BrowserWindow({ width: 1440, height: 900 });
+    const view = await startVisible(tab, host);
+    const entry = { id: "a", title: "test", username: "test", origin: "https://example.test", createdAt: 1 };
+    view.webContents.url = entry.origin + "/";
+    const list = vi.mocked(vault.listStoredPasswords).mockReturnValue([entry]);
+    const reveal = vi.mocked(vault.revealPassword).mockResolvedValue("dummy");
+    try {
+      tab.setVisible(false);
+      const fill = tab.fillPassword(entry.id);
+      registry.newTab("ws-a");
+      expect(await fill).toMatchObject({ ok: false });
+      expect(view.webContents.mainFrame.executeJavaScript).not.toHaveBeenCalled();
+      expect(list).toHaveBeenCalledWith("ws-a");
+      expect(reveal).toHaveBeenCalledWith(entry.id, "ws-a");
+      registry.selectTab("ws-a", tab.tabId);
+      tab.setVisible(true);
+      await vi.waitFor(() => expect(view.webContents.mainFrame.executeJavaScript).toHaveBeenCalledOnce());
+      expect(reveal).toHaveBeenCalledTimes(2);
+      registry.bindScope("ws-b");
+      expect(await tab.fillPassword(entry.id)).toMatchObject({ ok: false });
+      expect(reveal).toHaveBeenCalledTimes(2);
+    } finally {
+      registry.disposeAll();
+      list.mockReset();
+      reveal.mockReset();
+    }
+  });
+
+  it("独立 WebContents，工作区内共享站点数据，后台标签保留页面，关闭只销毁目标页", async () => {
+    const registry = getBrowserRegistry();
+    const first = registry.bindScope("ws-a");
+    const host = new BrowserWindow({ width: 1440, height: 900 });
+    const a = await startVisible(first, host);
+    const bridge = createScopeBrowserBridge("ws-a");
+    const second = registry.newTab("ws-a");
+    const b = await startVisible(second, host);
+    expect(a.webContents).not.toBe(b.webContents);
+    expect(a.options.webPreferences.partition).toBeTruthy();
+    expect(a.options.webPreferences.partition).toBe(b.options.webPreferences.partition);
+    expect(a.getVisible()).toBe(false);
+    expect(a.webContents.destroyed).toBe(false);
+    expect((await bridge.status()).pageId).toBe(second.getStatus().pageId);
+    const third = registry.bindScope("ws-b");
+    const c = await startVisible(third, host);
+    expect(c.options.webPreferences.partition).not.toBe(b.options.webPreferences.partition);
+    expect(b.getVisible()).toBe(false);
+    expect(registry.statusFor("ws-b").tabs).toEqual([third.tabSummary()]);
+    expect(registry.bindScope("ws-a")).toBe(second);
+    expect(c.getVisible()).toBe(false);
+    expect(registry.selectTab("ws-a", third.tabId)).toBe(second);
+    expect(registry.selectTab("ws-a", first.tabId)).toBe(first);
+    expect((await bridge.status()).pageId).toBe(first.getStatus().pageId);
+    expect(registry.closeTab("ws-a", second.tabId)).toBe(first);
+    expect(b.webContents.destroyed).toBe(true);
+    expect(a.webContents.destroyed).toBe(false);
+    registry.disposeAll();
+    expect(a.webContents.destroyed).toBe(true);
+    expect(c.webContents.destroyed).toBe(true);
+  });
+});
+
 describe("截图表面（withAgentSurface）与状态机", () => {
+  it("隐藏的网页仅返回内存批注帧，过期页面和无效坐标不会命中", async () => {
+    const registry = new BrowserServiceRegistry();
+    const tab = registry.bindScope("ws-a");
+    const view = await startVisible(tab, new BrowserWindow({ width: 1440, height: 900 }));
+    view.webContents.url = "https://example.test/notes";
+    tab.setVisible(false);
+    const execute = vi.fn(async (world: number, [{ code }]: [{ code: string }]) => {
+      expect(world).toBeGreaterThan(999);
+      if (code.includes("elementFromPoint")) return { selector: "#first" };
+      return { viewportWidth: 800, viewportHeight: 600, scrollY: code.includes("top: 120") ? 120 : 0 };
+    });
+    Object.assign(view.webContents, {
+      executeJavaScriptInIsolatedWorld: execute,
+      capturePage: async () => ({ toPNG: () => Buffer.from("image") }),
+    });
+    try {
+      const frame = await tab.annotationFrame();
+      expect(frame).toMatchObject({ image: "data:image/png;base64,aW1hZ2U=", viewportWidth: 800, viewportHeight: 600, scrollY: 0 });
+      expect(tab.getStatus().visible).toBe(false);
+      const hit = { pageId: frame.pageId, url: frame.url, x: 0.5, y: 0.2, preview: false };
+      expect(await tab.annotationFrame({ ...hit, scrollY: 120 })).toMatchObject({ scrollY: 120 });
+      expect(await tab.annotationHit(hit)).toMatchObject({ selector: "#first" });
+      expect(await tab.annotationHit({ ...hit, pageId: "old" })).toBeNull();
+      expect(await tab.annotationHit({ ...hit, y: Number.NaN })).toBeNull();
+      expect(await tab.annotationHit({ ...hit, x: 2 })).toBeNull();
+      view.webContents.url += "/new";
+      expect(await tab.annotationHit(hit)).toBeNull();
+      await expect(tab.annotationFrame(hit)).rejects.toThrow("标注页面已切换");
+      expect(execute).toHaveBeenCalledTimes(3);
+    } finally {
+      registry.disposeAll();
+    }
+  });
+
   it("截图期间进入画中画：结束后挂到悬浮窗，而不是旧宿主", async () => {
     const registry = new BrowserServiceRegistry();
     const service = registry.bindScope("ws-a");

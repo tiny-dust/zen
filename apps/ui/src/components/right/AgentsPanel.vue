@@ -4,7 +4,8 @@ import { storeToRefs } from "pinia";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
+import ActivityDetails from "./ActivityDetails.vue";
+import { activityGroups } from "./activity-groups";
 import { Response } from "@/components/ai-elements/response";
 import ToolCallGroup from "@/components/chat/ToolCallGroup.vue";
 import FeatureIcon from "@/components/icon/FeatureIcon.vue";
@@ -12,12 +13,13 @@ import { Tag } from "@/components/ui/tag";
 import { SUB_AGENT_STATUS_META, subAgentControlMessage, useAgentsStore } from "@/stores/agents";
 
 import type { AgentNode } from "@/stores/agents";
-import type { AgentTranscriptEntry, ChatMessagePart, ToolCallState } from "@vela/shared";
+import type { ToolPart } from "@/components/chat/tool-part";
+import type { AgentTranscriptEntry, ToolCallState } from "@vela/shared";
 
 /**
  * 右栏 Agents 面板：全宽展示所选子 Agent 的消息流，渲染组件与主信息流一致
  * （正文 markdown / 思考块 / 工具卡 / 用户气泡）。悬浮信息卡点击子 Agent 直达，
- * 顶部只保留一条紧凑切换条用于在多个子 Agent 之间换人，不再有二级列表页。
+ * 顶部任务列表可独立滚动；下方正文与异常直接展示，连续的思考和工具记录按需查看。
  */
 const agentsStore = useAgentsStore();
 const { nodes, selected, selectedId, running, limit } = storeToRefs(agentsStore);
@@ -144,19 +146,9 @@ const rows = computed<Row[]>(() => {
   return list;
 });
 
-/**
- * 展示分段：正文/思考按 parts 渲染（与主信息流同构），连续工具行合并为一组工具卡。
- */
-interface Segment {
-  key: string;
-  kind: "task" | "text" | "reasoning" | "ask" | "error" | "result" | "system" | "tools";
-  text: string;
-  parts?: ChatMessagePart[];
-}
-
 const FAILED_STATES: ReadonlySet<ToolCallState> = new Set(["error", "denied", "cancelled", "interrupted"]);
 
-function toolPartOf(row: Row): ChatMessagePart {
+function toolPartOf(row: Row): ToolPart {
   const failed = row.state ? FAILED_STATES.has(row.state) : false;
   return {
     type: "tool",
@@ -170,39 +162,9 @@ function toolPartOf(row: Row): ChatMessagePart {
   };
 }
 
-const segments = computed<Segment[]>(() => {
-  const list: Segment[] = [];
-  for (const row of rows.value) {
-    if (row.kind === "tool") {
-      const previous = list.at(-1);
-      if (previous?.kind === "tools") {
-        previous.parts?.push(toolPartOf(row));
-      } else {
-        list.push({ key: row.key, kind: "tools", text: "", parts: [toolPartOf(row)] });
-      }
-      continue;
-    }
-    if (row.kind === "text") {
-      // 正文累计展示由 Response 组件承接：保持一条一段，key 用条目 id
-      list.push({ key: row.key, kind: "text", text: row.text });
-      continue;
-    }
-    if (row.kind === "reasoning") {
-      list.push({ key: row.key, kind: "reasoning", text: row.text });
-      continue;
-    }
-    if (row.kind === "task") {
-      list.push({ key: row.key, kind: "task", text: row.text });
-      continue;
-    }
-    if (row.kind === "ask") {
-      list.push({ key: row.key, kind: "ask", text: row.text });
-      continue;
-    }
-    list.push({ key: row.key, kind: row.kind, text: row.text });
-  }
-  return list;
-});
+const segments = computed(() => activityGroups(rows.value, row =>
+  row.kind === "reasoning" || (row.kind === "tool" && !(row.state && FAILED_STATES.has(row.state))),
+));
 
 function kindLabel(row: Row): string {
   switch (row.kind) {
@@ -220,6 +182,7 @@ const segmentKindLabel = (kind: "result" | "error") =>
 
 /** 取消 / 重试的失败原因：统一走 store 的文案映射，不静默吞掉原因码 */
 const controlError = ref("");
+watch(selectedId, () => { controlError.value = ""; });
 const canCancel = computed(() => {
   const node = selected.value;
   return node ? agentsStore.canCancel(node) : false;
@@ -246,7 +209,7 @@ async function onCancel() {
   }
   controlError.value = "";
   const result = await agentsStore.cancel(node);
-  if (!result.ok) {
+  if (!result.ok && selectedId.value === node.id) {
     controlError.value = subAgentControlMessage(result);
   }
 }
@@ -258,7 +221,7 @@ async function onRetry() {
   }
   controlError.value = "";
   const result = await agentsStore.retry(node);
-  if (!result.ok) {
+  if (!result.ok && selectedId.value === node.id) {
     controlError.value = subAgentControlMessage(result);
   }
 }
@@ -266,18 +229,43 @@ async function onRetry() {
 
 <template>
   <div class="flex h-full min-h-0 flex-col" :aria-label="t('panels.agentMessages')">
-    <!-- 面板头：是谁 / 什么状态 / 跑了多久 / 并发额度，切换条紧随其后 -->
-    <header class="flex flex-none flex-col gap-1.5 border-b border-[var(--color-line-soft)] pb-2">
-      <div class="flex min-w-0 items-center gap-2 px-1 text-[length:var(--font-size-sm)] text-[var(--color-mut)]">
-        <FeatureIcon name="agent" class="size-3.5 flex-none" />
-        <span v-if="selected" class="min-w-0 truncate font-medium text-[var(--color-txt-strong)]">
+    <header class="inspector-toolbar">
+      <FeatureIcon name="agent" class="size-4 flex-none" />
+      <span class="font-semibold">{{ t("panels.agentMessages") }}</span>
+      <span class="ml-auto text-[12px] tabular-nums text-[var(--color-mut)]">{{ t("panels.concurrency", { running, limit }) }}</span>
+    </header>
+    <div v-if="nodes.length > 1" class="my-2 grid max-h-[30%] flex-none grid-cols-1 gap-1 overflow-y-auto" role="group" :aria-label="t('panels.switchAgent')">
+      <button
+        v-for="node in nodes"
+        :key="node.id"
+        type="button"
+        :aria-pressed="node.id === selectedId"
+        class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-2 rounded-[var(--radius-md)] border px-2.5 py-2 text-left text-[13px] transition-colors"
+        :class="node.id === selectedId
+          ? 'border-[var(--color-line)] bg-[var(--color-menu-active)]'
+          : 'border-transparent hover:bg-[var(--color-menu-hover)]'"
+        @click="agentsStore.select(node.id)"
+      >
+        <component :is="meta(node.status).icon" class="mt-0.5 size-4" :class="[meta(node.status).cls, { 'animate-spin': node.status === 'running' }]" aria-hidden="true" />
+        <span class="min-w-0">
+          <span class="flex flex-wrap items-center gap-x-2">
+            <span class="min-w-0 flex-auto truncate font-medium text-[var(--color-txt-strong)]" :title="node.name">{{ node.name }}</span>
+            <span class="text-[12px]" :class="meta(node.status).cls">{{ meta(node.status).label }}</span>
+            <span class="text-[12px] tabular-nums text-[var(--color-mut)]">{{ elapsedLabel(node) }}</span>
+          </span>
+          <span v-if="node.task" class="block truncate text-[12px] text-[var(--color-mut)]" :title="node.task">{{ node.task }}</span>
+        </span>
+      </button>
+    </div>
+    <div v-if="selected" class="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--color-line-soft)] px-1 py-2 text-[length:var(--font-size-sm)] text-[var(--color-mut)]">
+        <span class="min-w-0 flex-[1_1_6rem] truncate font-medium text-[var(--color-txt-strong)]" :title="selected.name">
           {{ selected.name }}
         </span>
-        <span v-if="selected" class="flex-none" :class="meta(selected.status).cls">
+        <span v-if="nodes.length === 1" class="flex-none" :class="meta(selected.status).cls">
           {{ meta(selected.status).label }}
         </span>
         <Tag
-                size="compact"
+          size="compact"
           v-if="selected?.expert"
           variant="outline"
           class="max-w-[160px]"
@@ -287,16 +275,16 @@ async function onRetry() {
           <template v-if="selected.expert.model"> · {{ selected.expert.model }}</template>
         </Tag>
         <span
-          v-if="selected && elapsedLabel(selected)"
+          v-if="nodes.length === 1 && elapsedLabel(selected)"
           class="flex-none tabular-nums text-[length:var(--font-size-xs)] text-[var(--color-dim)]"
           :title="selected.error || selected.result || ''"
         >
           {{ elapsedLabel(selected) }}
         </span>
         <button
-          v-if="selected && canCancel"
+          v-if="canCancel"
           type="button"
-          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          class="flex min-h-7 flex-none items-center gap-1 rounded-md border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
           :disabled="cancelling"
           :aria-label="t('app.agents.cancelAgent')"
           @click="onCancel"
@@ -305,57 +293,16 @@ async function onRetry() {
           {{ cancelling ? t("app.agents.cancelling") : t("app.agents.cancel") }}
         </button>
         <button
-          v-if="selected && canRetry"
+          v-if="canRetry"
           type="button"
-          class="flex h-6 flex-none items-center gap-1 rounded-full border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]"
+          class="flex min-h-7 flex-none items-center gap-1 rounded-md border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]"
           :aria-label="t('panels.retryAgent')"
           @click="onRetry"
         >
           <RotateCcw class="size-3" aria-hidden="true" />
           {{ t("panels.retry") }}
         </button>
-        <span class="ml-auto flex-none tabular-nums text-[11px] text-[var(--color-dim)]">
-          {{ t("panels.concurrency", { running, limit }) }}
-        </span>
-      </div>
-
-      <div
-        v-if="nodes.length > 1"
-        class="flex flex-none gap-1 overflow-x-auto px-1 pb-0.5 [scrollbar-width:thin]"
-        role="tablist"
-        :aria-label="t('panels.switchAgent')"
-      >
-        <button
-          v-for="node in nodes"
-          :key="node.id"
-          type="button"
-          role="tab"
-          :aria-selected="node.id === selectedId"
-          class="flex h-6 flex-none items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] font-normal transition-colors"
-          :class="
-            node.id === selectedId
-              ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
-              : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]'
-          "
-          @click="agentsStore.select(node.id)"
-        >
-          <component
-            :is="meta(node.status).icon"
-            class="size-3 flex-none"
-            :class="[meta(node.status).cls, node.status === 'running' ? 'animate-spin' : '']"
-            aria-hidden="true"
-          />
-          <span class="max-w-[160px] truncate">{{ node.name }}</span>
-          <span
-            v-if="node.expert"
-            class="max-w-[96px] flex-none truncate text-[10px] text-[var(--color-dim)]"
-            :title="node.expert.model ? t('panels.expertWithModel', { expert: node.expert.name, model: node.expert.model }) : t('panels.expertTitle', { expert: node.expert.name })"
-          >
-            {{ node.expert.name }}
-          </span>
-        </button>
-      </div>
-    </header>
+    </div>
 
     <p
       v-if="cancelFailed || controlError"
@@ -370,11 +317,17 @@ async function onRetry() {
       <p v-if="!selected" class="m-0 px-1 py-3 text-[12px] text-[var(--color-dim)]">
         {{ t("panels.noAgentMessages") }}
       </p>
-      <div v-else class="mx-auto flex w-full flex-col gap-3">
-        <template v-for="seg in segments" :key="seg.key">
+      <div v-else :key="selected.id" class="mx-auto flex w-full flex-col gap-3 [overflow-wrap:anywhere]">
+        <template v-for="{ first: seg, activity } in segments" :key="seg.key">
+          <ActivityDetails v-if="activity.length" :count="activity.length">
+            <template v-for="event in activity" :key="event.key">
+              <ToolCallGroup v-if="event.kind === 'tool'" :tools="[toolPartOf(event)]" />
+              <p v-else class="m-0 whitespace-pre-wrap">{{ event.text }}</p>
+            </template>
+          </ActivityDetails>
           <!-- 任务：左对齐的任务卡，和 Agent 自己的输出同侧阅读 -->
           <div
-            v-if="seg.kind === 'task'"
+            v-else-if="seg.kind === 'task'"
             class="rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-side)] px-3 py-2"
           >
             <div class="mb-1 flex items-center gap-1.5 text-[11px] text-[var(--color-dim)]">
@@ -387,7 +340,7 @@ async function onRetry() {
           </div>
 
           <!-- 工具组：与主信息流同一张工具卡 -->
-          <ToolCallGroup v-else-if="seg.kind === 'tools'" :tools="(seg.parts ?? []) as never" />
+          <ToolCallGroup v-else-if="seg.kind === 'tool'" :tools="[toolPartOf(seg)]" />
 
           <!-- 正文：与助手气泡相同的 markdown 渲染 -->
           <Response
@@ -395,12 +348,6 @@ async function onRetry() {
             :content="seg.text"
             class="md-content w-full min-w-0 max-w-full"
           />
-
-          <!-- 思考：与主信息流同款折叠块 -->
-          <Reasoning v-else-if="seg.kind === 'reasoning'" class="w-full min-w-0 max-w-full" :is-streaming="false">
-            <ReasoningTrigger class="w-fit max-w-full text-[12px]" />
-            <ReasoningContent :content="seg.text" class="mt-2 min-w-0 text-[12px] reasoning-dim" />
-          </Reasoning>
 
           <!-- 问询：子 Agent 反过来问人的内容，右对齐气泡 -->
           <div v-else-if="seg.kind === 'ask'" class="flex w-full justify-end">
@@ -419,7 +366,7 @@ async function onRetry() {
             :class="
               seg.kind === 'error'
                 ? 'bg-[var(--color-notice-danger-bg)] text-[var(--color-danger-fg)]'
-                : 'border border-[color-mix(in_srgb,var(--color-ok,#3d9a6a)_25%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-ok,#3d9a6a)_7%,transparent)] text-[var(--color-ok,#3d9a6a)]'
+                : 'border border-[color-mix(in_srgb,var(--color-ok)_25%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-ok)_7%,transparent)] text-[var(--color-ok)]'
             "
             :role="seg.kind === 'error' ? 'alert' : 'status'"
           >

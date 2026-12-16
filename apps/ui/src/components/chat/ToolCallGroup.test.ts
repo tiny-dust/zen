@@ -64,7 +64,7 @@ describe("ToolCallGroup", () => {
     wrapper.unmount();
   });
 
-  it("merges consecutive delegations into one fan-out and keeps plain tools in place", () => {
+  it("merges consecutive delegations into one status line and keeps plain tools in place", () => {
     const spawn = (id: string): ToolPart => ({
       type: "tool",
       toolCallId: id,
@@ -74,11 +74,12 @@ describe("ToolCallGroup", () => {
       output: { id, status: "running" },
     });
     const wrapper = mount(ToolCallGroup, {
-      props: { tools: [spawn("a"), spawn("b"), terminal, spawn("c")] },
+      props: { fresh: true, tools: [spawn("a"), spawn("b"), terminal, spawn("c")] },
     });
-    // 两段连续委派 → 两个扇出，各一个主会话核心；三张专家卡
-    expect(wrapper.findAll(".delegation-core")).toHaveLength(2);
-    expect(wrapper.findAll("[data-delegation-card]")).toHaveLength(3);
+    expect(wrapper.findAll(".delegation-trigger").map(row => row.text())).toEqual([
+      "2 个 Agent 开始工作", "1 个 Agent 开始工作",
+    ]);
+    expect(wrapper.find(".delegation-item").exists()).toBe(false);
     // 中间的普通工具仍按原位置单独成组
     expect(wrapper.findAll(".tool-group-trigger")).toHaveLength(1);
     wrapper.unmount();
@@ -109,7 +110,7 @@ describe("ToolCallGroup", () => {
     wrapper.unmount();
   });
 
-  it("passes fresh through to delegation cards", () => {
+  it("announces live delegation changes", () => {
     const wrapper = mount(ToolCallGroup, {
       props: {
         tools: [
@@ -125,7 +126,7 @@ describe("ToolCallGroup", () => {
         fresh: true,
       },
     });
-    expect(wrapper.get("[data-delegation-card]").attributes("data-fresh")).toBe("true");
+    expect(wrapper.get(".delegation-trigger span").attributes("aria-live")).toBe("polite");
     wrapper.unmount();
   });
 
@@ -143,6 +144,65 @@ describe("ToolCallGroup", () => {
 });
 
 describe("ToolCallRow", () => {
+  it("summarizes a terminal command in compact history and waits for disclosure to show results", async () => {
+    const wrapper = mount(ToolCallRow, { props: { part: terminal, compact: true } });
+    const trigger = wrapper.get(".tool-action");
+    expect(trigger.text()).toContain("已运行");
+    expect(trigger.get(".tool-preview").text()).toBe("pnpm test…");
+    expect(wrapper.text()).not.toContain("pnpm build");
+    expect(wrapper.text()).not.toContain("all checks passed");
+    await trigger.trigger("click");
+    expect(wrapper.get("pre").text()).toBe("all checks passed");
+    await trigger.trigger("click");
+    expect(visibleDetails(wrapper)).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("omits credential arguments and defers failure details while preserving the failed state", async () => {
+    const wrapper = mount(ToolCallRow, { props: { compact: true, part: {
+      ...terminal, args: { command: "curl -H 'Authorization: Bearer private-value' example.org" },
+      summary: "access refused", output: { exitCode: 1, output: "access refused" },
+    } } });
+    expect(wrapper.get(".tool-row").attributes("data-state")).toBe("error");
+    expect(wrapper.text()).toContain("失败");
+    expect(wrapper.text()).not.toContain("已运行");
+    expect(wrapper.html()).not.toContain("private-value");
+    expect(wrapper.html()).not.toContain("access refused");
+    await wrapper.get(".tool-action").trigger("click");
+    expect(wrapper.text()).toContain("access refused");
+    wrapper.unmount();
+  });
+
+  it("updates a compact row in place without exposing partial arguments or auto-opening results", async () => {
+    const wrapper = mount(ToolCallRow, { props: { compact: true, part: {
+      ...terminal, state: "input-streaming", args: { command: "echo partial" }, output: undefined,
+    } } });
+    expect(wrapper.html()).not.toContain("echo partial");
+    await wrapper.setProps({ part: { ...terminal, state: "running", percent: 42, output: undefined } });
+    expect(wrapper.text()).toContain("42%");
+    expect(wrapper.get(".tool-action").attributes("disabled")).toBeDefined();
+    await wrapper.setProps({ part: terminal });
+    expect(wrapper.text()).not.toContain("42%");
+    expect(wrapper.get(".tool-action").attributes("aria-expanded")).toBe("false");
+    expect(wrapper.get(".tool-action").attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("shortens compact file links while keeping the path available and the result collapsed", async () => {
+    const wrapper = mount(ToolCallRow, { props: { compact: true, part: {
+      type: "tool", toolCallId: "read", toolName: "readFile", state: "ok",
+      args: { path: "apps/ui/src/App.vue" }, output: "file contents",
+    } } });
+    expect(wrapper.get(".tool-action").text()).toBe("已读取文件");
+    expect(wrapper.get(".file-label").text()).toBe("App.vue");
+    expect(wrapper.get(".tool-file-target").attributes("title")).toBe("apps/ui/src/App.vue");
+    expect(wrapper.find(".tool-range").exists()).toBe(false);
+    await wrapper.get(".tool-file-target").trigger("click");
+    expect(revealFile).toHaveBeenCalledWith("apps/ui/src/App.vue");
+    expect(wrapper.get(".tool-action").attributes("aria-expanded")).toBe("false");
+    wrapper.unmount();
+  });
+
   it("uses a file link that opens the full path without opening the details", async () => {
     const wrapper = mount(ToolCallRow, { props: { part: {
       type: "tool", toolCallId: "read", toolName: "readFile", state: "ok",

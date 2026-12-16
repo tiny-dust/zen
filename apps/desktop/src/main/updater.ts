@@ -1,9 +1,13 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 import { app, BrowserWindow, ipcMain } from "electron";
 import electronUpdater from "electron-updater";
 
 import { loadAppSettings } from "./user-ipc";
 import { currentLocale, mainT } from "./i18n";
 import type { MainLocale } from "./i18n";
+import { updaterBlockReason } from "./updater-runtime";
 
 import type { UpdateStatusInfo } from "@vela/shared";
 
@@ -42,6 +46,31 @@ function friendlyUpdateError(message: string, locale: MainLocale = localeSnapsho
     return mainT(locale, "update.signatureError", { message });
   }
   return message;
+}
+
+/**
+ * 当前进程能否安全调用 electron-updater。
+ * 品牌化 dev 包的 app.isPackaged 不可靠，必须同时确认打包布局与 app-update.yml，
+ * 否则 electron-updater 会在下载/检查时直接 ENOENT 读取 app-update.yml。
+ */
+function currentUpdaterBlockReason(): "dev" | "missing-config" | null {
+  return updaterBlockReason({
+    rendererUrl: process.env.ELECTRON_RENDERER_URL,
+    appPath: app.getAppPath(),
+    updateConfigExists: existsSync(join(process.resourcesPath, "app-update.yml")),
+  });
+}
+
+async function blockedUpdaterError(
+  reason: "dev" | "missing-config",
+  devKey: "update.devMode" | "update.devModeCheck",
+): Promise<string> {
+  const locale = await currentLocale();
+  localeSnapshot = locale;
+  if (reason === "missing-config") {
+    return mainT(locale, "update.configMissing");
+  }
+  return mainT(locale, devKey);
 }
 
 function wireAutoUpdaterEvents(): void {
@@ -83,9 +112,9 @@ export function registerUpdaterIpc(): void {
   wireAutoUpdaterEvents();
 
   ipcMain.handle("update:check", async (): Promise<{ ok: boolean; error?: string }> => {
-    // electron-vite dev 会注入渲染层地址，用它区分开发模式（品牌化 dev 包的 isPackaged 不可靠）
-    if (process.env.ELECTRON_RENDERER_URL) {
-      return { ok: false, error: mainT(await currentLocale(), "update.devModeCheck") };
+    const blocked = currentUpdaterBlockReason();
+    if (blocked) {
+      return { ok: false, error: await blockedUpdaterError(blocked, "update.devModeCheck") };
     }
     const settings = await loadAppSettings();
     localeSnapshot = settings.locale === "en-US" ? "en-US" : "zh-CN";
@@ -113,8 +142,9 @@ export function registerUpdaterIpc(): void {
   ipcMain.handle(
     "update:download",
     async (): Promise<{ ok: boolean; error?: string }> => {
-      if (process.env.ELECTRON_RENDERER_URL) {
-        return { ok: false, error: mainT(await currentLocale(), "update.devMode") };
+      const blocked = currentUpdaterBlockReason();
+      if (blocked) {
+        return { ok: false, error: await blockedUpdaterError(blocked, "update.devMode") };
       }
       try {
         await autoUpdater.downloadUpdate();
@@ -134,6 +164,9 @@ export function registerUpdaterIpc(): void {
 
   ipcMain.handle("update:install", () => {
     // 退出并安装已下载的更新；未下载完成时由渲染层控制不触发
+    if (currentUpdaterBlockReason()) {
+      return;
+    }
     autoUpdater.quitAndInstall();
   });
 }

@@ -1,17 +1,18 @@
 import { realpath } from "node:fs/promises";
 import { ipcMain } from "electron";
 import type { ManagedServiceDefinition, ManagedServiceInstance, ManagedServiceResult, ManagedServiceValidation } from "@vela/shared";
-import { getSessionRecord } from "./workspace-db";
+import { getSessionRecord, getWorkspace } from "./workspace-db";
 import { workspaceExecutionRoots } from "./workspace-workcopies";
 import { getDb } from "./model-db-connection";
 import { inside } from "./workspace-repository-state";
 import { getWorkspaceCoordinator } from "./workspace-control";
-import { ManagedServicesManager } from "./managed-services";
+import { ManagedServicesManager, workspaceServiceOwner } from "./managed-services";
 import { observeExistingManagedService, verifyManagedServicePortOwnership, managedServiceRepositoryVersion, managedServicePortAvailable, probeManagedService, spawnManagedService, terminateManagedService } from "./managed-services-process";
 import { terminateObservedManagedService } from "./managed-services-external-control";
 import { discoverManagedServiceCommand } from "./managed-services-command";
 import { SqliteManagedServicesStore } from "./managed-services-store";
 import { scanWorkspaceProjects } from "./workspace-project-plugins";
+import { canonicalProjectCommand, knownProjectRuntime, projectServiceDefinition } from "./workspace-project-runtime";
 
 let manager: ManagedServicesManager | undefined;
 const workflowBridges = new Map<string, Set<{ endRun(reason?: "done" | "pause" | "cancel" | "failure" | "dispose"): Promise<void> }>>();
@@ -46,22 +47,38 @@ export function registerManagedServicesIpc(broadcast: (channel: string, payload:
   ipcMain.handle("managed-services:remove", (_event, id) => services.remove(id));
   ipcMain.handle("managed-services:release", (_event, request) => services.release(request));
   ipcMain.handle("managed-services:acknowledge", (_event, request) => services.acknowledge(request));
-  const scopedInstance = async (instanceId: string, sessionId?: string): Promise<boolean> => {
-    if (!sessionId) return false;
-    const workspaceId = getSessionRecord(sessionId)?.workspaceId;
+  const scopedInstance = async (instanceId: string, sessionId?: string, panelWorkspace?: string): Promise<boolean> => {
+    if (panelWorkspace !== undefined && (sessionId !== undefined || !panelWorkspace || !getWorkspace(panelWorkspace))) return false;
+    const workspaceId = panelWorkspace ?? (sessionId && getSessionRecord(sessionId)?.workspaceId);
     if (!workspaceId) return false;
     const listed = await services.list({ workspaceId });
     return listed.ok && listed.value.some(item => item.id === instanceId);
   };
   const denied = () => ({ ok: false as const, code: "not-found" as const, error: "Session or workspace service not found." });
+  ipcMain.handle("managed-services:terminal", (_event, request) => {
+    if (typeof request?.workspaceId !== "string" || !request.workspaceId || !getWorkspace(request.workspaceId)
+      || typeof request.instanceId !== "string" || request.sessionId !== undefined) return denied();
+    return services.terminal(request);
+  });
   ipcMain.handle("managed-services:acquire", (_event, request) => {
+    if (request.workspaceId !== undefined) {
+      if (request.sessionId !== undefined || request.consumerId !== undefined || !request.workspaceId || !getWorkspace(request.workspaceId)) return denied();
+      return services.acquire({ definitionId: request.definitionId, consumerId: workspaceServiceOwner(request.workspaceId) }, request.workspaceId);
+    }
     const sessionId = request.sessionId ?? request.consumerId;
     const session = getSessionRecord(sessionId);
     if (!session?.workspaceId || session.archived || sessionId !== request.consumerId) return denied();
     return services.acquire({ ...request, sessionId }, session.workspaceId);
   });
-  ipcMain.handle("managed-services:restart", async (_event, request) => await scopedInstance(request.instanceId, request.sessionId) ? services.restart(request) : denied());
-  ipcMain.handle("managed-services:stop", async (_event, request) => await scopedInstance(request.instanceId, request.sessionId) ? services.stop(request) : denied());
+  for (const action of ["restart", "stop"] as const) {
+    ipcMain.handle(`managed-services:${action}`, async (_event, request) => {
+      if (!await scopedInstance(request.instanceId, request.sessionId, request.workspaceId)) return denied();
+      const sessionId = request.workspaceId ? workspaceServiceOwner(request.workspaceId) : request.sessionId;
+      if (request.force !== undefined && typeof request.force !== "boolean") return denied();
+      if (request.force && (!request.workspaceId || request.cancelStartupOnly)) return denied();
+      return services[action]({ instanceId: request.instanceId, sessionId, cancelStartupOnly: request.cancelStartupOnly, force: request.force });
+    });
+  }
   ipcMain.handle("managed-services:protect", async (_event, request) => await scopedInstance(request.instanceId, request.sessionId) ? services.protect({ ...request, scope: "session" }) : denied());
   ipcMain.handle("managed-services:renew-validation", (_event, request) => getSessionRecord(request.sessionId) ? services.renewValidation(request) : denied());
   ipcMain.handle("managed-services:release-validation", (_event, request) => getSessionRecord(request.sessionId) ? services.releaseValidation(request) : denied());
@@ -80,6 +97,7 @@ export function releaseManagedValidation(sessionId: string, options?: { runOnly?
 /** Workflow temporary leases end with that run; Agent callers cannot promote a recipe's trust. */
 export function createManagedServiceBridge(consumerId: string, sessionId = consumerId, options: { isRunActive?: () => boolean } = {}) {
   let active = true;
+  let generation = 0;
   let renewal: ReturnType<typeof setInterval> | undefined;
   let ending: Promise<void> | undefined;
   const guards = new Set<string>();
@@ -101,7 +119,7 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
       ending = undefined; active = true;
     },
     async endRun(reason?: "done" | "pause" | "cancel" | "failure" | "dispose"): Promise<void> {
-      active = false;
+      active = false; generation++;
       if (renewal) clearInterval(renewal);
       renewal = undefined;
       if (!ending) ending = (async () => {
@@ -171,26 +189,66 @@ export function createManagedServiceBridge(consumerId: string, sessionId = consu
         return getManagedServicesManager().acquire({ definitionId, consumerId, sessionId }, workspaceId);
       } catch (error) { return { ok: false, code: "internal", error: error instanceof Error ? error.message : String(error) }; }
     },
-    async tryAcquireCommand(request: { command: string; cwd: string }): Promise<ManagedServiceResult<ManagedServiceInstance> | null> {
+    async tryAcquireCommand(request: { command: string; cwd: string; workspaceService?: boolean }): Promise<ManagedServiceResult<ManagedServiceInstance> | null> {
       try {
-        const workspaceId = getSessionRecord(sessionId)?.workspaceId;
+        const session = getSessionRecord(sessionId);
+        const run = generation;
+        if (session?.archived || !active) return notFound();
+        const workspaceId = session?.workspaceId;
         if (!workspaceId) return null;
         let cwd: string;
         try { cwd = await realpath(request.cwd); } catch { return null; }
-        const roots = await Promise.all((await workspaceExecutionRoots(workspaceId)).map(root => realpath(root)));
+        const [source, ...copies] = await workspaceExecutionRoots(workspaceId);
+        if (!source) return null;
+        // Stale sibling copies must not prevent an otherwise valid service launch.
+        const roots = [await realpath(source)];
+        for (const copy of copies) {
+          if (!inside(copy, cwd)) continue;
+          const canonical = await realpath(copy).catch(() => null);
+          if (canonical && inside(canonical, cwd)) roots.push(canonical);
+        }
         if (!roots.some(root => inside(root, cwd))) {
-          const sourceRoot = roots[0];
-          if (!sourceRoot) return null;
-          // Initialize isolation storage only when cwd lies outside the ordinary execution roots.
-          const { getAutomaticWorkspaceStates } = await import("./workspace-auto-isolation");
-          const privateRoots = getAutomaticWorkspaceStates(sourceRoot).filter(state => state.sessionId === sessionId).map(state => state.target);
-          roots.push(...await Promise.all(privateRoots.map(root => realpath(root))));
+          // Single-repository worktrees live outside the aggregate copy table.
+          const { resolveSessionWorktreeRoot } = await import("./session-worktree");
+          const bound = await resolveSessionWorktreeRoot(sessionId, roots[0]!);
+          if (bound) roots.push(await realpath(bound));
+          else {
+            const { getAutomaticWorkspaceStates } = await import("./workspace-auto-isolation");
+            const privateRoots = getAutomaticWorkspaceStates(roots[0]!).filter(state => state.sessionId === sessionId).map(state => state.target);
+            roots.push(...await Promise.all(privateRoots.map(root => realpath(root))));
+          }
           if (!roots.some(root => inside(root, cwd))) return null;
         }
-        const autoDefinition = await discoverManagedServiceCommand({ ...request, cwd }, workspaceId, roots);
+        // Only inspect the requested project. Never scan a monorepo for ordinary terminal commands.
+        const workspaceRoot = roots.filter(root => inside(root, cwd)).sort((a, b) => b.length - a.length)[0]!;
+        const explicit = request.workspaceService === true;
+        const canonical = canonicalProjectCommand(request.command);
+        const project = explicit || canonical ? (await scanWorkspaceProjects(workspaceRoot, cwd))[0] : undefined;
+        const script = project?.commands.find(item => item.command && (item.command === request.command || item.command === canonical));
+        const command = script?.command ?? request.command;
+        const autoDefinition = await discoverManagedServiceCommand({
+          command, cwd, ...(script ? { catalogRepository: project!.repositoryPath } : {}),
+        }, workspaceId, roots);
+        const known = project && script && knownProjectRuntime(project, script, command, script.port);
+        // An explicitly requested opaque script stays untrusted and takes the normal
+        // write reservation. A model cannot promote it to a verified runtime.
+        const catalogDefinition = project && script && (known || explicit || autoDefinition && script.port)
+          ? projectServiceDefinition({
+              workspaceId, workspaceRoot, repositoryPath: project.repositoryPath, cwd, command,
+              name: `${project.name} · ${script.name}`, port: script.port, fingerprint: project.fingerprint,
+              runtime: !!known || !!autoDefinition, auto: autoDefinition,
+            }) : undefined;
+        if (!active || run !== generation) return notFound();
         return getManagedServicesManager().tryAcquireCommand({
-          ...request, cwd, consumerId, sessionId, workspaceId, autoDefinition,
-          projectFingerprint: async root => (await scanWorkspaceProjects(root, cwd))[0]?.fingerprint,
+          command, requestedCommand: request.command, cwd, consumerId, sessionId, workspaceId, autoDefinition, catalogDefinition,
+          interactiveProject: explicit && consumerId === sessionId && !consumerId.startsWith("run:"),
+          // An earlier service may be waiting for input. Do not launch stale queued
+          // commands after a pause, session change, or a subsequent run.
+          canLaunch: () => {
+            const current = getSessionRecord(sessionId);
+            return active && run === generation && current?.workspaceId === workspaceId && !current.archived;
+          },
+          projectFingerprint: async root => root === workspaceRoot && project ? project.fingerprint : (await scanWorkspaceProjects(root, cwd))[0]?.fingerprint,
         });
       } catch (error) { return { ok: false, code: "internal", error: error instanceof Error ? error.message : String(error) }; }
     },

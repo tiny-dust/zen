@@ -222,3 +222,42 @@ describe("ExternalSessionsPanel", () => {
     expect(off).toHaveBeenCalledTimes(1);
   });
 });
+
+it("按会话保留草稿，切走后收到的失败回填不能覆盖其它会话", async () => {
+  const { emit } = stubZen({ sessions: [summary("claude:a"), summary("claude:b")] });
+  const panel = mountPanel();
+  await flushPromises();
+  await openSession(panel, "a");
+  const input = () => panel.get<HTMLTextAreaElement>('[data-testid="external-composer"]');
+  await input().setValue("仅发给 A");
+  await panel.get('[data-testid="external-send"]').trigger("click");
+  await flushPromises();
+  await openSession(panel, "b");
+  await input().setValue("仅发给 B");
+  emit({ id: "claude:a", runId: "run-1", type: "error", error: "Failed" });
+  await flushPromises();
+  expect(input().element.value).toBe("仅发给 B");
+  await openSession(panel, "a");
+  expect(input().element.value).toBe("仅发给 A");
+  panel.unmount();
+});
+
+it("连续执行记录折叠，正文和错误仍然可见", async () => {
+  stubZen({ trace: async id => ({ id, truncated: false, events: [
+    { kind: "thinking", text: "分析调用链" },
+    { kind: "tool", text: "执行检查" },
+    { kind: "result", text: "调用失败", isError: true },
+    { kind: "assistant", text: "核查结果" },
+  ] }) });
+  const panel = mountPanel();
+  await flushPromises();
+  await openSession(panel, "a");
+  expect(panel.text()).toContain("调用失败");
+  expect(panel.text()).toContain("核查结果");
+  expect(panel.text()).not.toContain("分析调用链");
+  await panel.get('[data-slot="collapsible-trigger"]').trigger("click");
+  await flushPromises();
+  expect(panel.text()).toContain("分析调用链");
+  expect(panel.text()).toContain("执行检查");
+  panel.unmount();
+});

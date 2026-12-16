@@ -15,6 +15,8 @@ import { storeToRefs } from "pinia";
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import ActivityDetails from "./ActivityDetails.vue";
+import { activityGroups } from "./activity-groups";
 import VendorLogo from "@/components/brand/VendorLogo.vue";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -31,6 +33,7 @@ import type { ExternalAgentClient, ExternalResumeBlocked, ExternalTraceEvent } f
 const { t } = useI18n();
 const store = useExternalSessionsStore();
 const {
+  drafts,
   filtered,
   groups,
   loading,
@@ -59,7 +62,14 @@ const VENDOR: Record<ExternalAgentClient, string> = {
   grok: "x",
 };
 
-const draft = ref("");
+// 切换外部会话时，草稿和异步失败回填始终留在发起会话。
+const draft = computed({
+  get: () => drafts.value.get(selectedId.value) ?? "",
+  set: (text: string) => drafts.value.set(selectedId.value, text),
+});
+const history = computed(() => activityGroups(trace.value, event =>
+  !event.isError && (event.kind === "thinking" || event.kind === "tool" || event.kind === "result"),
+));
 const codexFast = shallowRef(false);
 const sending = ref(false);
 const sendError = ref("");
@@ -136,6 +146,7 @@ function eventLabel(event: ExternalTraceEvent): string {
 }
 
 function eventClass(event: ExternalTraceEvent): string {
+  if (event.isError) return "text-[var(--color-danger-fg)]";
   switch (event.kind) {
     case "user":
       return "text-[var(--color-txt-strong)]";
@@ -152,7 +163,15 @@ function eventClass(event: ExternalTraceEvent): string {
   }
 }
 
+function onComposerEnter(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  void submit();
+}
+
 async function submit(): Promise<void> {
+  const id = selectedId.value;
+  const source = drafts.value;
   const text = draft.value.trim();
   if (!text || !canSend.value || sending.value) {
     return;
@@ -162,15 +181,16 @@ async function submit(): Promise<void> {
   const result = await store.send(text, codexFast.value);
   sending.value = false;
   if (result.ok) {
-    draft.value = "";
-    codexFast.value = false;
+    if (source.get(id)?.trim() === text) source.delete(id);
+    if (selectedId.value === id) codexFast.value = false;
     return;
   }
   // 失败时保留输入原文；能力拦下的情况由输入框上方的说明行交代原因
-  sendError.value = result.error ?? "";
+  if (selectedId.value === id) sendError.value = result.error ?? "";
 }
 
 watch(selectedId, () => {
+  sendError.value = "";
   codexFast.value = false;
 });
 
@@ -181,20 +201,20 @@ watch(
     if (!draftback) {
       return;
     }
-    draft.value = draftback.text;
+    if (!drafts.value.get(draftback.id)) drafts.value.set(draftback.id, draftback.text);
     store.clearRestoreDraft();
   },
+  { immediate: true },
 );
 
 // 记录 / 流式输出变化时贴底
 watch(
   () => [trace.value.length, activeRun.value?.assistantText ?? "", traceLoading.value] as const,
-  async () => {
-    await nextTick();
+  async (_, previous) => {
     const el = scrollEl.value;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (!el || (!previous?.[2] && el.scrollHeight - el.scrollTop - el.clientHeight > 48)) return;
+    await nextTick();
+    if (scrollEl.value === el) el.scrollTop = el.scrollHeight;
   },
 );
 
@@ -212,7 +232,7 @@ onUnmounted(() => {
 
 <template>
   <div class="external-panel flex h-full min-h-0 flex-col gap-2" data-testid="external-panel">
-    <header class="flex flex-none items-center gap-2 px-1 text-[length:var(--font-size-sm)] text-[var(--color-mut)]">
+    <header class="inspector-toolbar">
       <VendorLogo v-if="focusVendor" :vendor="focusVendor" :size="16" />
       <Bot v-else class="size-3.5 flex-none" aria-hidden="true" />
       <span class="min-w-0 flex-1 truncate font-medium text-[var(--color-txt-strong)]">
@@ -265,17 +285,17 @@ onUnmounted(() => {
 
     <div class="external-body grid min-h-0 flex-1 grid-cols-[minmax(150px,34%)_minmax(0,1fr)] gap-2">
       <!-- 会话列表 -->
-      <section class="flex min-h-0 flex-col gap-1.5">
+      <section class="flex min-h-0 min-w-0 flex-col gap-2">
         <Input
           v-model="query"
           class="h-7 flex-none text-[12px]"
           :placeholder="t('panels.externalSearch')"
           :aria-label="t('panels.externalSearch')"
         />
-        <div class="flex flex-none flex-wrap gap-1" role="group" :aria-label="t('panels.externalFilter')">
+        <div class="flex flex-none gap-1 overflow-x-auto [scrollbar-width:thin]" role="group" :aria-label="t('panels.externalFilter')">
           <button
             type="button"
-            class="flex h-6 items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] transition-colors"
+            class="flex h-7 flex-none items-center gap-1 rounded-md px-2 text-[length:var(--font-size-xs)] transition-colors"
             :class="clientFilter === 'all'
               ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
               : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'"
@@ -289,7 +309,7 @@ onUnmounted(() => {
             v-for="client in CLIENTS"
             :key="client"
             type="button"
-            class="flex h-6 items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] transition-colors disabled:opacity-50"
+            class="flex h-7 flex-none items-center gap-1 rounded-md px-2 text-[length:var(--font-size-xs)] transition-colors disabled:opacity-50"
             :class="clientFilter === client
               ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
               : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'"
@@ -321,9 +341,9 @@ onUnmounted(() => {
           <li v-for="session in filtered" :key="session.id">
             <button
               type="button"
-              class="flex w-full flex-col items-start gap-0.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-left transition-colors"
+              class="flex w-full flex-col items-start gap-0.5 rounded-[var(--radius-md)] border border-transparent px-2 py-2 text-left transition-colors"
               :class="session.id === selectedId
-                ? 'bg-[var(--color-menu-active)]'
+                ? 'border-[var(--color-line)]! bg-[var(--color-menu-active)]'
                 : 'hover:bg-[var(--color-menu-hover)]'"
               :aria-current="session.id === selectedId ? 'true' : undefined"
               :data-testid="`external-session-${session.sessionId}`"
@@ -340,8 +360,8 @@ onUnmounted(() => {
                 />
                 <span class="flex-none text-[11px] text-[var(--color-dim)]">{{ clientLabel(session.client) }}</span>
               </span>
-              <span v-if="session.cwd" class="w-full truncate text-[11px] text-[var(--color-dim)]">{{ session.cwd }}</span>
-              <span class="flex w-full items-center gap-1.5 text-[11px] text-[var(--color-dim)]">
+              <span v-if="session.cwd" :title="session.cwd" class="w-full truncate text-[11px] text-[var(--color-dim)]">{{ session.cwd }}</span>
+              <span class="flex w-full flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--color-dim)]">
                 <span class="flex-none" :class="statusClass(session.status)">{{ statusLabel(session.status) }}</span>
                 <span class="flex-none tabular-nums">{{ formatAgo(session.updatedAt) }}</span>
                 <span class="ml-auto flex-none tabular-nums">
@@ -354,7 +374,7 @@ onUnmounted(() => {
       </section>
 
       <!-- 记录 + 续聊 -->
-      <section class="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-line-soft)]">
+      <section class="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-set-card)]">
         <p v-if="!selected" class="m-0 px-2 py-3 text-[12px] text-[var(--color-dim)]">
           {{ t("panels.externalPickHint") }}
         </p>
@@ -375,20 +395,26 @@ onUnmounted(() => {
             <p v-else-if="!trace.length && !activeRun" class="m-0 text-[11px] text-[var(--color-dim)]">
               {{ t("panels.externalTraceEmpty") }}
             </p>
-            <ol v-if="trace.length" class="m-0 flex list-none flex-col gap-1.5 p-0">
-              <li v-for="(event, index) in trace" :key="`${event.sourceType ?? event.kind}-${index}`" class="flex flex-col gap-0.5">
-                <span class="flex items-center gap-1 text-[11px] text-[var(--color-dim)]">
-                  <Brain v-if="event.kind === 'thinking'" class="size-3 flex-none" aria-hidden="true" />
-                  <Wrench v-else-if="event.kind === 'tool' || event.kind === 'result'" class="size-3 flex-none" aria-hidden="true" />
-                  <CircleAlert v-else-if="event.kind === 'error'" class="size-3 flex-none" aria-hidden="true" />
-                  <FileText v-else class="size-3 flex-none" aria-hidden="true" />
-                  <span>{{ eventLabel(event) }}</span>
-                  <span v-if="event.toolName" class="font-[family-name:var(--font-mono)]">{{ event.toolName }}</span>
-                  <span v-if="event.sourceType" class="truncate">{{ event.sourceType }}</span>
-                </span>
-                <p class="m-0 whitespace-pre-wrap break-words text-[12px] leading-snug" :class="eventClass(event)">
-                  {{ event.text }}
-                </p>
+            <ol v-if="trace.length" :key="selectedId" class="m-0 flex list-none flex-col gap-3 p-0 [overflow-wrap:anywhere]">
+              <li v-for="({ first: event, activity }, index) in history" :key="index" class="min-w-0">
+                <ActivityDetails v-if="activity.length" :count="activity.length">
+                  <div v-for="(entry, i) in activity" :key="i">
+                    <div class="mb-1 flex items-center gap-1 font-medium">
+                      <Brain v-if="entry.kind === 'thinking'" class="size-3.5 flex-none" aria-hidden="true" />
+                      <Wrench v-else class="size-3.5 flex-none" aria-hidden="true" />
+                      {{ eventLabel(entry) }} {{ entry.toolName || entry.sourceType }}
+                    </div>
+                    <p class="m-0 whitespace-pre-wrap">{{ entry.text }}</p>
+                  </div>
+                </ActivityDetails>
+                <div v-else :class="{ 'ml-auto max-w-[90%] rounded-[var(--radius-md)] bg-[var(--color-side-sel)] px-3 py-2': event.kind === 'user' }">
+                  <span class="flex items-center gap-1 text-[11px] text-[var(--color-mut)]">
+                    <CircleAlert v-if="event.kind === 'error' || event.isError" class="size-3 flex-none" aria-hidden="true" />
+                    <FileText v-else class="size-3 flex-none" aria-hidden="true" />
+                    {{ eventLabel(event) }} {{ event.toolName || event.sourceType }}
+                  </span>
+                  <p class="m-0 whitespace-pre-wrap text-[13px] leading-relaxed" :class="eventClass(event)">{{ event.text }}</p>
+                </div>
               </li>
             </ol>
             <p v-if="traceTruncated" class="m-0 mt-2 text-[11px] text-[var(--color-dim)]">
@@ -439,7 +465,7 @@ onUnmounted(() => {
                 :aria-label="t('panels.externalComposerPlaceholder')"
                 :disabled="!canSend"
                 data-testid="external-composer"
-                @keydown.enter.exact.prevent="submit"
+                @keydown.enter.exact="onComposerEnter"
               />
               <div class="flex flex-none flex-col gap-1">
                 <Button
@@ -493,15 +519,18 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* 右栏可缩到 300px：窄到这个程度时列表与记录上下堆叠，避免两栏都挤成一行几个字 */
+/* 常规右栏上下阅读，拖宽后并排对照。 */
 .external-panel {
   container-type: inline-size;
 }
 
-@container (max-width: 400px) {
+@container (max-width: 640px) {
   .external-body {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 38%) minmax(0, 1fr);
+    grid-template-rows: minmax(124px, 36%) minmax(0, 1fr);
+  }
+  .external-body:not(:has([aria-current])):not(:has([data-testid="external-record"])) {
+    grid-template-rows: minmax(0, 1fr) auto;
   }
 }
 </style>

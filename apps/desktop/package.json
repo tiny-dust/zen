@@ -1,6 +1,6 @@
 {
   "name": "@vela/desktop",
-  "version": "0.7.8",
+  "version": "0.7.21",
   "private": true,
   "productName": "Vela",
   "desktopName": "vela.desktop",
@@ -27,6 +27,7 @@
         "to": "templates"
       }
     ],
+    "afterPack": "scripts/mac-voice.mjs",
     "afterSign": "scripts/mac-after-sign.mjs",
     "mac": {
       "target": [
@@ -35,6 +36,7 @@
       ],
       "icon": "build/icon.icns",
       "extendInfo": {
+        "NSAppleEventsUsageDescription": "选择默认浏览器标签页时，Vela 需要读取打开的标签页标题和地址。",
         "NSMicrophoneUsageDescription": "Vela 需要使用麦克风进行语音输入识别",
         "NSSpeechRecognitionUsageDescription": "Vela 需要语音识别权限将语音转为文字"
       }

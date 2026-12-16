@@ -1,5 +1,6 @@
 // ComposerEditor 的源文本解析：把 markdown 源文本拆成装饰分段（纯函数，不依赖组件实例）。
 
+import { referencesIn, type ComposerReference } from "@/lib/composer-references";
 import type { ComposerAttachment } from "@/stores/chat-types";
 import type { ComposerElementMark } from "@/lib/browser-element";
 
@@ -17,6 +18,7 @@ export interface Segment {
   kind: SegmentKind;
   text: string;
   attachmentId?: string;
+  reference?: ComposerReference;
 }
 
 interface MarkedRange {
@@ -54,6 +56,10 @@ export function parseSegments(
   const marked: MarkedRange[] = [];
   const inProgress = (start: number, end: number) => excludeMention != null
     && start < excludeMention.end && end > excludeMention.start;
+
+  for (const { start, text, reference } of referencesIn(source)) {
+    marked.push({ start, end: start + text.length, segment: { kind: "token", text, reference } });
+  }
 
   // 附件引用 token：`$文件名`（长名优先，避免同名前缀互相吞并）
   const sortedAttachments = [...attachments].sort((a, b) => b.name.length - a.name.length);

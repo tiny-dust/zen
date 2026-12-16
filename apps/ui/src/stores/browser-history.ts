@@ -7,7 +7,7 @@ import { i18n } from "@/locales";
 import { siteKey } from "@/lib/site-url";
 
 const HISTORY_LIMIT = 50;
-/** 旧版全局历史 key：分会话持久化的迁移种子（各会话首次无自己历史时回落到它） */
+/** 旧版全局历史 key：只供公共区首次迁移 */
 export const LEGACY_HISTORY_KEY = "zen.browser.history";
 
 function historyKeyOf(sessionId: string): string {
@@ -61,16 +61,11 @@ export function saveHistory(key: string, items: BrowserHistoryItem[]): void {
   }
 }
 
-/**
- * 某个 chat 会话的浏览历史：优先读会话自己的持久化 key，
- * 没有则回落旧版全局历史（迁移种子），保证升级后旧数据仍可见。
- */
+/** 旧全局历史只对公共区可见，用户清空后不再恢复。 */
 export function loadSessionHistory(sessionId: string): BrowserHistoryItem[] {
-  const own = loadHistory(historyKeyOf(sessionId));
-  if (own.length) {
-    return own;
-  }
-  return loadHistory(LEGACY_HISTORY_KEY);
+  const key = historyKeyOf(sessionId);
+  if (sessionId === "common" && localStorage.getItem(key) === null) return loadHistory(LEGACY_HISTORY_KEY);
+  return loadHistory(key);
 }
 
 /** 浏览历史子域的依赖：联想要读当前输入，清空要提示 */

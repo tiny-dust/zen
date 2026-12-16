@@ -60,6 +60,8 @@ export interface WorkspaceProjectPlugin {
   builtin?: boolean;
 }
 export interface WorkspaceProject {
+  /** Declared package or Maven artifact name, never inferred from a folder. */
+  manifestName?: string;
   path: string;
   relativePath: string;
   name: string;
@@ -72,8 +74,19 @@ export interface WorkspaceProject {
   fingerprint?: string;
   commands: Array<{ name: string; command: string; script?: string; port?: number }>;
 }
+/** Project directory and its owning Git checkout, never an authorization to run commands. */
+export interface WorkspaceServiceCheckout {
+  projectPath: string;
+  path: string;
+  root: string;
+  branch?: string;
+  head?: string;
+}
 export interface WorkspaceProjectScan {
+  serviceCheckouts?: WorkspaceServiceCheckout[];
   projects: WorkspaceProject[];
+  /** Canonical Git roots, including intermediate repositories without a runnable marker. */
+  repositoryPaths?: string[];
   truncated: boolean;
   scannedDirectories: number;
 }
@@ -84,6 +97,11 @@ export interface WorkspaceLocalService {
   pids: number[];
   /** A catalog command, only when the observed entry point identifies one script. */
   command?: string;
+}
+/** A bounded, read-only snapshot. Never exposes a path, descriptor, or a process command line. */
+export interface WorkspaceLocalServiceLog {
+  source: "file" | "unavailable";
+  text: string;
 }
 /** A workspace-wide display arrangement; paths are relative to the workspace root. */
 export interface WorkspaceProjectGroup {
@@ -107,19 +125,22 @@ export type SaveProjectOrganizationResult =
   | { ok: false; error: string; code: "conflict" | "invalid" };
 export interface WorkspaceProjectLaunchRequest {
   workspaceId: string;
-  sessionId: string;
+  /** Only session-bound callers redirect to their private checkout. */
+  sessionId?: string;
   projectPath: string;
+  /** A sibling Git worktree's project directory, revalidated by the host. */
+  checkoutPath?: string;
   command: string;
   /** No implicit impact on another consumer. */
   choice?: "reuse" | "new-port";
-  /** Required for unknown/custom commands before granting shared read-only service access. */
+  /** Legacy session launches only. The service panel never attests read-only access. */
   runtimePolicy?: "conservative" | "confirmed-read-only";
   /** Explicit local listener port when the scanner cannot infer one. */
   portOverride?: number;
 }
 export type WorkspaceProjectLaunchResult =
   | { ok: true; instanceId: string; ports: number[]; reused: boolean }
-  | { ok: false; error: string; code: "choice-required" | "trust-required" | "unsupported-port" | "conflict" | "invalid"; instanceId?: string; ports?: number[]; consumers?: string[] };
+  | { ok: false; error: string; code: "cancelled" | "choice-required" | "trust-required" | "unsupported-port" | "conflict" | "invalid"; instanceId?: string; ports?: number[]; consumers?: string[] };
 /** A row is tied to the actual checkout and to this chat's recorded paths. */
 export interface SessionRepositoryChange {
   repositoryId: string;
@@ -159,13 +180,13 @@ export interface WorkspaceManagementApi {
   launchProjectCommand(request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult>;
   projects(workspaceId: string): Promise<WorkspaceProjectScan>;
   localServices?(workspaceId: string): Promise<WorkspaceLocalService[]>;
+  localServiceLogs?(workspaceId: string, projectPath: string, pid: number): Promise<WorkspaceLocalServiceLog>;
   projectPlugins(): Promise<WorkspaceProjectPlugin[]>;
   installProjectPlugin(plugin: WorkspaceProjectPlugin): Promise<WorkspaceActionResult>;
   removeProjectPlugin(id: string): Promise<WorkspaceActionResult>;
   sessionChanges(workspaceId: string, sessionId: string): Promise<SessionRepositoryChange[]>;
   sessionAction(request: SessionRepositoryAction): Promise<SessionRepositoryActionResult>;
   removeWorkcopy(workspaceId:string,sessionId:string):Promise<WorkspaceActionResult>;
-  overview(workspaceId: string, sessionId?: string): Promise<WorkspaceOverview>;
   release(
     workspaceId: string,
     ownerId: string,
@@ -176,7 +197,6 @@ export interface WorkspaceManagementApi {
     path: string,
     branch: string,
   ): Promise<WorkspaceActionResult>;
-  diff(workspaceId: string, path: string, file: string): Promise<string>;
   createWorkcopy(
     workspaceId: string,
     sessionId: string,

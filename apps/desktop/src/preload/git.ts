@@ -36,7 +36,7 @@ export const gitApi = {
       return ipcRenderer.invoke("git:diff", cwd, path, staged);
     },
     commit(
-      cwd: string | undefined,
+      cwd: string,
       message: string,
       files: string[],
       options?: {
@@ -50,8 +50,8 @@ export const gitApi = {
     ): Promise<{ ok: boolean; error?: string; output?: string; message?: string; aiNote?: string; pushError?: string }> {
       return ipcRenderer.invoke("git:commit", cwd, message, files, options);
     },
-    log(cwd?: string, ref?: string): Promise<GitLogEntry[]> {
-      return ipcRenderer.invoke("git:log", cwd, ref);
+    log(cwd?: string, ref?: string, skip?: number): Promise<GitLogEntry[]> {
+      return ipcRenderer.invoke("git:log", cwd, ref, skip);
     },
     commitDetail(cwd: string | undefined, hash: string): Promise<GitCommitDetail | null> {
       return ipcRenderer.invoke("git:commit-detail", cwd, hash);
@@ -64,7 +64,7 @@ export const gitApi = {
       return ipcRenderer.invoke("git:commit-diff", cwd, hash, path);
     },
     commitBatched(
-      cwd: string | undefined,
+      cwd: string,
       files: string[],
       options?: { push?: boolean; model?: GitCompletionModel },
     ): Promise<{
@@ -76,61 +76,64 @@ export const gitApi = {
     }> {
       return ipcRenderer.invoke("git:commit-batched", cwd, files, options);
     },
-    aiMessage(cwd?: string, model?: GitCompletionModel): Promise<string> {
-      return ipcRenderer.invoke("git:ai-message", cwd, model);
+    aiMessage(cwd: string, model?: GitCompletionModel, draft?: string): Promise<string> {
+      return ipcRenderer.invoke("git:ai-message", cwd, model, draft);
     },
     createBranch(
-      cwd: string | undefined,
+      cwd: string,
       name: string,
       base?: string,
     ): Promise<{ ok: boolean; error?: string }> {
       return ipcRenderer.invoke("git:create-branch", cwd, name, base);
     },
-    push(cwd?: string): Promise<{ ok: boolean; error?: string; output?: string }> {
+    push(cwd: string): Promise<{ ok: boolean; error?: string; output?: string }> {
       return ipcRenderer.invoke("git:push", cwd);
     },
-    fetch(cwd?: string): Promise<GitSyncResult> {
+    fetch(cwd: string): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:fetch", cwd);
     },
-    pull(cwd?: string): Promise<GitSyncResult> {
+    pull(cwd: string): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:pull", cwd);
     },
-    cleanupBranches(cwd: string | undefined, confirmed: boolean): Promise<GitBranchCleanupResult> {
+    cleanupBranches(cwd: string, confirmed: boolean): Promise<GitBranchCleanupResult> {
       return ipcRenderer.invoke("git:cleanup-branches", cwd, confirmed);
     },
-    merge(cwd: string | undefined, branch: string): Promise<GitSyncResult> {
+    merge(cwd: string, branch: string): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:merge", cwd, branch);
     },
-    mergeAbort(cwd?: string): Promise<GitSyncResult> {
+    mergeAbort(cwd: string): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:merge-abort", cwd);
     },
     /** 撤回工作区改动：files 为空撤回全部（不可恢复，UI 侧需二次确认） */
-    discard(cwd: string | undefined, files?: string[]): Promise<GitSyncResult> {
+    discard(cwd: string, files?: string[]): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:discard", cwd, files);
     },
-    stashPush(cwd: string | undefined, message?: string): Promise<GitSyncResult> {
+    stashPush(cwd: string, message?: string): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:stash-push", cwd, message);
     },
-    stashApply(cwd: string | undefined, index: number, mode?: "apply" | "pop"): Promise<GitSyncResult> {
+    stashApply(cwd: string, index: number, mode?: "apply" | "pop"): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:stash-apply", cwd, index, mode);
     },
     stashList(cwd?: string): Promise<GitStashEntry[]> {
       return ipcRenderer.invoke("git:stash-list", cwd);
     },
-    stashDrop(cwd: string | undefined, index: number): Promise<GitSyncResult> {
+    stashDrop(cwd: string, index: number): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:stash-drop", cwd, index);
     },
     /** 暂存指定文件（等于 VS Code 的 Stage Changes） */
-    stage(cwd: string | undefined, paths: string[]): Promise<GitSyncResult> {
+    stage(cwd: string, paths: string[]): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:stage", cwd, paths);
     },
     /** 取消暂存（保留工作区改动） */
-    unstage(cwd: string | undefined, paths: string[]): Promise<GitSyncResult> {
+    unstage(cwd: string, paths: string[]): Promise<GitSyncResult> {
       return ipcRenderer.invoke("git:unstage", cwd, paths);
     },
     /** 仓库里 Git 登记的全部工作树（含 Agent / 其他工具创建的链接工作树） */
     worktrees(cwd: string | string[], currentPath?: string): Promise<WorktreeListResult> {
       return ipcRenderer.invoke("git:worktrees", cwd, currentPath);
+    },
+    createWorktree(repoPath: string, branch: string): Promise<{ ok: boolean; path?: string; error?: string }> {
+      return ipcRenderer.invoke("git:worktree-create", repoPath, branch);
     },
     /** 删除一个链接工作树：不做 --force，不顺带删分支；目录已丢失时只清理 Git 登记 */
     removeWorktree(repoPath: string, worktreePath: string): Promise<WorktreeRemoveResult> {
@@ -140,7 +143,7 @@ export const gitApi = {
       return ipcRenderer.invoke("git:branches", cwd);
     },
     checkout(
-      cwd: string | undefined,
+      cwd: string,
       name: string,
     ): Promise<{ ok: boolean; error?: string }> {
       return ipcRenderer.invoke("git:checkout", cwd, name);

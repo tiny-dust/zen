@@ -10,6 +10,7 @@ import type {
   DiscussionStatus,
   DiscussionSummary,
   ExpertProfile,
+  PhaseModelRef,
 } from "@vela/shared";
 import {
   DISCUSSION_DEFAULT_ROUNDS,
@@ -74,7 +75,7 @@ export interface DiscussionCompletion {
 
 export interface DiscussionServiceDeps {
   /** 单次无工具补全；默认走当前选中模型 */
-  complete: (input: DiscussionCompletion) => Promise<string>;
+  complete: (input: DiscussionCompletion, output?: { jsonObject: boolean; maxTokens: number }) => Promise<string>;
   /** 已启用专家来源（默认读 ~/.zen/experts.json） */
   experts: () => Promise<ExpertProfile[]>;
   /** 状态摘要出口（渲染层面板刷新）；异常被吞掉，不影响讨论 */
@@ -86,6 +87,8 @@ interface RunHandle {
   discussionId: string;
   generation: number;
   controller: AbortController;
+  /** 某些兼容网关明确拒绝 response_format，本场后续调用只使用提示词约束。 */
+  promptOnly?: boolean;
   /** 取消/提前结束后置 false：这一代的结果一律丢弃 */
   active: boolean;
 }
@@ -162,7 +165,11 @@ export class DiscussionService {
     this.emitFn = emit;
   }
 
-  async createDiscussion(input: CreateDiscussionInput, sessionExperts: ExpertProfile[] = []): Promise<Discussion> {
+  async createDiscussion(
+    input: CreateDiscussionInput,
+    sessionExperts: ExpertProfile[] = [],
+    runModel?: PhaseModelRef,
+  ): Promise<Discussion> {
     const sessionId = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
     if (!sessionId) {
       throw new Error("缺少会话 id");
@@ -205,8 +212,10 @@ export class DiscussionService {
     const members: DiscussionMember[] = memberIds.map((id) => {
       const expert = enabled.get(id)!;
       const role = expert.scope?.trim();
-      return { id, name: expert.name, ...(role ? { role } : {}),
-        ...(expert.model ? { model: expert.model } : {}) };
+      // 将实际阶段模型写入成员快照，主持人评估、总结及重试复用同一选择。
+      // 用户手动发起且未指定模型时仍沿用原有的全局默认行为。
+      const model = expert.model ?? runModel;
+      return { id, name: expert.name, ...(role ? { role } : {}), ...(model ? { model } : {}) };
     });
 
     // 每会话仅一场讨论；其他会话独立运行，不相互占用。
@@ -272,7 +281,7 @@ export class DiscussionService {
     return getDiscussion(id) ?? discussion;
   }
 
-  /** 重试总结：只允许 summary_failed，重跑一次主持人补全 */
+  /** 重试只使用原讨论记录，不重跑成员。与新建会议共用每会话一个活动讨论的约束。 */
   async retrySummary(id: string): Promise<Discussion> {
     const discussion = this.requireDiscussion(id);
     if (discussion.status !== "summary_failed") {
@@ -280,6 +289,9 @@ export class DiscussionService {
     }
     if (this.runs.has(id)) {
       return discussion;
+    }
+    if (listActiveDiscussions().some(item => item.sessionId === discussion.sessionId)) {
+      throw new Error("本会话已有讨论进行中，请等待结束或先取消");
     }
     const generation = discussion.generation + 1;
     claimGeneration(id, generation, "summarizing", Date.now());
@@ -379,6 +391,22 @@ export class DiscussionService {
     this.emitSummary(handle.discussionId);
   }
 
+  private async completeHost(handle: RunHandle, request: DiscussionCompletion, maxTokens = 4096): Promise<string> {
+    const invoke = () => raceAbort(
+      this.deps.complete(request, { maxTokens, jsonObject: !handle.promptOnly }),
+      handle.controller.signal,
+    );
+    try {
+      return await invoke();
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status;
+      if (!this.isCurrent(handle) || handle.promptOnly || (status !== 400 && status !== 422) ||
+          !/response[_ ]format|json_object/i.test(errorText(error))) throw error;
+      handle.promptOnly = true;
+      return invoke();
+    }
+  }
+
   /** 轮次循环：每轮并行发言 → 落库 → 下一轮；全轮失败或结束就交给 summarize */
   private async run(handle: RunHandle): Promise<void> {
     const discussion = getDiscussion(handle.discussionId);
@@ -416,7 +444,7 @@ export class DiscussionService {
       let consensusReached = false;
       let consensus: string[] = [];
       try {
-        const generated = await raceAbort(this.deps.complete(buildRoundSummaryPrompt(current, round, posts)), handle.controller.signal);
+        const generated = await this.completeHost(handle, buildRoundSummaryPrompt(current, round, posts));
         const assessment = normalizeRoundSummary(generated);
         if (assessment.summary) roundSummary = assessment.summary;
         consensus = assessment.consensus;
@@ -509,7 +537,37 @@ export class DiscussionService {
     });
   }
 
-  /** 主持人一次补全产出结论；失败只到 summary_failed，可重试 */
+  /** 仅修复空正文或结构异常，不重跑专家，不重复请求被拒绝、超时或中断的调用。 */
+  private async conclude(handle: RunHandle, discussion: Discussion): Promise<DiscussionConclusion> {
+    const request = buildSummaryPrompt(discussion);
+    const context = {
+      coveredRounds: discussion.completedRounds,
+      participation: summarizeParticipation(discussion.members, discussion.posts),
+    };
+    const parse = (raw: string) => normalizeConclusion(raw, { ...context, now: Date.now() });
+    let raw: string;
+    try {
+      raw = await this.completeHost(handle, request);
+    } catch (error) {
+      if (!this.isCurrent(handle) || !/未返回文本内容/.test(errorText(error)) ||
+          (error as { status?: number } | null)?.status) throw error;
+      raw = "";
+    }
+    try {
+      return parse(raw);
+    } catch (error) {
+      // 非结构化的拒答留给用户手动处理，不能通过改写指令反复请求。
+      if (!this.isCurrent(handle) || (raw.trim() && !raw.includes("{"))) throw error;
+      const repaired = await this.completeHost(handle, {
+        ...request,
+        prompt: request.prompt + "\n\n上次输出未通过校验，原因是" + errorText(error) +
+          "。请从原始发言重新提取共同判断，优先写各方明确认可的原则或限制。每项一句话。只返回四个指定字段组成的 JSON 对象，不要用 summary 代替 consensus。若没有共同判断，请如实保留分歧，不要编造。",
+      }, 8192);
+      return parse(repaired);
+    }
+  }
+
+  /** 只有有效结论才能完成。确实无法总结时保留发言，允许手动重试。 */
   private async summarize(handle: RunHandle): Promise<void> {
     const discussion = getDiscussion(handle.discussionId);
     if (!discussion) {
@@ -521,15 +579,9 @@ export class DiscussionService {
       return;
     }
     this.emitSummary(handle.discussionId);
-    const request = buildSummaryPrompt(discussion);
     let conclusion: DiscussionConclusion;
     try {
-      const raw = await raceAbort(this.deps.complete(request), handle.controller.signal);
-      conclusion = normalizeConclusion(raw, {
-        coveredRounds: discussion.completedRounds,
-        participation: summarizeParticipation(discussion.members, discussion.posts),
-        now: Date.now(),
-      });
+      conclusion = await this.conclude(handle, discussion);
     } catch (error) {
       // 取消/提前结束导致的打断：不改状态、不补总结
       if (!this.isCurrent(handle)) {
@@ -579,8 +631,8 @@ export class DiscussionService {
 
 /** 生产用实例：模型走 completeOnce（无 tools），专家来自 ~/.zen/experts.json */
 export const discussions = new DiscussionService({
-  complete: ({ system, prompt, providerId, modelId }) =>
-    completeOnce(prompt, { system, providerId, modelId, timeoutMs: MODEL_TIMEOUT_MS, reasoningEffort: "lowest" }),
+  complete: ({ prompt, system, providerId, modelId }, output) =>
+    completeOnce(prompt, { system, providerId, modelId, ...output, timeoutMs: MODEL_TIMEOUT_MS, reasoningEffort: "lowest", finalTextOnly: true }),
   experts: () => loadExperts(),
   emit: () => {
     // 由 discussion-ipc 注册真实出口（broadcast 到渲染层）

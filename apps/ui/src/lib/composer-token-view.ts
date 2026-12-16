@@ -6,6 +6,7 @@ import { h, render as renderVue } from "vue";
 import type { AppContext, VNode } from "vue";
 import { IconWorld as Globe, IconSparkles as Sparkles, IconTool as Wrench } from "@tabler/icons-vue";
 
+import ReferenceIcon from "@/components/chat/ReferenceIcon.vue";
 import FileTag from "@/components/files/FileTag.vue";
 import { Tag } from "@/components/ui/tag";
 import { formatElementDetail } from "@/lib/browser-element";
@@ -195,6 +196,17 @@ export function createTokenView(host: TokenViewHost): TokenView {
   }
 
   function renderToken(segment: Segment): HTMLElement {
+    if (segment.reference) {
+      const token = el("span", "composer-token composer-token-reference");
+      token.contentEditable = "false";
+      token.title = segment.reference.target;
+      token.setAttribute("aria-label", segment.reference.label);
+      token.append(
+        el("span", "composer-token-prefix", segment.text),
+        renderTag(h(ReferenceIcon, { reference: segment.reference }), "", segment.reference.label),
+      );
+      return token;
+    }
     const mark = (host.elements() ?? []).find(
       (item) => item.token === segment.text || item.id === segment.attachmentId,
     );

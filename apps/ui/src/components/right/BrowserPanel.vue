@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Tag } from "@/components/ui/tag";
-import { IconBookmark as Bookmark, IconCamera as Camera, IconChevronLeft as ChevronLeft, IconChevronRight as ChevronRight, IconFocusCentered as Crosshair, IconExternalLink as ExternalLink, IconWorld as Globe, IconHistory as History, IconPictureInPictureOn as PictureInPicture2, IconRotateClockwise as RotateCw, IconSearch as Search, IconAdjustments as Settings2, IconX as X } from "@tabler/icons-vue";
+import { IconBookmark as Bookmark, IconCamera as Camera, IconChevronLeft as ChevronLeft, IconChevronRight as ChevronRight, IconFocusCentered as Crosshair, IconExternalLink as ExternalLink, IconWorld as Globe, IconPlus as Plus, IconPictureInPictureOn as PictureInPicture2, IconRotateClockwise as RotateCw, IconSearch as Search, IconAdjustments as Settings2, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import SiteFavicon from "@/components/brand/SiteFavicon.vue";
+import BrowserAnnotations from "@/components/right/BrowserAnnotations.vue";
 import BrowserImportDialog from "@/components/right/BrowserImportDialog.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,12 +20,15 @@ import { useRightPanelStore } from "@/stores/right-panel";
 import { useSettingsStore } from "@/stores/settings";
 
 const browserStore = useBrowserStore();
+const bridgeHasFrames = !!window.vela?.browser?.annotationFrame;
 const layoutStore = useLayoutStore();
 const rightPanel = useRightPanelStore();
 const settingsStore = useSettingsStore();
 const { t } = useI18n();
 const {
   status,
+  tabs,
+  activeTabId,
   urlInput,
   history,
   bookmarks,
@@ -44,6 +48,8 @@ const {
   browserSettings,
 } = storeToRefs(browserStore);
 
+const tabList = ref<HTMLElement | null>(null);
+let disposed = false;
 const viewHost = ref<HTMLElement | null>(null);
 const urlInputEl = ref<InstanceType<typeof Input> | null>(null);
 const urlBarContainer = ref<HTMLElement | null>(null);
@@ -131,7 +137,7 @@ const VISIBILITY_HINT_KEYS = {
 
 const visibilityBanner = computed(() => {
   // 新标签页没有页面；画中画后台态有自己的提示条与动作
-  if (showHome.value || isPipHidden.value || !status.value.url) {
+  if (browserStore.annotationFrame || showHome.value || isPipHidden.value || !status.value.url) {
     return null;
   }
   const current = visibility.value;
@@ -168,6 +174,7 @@ function hostVisible(): boolean {
 
 async function pushBounds() {
   await nextTick();
+  if (disposed) return;
   const el = viewHost.value;
   if (!el || showHome.value) {
     await browserStore.syncBounds(null, false);
@@ -293,6 +300,46 @@ const suggestLayerOpen = computed(() => suggestOpen.value && suggestions.value.l
 // 地址建议是 HTML 弹层，而原生 WebContentsView 层级更高，必须临时隐藏视图。
 useBrowserOverlayGuard(suggestLayerOpen);
 
+function tabLabel(tab: { title: string; url: string }) {
+  return tab.title || (tab.url !== "about:blank" && siteHost(tab.url)) || t("panels.newTab");
+}
+
+function activeTabButton() {
+  return tabList.value?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+}
+
+watch(activeTabId, () => {
+  suggestOpen.value = false;
+  activeTabButton()?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}, { flush: "post" });
+
+async function newTab() {
+  if (await browserStore.openNewTab()) {
+    await nextTick();
+    urlInputEl.value?.focus();
+  }
+}
+
+async function onTabKey(event: KeyboardEvent, index: number) {
+  if (event.altKey || event.metaKey || event.ctrlKey) return;
+  const count = tabs.value.length;
+  const next = {
+    ArrowLeft: (index + count - 1) % count,
+    ArrowRight: (index + 1) % count,
+    Home: 0,
+    End: count - 1,
+    Delete: index,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const tab = tabs.value[next];
+  if (!tab) return;
+  if (event.key === "Delete") await browserStore.closeTab(tab.id);
+  else await browserStore.selectTab(tab.id);
+  await nextTick();
+  activeTabButton()?.focus();
+}
+
 onMounted(() => {
   unbind = browserStore.bindEvents();
   browserStore.setBoundsPusher(pushBounds);
@@ -310,12 +357,13 @@ watch(viewHost, (host) => {
 }, { flush: "post" });
 
 onBeforeUnmount(() => {
-  browserStore.setBoundsPusher(null);
+  disposed = true;
   window.removeEventListener("resize", pushBounds);
   window.removeEventListener("zen:browser-bounds-sync", onBoundsEvent);
   ro?.disconnect();
   unbind?.();
-  void browserStore.syncBounds(null, false);
+  // 切换工作区时旧面板会被卸载。主进程已隐藏旧视图，避免再对新工作区发送隐藏请求。
+  browserStore.releaseBoundsPusher(pushBounds);
 });
 
 watch(
@@ -346,9 +394,62 @@ watch(
 </script>
 
 <template>
-  <div class="browser-pane flex min-h-0 flex-1 flex-col gap-2">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+    <div class="flex min-w-0 shrink-0 items-center gap-1">
+      <div
+        ref="tabList"
+        role="tablist"
+        :aria-label="t('panels.browserTabs')"
+        class="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:thin]"
+      >
+        <div
+          v-for="(tab, index) in tabs"
+          :key="tab.id"
+          role="presentation"
+          class="group flex h-8 min-w-28 max-w-48 flex-1 items-center gap-0.5 rounded-[var(--radius-sm)] border pr-0.5"
+          :class="tab.id === activeTabId
+            ? 'border-[var(--color-line)] bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
+            : 'border-transparent text-[var(--color-dim)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]'"
+          @auxclick.middle.prevent="browserStore.closeTab(tab.id)"
+        >
+          <button
+            type="button"
+            role="tab"
+            class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-sm)] pl-2 text-[length:var(--font-size-sm)]"
+            :tabindex="tab.id === activeTabId ? 0 : -1"
+            :aria-selected="tab.id === activeTabId"
+            :title="tab.url && tab.url !== 'about:blank' ? [tabLabel(tab), tab.url].join('\n') : tabLabel(tab)"
+            @click="browserStore.selectTab(tab.id)"
+            @keydown="onTabKey($event, index)"
+          >
+            <SiteFavicon :url="tab.url" :size="14"><Globe class="size-3.5 shrink-0" aria-hidden="true" /></SiteFavicon>
+            <span class="truncate">{{ tabLabel(tab) }}</span>
+          </button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            class="shrink-0"
+            :aria-label="t('panels.closeBrowserTab', { title: tabLabel(tab) })"
+            :title="t('panels.closeTab')"
+            @click="browserStore.closeTab(tab.id)"
+          >
+            <X />
+          </Button>
+        </div>
+      </div>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="shrink-0"
+        :title="t('panels.newTabTitle')"
+        :aria-label="t('panels.newTab')"
+        @click="newTab"
+      >
+        <Plus />
+      </Button>
+    </div>
     <!-- 浏览器地址栏壳：左 导航 · 中 地址 · 右 操作（relative 承载设置弹层） -->
-    <div class="browser-toolbar relative flex flex-none items-center gap-1">
+    <div class="inspector-toolbar browser-controls relative">
       <div class="flex flex-none items-center gap-0.5">
         <Button
           variant="ghost"
@@ -382,11 +483,11 @@ watch(
         </Button>
       </div>
 
-      <div class="browser-address relative min-w-0 flex-1">
+      <div class="address-field relative min-w-0 flex-1">
         <form class="contents" @submit.prevent="onSubmitUrl">
           <div
             ref="urlBarContainer"
-            class="flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-sunken)] px-2 focus-within:border-[var(--ring)] [-webkit-app-region:no-drag]"
+            class="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-composer-surface)] px-2 [-webkit-app-region:no-drag]"
             :class="suggestOpen && suggestions.length ? 'rounded-b-none border-b-0' : ''"
           >
             <Globe class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
@@ -488,12 +589,14 @@ watch(
               ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
               : ''
           "
-          :disabled="busy || showHome"
+          :disabled="busy || showHome || status.pip || status.pipHidden"
+          :aria-pressed="annotating"
           :title="t('panels.annotateTitle')"
           :aria-label="t('panels.annotate')"
           @click="annotating ? browserStore.stopAnnotate() : browserStore.startAnnotate()"
         >
           <Crosshair />
+          <span v-if="!annotating && browserStore.annotations.length" class="text-[10px]">{{ browserStore.annotations.length }}</span>
         </Button>
         <Button
           variant="ghost"
@@ -505,15 +608,6 @@ watch(
         >
           <Camera />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          :title="t('panels.newTabTitle')"
-          :aria-label="t('panels.newTab')"
-          @click="browserStore.openNewTab()"
-        >
-          <History />
-        </Button>
       </div>
 
       <!-- 浏览器设置弹层：UA + 视口缩放，保存后主进程持久化（~/.zen/config.json）。
@@ -522,7 +616,7 @@ watch(
       <div
         v-if="settingsOpen"
         ref="browserSettingsLayer"
-        class="absolute top-full right-0 z-[var(--z-popup)] mt-1 max-h-[60vh] w-72 max-w-full overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-raise)] p-3 shadow-[var(--shadow-menu)]"
+        class="absolute top-full right-0 z-[var(--z-popup)] mt-1 w-72 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] p-2.5 shadow-[var(--shadow-menu)]"
       >
         <div class="mb-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
           {{ t("panels.browserSettings") }}
@@ -585,7 +679,7 @@ watch(
 
     <div class="flex flex-none items-center gap-2 text-[11px] text-[var(--color-dim)]">
       <span class="truncate font-[family-name:var(--font-mono)]">{{ kernelLabel }}</span>
-      <span v-if="annotating" class="flex-none text-[var(--color-accent)]">
+      <span v-if="annotating && !browserStore.annotationFrame" class="flex-none text-[var(--color-accent)]">
         {{ t("panels.annotating") }}
       </span>
       <span class="min-w-0 flex-1 truncate" role="status">
@@ -593,6 +687,7 @@ watch(
         <template v-else-if="panelNote !== navigationFailure?.message">{{ panelNote }}</template>
       </span>
     </div>
+
 
     <div v-if="navigationFailure" class="flex flex-none items-start gap-2 text-[11px] text-[var(--color-err)]">
       <div class="min-w-0 flex-1 break-all" role="alert">
@@ -673,9 +768,9 @@ watch(
     <!-- 新标签 / 历史页 -->
     <div
       v-if="showHome"
-      class="min-h-0 flex-1 overflow-auto border-t border-[var(--color-line)] pt-3"
+      class="min-h-0 flex-1 overflow-auto rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] p-2"
     >
-      <div class="mb-2 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-mut)]">
+      <div class="mb-2 flex items-center gap-1.5 text-[12px] text-[var(--color-mut)]">
         <Search class="size-3.5" aria-hidden="true" />
         <span class="flex-none">{{ t("panels.historyLinks") }}</span>
         <Tag
@@ -748,7 +843,7 @@ watch(
             <Button
               variant="ghost"
               size="icon-sm"
-              class="flex-none self-start text-[var(--color-dim)] opacity-0 hover:text-[var(--color-del)] group-hover:opacity-100 focus-visible:opacity-100"
+              class="hidden flex-none self-start text-[var(--color-dim)] hover:text-[var(--color-del)] group-hover:inline-flex focus-visible:inline-flex"
               :aria-label="t('panels.deleteBookmark')"
               :title="t('panels.deleteBookmark')"
               @click="browserStore.removeBookmark(item.url)"
@@ -819,7 +914,9 @@ watch(
       ref="viewHost"
       class="relative min-h-[160px] flex-1 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-[var(--color-sunken)]"
       data-browser-view-host
-    />
+    >
+      <BrowserAnnotations v-if="browserStore.annotationFrame || (browserStore.annotations.length && !bridgeHasFrames)" />
+    </div>
 
     <BrowserImportDialog v-model:open="importOpen" />
 
@@ -833,16 +930,3 @@ watch(
     </div>
   </div>
 </template>
-
-<style scoped>
-.browser-pane { container: browser / inline-size; }
-/* Give the URL its own row before navigation controls can squeeze it out. */
-@container browser (max-width: 480px) {
-  .browser-toolbar { flex-wrap: wrap; justify-content: space-between; }
-  .browser-address { order: 1; flex-basis: 100%; }
-}
-@container browser (max-width: 260px) {
-  .browser-toolbar > div:not(.browser-address) { gap: 0; }
-  .browser-toolbar > div:not(.browser-address) > button { width: 22px; }
-}
-</style>

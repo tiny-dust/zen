@@ -23,6 +23,8 @@ export interface CuaElement {
 export interface CuaCapabilities { semantic: boolean; background: boolean }
 export interface CuaAppsResult { ok: boolean; apps: CuaApplication[]; error?: string }
 export interface CuaAppState extends CuaScreenshotResult {
+  /** Independent window-local DIP position, never the OS pointer. */
+  pointer?: { x: number; y: number };
   screenshotError?: string;
   app?: CuaApplication;
   window?: CuaWindow;
@@ -58,6 +60,8 @@ export interface ComputerUseSessionState {
   app?: CuaApplication;
   phase: "observing" | "acting" | "waiting" | "stopping";
   action?: string;
+  pointer?: { x: number; y: number; width: number; height: number };
+  previewId?: string;
   startedAt: number;
   updatedAt: number;
 }
@@ -71,4 +75,14 @@ export interface ComputerUseProbe extends AbilityProbe {
   accessibility: CuaPermissionStatus;
   screenRecording: CuaPermissionStatus;
   capabilities?: CuaCapabilities;
+}
+
+export interface MentionApp extends CuaApplication {
+  icon?: string;
+}
+
+export interface MentionTabs {
+  browser: string;
+  tabs: Array<{ title: string; url?: string }>;
+  error?: "unsupported" | "access";
 }

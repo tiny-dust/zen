@@ -310,6 +310,47 @@ describe("cross-session workspace mutation coordination", () => {
       }),
     ).rejects.toThrow("A");
   });
+    it("manual Git operations (stage/commit/unstage) succeed when prior session claim is idle", async () => {
+    const { canonical } = await import("./workspace-repository-state");
+    const realA = await canonical(a);
+    // 模拟之前会话产生改动留下的 claim (activeOperations === 0, dirtyOwned === true)
+    const store = {
+      claims: () => [{ path: realA, ownerId: "session-123", activeOperations: 0, dirtyOwned: true }],
+      putClaim: () => undefined,
+      deleteClaim: () => undefined,
+      changes: () => [],
+      addChange: () => undefined,
+    };
+    const coord = new WorkspaceCoordinator(store);
+    // manual 发起的 git 写入操作（如 stage/unstage/commit 等）应当放行
+    const token = await coord.begin({
+      ownerId: "manual",
+      workspaceRoot: a,
+      paths: [a],
+      kind: "git",
+    });
+    expect(token).toBeDefined();
+    await coord.finish(token, true);
+
+    // 但如果该会话有执行中的操作 (activeOperations > 0)，依然会被阻断以防写冲突
+    const busyStore = {
+      claims: () => [{ path: realA, ownerId: "session-123", activeOperations: 1, dirtyOwned: true }],
+      putClaim: () => undefined,
+      deleteClaim: () => undefined,
+      changes: () => [],
+      addChange: () => undefined,
+    };
+    const busyCoord = new WorkspaceCoordinator(busyStore);
+    await expect(
+      busyCoord.begin({
+        ownerId: "manual",
+        workspaceRoot: a,
+        paths: [a],
+        kind: "git",
+      }),
+    ).rejects.toThrow("session-123");
+  });
+
   it("branch and history operations exclude overlapping active writes even for the same manual owner", async () => {
     const file = await coordinator.begin({
       ownerId: "manual",

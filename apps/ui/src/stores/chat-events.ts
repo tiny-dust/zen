@@ -763,6 +763,15 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.currentStep.value = event.step;
         break;
       case "phase_start": {
+        // 主进程仅在规划正常结束并有正文时进入执行段，不会转发中间的 done。
+        // 用实际切换时刻收尾规划消息，保留整轮运行状态和队列，执行段独立计时。
+        const planning = event.phase === "act" && !breakAssistantBubble ? lastAssistantOf(ctx.messages.value) : undefined;
+        if (planning?.meta?.phase === "plan" && planning.content.trim()) {
+          const run = getMessageRun(planning);
+          if (run?.startedAt != null && run.endedAt == null && !run.reason) {
+            applyStreamToMessage(planning, { type: "done", sessionId: event.sessionId, reason: "stop" });
+          }
+        }
         // 两阶段管线进入下一段：断开回复气泡，执行段不并进规划段的回复。
         // 该段实际模型随事件下发（主进程选模结果），标到这一段的助手气泡上
         breakAssistantBubble = true;

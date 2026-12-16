@@ -258,3 +258,59 @@ it("cannot restore a source repository selection when execution-root resolution 
   expect(git.checkout).not.toHaveBeenCalled();
   expect(store.repositoryError).toBe("Workcopy unavailable");
 });
+
+it("does not run a delayed checkout in the newly active workspace", async () => {
+  const git = gitApi();
+  const first = deferred<GitRepository[]>();
+  git.discover.mockReturnValueOnce(first.promise);
+  vi.stubGlobal("vela", { git });
+  const workspaces = useWorkspaceStore();
+  workspaces.groups.push({ ...workspaces.groups[0]!, id: "other", path: "/other" });
+  const store = useGitStore();
+  const switching = store.checkout("previous-branch");
+  useChatStore().sessionWorkspaceId = "other";
+  await nextTick();
+  await store.refreshRepositories();
+  first.resolve([rootRepo]);
+  expect((await switching).ok).toBe(false);
+  expect(git.checkout).not.toHaveBeenCalled();
+});
+
+it("restores only valid Git views for the original workspace", async () => {
+  const git = gitApi();
+  vi.stubGlobal("vela", { git });
+  const store = useGitStore();
+  await store.refreshRepositories();
+  store.activeDiffTab = "@branches";
+  useChatStore().sessionId = "session-b";
+  await nextTick();
+  await store.refreshRepositories();
+  expect(store.activeDiffTab).toBe("graph");
+  useChatStore().sessionId = "session-a";
+  await nextTick();
+  await store.refreshRepositories();
+  expect(store.activeDiffTab).toBe("@branches");
+});
+
+it("keeps a pending push visible only in the repository it belongs to", async () => {
+  const first = deferred<{ ok: boolean }>();
+  const git = { ...gitApi(), push: vi.fn(() => first.promise) };
+  git.discover.mockResolvedValueOnce([rootRepo]).mockResolvedValueOnce([nestedRepo]).mockResolvedValueOnce([rootRepo]);
+  vi.stubGlobal("vela", { git });
+  const store = useGitStore();
+  await store.refreshRepositories();
+  const pushing = store.push();
+  await vi.waitFor(() => expect(store.opBusy).toBe("push"));
+  useChatStore().sessionId = "other";
+  await nextTick();
+  await store.refreshRepositories();
+  expect(store.opBusy).toBe("");
+  expect(store.mutationBusy).toBe(false);
+  useChatStore().sessionId = "session-a";
+  await nextTick();
+  await store.refreshRepositories();
+  expect(store.opBusy).toBe("push");
+  first.resolve({ ok: true });
+  await pushing;
+  expect(store.mutationBusy).toBe(false);
+});

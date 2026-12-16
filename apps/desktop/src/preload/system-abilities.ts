@@ -17,11 +17,27 @@ export const systemAbilitiesApi = {
     probe(): Promise<AbilityProbe> {
       return ipcRenderer.invoke("voice:probe");
     },
-    start(locale?: string): Promise<VoiceStartResult> {
-      return ipcRenderer.invoke("voice:start", locale);
+    start(locale?: string, workspaceName?: string): Promise<VoiceStartResult> {
+      return ipcRenderer.invoke("voice:start", locale, workspaceName);
     },
     stop(): Promise<VoiceTranscribeResult> {
       return ipcRenderer.invoke("voice:stop");
+    },
+    cancel(): Promise<void> {
+      return ipcRenderer.invoke("voice:cancel");
+    },
+    openSettings(permission: "speech" | "microphone"): Promise<void> {
+      return ipcRenderer.invoke("voice:settings", permission);
+    },
+    onLevel(handler: (value: number) => void): () => void {
+      const listener = (_event: Electron.IpcRendererEvent, value: number) => handler(value);
+      ipcRenderer.on("voice:level", listener);
+      return () => ipcRenderer.removeListener("voice:level", listener);
+    },
+    onEnded(handler: () => void): () => void {
+      const listener = () => handler();
+      ipcRenderer.on("voice:ended", listener);
+      return () => ipcRenderer.removeListener("voice:ended", listener);
     },
     /** 录音期间实时中间结果（partial 字幕）；返回取消订阅函数 */
     onPartial(handler: (text: string) => void): () => void {
@@ -66,6 +82,7 @@ export const systemAbilitiesApi = {
     probe(): Promise<ComputerUseProbe> {
       return ipcRenderer.invoke("cua:probe");
     },
+    preview(id: string, token: string): Promise<string | null> { return ipcRenderer.invoke("cua:preview", id, token); },
     state(): Promise<ComputerUseState> { return ipcRenderer.invoke("cua:state"); },
     stop(id?: string): Promise<CuaActionResult> { return ipcRenderer.invoke("cua:stop", id); },
     onChanged(handler: (state: ComputerUseState) => void): () => void {

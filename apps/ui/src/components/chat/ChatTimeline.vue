@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { IconArrowDown as ArrowDown, IconDeviceDesktop, IconPlayerStop, IconTerminal2 } from "@tabler/icons-vue";
+import { referenceSummary } from "@/lib/composer-references";
+import { IconArrowDown as ArrowDown, IconDeviceDesktop, IconPlayerStop } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -262,7 +263,7 @@ function tickLabel(item: TimelineItem): string {
   if (item.type !== "message" || item.message.role !== "user") {
     return "";
   }
-  return item.message.content.trim();
+  return referenceSummary(item.message.content).trim();
 }
 
 const ticks = ref<RulerTick[]>([]);
@@ -545,7 +546,6 @@ onUnmounted(() => {
         type="button"
         class="chat-ruler-tick"
         :class="{ 'chat-ruler-tick-active': tick.id === activeTickId }"
-        :aria-current="tick.id === activeTickId ? 'location' : undefined"
         :style="tickStyle(index)"
         :aria-label="t('chat.locateMessage', { label: tick.label })"
         @click="jumpToTick(tick)"
@@ -570,11 +570,11 @@ onUnmounted(() => {
 
     <div
       ref="listEl"
-      class="chat-viewport flex h-full flex-col overflow-auto px-[var(--chat-gutter)] [overflow-anchor:none]"
+      class="flex h-full flex-col overflow-auto pl-[var(--chat-gutter)] pr-4 pb-6 pt-6 [overflow-anchor:none]"
       @scroll.passive="onScroll"
     >
       <!-- 桌面控制与工具审批共用一个固定层，避免同时出现时互相遮挡。 -->
-      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="chat-pending sticky top-0 z-20 -mx-[var(--chat-gutter)] mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
+      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="sticky top-0 z-20 -ml-[var(--chat-gutter)] -mr-4 mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
         <div v-if="ownComputerUse.length" class="border-b border-[var(--color-line)] pb-2" data-testid="chat-computer-use-banner">
           <div class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-col gap-1.5">
             <div v-for="lease in ownComputerUse" :key="lease.id" class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-chip-bg)] px-2.5 py-2" :data-computer-use-id="lease.id" role="status">
@@ -598,13 +598,11 @@ onUnmounted(() => {
         ref="contentEl"
         class="chat-thread mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col"
       >
-        <div v-if="timelineRows.length === 0 && !showThinkingHint && !showTopError && !chatStore.pendingApproval && !chatStore.pendingAsk" class="chat-welcome m-auto text-center text-[var(--color-mut)]">
-          <div class="chat-wordmark">
-            <IconTerminal2 class="size-5" aria-hidden="true" />
-            {{ t("chat.bubble.assistantName") }}
-          </div>
+        <div v-if="timelineRows.length === 0 && !showThinkingHint" class="chat-welcome m-auto text-center text-[var(--color-mut)]">
           <h1>{{ t("chat.startConversation") }}</h1>
-          <p>{{ t("chat.startConversationHint") }}</p>
+          <p class="mt-2 text-[var(--color-dim)]">
+            {{ t("chat.startConversationHint") }}
+          </p>
         </div>
         <template v-else>
           <Button
@@ -619,7 +617,7 @@ onUnmounted(() => {
           </Button>
           <p
             v-if="showTopError"
-            class="mx-auto w-full rounded-[var(--radius-md)] bg-[var(--color-danger-bg)] px-3 py-2 text-[12px] text-[var(--color-danger-fg)] [overflow-wrap:anywhere]"
+            class="mx-auto w-full rounded-[var(--radius-sm)] bg-[var(--color-danger-bg)] px-2.5 py-2 text-[12px] text-[var(--color-danger-fg)] shadow-[var(--shadow-tip)]"
             role="alert"
           >
             {{ lastError }}
@@ -668,8 +666,8 @@ onUnmounted(() => {
             class="flex items-center gap-1.5 text-[var(--color-mut)]"
             role="status"
           >
-            <Loader :size="14" />
-            <span class="max-w-[min(100%,60ch)] truncate text-[12px]">{{ t("chat.bubble.thinking") }}</span>
+            <Loader :size="14" aria-hidden="true" role="presentation" />
+            <span class="max-w-[min(100%,60ch)] truncate text-[length:var(--font-size-sm)]">{{ t("chat.bubble.thinking") }}</span>
           </div>
         </template>
       </div>
@@ -685,12 +683,12 @@ onUnmounted(() => {
     <!-- 讨论结论转任务：只预填表单（来源=当前会话），触发方式仍是 manual -->
     <TaskForm v-model:open="taskFormOpen" :prefill="taskPrefill" />
 
-    <!-- 阅读历史消息时可回到最新回复 -->
+    <!-- 离底较远时出现，回到底部（MiMo 同构圆形按钮） -->
     <Button
       v-show="showJump"
       variant="ghost"
       size="icon"
-      class="chat-jump absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border-[var(--color-line-strong)] bg-[var(--color-composer-surface)] text-[var(--color-txt)] shadow-[var(--shadow-tip)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)]"
+      class="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border-[var(--color-line-strong)] bg-[var(--color-composer-surface)] text-[var(--color-txt)] shadow-[var(--shadow-tip)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-txt-strong)]"
       :aria-label="t('chat.scrollToBottom')"
       @click="scrollToBottom(true)"
     >
@@ -700,35 +698,16 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.chat-viewport { padding-block: 24px 12px; overscroll-behavior: contain; }
-.chat-thread { gap: 8px; min-width: 0; container-type: inline-size; }
-.chat-pending { flex: none; max-height: 80%; overflow: auto; overscroll-behavior: contain; }
-.chat-welcome { font-size: var(--font-size-sm); line-height: 1.6; text-wrap: balance; }
-.chat-wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 12px;
-  font-size: var(--font-size-lg);
-  font-weight: 600;
-  color: var(--color-txt-strong);
-}
-.chat-wordmark svg { color: var(--color-accent); }
+.chat-thread { gap: 12px; min-width: 0; container-type: inline-size; }
+.chat-welcome { font-size: var(--font-size-sm); }
 .chat-welcome h1 { margin: 0; font-size: var(--font-size-2xl); font-weight: 600; color: var(--color-txt-strong); line-height: 1.4; }
-.chat-welcome p { margin: 8px 0; }
-.chat-jump { z-index: 6; }
-.chat-jump:hover { border-color: var(--color-accent); }
-@container conversation (max-height: 480px) {
-  .chat-viewport { padding-block: 12px 8px; }
-  .chat-wordmark { display: none; }
-}
 @container conversation (max-height: 365px) {
   .chat-welcome p { display: none; }
   .chat-welcome h1 { font-size: var(--font-size-lg); }
 }
-.chat-turn-start { margin-top: 20px; }
+.chat-turn-start { margin-top: 16px; }
 @container (max-width: 480px) {
-  .chat-turn-start { margin-top: 12px; }
+  .chat-turn-start { margin-top: 8px; }
 }
 
 /* 时间线项：视口外跳过渲染与布局，长会话滚动/流式开销显著下降；
@@ -763,12 +742,12 @@ onUnmounted(() => {
   display: none;
 }
 
-/* 刻度横线与可点击区域分离，避免将视觉宽度当成点击面积。 */
+/* 刻度：按钮本体是 10px 高的隐形命中区（宽度盖住最长 34px 坡峰），横线用 ::before 画 */
 .chat-ruler-tick {
   position: relative;
   flex: none;
   width: calc(var(--chat-gutter) - 4px);
-  height: 16px;
+  height: 10px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -778,14 +757,14 @@ onUnmounted(() => {
 .chat-ruler-tick::before {
   content: "";
   position: absolute;
-  left: 4px;
+  left: 0;
   top: 50%;
   transform: translateY(-50%);
   /* 宽度由 JS 按悬浮距离注入（--tick-w），基准 12px；width 过渡让坡度展开有动画 */
-  width: min(var(--tick-w, 12px), calc(100% - 4px));
-  height: 2px;
+  width: min(var(--tick-w, 12px), 100%);
+  height: 3px;
   border-radius: 2px;
-  background: var(--color-line-strong);
+  background: var(--color-mut);
   transition:
     width var(--motion-fast) var(--ease-enter),
     background-color var(--motion-fast) var(--ease-enter);
@@ -799,15 +778,10 @@ onUnmounted(() => {
 /* 当前视口所在消息：accent 高亮 */
 .chat-ruler-tick-active::before {
   background: var(--color-accent);
-  height: 3px;
 }
 
 .chat-ruler-tick-active:hover::before {
   background: var(--color-accent);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-ruler-tick::before { transition: none; }
 }
 
 /* 刻度 tooltip：小标签（类型）+ 摘要正文（最多 2 行省略），纯展示不抢交互 */

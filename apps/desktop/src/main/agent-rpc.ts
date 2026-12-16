@@ -13,7 +13,7 @@ interface Pending {
 
 export class AgentRpc {
   private nextId = 0;
-  private closed: string | null = null;
+  private closed: Error | null = null;
   private readonly pending = new Map<number, Pending>();
   private readonly active = new Map<number, AbortController>();
   private readonly handlers = new Map<string, Handler>();
@@ -29,7 +29,7 @@ export class AgentRpc {
     args: unknown[],
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<T> {
-    if (this.closed) return Promise.reject(new Error(this.closed));
+    if (this.closed) return Promise.reject(this.closed);
     if (options.signal?.aborted) return Promise.reject(new Error("Agent RPC cancelled"));
     if (this.pending.size >= 256) return Promise.reject(new Error("Agent RPC queue is full"));
     const id = ++this.nextId;
@@ -105,10 +105,10 @@ export class AgentRpc {
     return true;
   }
 
-  close(reason = "Agent channel closed"): void {
+  close(reason: string | Error = "Agent channel closed"): void {
     if (this.closed) return;
-    this.closed = reason;
-    for (const pending of this.pending.values()) { pending.clean(); pending.reject(new Error(reason)); }
+    this.closed = typeof reason === "string" ? new Error(reason) : reason;
+    for (const pending of this.pending.values()) { pending.clean(); pending.reject(this.closed); }
     this.pending.clear();
     for (const controller of this.active.values()) controller.abort();
     this.active.clear();

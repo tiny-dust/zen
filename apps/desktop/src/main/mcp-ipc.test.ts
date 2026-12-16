@@ -23,6 +23,7 @@ const state = vi.hoisted(() => {
   };
   return {
     handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+    plugins: [] as McpServerConfig[],
     stored: { servers: [] as unknown[] },
     written: [] as unknown[][],
     clients: [] as FakeClient[],
@@ -54,6 +55,12 @@ vi.mock("electron", () => ({
   shell: {
     openExternal: state.openExternal,
   },
+}));
+
+vi.mock("./codex-plugins", () => ({
+  pluginServers: async () => state.plugins,
+  listPlugins: async () => [],
+  setPluginEnabled: async () => [],
 }));
 
 vi.mock("./zen-dir", () => ({
@@ -179,6 +186,7 @@ function handler(channel: string): (event: unknown, ...args: unknown[]) => unkno
 
 beforeEach(() => {
   state.handlers.clear();
+  state.plugins = [];
   state.stored.servers = [];
   state.written.length = 0;
   state.clients.length = 0;
@@ -275,6 +283,22 @@ describe("mcp-ipc 配置签名", () => {
 });
 
 describe("mcp-ipc 工具桥接与调用", () => {
+  it("keeps approved plugin tools out of editable settings and disconnects after disable", async () => {
+    state.plugins = [{ ...baseConfig, id: "plugin:abc", name: "plugin_demo" }];
+    expect(await enabledMcpTools()).toMatchObject([{ serverName: "plugin_demo" }]);
+    expect(await callMcpTool("plugin_demo", "demo", {})).toMatchObject({ ok: true });
+    expect(state.stored.servers).toEqual([]);
+    expect(state.written).toEqual([]);
+    state.plugins = [];
+    expect(await enabledMcpTools()).toEqual([]);
+    expect(state.clients[0]?.shutdownCalls).toBe(1);
+    expect(await callMcpTool("plugin_demo", "demo", {})).toMatchObject({ ok: false });
+  });
+
+  it("rejects attempts to enable plugins from an untrusted browser frame", async () => {
+    await expect(state.handlers.get("plugins:set-enabled")!({ sender: {} }, "demo", "hash", true)).rejects.toThrow("Unauthorized");
+  });
+
   it("enabledMcpTools：跳过禁用 server，缓存后不重复 listTools，标注 serverName", async () => {
     state.stored.servers = [baseConfig, { ...baseConfig, id: "srv-2", name: "off", enabled: false }];
     const tools = await enabledMcpTools();

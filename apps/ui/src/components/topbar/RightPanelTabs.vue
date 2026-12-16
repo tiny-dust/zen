@@ -34,6 +34,10 @@ import { cn } from "@/lib/utils";
 
 import type { SideChatRecord } from "@vela/shared";
 
+/**
+ * 右侧面板的标签条（对齐 nomi）：放在顶栏右段，与面板本体分离。
+ * 面板本体只渲染内容，头行不再重复一份标签。
+ */
 const { t } = useI18n();
 const layoutStore = useLayoutStore();
 const rightPanel = useRightPanelStore();
@@ -43,13 +47,18 @@ const sideChatStore = useSideChatStore();
 const { tabs, activeId } = storeToRefs(rightPanel);
 
 /** 当前主会话的侧边对话（最近更新在前），历史菜单直接列它 */
-const sideChats = computed(() => sideChatStore.list);
+const sideChats = computed(() => sideChatStore.list.filter(record =>
+  record.workspaceId === (chatStore.sessionWorkspaceId || "common"),
+));
 const hasSession = computed(() => !!chatStore.sessionId);
 
-/** 切换主会话，或重新展开右栏时刷新侧边对话。 */
+/**
+ * 侧边对话列表跟着主会话走：标签条常驻顶栏（右栏收起时也在），
+ * 这里拉列表，历史菜单任何状态下都能打开记录。
+ */
 watch(
-  () => chatStore.sessionId,
-  (id) => {
+  [() => chatStore.sessionId, () => chatStore.sessionWorkspaceId],
+  ([id]) => {
     void sideChatStore.load(id ?? "");
   },
   { immediate: true },
@@ -58,8 +67,6 @@ watch(
 /** 面板标签的双色图标：errors 没有对应语义色，沿用线条 Bug（状态形状保留） */
 const PANEL_FEATURES: Partial<Record<ManagedPanelKind, FeatureIconName>> = {
   files: "file",
-  environment: "session",
-  trace: "trace",
   browser: "browser",
   git: "git",
   agents: "agent",
@@ -73,11 +80,9 @@ const PANEL_FEATURES: Partial<Record<ManagedPanelKind, FeatureIconName>> = {
 
 const PANEL_ITEMS = (
   [
-    "environment",
     "files",
-    "git",
     "browser",
-    "trace",
+    "git",
     "agents",
     "terminals",
     "services",
@@ -101,15 +106,16 @@ async function newSideChat() {
   if (!chatStore.sessionId) {
     return;
   }
-  const record = await sideChatStore.create(chatStore.sessionId);
-  if (record) {
+  const { sessionId, sessionWorkspaceId } = chatStore;
+  const record = await sideChatStore.create(sessionId);
+  if (record && sessionId === chatStore.sessionId && sessionWorkspaceId === chatStore.sessionWorkspaceId) {
     rightPanel.ensureSideChat(record);
   }
 }
 
 /** 历史里重开：同一条记录只保留一个标签，记录本身一直在 */
 function openSideChat(record: SideChatRecord) {
-  rightPanel.ensureSideChat(record);
+  if (sideChats.value.some(item => item.id === record.id)) rightPanel.ensureSideChat(record);
 }
 
 function formatAgo(ms: number): string {
@@ -129,17 +135,11 @@ function formatAgo(ms: number): string {
 
 const tabListEl = ref<HTMLElement | null>(null);
 
-// 通过文件链接、快捷键等切换时也让选项卡出现在视口中，不抢编辑焦点。
-watch(activeId, async () => {
-  await nextTick();
-  tabListEl.value?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-}, { immediate: true });
-
 function tabCls(id: string) {
   return cn(
-    "h-8 min-w-0 max-w-[124px] justify-start gap-1.5 rounded-[var(--radius-sm)] px-2 text-left text-[12px] font-medium hover:bg-transparent! dark:hover:bg-transparent!",
+    "h-7 min-w-0 max-w-[120px] justify-start gap-1 rounded-[var(--radius-sm)] px-2 text-left text-[12px] font-normal hover:bg-transparent! dark:hover:bg-transparent!",
     id === activeId.value
-      ? "text-[var(--color-accent)]"
+      ? "text-[var(--color-txt-strong)]"
       : "text-[var(--color-mut)] hover:text-[var(--color-txt)]",
   );
 }
@@ -157,9 +157,6 @@ function onTabKeydown(event: KeyboardEvent, id: string) {
     case "ArrowLeft": nextIndex = (index - 1 + tabs.value.length) % tabs.value.length; break;
     case "Home": nextIndex = 0; break;
     case "End": nextIndex = tabs.value.length - 1; break;
-    case "Delete":
-      if (tabs.value.length > 1) { event.preventDefault(); closeTab(id); }
-      return;
     default: return;
   }
   event.preventDefault();
@@ -174,13 +171,13 @@ function closeTab(id: string) {
 </script>
 
 <template>
-  <div class="flex min-w-0 items-center gap-1 px-1.5 text-[var(--color-mut)]">
-    <div ref="tabListEl" class="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:thin]" role="tablist" :aria-label="t('panels.panelAria')">
+  <div class="flex min-w-0 items-center gap-1">
+    <div ref="tabListEl" class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" role="tablist" :aria-label="t('panels.panelAria')">
       <div
         v-for="tab in tabs"
         :key="tab.id"
-        class="relative flex h-full min-w-0 max-w-full flex-none items-center transition-colors duration-[var(--motion-fast)]"
-        :class="tab.id === activeId ? 'after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:bg-[var(--color-accent)]' : 'hover:bg-[var(--color-menu-hover)]'"
+        class="flex min-w-0 flex-none items-center rounded-[var(--radius-sm)] transition-colors duration-[var(--motion-fast)]"
+        :class="tab.id === activeId ? 'bg-[var(--color-menu-active)]' : 'hover:bg-[var(--color-menu-hover)]'"
       >
         <Button
           variant="ghost"
@@ -205,14 +202,14 @@ function closeTab(id: string) {
             :class="tab.kind === 'git' && gitStore.loading ? 'animate-spin' : ''"
             aria-hidden="true"
           />
-          <span class="min-w-0 truncate">{{ tab.kind === 'side-chat' ? tab.title : PANEL_TITLES[tab.kind] }}</span>
+          <span class="min-w-0 truncate">{{ tab.title }}</span>
         </Button>
         <Button
           v-if="tabs.length > 1"
           variant="ghost"
           size="icon-xs"
           class="mr-1 size-4 flex-none rounded text-[var(--color-dim)] hover:text-[var(--color-txt)]"
-          :aria-label="`${t('panels.closeTab')}: ${tab.kind === 'side-chat' ? tab.title : PANEL_TITLES[tab.kind]}`"
+          :aria-label="`${t('panels.closeTab')}: ${tab.title}`"
           @click="closeTab(tab.id)"
         >
           <X class="size-3" />

@@ -7,8 +7,8 @@ import { listStoredPasswords, revealPassword } from "./passwords";
 export class BrowserAutofillApi extends BrowserPipApi {
   private autoFillAttemptKey = "";
 
-  constructor() {
-    super();
+  constructor(scope = "common") {
+    super(scope);
     // UI 可能先导航再展开面板；只在页面实际可见时才把凭据送入站点。
     this.onStatus((status) => {
       if (status.visible) this.maybeAutoFillVisiblePage();
@@ -22,25 +22,26 @@ export class BrowserAutofillApi extends BrowserPipApi {
   }
 
   private maybeAutoFillVisiblePage(): void {
-    if (!this.state.visible || !this.settings.autoFillPasswords) return;
+    if (!this.canUsePasswords() || !this.state.visible || !this.settings.autoFillPasswords) return;
     const wc = this.view?.webContents;
     if (!wc || wc.isDestroyed()) return;
     const pageUrl = wc.getURL();
+    if (!securePageOrigin(pageUrl)) return;
     const key = `${wc.id}:${pageUrl}`;
     if (this.autoFillAttemptKey === key) return;
     const match = autoFillPasswordForPage(
-      listStoredPasswords(), pageUrl, this.state.visible, this.settings.autoFillPasswords,
+      listStoredPasswords(this.scope), pageUrl, this.state.visible, this.settings.autoFillPasswords,
     );
     // 多条凭据必须由用户在密码列表选择；不猜账户。
     if (!match) return;
     this.autoFillAttemptKey = key;
     const entryId = match.id;
-    void this.fillPasswordInPage(entryId, wc, pageUrl).then((result) => {
+    void this.fillPasswordInPage(entryId, wc, pageUrl, true).then((result) => {
       if (result.filled || this.autoFillAttemptKey !== key) return;
       // SPA 登录框可能稍晚挂载；只对同一可见文档再尝试一次。
       setTimeout(() => {
         if (this.state.visible && this.autoFillAttemptKey === key) {
-          void this.fillPasswordInPage(entryId, wc, pageUrl);
+          void this.fillPasswordInPage(entryId, wc, pageUrl, true);
         }
       }, 800);
     });
@@ -57,15 +58,19 @@ export class BrowserAutofillApi extends BrowserPipApi {
     id: string,
     wc: Electron.WebContents,
     expectedUrl: string,
+    automatic = false,
   ): Promise<{ ok: boolean; filled?: boolean; error?: string }> {
+    // 手动填充时导入面板会暂时隐藏网页，仍须校验标签归属。自动填充另需可见且已启用。
+    const allowed = () => this.canUsePasswords() && (!automatic || (this.settings.autoFillPasswords && this.state.visible));
+    if (!allowed()) return { ok: false, error: "页面已切换，未填充密码" };
     const origin = securePageOrigin(expectedUrl);
     if (!origin) return { ok: false, error: "仅支持 HTTPS 站点填充密码" };
-    const entry = listStoredPasswords().find((item) => item.id === id && item.origin === origin);
+    const entry = listStoredPasswords(this.scope).find((item) => item.id === id && item.origin === origin);
     if (!entry) return { ok: false, error: "当前站点没有匹配的密码" };
-    const password = await revealPassword(id);
+    const password = await revealPassword(id, this.scope);
     if (password === null) return { ok: false, error: "密码解密失败" };
     if (
-      wc.isDestroyed() || this.view?.webContents !== wc ||
+      !allowed() || wc.isDestroyed() || this.view?.webContents !== wc ||
       wc.getURL() !== expectedUrl || securePageOrigin(wc.getURL()) !== origin
     ) return { ok: false, error: "页面已切换，未填充密码" };
 

@@ -1,3 +1,4 @@
+import { MessagesSquare, UsersRound } from "@lucide/vue";
 import { IconAppWindow as AppWindow, IconRobot as Bot, IconCamera as Camera, IconFilePencil as FilePen, IconFileSearch as FileSearch, IconFileText as FileText, IconFoldDown as FoldVertical, IconFolderOpen as FolderOpen, IconGauge as Gauge, IconWorld as Globe, IconHelpCircle as HelpCircle, IconHourglass as Hourglass, IconInbox as Inbox, IconListDetails as ListTodo, IconPointer as MousePointerClick, IconPlug as Plug, IconZoomScan as ScanSearch, IconScan as ScanText, IconSparkles as Sparkles, IconCode as SquareCode, IconTerminal2 as SquareTerminal, IconTerminal2 as Terminal, IconForms as TextCursorInput, IconTool as Wrench } from "@tabler/icons-vue";
 import type { Component } from "vue";
 
@@ -136,6 +137,12 @@ export function toolDisplay(toolName: string, args: unknown): ToolDisplay {
     case "contextCompact":
       // 时间线由 ContextCompactCard 专用渲染（不走 ToolCallRow）；此处仅兜底图标文案
       return { icon: FoldVertical, label: i18n.global.t("chat.tool.contextCompact") };
+    case "createTeam":
+      return { icon: UsersRound, label: i18n.global.t("chat.tool.createTeam") };
+    case "listTeams":
+      return { icon: ListTodo, label: i18n.global.t("chat.tool.listTeams") };
+    case "discuss":
+      return { icon: MessagesSquare, label: i18n.global.t("chat.tool.discuss") };
     // 多 Agent 协作工具（multi-agent buildTools）
     case "spawnAgent":
       return { icon: Bot, label: i18n.global.t("chat.tool.spawnAgent") };

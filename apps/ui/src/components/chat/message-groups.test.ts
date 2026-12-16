@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { groupMessageParts, groupTimelineMessages, summarizeTools } from "./message-groups";
+import { groupMessageParts, groupTimelineMessages, replySections, summarizeTools } from "./message-groups";
 import type { ToolPart } from "./tool-part";
 import type { ChatMessage, ChatMessagePart } from "@vela/shared";
 
@@ -77,5 +77,24 @@ describe("summarizeTools", () => {
     expect(summary.label).toContain("读取文件 2");
     expect(summary.active).toBe(true);
     expect(summary.states.map((state) => state.label)).toEqual(["待审批 1", "执行中 1", "失败 1", "已拒绝 1", "已取消 1", "完成 2"]);
+  });
+});
+
+describe("replySections", () => {
+  it("只收起明确的进度提示，保留工具前的结论、问句和结构化正文", () => {
+    const message: ChatMessage = {
+      id: "msg", role: "assistant", createdAt: 1, content: "", meta: { run: { reason: "stop" } },
+      parts: [
+        { type: "text", text: "该版本会破坏旧存档。" }, tool("1"),
+        { type: "text", text: "我先检查存档吗？" }, tool("2"),
+        { type: "text", text: "我先检查\n- 配置\n- 日志" }, tool("3"),
+        { type: "text", text: "Let me check that." }, tool("4"),
+        { type: "text", text: "已核对。" },
+      ],
+    };
+    const { activity, body } = replySections(message);
+    expect(activity.filter(part => part.type === "text")).toEqual([message.parts![6]]);
+    expect(body).toHaveLength(4);
+    expect(body.at(-1)).toMatchObject({ text: "已核对。" });
   });
 });

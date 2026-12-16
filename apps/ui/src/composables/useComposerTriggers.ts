@@ -1,6 +1,7 @@
 import { computed, ref } from "vue";
 
-import type { WorkspaceFile } from "@vela/shared";
+import { loadLocalApps, localApps, referenceText, referenceUrl, type ComposerReference } from "@/lib/composer-references";
+import type { MentionTabs, WorkspaceFile } from "@vela/shared";
 import { BUILTIN_SKILLS } from "@vela/shared";
 import { i18n } from "@/locales";
 import { findSlashCommand, matchSlashCommands, type SlashCommandId } from "@/lib/slash-commands";
@@ -12,7 +13,9 @@ export interface TriggerItem {
   insert: string;
   label: string;
   desc: string;
-  icon: "skill" | "file" | "dir" | "mcp" | "command" | "agent" | "project";
+  icon: "skill" | "file" | "dir" | "mcp" | "command" | "agent" | "project" | "reference" | "pick";
+  reference?: ComposerReference;
+  tabId?: string;
   /** 本地斜杠命令：选中即执行，不插入正文 */
   commandId?: SlashCommandId;
   /** 技能条目附加信息（文件类无） */
@@ -27,8 +30,8 @@ export interface TriggerItem {
   up?: boolean;
 }
 
-/** @ 菜单的三个分类：智能体（专家）/ 文件 / 项目（工作区） */
-export type TriggerCategory = "agent" | "file" | "project";
+
+export type TriggerCategory = "agent" | "file" | "project" | "app" | "folder" | "internal" | "external";
 
 const CATEGORY_ORDER: TriggerCategory[] = ["agent", "file", "project"];
 
@@ -90,6 +93,9 @@ function rankByQuery<T>(entries: Array<{ haystack: string; value: T }>, query: s
 export function useComposerTriggers(options: {
   /** 光标在源文本中的偏移（由编辑器提供） */
   caret: () => number;
+  tabs?: () => Array<{ id: string; title: string; url: string }>;
+  refreshTabs?: () => void;
+  selectTab?: (id: string) => Promise<boolean>;
   value: () => string;
   setValue: (next: string) => void;
   /** 光标落点：由编辑器保证在重渲染后设置 */
@@ -110,6 +116,22 @@ export function useComposerTriggers(options: {
   const active = ref(0);
   const files = ref<WorkspaceFile[]>([]);
   let filesFetchedAt = 0;
+  let fileRoot: string | undefined;
+  let fileRequest = 0;
+  let fetchingFiles = false;
+  let menuVersion = 0;
+  let directoryVersion = 0;
+  let tabRequest = 0;
+  let prefix = "";
+  const richMenu = ref(false);
+  const loadingApps = ref(false);
+  const loadingTabs = ref(false);
+  const appFailed = ref(false);
+  const tabResult = ref<MentionTabs>();
+  const actionFailed = ref(false);
+  const order = computed<TriggerCategory[]>(() => richMenu.value
+    ? ["file", "app", "folder", "internal", "external", "agent", "project"]
+    : CATEGORY_ORDER);
 
   const tokenStart = ref(0);
 
@@ -117,8 +139,8 @@ export function useComposerTriggers(options: {
   const expertStore = useExpertsStore();
   const workspaceStore = useWorkspaceStore();
 
-  /** @ 菜单当前分类（只影响 @/$ 文件触发；/ 与 # 仍是单一列表） */
-  const category = ref<TriggerCategory>("file");
+  /** 手动切换后，后续输入只在指定分类内过滤。 */
+  const selectedCategory = ref<TriggerCategory>();
   /** 目录钻取：正在浏览的相对目录（null = 工作区根） */
   const browsePath = ref<string | null>(null);
   /** 钻取后当前目录的单层条目 */
@@ -201,7 +223,8 @@ export function useComposerTriggers(options: {
   const fileItems = computed<TriggerItem[]>(() => {
     const browsing = browsePath.value !== null;
     // 本会话上传过的文件（当前附件 + 历史消息附件）置顶；同 path 只保留已上传条目
-    const uploaded = browsing ? [] : (options.uploadedFiles?.() ?? []);
+    const foldersOnly = selectedCategory.value === "folder";
+    const uploaded = browsing || foldersOnly ? [] : (options.uploadedFiles?.() ?? []);
     const uploadedPaths = new Set(uploaded.map((file) => file.path));
     const uploadedEntries = uploaded.map((file) => ({
       haystack: `${file.name} ${file.path}`,
@@ -215,12 +238,14 @@ export function useComposerTriggers(options: {
     }));
     // 工作区文件全量参与打分（上限 4000 量级，逐键计算可接受），避免头部截断漏掉深目录文件
     const treeEntries = (browsing ? dirEntries.value : files.value)
-      .filter((file) => !uploadedPaths.has(file.path))
+      .filter((file) => !uploadedPaths.has(file.path) && (!foldersOnly || file.isDir))
       .map((file) => ({
         // 文件名在前：文件名命中排在纯路径命中之前
         haystack: `${file.name} ${file.path}`,
         value: {
-          insert: `$${file.path} `,
+          insert: file.isDir && richMenu.value
+            ? referenceText({ kind: "folder", label: file.name, target: file.path }) + " "
+            : `$${file.path} `,
           label: file.name,
           desc: file.path,
           icon: file.isDir ? ("dir" as const) : ("file" as const),
@@ -282,16 +307,83 @@ export function useComposerTriggers(options: {
     ).slice(0, 30),
   );
 
-  const categoryItems = computed<Record<TriggerCategory, TriggerItem[]>>(() => ({
-    agent: agentItems.value,
-    file: fileItems.value,
-    project: projectItems.value,
-  }));
+  function referenceItem(reference: ComposerReference, desc: string, tabId?: string): TriggerItem {
+    return { reference, label: reference.label, icon: "reference", insert: referenceText(reference) + " ", desc, tabId };
+  }
 
-  /** 分类 tab 的计数：与该分类当前（按输入过滤后的）条目数一致 */
-  const categories = computed(() =>
-    CATEGORY_ORDER.map((id) => ({ id, count: categoryItems.value[id].length })),
-  );
+  function rank(items: TriggerItem[]) {
+    if (!query.value) return items;
+    return rankByQuery(items.map(value => ({
+      haystack: value.tabId || value.reference?.kind === "default-browser"
+        ? value.label + " " + value.desc : value.label,
+      value,
+    })), query.value).slice(0, 80);
+  }
+  const apps = computed(() => rank(localApps.value.map(app =>
+    referenceItem({ kind: "computer-use", label: app.name, target: app.id }, "computer-use"))));
+  const internal = computed(() => rank((options.tabs?.() ?? []).flatMap(tab => {
+    const url = referenceUrl(tab.url);
+    if (!url) return [];
+    return [referenceItem({ kind: "browser-tab", label: tab.title && tab.title !== tab.url ? tab.title : url, target: tab.id + " " + url },
+      i18n.global.t("chat.trigger.category.internal") + " · " + new URL(url).host, tab.id)];
+  })));
+  const external = computed(() => {
+    const result = tabResult.value;
+    if (!result) return [];
+    return rank(result.tabs.map(tab => {
+      const url = tab.url ? referenceUrl(tab.url) : "";
+      const label = tab.title === tab.url && url ? url : tab.title;
+      return referenceItem({
+        kind: "default-browser", label, target: [result.browser, url].filter(Boolean).join(" "),
+      }, [result.browser, url].filter(Boolean).join(" · "));
+    }));
+  });
+
+  // 直接输入 @名称 时定位最匹配的分类。选中的标签和可见列表始终对应。
+  const autoSearch = computed(() => kind.value === "file" && richMenu.value &&
+    !selectedCategory.value && browsePath.value === null && !!query.value);
+  const category = computed<TriggerCategory>(() => {
+    if (!autoSearch.value) return selectedCategory.value ?? "file";
+    const groups: Array<[TriggerCategory, TriggerItem[]]> = [
+      ["app", apps.value], ["internal", internal.value], ["file", fileItems.value],
+      ["agent", agentItems.value], ["project", projectItems.value],
+    ];
+    let best: TriggerCategory = "file";
+    let bestScore = -Infinity;
+    for (const [id, rows] of groups) {
+      for (const row of rows) {
+        // 各组已过滤，只有路径或说明命中的结果排在名称命中之后。
+        const score = fuzzyScore(row.label, query.value) ?? -100;
+        if (score > bestScore) {
+          best = id;
+          bestScore = score;
+        }
+      }
+    }
+    return best;
+  });
+
+  const categories = computed(() => order.value.map(id => {
+    if (richMenu.value) return { id, count: null };
+    const count = id === "agent" ? agentItems.value.length : id === "file" ? fileItems.value.length : projectItems.value.length;
+    return { id, count };
+  }));
+  const status = computed(() => {
+    if (kind.value !== "file") return "";
+    const t = i18n.global.t;
+    if (actionFailed.value) return t("chat.trigger.retry");
+    if (category.value === "external") {
+      if (loadingTabs.value) return t("chat.trigger.loading");
+      if (tabResult.value?.error) return t(`chat.trigger.${tabResult.value.error}`);
+      if (!tabResult.value?.tabs.length) return t("chat.trigger.noTabs");
+    }
+    if (category.value === "internal" && !query.value && !internal.value.length) return t("chat.trigger.noTabs");
+    if (category.value === "app" || autoSearch.value) {
+      if (loadingApps.value) return t("chat.trigger.loading");
+      if (appFailed.value) return t("chat.trigger.retry");
+    }
+    return "";
+  });
 
   const items = computed<TriggerItem[]>(() => {
     if (kind.value === "skill") {
@@ -304,7 +396,17 @@ export function useComposerTriggers(options: {
     if (kind.value === "mcp") {
       return mcpItems.value;
     }
-    return categoryItems.value[category.value];
+    switch (category.value) {
+      case "app": return apps.value;
+      case "external": return external.value;
+      case "internal": return internal.value;
+      case "agent": return agentItems.value;
+      case "project": return projectItems.value;
+      case "folder": return window.vela?.agent?.pickDirectory && !browsePath.value
+        ? [...fileItems.value, { icon: "pick", label: i18n.global.t("chat.trigger.pick"), desc: "", insert: "" }]
+        : fileItems.value;
+      default: return fileItems.value;
+    }
   });
 
   const activeItem = computed(() => items.value[active.value] ?? null);
@@ -325,18 +427,32 @@ export function useComposerTriggers(options: {
   );
 
   async function ensureFiles() {
-    if (Date.now() - filesFetchedAt < 30_000 && files.value.length) {
+    const root = options.rootPath?.();
+    if (fileRoot !== root) {
+      fileRoot = root;
+      filesFetchedAt = 0;
+      fetchingFiles = false;
+      files.value = [];
+      fileRequest++;
+    }
+    if (fetchingFiles || Date.now() - filesFetchedAt < 30_000) {
       return;
     }
     const zen = window.vela;
     if (!zen) {
       return;
     }
+    const request = ++fileRequest;
+    fetchingFiles = true;
     try {
-      files.value = await zen.workspace.listFiles(options.rootPath?.());
+      const rows = await zen.workspace.listFiles(root);
+      if (request !== fileRequest || root !== options.rootPath?.()) return;
+      files.value = rows;
       filesFetchedAt = Date.now();
     } catch {
-      files.value = [];
+      if (request === fileRequest) files.value = [];
+    } finally {
+      if (request === fileRequest) fetchingFiles = false;
     }
   }
 
@@ -367,6 +483,8 @@ export function useComposerTriggers(options: {
       close();
       return;
     }
+    if (open.value && (tokenStart.value !== cursor - token.length || token[0] !== prefix)) close();
+    prefix = token[0]!;
     tokenStart.value = cursor - token.length;
     // `/名字`（无冒号）走本地命令；`/skill:名字` 走技能
     kind.value = token.startsWith("/")
@@ -376,16 +494,23 @@ export function useComposerTriggers(options: {
       : token.startsWith("#")
         ? "mcp"
         : "file";
-    // 新开一次 @ 菜单：回到「文件」分类与工作区根目录，不沿用上次的浏览位置
+    // 每次打开从根目录开始；$ 仍走旧文件补全。
     if (kind.value === "file" && !open.value) {
-      category.value = "file";
+      richMenu.value = token.startsWith("@") && !!(options.tabs || window.vela?.shell?.mentionApps);
+      selectedCategory.value = undefined;
       browsePath.value = null;
       dirEntries.value = [];
     }
+    actionFailed.value = false;
+    const startingSearch = !query.value;
     query.value = token.slice(1);
     active.value = 0;
 
     if (kind.value === "file") {
+      if (startingSearch && autoSearch.value) {
+        options.refreshTabs?.();
+        void refreshApps();
+      }
       void ensureFiles();
       // 分类 tab 的计数要真实：打开时把专家与工作区数据一起备好（各自有加载缓存）
       void ensureCategoryData("agent");
@@ -394,7 +519,36 @@ export function useComposerTriggers(options: {
     open.value = true;
   }
 
+  async function refreshApps() {
+    const version = menuVersion;
+    loadingApps.value = true;
+    appFailed.value = false;
+    try { await loadLocalApps(); }
+    catch { if (menuVersion === version) appFailed.value = true; }
+    finally { if (menuVersion === version) loadingApps.value = false; }
+  }
+
+  async function refreshExternal() {
+    const request = ++tabRequest;
+    loadingTabs.value = true;
+    tabResult.value = undefined;
+    try {
+      const result = await window.vela?.shell?.defaultBrowserTabs?.();
+      if (request === tabRequest) tabResult.value = result ?? { browser: "", tabs: [], error: "unsupported" };
+    } catch {
+      if (request === tabRequest) tabResult.value = { browser: "", tabs: [], error: "access" };
+    } finally {
+      if (request === tabRequest) loadingTabs.value = false;
+    }
+  }
+
   function close(): void {
+    ++menuVersion;
+    ++directoryVersion;
+    ++tabRequest;
+    loadingTabs.value = false;
+    loadingApps.value = false;
+    tabResult.value = undefined;
     open.value = false;
     query.value = "";
     active.value = 0;
@@ -419,16 +573,28 @@ export function useComposerTriggers(options: {
 
   /** 切到指定分类（tab 点击） */
   function setCategory(next: TriggerCategory): void {
-    category.value = next;
+    directoryVersion++;
+    browsePath.value = null;
+    dirEntries.value = [];
+    actionFailed.value = false;
+    if (next === "external") void refreshExternal();
+    else if (tabResult.value || loadingTabs.value) {
+      tabRequest++;
+      tabResult.value = undefined;
+      loadingTabs.value = false;
+    }
+    if (next === "internal") options.refreshTabs?.();
+    if (next === "app") void refreshApps();
+    selectedCategory.value = next;
     active.value = 0;
     ensureCategoryData(next);
   }
 
   /** 左右方向键按固定顺序循环切分类 */
   function switchCategory(delta: number): void {
-    const index = CATEGORY_ORDER.indexOf(category.value);
+    const index = order.value.indexOf(category.value);
     const next =
-      CATEGORY_ORDER[(index + delta + CATEGORY_ORDER.length) % CATEGORY_ORDER.length] ?? "file";
+      order.value[(index + delta + order.value.length) % order.value.length] ?? "file";
     setCategory(next);
   }
 
@@ -453,9 +619,10 @@ export function useComposerTriggers(options: {
     if (!item.up && !target) {
       return;
     }
+    const version = ++directoryVersion;
     try {
       const entries = await zen.workspace.readDir(options.rootPath?.(), target);
-      if (!entries) {
+      if (version !== directoryVersion || !entries) {
         return;
       }
       browsePath.value = target || null;
@@ -477,6 +644,27 @@ export function useComposerTriggers(options: {
     active.value = (active.value + delta + items.value.length) % items.value.length;
   }
 
+  async function resolveSelection(target: TriggerItem) {
+    const version = ++directoryVersion;
+    const value = options.value();
+    const cursor = options.caret();
+    const valid = () => version === directoryVersion && value === options.value() && open.value;
+    try {
+      if (target.tabId && !await options.selectTab?.(target.tabId)) {
+        if (valid()) actionFailed.value = true;
+        return;
+      }
+      if (target.icon === "pick") {
+        const path = await window.vela?.agent?.pickDirectory();
+        if (!path) return;
+        target = referenceItem({ kind: "folder", label: path.split(/[\\/]/).pop() || path, target: path }, path);
+      }
+      if (valid()) insert(target, cursor);
+    } catch {
+      if (valid()) actionFailed.value = true;
+    }
+  }
+
   function apply(item: TriggerItem | null): boolean {
     const target = item ?? activeItem.value;
     if (!open.value || !target) {
@@ -487,13 +675,21 @@ export function useComposerTriggers(options: {
       void enterDir(target);
       return true;
     }
+    if (target.icon === "pick" || target.tabId) {
+      void resolveSelection(target);
+      return true;
+    }
+    return insert(target, options.caret());
+  }
+
+  function insert(target: TriggerItem, offset: number): boolean {
     // 已上传文件先登记为 composer 附件：`$名称` 绑定到附件才是附件 token，
     // 发送时随消息带 attachmentRefs（含 path），Agent 才能打开工作区外的文件
     if (target.uploaded) {
       options.registerUploaded?.(target.uploaded);
     }
     const value = options.value();
-    const cursor = Math.min(Math.max(options.caret(), 0), value.length);
+    const cursor = Math.min(Math.max(offset, 0), value.length);
 
     // 本地命令：抹掉已输入的 `/名字`，再交给调用方执行（不进正文、不发送消息）
     if (target.commandId) {
@@ -538,6 +734,14 @@ export function useComposerTriggers(options: {
       switchCategory(event.key === "ArrowRight" ? 1 : -1);
       return true;
     }
+    // The system application list may arrive after the files. A quick Enter on
+    // @fig must not pick the first matching file while the app list is loading.
+    if ((event.key === "Enter" || event.key === "Tab") && kind.value === "file" &&
+        ((category.value === "external" && loadingTabs.value) ||
+         (loadingApps.value && (category.value === "app" || (autoSearch.value && active.value === 0))))) {
+      event.preventDefault();
+      return true;
+    }
     if (event.key === "Tab") {
       // Tab 只补全：本地命令补成 `/名字 ` 不执行；技能/文件/MCP 仍按原逻辑落 token
       const target = activeItem.value;
@@ -567,7 +771,7 @@ export function useComposerTriggers(options: {
     }
     if (event.key === "Enter") {
       // 本地命令无命中时不把半截 `/xxx` 直接发给模型：先收起弹层，再按一次 Enter 才是普通文本
-      if (kind.value === "command" && !items.value.length) {
+      if ((kind.value === "command" || (kind.value === "file" && richMenu.value)) && !items.value.length) {
         event.preventDefault();
         close();
         return true;
@@ -588,6 +792,7 @@ export function useComposerTriggers(options: {
     items,
     active,
     activeItem,
+    status,
     category,
     categories,
     activeIsDir,

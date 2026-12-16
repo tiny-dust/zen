@@ -222,6 +222,7 @@ describe("发送准备态按会话隔离", () => {
 
     chat.input = "A 的消息";
     const firstSend = chat.send();
+    expect(chat.persistedSessionId).toBe("");
     expect(chat.isPreparing).toBe(true);
     expect(chat.canSend).toBe(false);
     expect(chat.messages).toHaveLength(0);
@@ -247,8 +248,10 @@ describe("发送准备态按会话隔离", () => {
     expect(agentRun).toHaveBeenCalledTimes(1);
     expect(agentRun.mock.calls[0]?.[0]).toMatchObject({ sessionId: other.id, userMessage: "B 的消息" });
 
+    expect(chat.persistedSessionId).toBe(other.id);
     completeCreate?.({ ...other, id: oldId });
     await Promise.all([firstSend, secondSend]);
+    expect(chat.persistedSessionId).toBe(other.id);
     expect(requiredZen().session.setPhaseModel).toHaveBeenCalledWith(oldId, "plan", "p1", "a-plan");
     expect(requiredZen().session.setRuntimeCli).toHaveBeenCalledWith(oldId, "codex");
     expect(requiredZen().session.setPairMode).not.toHaveBeenCalled();

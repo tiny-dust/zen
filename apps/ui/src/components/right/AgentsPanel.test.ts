@@ -181,3 +181,18 @@ describe("AgentsPanel 会话结束后不残留运行中", () => {
     expect(text).not.toContain("已结束");
   });
 });
+
+it("从任务列表切换时只显示所选任务的详情，过程默认收起", async () => {
+  const panel = await mountPanel([
+    node({ result: "首个结果", transcript: [{ id: "first", kind: "reasoning", text: "正在分析", t: 1 }] }),
+    node({ id: "other", name: "review", task: "复核", result: "第二个结果" }),
+  ]);
+  expect(panel.text()).toContain("首个结果");
+  expect(panel.text()).not.toContain("正在分析");
+  await panel.get('[data-slot="collapsible-trigger"]').trigger("click");
+  await flushPromises();
+  expect(panel.text()).toContain("正在分析");
+  await panel.get('button[aria-pressed="false"]').trigger("click");
+  expect(panel.text()).toContain("第二个结果");
+  expect(panel.text()).not.toContain("首个结果");
+});

@@ -398,16 +398,12 @@ describe("飞书项目：未接通时如实记录，不假装成功 0 条", () =
       count: 0,
       reason: "project_not_configured",
     });
-    // 三个聊天来源以「已停用」出现
+    // 不再上报已移除的群聊/私聊/纪要「已停用」来源
     expect(
       run?.sources
         .filter((source) => source.id !== "feishu_project")
         .map((source) => [source.id, source.status, source.reason]),
-    ).toEqual([
-      ["group_mention", "skipped", "source_disabled"],
-      ["dm", "skipped", "source_disabled"],
-      ["meeting_minutes", "skipped", "source_disabled"],
-    ]);
+    ).toEqual([]);
   });
 });
 

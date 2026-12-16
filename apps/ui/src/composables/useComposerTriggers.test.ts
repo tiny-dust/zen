@@ -327,3 +327,120 @@ describe("useComposerTriggers @ 菜单分类", () => {
     expect(triggers.activeIsDir.value).toBe(false);
   });
 });
+
+describe("desktop context picker", () => {
+  it("opens on files, searches by name, and keeps an explicitly chosen tab", async () => {
+    const external = vi.fn();
+    const refreshTabs = vi.fn();
+    const mentionApps = vi.fn().mockResolvedValue([]);
+    Object.assign(window.vela!, { shell: { defaultBrowserTabs: external, mentionApps } });
+    listFiles.mockResolvedValue([{ name: "api.ts", path: "api.ts", isDir: false }]);
+    triggers = useComposerTriggers({
+      caret: () => caretAt, value: () => value, setValue, setCaret, focus, refreshTabs,
+      tabs: () => [{ id: "t9", title: "API", url: "https://example.org/" }],
+    });
+    type("@");
+    await vi.waitFor(() => expect(triggers.activeItem.value?.label).toBe("api.ts"));
+    expect(triggers.categories.value.map(({ id }) => id)).toEqual([
+      "file", "app", "folder", "internal", "external", "agent", "project",
+    ]);
+    expect(triggers.category.value).toBe("file");
+    expect(mentionApps).not.toHaveBeenCalled();
+    expect(refreshTabs).not.toHaveBeenCalled();
+    type("ap");
+    expect(triggers.category.value).toBe("internal");
+    expect(triggers.items.value.map(row => row.label)).toEqual(["API"]);
+    triggers.setCategory("file");
+    type("i");
+    expect(triggers.category.value).toBe("file");
+    expect(triggers.items.value.map(row => row.label)).toEqual(["api.ts"]);
+    triggers.switchCategory(-1);
+    expect(triggers.category.value).toBe("project");
+    triggers.switchCategory(1);
+    expect(triggers.category.value).toBe("file");
+    expect(external).not.toHaveBeenCalled();
+  });
+
+  it("lists external tabs only on request and never inserts after dismissal", async () => {
+    const external = vi.fn().mockResolvedValue({ browser: "Safari", tabs: [{ title: "Vela", url: "https://example.org/" }] });
+    Object.assign(window.vela!, { shell: { defaultBrowserTabs: external, mentionApps: async () => [] } });
+    type("@");
+    expect(external).not.toHaveBeenCalled();
+    triggers.setCategory("external");
+    await vi.waitFor(() => expect(triggers.activeItem.value?.label).toBe("Vela"));
+    triggers.apply(null);
+    expect(value).toBe("[@Vela](default-browser:Safari https://example.org/) ");
+    type("@");
+    triggers.setCategory("external");
+    triggers.close();
+    await Promise.resolve();
+    expect(triggers.items.value).toHaveLength(0);
+  });
+
+  it("activates only the chosen internal tab and discards a late selection", async () => {
+    const selectTab = vi.fn().mockResolvedValue(true);
+    triggers = useComposerTriggers({
+      caret: () => caretAt, value: () => value, setValue, setCaret, focus, selectTab,
+      tabs: () => [{ id: "t9", title: "API", url: "https://example.org/" }],
+    });
+    type("@api");
+    triggers.apply(null);
+    expect(selectTab).toHaveBeenCalledWith("t9");
+    triggers.close();
+    await Promise.resolve();
+    expect(value).toBe("@api");
+    triggers.evaluate();
+    triggers.apply(null);
+    await vi.waitFor(() => expect(value).toBe("[@API](browser-tab:t9 https://example.org/) "));
+  });
+
+  it("filters folders before limiting rows and handles spaces", async () => {
+    Object.assign(window.vela!, { shell: { mentionApps: async () => [] } });
+    listFiles.mockResolvedValue([
+      ...Array.from({ length: 50 }, (_, i) => ({ name: "x" + i, path: "x" + i, isDir: false })),
+      { name: "测试 目录", path: "src/测试 目录", isDir: true },
+    ]);
+    type("@");
+    triggers.setCategory("folder");
+    await vi.waitFor(() => expect(triggers.activeItem.value?.icon).toBe("dir"));
+    triggers.apply(null);
+    expect(value).toBe("[@测试 目录](folder:src/测试 目录) ");
+  });
+
+  it("drops a previous workspace's delayed file listing", async () => {
+    let root = "a";
+    let finish!: (rows: unknown[]) => void;
+    listFiles.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([{ name: "B", path: "B" }]);
+    triggers = useComposerTriggers({ caret: () => caretAt, value: () => value, setValue, setCaret, focus, rootPath: () => root });
+    type("@");
+    root = "b";
+    triggers.close();
+    triggers.evaluate();
+    await vi.waitFor(() => expect(triggers.activeItem.value?.label).toBe("B"));
+    finish([{ name: "A", path: "A" }]);
+    await Promise.resolve();
+    expect(triggers.activeItem.value?.label).toBe("B");
+  });
+});
+
+it("does not select a matching file while application discovery is pending", async () => {
+  let finish!: (rows: unknown[]) => void;
+  const list = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  try {
+    Object.assign(window.vela!, { shell: { mentionApps: list } });
+    listFiles.mockResolvedValue([{ name: "figures.ts", path: "figures.ts", isDir: false }]);
+    type("@fig");
+    await Promise.resolve();
+    expect(triggers.activeItem.value?.label).toBe("figures.ts");
+    const press = () => triggers.onKeydown({ key: "Enter", preventDefault: vi.fn() } as unknown as KeyboardEvent);
+    expect(press()).toBe(true);
+    expect(value).toBe("@fig");
+    finish([{ id: "com.figma.Desktop", name: "Figma" }]);
+    await vi.waitFor(() => expect(triggers.activeItem.value?.label).toBe("Figma"));
+    press();
+    expect(value).toBe("[@Figma](computer-use:com.figma.Desktop) ");
+  } finally {
+    vi.restoreAllMocks();
+  }
+});

@@ -100,6 +100,22 @@ async function connectNpx(overrides: Partial<McpServerConfig> = {}): Promise<voi
 }
 
 describe("McpStdioClient", () => {
+  it("runs plugin servers inside the bundle without leaking host secrets", async () => {
+    const child = fakeChild();
+    spawnMock.mockReturnValue(child);
+    vi.stubEnv("VELA_TEST_TOKEN", "private");
+    vi.stubEnv("PATH", "known-path");
+    const pluginRoot = join(homedir(), "plugin");
+    const pending = new McpStdioClient(config({ pluginRoot })).connect();
+    const options = spawnMock.mock.calls[0]![2];
+    expect(options).toMatchObject({ cwd: pluginRoot, env: { PATH: "known-path" } });
+    expect(options.env).not.toHaveProperty("VELA_TEST_TOKEN");
+    expect(options.env).not.toHaveProperty("FOO");
+    reply(child, { jsonrpc: "2.0", id: 1, result: {} });
+    await pending;
+  });
+
+
   it("macOS GUI PATH 缺少用户 Node 时补找 npx/node", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     vi.stubEnv("PATH", "/usr/bin:/bin");

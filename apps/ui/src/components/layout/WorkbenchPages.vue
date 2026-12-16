@@ -6,6 +6,7 @@ import ActivityInboxPage from "@/components/sidebar/ActivityInboxDialog.vue";
 import FeaturesPage from "@/components/sidebar/FeaturesDialog.vue";
 import McpPage from "@/components/sidebar/McpDialog.vue";
 import SchedulerPage from "@/components/sidebar/SchedulerDialog.vue";
+import PluginsPage from "@/components/sidebar/PluginsPage.vue";
 import SkillsPage from "@/components/sidebar/SkillsDialog.vue";
 import SettingsPage from "@/components/settings/SettingsPage.vue";
 import TasksPage from "@/components/tasks/TasksPage.vue";
@@ -23,6 +24,7 @@ const { page } = storeToRefs(pageStore);
 <template>
   <FleetPage v-if="page === 'fleet'" />
   <SchedulerPage v-else-if="page === 'scheduler'" />
+  <PluginsPage v-else-if="page === 'plugins'" />
   <SkillsPage v-else-if="page === 'skills'" />
   <McpPage v-else-if="page === 'mcp'" />
   <FeaturesPage v-else-if="page === 'features'" />

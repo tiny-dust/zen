@@ -343,16 +343,20 @@ export function buildToolSet(
     }),
     runTerminal: tool({
       description:
-        "Run a shell command. Set cwd to the repository directory in multi-repository workspaces. Development servers are automatically shared when recognized. Non-interactive use only. Output is truncated.",
+        "Run a shell command. Include progressLabel for long or multi-step tasks. Set cwd to the repository directory in multi-repository workspaces. For long-running services set workspaceService=true so the user can see status and logs in Workspace Management. Recognized development servers are shared automatically. Only the user can answer interactive service prompts there. Other commands are non-interactive. Output is truncated.",
       inputSchema: z.object({
+        progressLabel: z.string().optional().describe(
+          "Short public action phrase in the user's language describing what you are doing and why, e.g. '检查登录测试以定位超时原因'. Omit commands, arguments, paths, secrets, private reasoning and outcome claims.",
+        ),
         command: z.string().describe("The shell command to run."),
+        workspaceService: z.boolean().optional().describe("Set true to start a long-running service in Workspace Management with live status and logs. Use a single project launch command, without shell wrappers or redirection."),
         cwd: z.string().optional().describe("Repository directory, relative to workspace root or absolute. Defaults to workspace root."),
         timeoutMs: z
           .number()
           .optional()
           .describe("Timeout in ms (default 120000, max 300000)."),
       }),
-      execute: async ({ command, timeoutMs, cwd }, { toolCallId, abortSignal }) => {
+      execute: async ({ command, timeoutMs, cwd, workspaceService }, { toolCallId, abortSignal }) => {
         // 上限保持 120s / 300s：问题不在数值，而是计时器原先要等 spawn 之后才装
         const limitMs = Math.min(Math.max(timeoutMs ?? 120_000, 1000), 300_000);
         return exclusive(
@@ -377,13 +381,23 @@ export function buildToolSet(
                 throw new Error(`会话已移交至工作树 ${workspaceRoot}，请用相对路径或 cwd；命令不能引用原工作区绝对路径。`);
             }
             const serviceCwd = config.mutationBridge?.resolvePath ? await config.mutationBridge.resolvePath(logicalCwd) : logicalCwd;
-            const shared = await config.managedServicesBridge?.tryAcquireCommand?.({ command: actualCommand, cwd: serviceCwd });
+            const shared = await config.managedServicesBridge?.tryAcquireCommand?.({
+              command: actualCommand, cwd: serviceCwd, ...(workspaceService ? { workspaceService: true } : {}),
+            });
             if (shared) {
-              if (!shared.ok) return { ok: false, exitCode: -1, output: shared.error };
+              if (!shared.ok) {
+                const records = shared.instanceId ? await config.managedServicesBridge?.instances?.().catch(() => undefined) : undefined;
+                const failed = records?.ok && records.value.find(item => item.id === shared.instanceId && item.cwd === serviceCwd && item.status === "failed");
+                return { ok: false, exitCode: -1, output: failed
+                  ? `工作区服务 ${failed.name} (${failed.id}) 启动失败：${shared.error}\n${failed.output?.slice(-4000) ?? ""}` : shared.error };
+              }
               const instance = shared.value;
-              const consumers = instance.consumers.filter(id => !id.startsWith("keepalive:") && !id.startsWith("restart:"));
-              return { ok: true, exitCode: 0, output: `共享服务 ${instance.name} (${instance.id})：${instance.status}；${consumers.length} 个使用方\n${instance.output ?? ""}` };
+              const ports = instance.ports.map(port => `:${port}`).join(" ");
+              const status = instance.terminal === "waiting" ? "等待用户在工作区管理中选择"
+                : !ports && instance.status === "ready" ? "进程已启动，尚未确认监听端口" : instance.status;
+              return { ok: true, exitCode: 0, output: `工作区服务 ${instance.name} (${instance.id})：${status} ${ports}\n实时状态和日志见工作区管理。\n${instance.output?.slice(-8000) ?? ""}` };
             }
+            if (workspaceService) return { ok: false, exitCode: -1, output: "工作区管理未识别此目录下的启动命令。请核对项目启动脚本或已保存的服务配方。未启动独立进程。" };
             const location = relative(resolveWorkspacePath(workspaceRoot, "."), logicalCwd);
             const authorizedExternal = location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location);
             // Version/diagnostic probes do not need a writable repository snapshot.
@@ -849,6 +863,9 @@ export function buildToolSet(
         "then call again after completing or revising items — always send the FULL list. " +
         "Do not only write markdown checklists in prose; use this tool so the UI can track progress.",
       inputSchema: z.object({
+        currentTaskId: z.string().optional().describe(
+          "ID of the unfinished item you are actively working on now, for the live chat status. Omit when there is no single current item.",
+        ),
         startNew: z
           .boolean()
           .optional()

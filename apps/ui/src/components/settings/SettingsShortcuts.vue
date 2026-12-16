@@ -1,7 +1,4 @@
 <script setup lang="ts">
-import { IconSearch } from "@tabler/icons-vue";
-import { computed, ref } from "vue";
-import { Input } from "@/components/ui/input";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 
@@ -16,15 +13,6 @@ import { useSettingsStore } from "@/stores/settings";
 const { t } = useI18n();
 const settingsStore = useSettingsStore();
 const { settings } = storeToRefs(settingsStore);
-
-const query = ref("");
-const shortcuts = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  if (!q) return settings.value.shortcuts;
-  return settings.value.shortcuts.filter((item) => [
-    t(`settings.shortcut.${item.id}`), item.command, item.key, shortcutDisplayParts(item.key).join(""),
-  ].some((label) => label.toLowerCase().includes(q)));
-});
 
 function onCaptureKey(event: KeyboardEvent, id: string) {
   // Tab 保留焦点导航，退出键和输入法事件不应改写已保存的绑定。
@@ -42,16 +30,12 @@ function canGlobalize(command: string): boolean {
 </script>
 
 <template>
-  <section id="set-shortcuts" class="flex flex-col gap-3 scroll-mt-2">
-    <div class="relative">
-      <IconSearch class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--color-mut)]" aria-hidden="true" />
-      <Input v-model="query" type="search" class="h-9 w-full pl-9 text-[13px]" :placeholder="t('settings.shortcut.search')" :aria-label="t('settings.shortcut.search')" />
-    </div>
+  <section id="set-shortcuts" class="flex flex-col scroll-mt-2">
     <Card size="sm" class="settings-card">
       <CardContent class="p-0">
         <div class="flex flex-col text-[12px]">
           <div
-            class="shortcut-grid bg-[var(--color-sunken)] border-b border-[var(--color-line)] px-3 py-2 text-[12px] text-[var(--color-dim)]"
+            class="shortcut-grid border-b border-[var(--color-line)] px-3 py-2 text-[11px] text-[var(--color-dim)]"
           >
             <span>{{ t("settings.shortcut.action") }}</span>
             <span class="shortcut-command">{{ t("settings.shortcut.command") }}</span>
@@ -62,14 +46,14 @@ function canGlobalize(command: string): boolean {
             >{{ t("settings.shortcut.global") }}</span>
           </div>
           <div
-            v-for="item in shortcuts"
+            v-for="item in settings.shortcuts"
             :key="item.id"
-            class="shortcut-grid items-center border-b border-[var(--color-line-soft)] px-3 py-2.5 last:border-b-0 hover:bg-[var(--color-menu-hover)]"
+            class="shortcut-grid items-center border-b border-[var(--color-line-soft)] px-3 py-1.5 last:border-b-0"
           >
-            <span :title="item.command" class="text-[13px] text-[var(--color-txt-strong)]">{{ t(`settings.shortcut.${item.id}`) }}</span>
+            <span :title="item.command" class="text-[12px] text-[var(--color-txt-strong)]">{{ t(`settings.shortcut.${item.id}`) }}</span>
             <span
               :title="item.command"
-              class="shortcut-command truncate font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-mut)]"
+              class="shortcut-command truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-mut)]"
             >
               {{ item.command }}
             </span>
@@ -91,13 +75,12 @@ function canGlobalize(command: string): boolean {
                 @update:model-value="(on: boolean) => void settingsStore.setShortcutGlobal(item.id, on)"
               />
             </div>
-            <span v-else class="text-right text-[12px] text-[var(--color-dim)]">—</span>
+            <span v-else class="text-right text-[11px] text-[var(--color-dim)]">—</span>
           </div>
-          <p v-if="!shortcuts.length" role="status" class="m-0 p-4 text-[13px] text-[var(--color-mut)]">{{ t("settings.shortcut.empty") }}</p>
         </div>
       </CardContent>
     </Card>
-    <p class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
+    <p class="m-0 px-1 text-[11px] text-[var(--color-dim)]">
       {{ t("settings.shortcut.globalHint") }}
     </p>
   </section>

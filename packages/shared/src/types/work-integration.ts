@@ -109,35 +109,28 @@ export interface WorkItem {
    * 不取消正在运行的会话，也不把任务标成完成。
    */
   upstreamActive?: boolean | null;
+  /**
+   * 上游工单关联的版本（计划版本/实际版本/影响版本等，按项目字段读取）。
+   * 只作上下文与展示，不代表本地完成；未核对或没有版本字段为 null。
+   */
+  upstreamVersion?: string | null;
   firstSeenAt: number;
   lastSeenAt: number;
   sources: WorkItemSource[];
 }
 
-/** 收集来源；顺序即界面展示顺序 */
+/**
+ * 收集来源；顺序即界面展示顺序。
+ *
+ * group_mention / dm 只保留给历史收集记录展示（新版本不再读取任何群聊/私聊对话）；
+ * meeting_minutes 只读本人参加的会议纪要，作为飞书项目工单的佐证材料，不单独产生任务；
+ * feishu_project 是唯一产生任务的来源（需求/缺陷/任务）。
+ */
 export type WorkSourceId = "group_mention" | "dm" | "meeting_minutes" | "feishu_project";
 
-export const WORK_SOURCE_IDS: WorkSourceId[] = [
-  "group_mention",
-  "dm",
-  "meeting_minutes",
-  "feishu_project",
-];
+export const WORK_SOURCE_IDS: WorkSourceId[] = ["meeting_minutes", "feishu_project"];
 
-/**
- * 已停用的来源：群 @我 / 私聊 / 会议纪要。
- *
- * 集成只处理「飞书项目里的需求」，这三个来源既不查接口也不进整理提示词；
- * 收集记录里它们固定以 `status: "skipped" + reason: "source_disabled"` 出现，
- * 界面据此显示「群消息/私聊/纪要已停用」，而不是看起来像「查了但 0 条」。
- */
-export const WORK_DISABLED_SOURCE_IDS: WorkSourceId[] = [
-  "group_mention",
-  "dm",
-  "meeting_minutes",
-];
-
-/** 已停用来源在收集记录里的原因码 */
+/** 历史收集记录里「来源已停用」的原因码（保留给旧记录展示） */
 export const WORK_SOURCE_DISABLED_REASON = "source_disabled";
 
 /**
@@ -516,63 +509,6 @@ export interface WorkExtractModelCheckResult {
   status?: number;
 }
 
-/* ---------------- 忽略项（发给模型前丢弃的会话/应用/机器人） ----------------
- * 这些名字不是「有人跟我说事」：机器人推送、应用通知、代办助手都会被整理成任务，
- * 用户要的是把它们挡在整理之前，而不是每次收完再手删。
- */
-
-/** 忽略项条数上限 */
-export const MAX_WORK_IGNORE_SOURCES = 40;
-
-/** 单条忽略项长度上限（字符） */
-export const WORK_IGNORE_SOURCE_MAX_CHARS = 60;
-
-/** 默认忽略的三项：应用/机器人推送，不是人指派的任务 */
-export const DEFAULT_WORK_IGNORE_SOURCES: readonly string[] = [
-  "Zen Cli",
-  "Reynold Agent",
-  "假勤",
-];
-
-/** 匹配键：大小写无关 + 去掉所有空白（含全角空格）；匹配与去重共用同一套规则 */
-export function ignoreMatchKeyOf(value: string): string {
-  return value.toLowerCase().replace(/[\s\u3000]+/g, "");
-}
-
-/**
- * 严格归一化忽略项：
- * - 只收非空字符串；超过长度上限的整条丢弃（不截断，避免截出另一个名字）；
- * - 按匹配键去重，保留首次出现的写法；
- * - 最多 MAX_WORK_IGNORE_SOURCES 条；
- * - 传进来的不是数组（脏配置）时回落默认值，不静默关掉忽略能力。
- */
-export function normalizeWorkIgnoreSources(raw: unknown): string[] {
-  if (!Array.isArray(raw)) {
-    return [...DEFAULT_WORK_IGNORE_SOURCES];
-  }
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    if (typeof entry !== "string") {
-      continue;
-    }
-    const name = entry.trim();
-    if (!name || name.length > WORK_IGNORE_SOURCE_MAX_CHARS) {
-      continue;
-    }
-    const key = ignoreMatchKeyOf(name);
-    if (!key || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    out.push(name);
-    if (out.length >= MAX_WORK_IGNORE_SOURCES) {
-      break;
-    }
-  }
-  return out;
-}
-
 export interface WorkIntegrationSettings {
   /** 定时收集开关（与自动推进独立） */
   enabled: boolean;
@@ -597,8 +533,8 @@ export interface WorkIntegrationSettings {
   schedule?: WorkSchedule;
   /**
    * 飞书项目空间（simple_name / project_key）；null 表示未配置。
-   * 这是读取的**唯一**主字段：配置后只读「当前负责 + 我参与」且状态为「开始/进行中」的需求；
-   * 未配置时收集直接返回 `project_not_configured`，不回落到群聊/私聊/纪要。
+   * 这是读取的**唯一**主字段：配置后只读「当前负责 + 我参与」的需求、缺陷与任务；
+   * 未配置时收集直接返回 `project_not_configured`，不回落到任何对话来源。
    */
   projectKey?: string | null;
   /** 空间展示名；只用于界面显示，读取时按 projectKey。未知为 null */
@@ -621,12 +557,6 @@ export interface WorkIntegrationSettings {
    * 经过 readWorkIntegrationSettings 后一定是明确的 null 或对象，消费方仍按 `?? null` 处理。
    */
   extractModel?: WorkExtractModelSelection | null;
-  /**
-   * 忽略项：会话名 / 应用名 / 机器人名命中（大小写与空格不敏感）就在发给模型前丢弃该条材料，
-   * 已有的历史任务不动。默认忽略三个应用机器人。
-   * 可选与 projectKey 同因（兼容旧的整份字面量）：经 readWorkIntegrationSettings 后一定有数组。
-   */
-  ignoreSources?: string[];
 }
 
 export const DEFAULT_WORK_INTEGRATION_SETTINGS: WorkIntegrationSettings = {
@@ -645,8 +575,6 @@ export const DEFAULT_WORK_INTEGRATION_SETTINGS: WorkIntegrationSettings = {
   docSources: [],
   // 默认跟随全局默认补全模型（与引入该字段前一致）
   extractModel: null,
-  // 默认忽略三个应用/机器人：它们的推送不是「有人跟我说事」
-  ignoreSources: [...DEFAULT_WORK_IGNORE_SOURCES],
 };
 
 export interface WorkIntegrationCounts {
@@ -845,6 +773,8 @@ export interface WorkItemFilter {
   from?: number;
   to?: number;
   limit?: number;
+  /** 是否排除未确认负责人的任务（默认仅统计和展示与我相关的已确认任务） */
+  excludeOwnerUnknown?: boolean;
 }
 
 /** 删除结果：幂等（已删除也返回 ok）；他人任务返回 ok:false */

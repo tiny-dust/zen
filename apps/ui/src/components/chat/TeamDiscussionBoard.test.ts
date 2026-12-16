@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import DiscussionCard from "@/components/chat/DiscussionCard.vue";
 import TeamDiscussionBoard from "@/components/chat/TeamDiscussionBoard.vue";
-import { discussionRoundCount } from "@/components/chat/discussion-cards";
+import { discussionRoundCount, mergeTimelineRows } from "@/components/chat/discussion-cards";
 import TeamDiscussionPanel from "@/components/right/TeamDiscussionPanel.vue";
 import { useRightPanelStore } from "@/stores/right-panel";
 
@@ -67,7 +67,10 @@ describe("团队讨论圆桌", () => {
     await view.get(".team-expert").trigger("click");
     expect(panel.discussionTarget?.memberId).toBe("a");
     expect(view.get(".team-expert").attributes("aria-current")).toBe("true");
-    expect(view.findAll(".team-round")).toHaveLength(2);
+    expect(view.findAll(".team-round")).toHaveLength(1);
+    await view.get(".team-board-hub").trigger("click");
+    expect(panel.discussionTarget?.round).toBe(2);
+    expect(view.get(".team-board-hub").attributes("aria-current")).toBe("true");
     const first = view.get(".team-round");
     expect(first.text()).toContain("显示运行状态");
     expect(first.text()).toContain("1m 15s");
@@ -77,6 +80,55 @@ describe("团队讨论圆桌", () => {
     panel.ensureTab("trace");
     await nextTick();
     expect(first.attributes("aria-current")).toBeUndefined();
+    view.unmount();
+  });
+
+  it("历史轮次按最新在前展示，时长按上一轮结束时间计算", () => {
+    const view = mount(TeamDiscussionBoard, { props: { summary: summary({
+      completedRounds: 2,
+      roundSummaries: [
+        { round: 1, createdAt: 76_000, summary: "第一轮记录" },
+        { round: 2, createdAt: 87_000, summary: "第二轮记录" },
+      ],
+    }) } });
+    const rounds = view.findAll(".team-round");
+    expect(rounds).toHaveLength(2);
+    expect(rounds[0]!.text()).toContain("第二轮记录");
+    expect(rounds[0]!.text()).toContain("11s");
+    expect(rounds[1]!.text()).toContain("第一轮记录");
+    view.unmount();
+  });
+
+  it("无摘要时显示轮次状态，不逐行重复议题，仍能打开对应轮次", async () => {
+    const view = mount(TeamDiscussionBoard, { props: { summary: summary({
+      status: "failed", postCount: 4, failedPostCount: 2, roundSummaries: [], error: "无人完成发言",
+    }) } });
+    const rounds = view.findAll(".team-round");
+    expect(rounds[0]!.text()).toContain("无人完成发言");
+    expect(rounds[1]!.text()).toContain("本轮讨论结束");
+    expect(view.get(".team-board-rounds").text()).not.toContain("服务启动反馈");
+    await rounds[0]!.trigger("click");
+    expect(useRightPanelStore().discussionTarget?.round).toBe(2);
+    view.unmount();
+  });
+
+  it("首轮进行中只在桌心显示该轮，详情失败后能原位重试", async () => {
+    const view = mount(TeamDiscussionBoard, { props: { summary: summary({
+      completedRounds: 0, roundSummaries: [], postCount: 0,
+    }) } });
+    expect(view.find(".team-board-rounds").exists()).toBe(false);
+    await view.get(".team-board-hub").trigger("click");
+    expect(useRightPanelStore().discussionTarget?.round).toBe(1);
+    const get = vi.fn().mockRejectedValueOnce(new Error("读取超时")).mockResolvedValueOnce(detail());
+    vi.stubGlobal("vela", { discussions: { get } });
+    const panel = mount(TeamDiscussionPanel);
+    await flushPromises();
+    expect(panel.get('[role="alert"]').text()).toContain("读取超时");
+    await panel.get('[role="alert"] button').trigger("click");
+    await flushPromises();
+    expect(panel.find('[role="alert"]').exists()).toBe(false);
+    expect(panel.text()).toContain("立即反馈");
+    panel.unmount();
     view.unmount();
   });
 
@@ -125,6 +177,10 @@ describe("团队讨论圆桌", () => {
     await flushPromises();
     expect(view.text()).toContain("处理失败分支");
     expect(view.text()).toContain("显示运行状态");
+    await view.findAll(".round-nav button")[1]!.trigger("click");
+    expect(panel.discussionTarget?.round).toBe(2);
+    expect(view.text()).not.toContain("显示运行状态");
+    expect(view.text()).toContain("等待本轮发言");
     await view.get('[aria-label="返回完整讨论"]').trigger("click");
     expect(view.find('[data-testid="discussion-detail"]').exists()).toBe(true);
     expect(view.find('[data-testid="discussion-cancel"]').exists()).toBe(false);
@@ -135,4 +191,25 @@ describe("团队讨论圆桌", () => {
     expect(view.text()).toContain("暂时无法读取");
     view.unmount();
   });
+});
+
+it("讨论卡位于对应回复的动态提示之前，其他议题仍按时间归并", () => {
+  const message = {
+    id: "m", createdAt: 10, role: "assistant" as const, content: "",
+    parts: [{ type: "tool" as const, toolCallId: "d", toolName: "discuss", state: "running" as const, args: { topic: "服务启动反馈" } }],
+  };
+  const rows = mergeTimelineRows([{ type: "message", key: "m", message }], [
+    summary(), summary({ id: "other", createdAt: 2000, topic: "其它主题" }),
+  ]);
+  expect(rows.map(row => row.key)).toEqual(["discussion-d1", "item-m", "discussion-other"]);
+});
+
+it("整轮失败不计为有效意见，错误只显示一次，取消的成员不显示失败", async () => {
+  const failed = summary({ status: "failed", completedRounds: 0, failedPostCount: 2, roundSummaries: [], error: "第 1 轮全部成员发言失败，讨论终止" });
+  const view = mount(DiscussionCard, { props: { summary: failed, live: false } });
+  expect(view.get(".team-board-meta").text()).toContain("0 条意见");
+  expect(view.text().split("全部成员发言失败")).toHaveLength(2);
+  await view.setProps({ summary: { ...failed, status: "cancelled", error: undefined, memberStates: [] } });
+  expect(view.findAll(".team-expert-state").map(node => node.text())).toEqual(["已取消", "已取消"]);
+  view.unmount();
 });

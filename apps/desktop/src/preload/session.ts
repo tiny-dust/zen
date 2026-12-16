@@ -14,8 +14,6 @@ import type {
   SessionWorktree,
 } from "@vela/shared";
 
-import { syncBrowserScope } from "./browser";
-
 export const sessionApi = {
   session: {
     /** 会话实际根目录：绑定工作区时是工作树/工作区，公共区是会话缓存目录 */
@@ -32,16 +30,11 @@ export const sessionApi = {
       return ipcRenderer.invoke("session:worktree:remove", id);
     },
     create(workspaceId: string | null, id?: string): Promise<SessionRecord> {
-      // 新会话落在指定工作区：内嵌浏览器 scope 同步跟随（preload IPC 边界维护，见 browser.ts）
-      return ipcRenderer.invoke("session:create", workspaceId, id).then((record) => {
-        syncBrowserScope(workspaceId ?? record?.workspaceId);
-        return record;
-      });
+      // 只有渲染层确认会话仍是当前目标，才统一切换所有面板。
+      return ipcRenderer.invoke("session:create", workspaceId, id);
     },
     setWorkspace(id: string, workspaceId: string | null): Promise<void> {
-      return ipcRenderer
-        .invoke("session:set-workspace", id, workspaceId)
-        .then(() => syncBrowserScope(workspaceId));
+      return ipcRenderer.invoke("session:set-workspace", id, workspaceId);
     },
     /** 会话级模型覆盖；null 表示跟随全局默认模型 */
     setModel(id: string, providerId: string | null, modelId: string | null): Promise<void> {
@@ -85,13 +78,7 @@ export const sessionApi = {
     open(
       id: string,
     ): Promise<{ session: SessionRecord; messages: ChatMessage[] } | null> {
-      // 会话切换：按目标会话的工作区切换内嵌浏览器 scope（null = 公共区 → "common"）
-      return ipcRenderer.invoke("session:open", id).then((found) => {
-        if (found?.session) {
-          syncBrowserScope(found.session.workspaceId);
-        }
-        return found;
-      });
+      return ipcRenderer.invoke("session:open", id);
     },
     /** 后台任务只读会话内容，不改变当前可见浏览器的工作区。 */
     snapshot(id: string): Promise<{ session: SessionRecord; messages: ChatMessage[] } | null> {

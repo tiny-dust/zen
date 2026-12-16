@@ -166,3 +166,19 @@ it("refreshes a failed project launch so its last process output remains availab
   await store.launchProject({ workspaceId: "old", sessionId: "one", projectPath: "/auth", command: "npm run dev" });
   expect(store.instancesForWorkspace("old")[0]).toMatchObject({ status: "failed", output: "Listening" });
 });
+
+it("does not show a background workspace's refresh failure on the active board", async () => {
+  vi.stubGlobal("vela", { managedServices: {
+    definitions: async () => ok([]),
+    list: async ({ workspaceId }: { workspaceId: string }) => {
+      if (workspaceId === "background") throw new Error("background failed");
+      return ok([instance(workspaceId)]);
+    },
+  } });
+  const store = useManagedServicesStore();
+  await store.load("active");
+  await store.load("background", { select: false });
+  expect(store.error).toBe("");
+  expect(store.loading).toBe(false);
+  expect(store.instances.map(item => item.id)).toEqual(["active"]);
+});

@@ -21,6 +21,24 @@ it("超过30秒的讨论使用短RPC轮询，不占用单个长宿主调用", as
   expect(cancel).not.toHaveBeenCalled();
 });
 
+it("进入总结时立即更新进度，同一阶段不重复播报", async () => {
+  vi.useFakeTimers();
+  let status = "running";
+  const progress = vi.fn();
+  const result = runTeamDiscussion({
+    start: async () => ({ id: "d1" }),
+    status: async () => ({ status, done: status === "completed", outcome }),
+  }, { topic: "方案", memberIds: [] }, undefined, progress);
+  await vi.advanceTimersByTimeAsync(2_000);
+  status = "summarizing";
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(progress).toHaveBeenLastCalledWith(expect.stringContaining("（summarizing）"));
+  status = "completed";
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(result).resolves.toEqual(outcome);
+});
+
 it("取消等待会关闭本次讨论，迟到轮询不会恢复工具", async () => {
   vi.useFakeTimers();
   const controller = new AbortController();

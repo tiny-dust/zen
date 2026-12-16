@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BrowserService } from "./service";
+import { BrowserService, BrowserServiceRegistry } from "./service";
 
 const mocks = vi.hoisted(() => ({ openExternal: vi.fn() }));
 
@@ -271,6 +271,24 @@ describe("browser navigation", () => {
     expect(await service.reload()).toMatchObject({ ok: true, url: page });
     wc.emit("destroyed");
     expect(service.getStatus()).toMatchObject({ state: "running", pageId: 2, url: page, error: undefined });
+  });
+
+  it("opens foreground links in a separate view and never lets a background page replace the target", async () => {
+    const registry = new BrowserServiceRegistry();
+    const first = registry.bindScope("ws-a");
+    const initial = "https://example.test/first";
+    const linked = "https://example.test/second";
+    await first.open(initial);
+    const popup = views.at(-1)?.setWindowOpenHandler.mock.calls[0]?.[0];
+    if (!popup) throw new Error("No popup handler installed");
+    expect(popup({ disposition: "foreground-tab", url: linked })).toEqual({ action: "deny" });
+    await vi.waitFor(() => expect(registry.active().getStatus().url).toBe(linked));
+    expect(first.getStatus().url).toBe(initial);
+    expect(registry.active()).not.toBe(first);
+    expect(views).toHaveLength(2);
+    popup({ disposition: "foreground-tab", url: "https://example.test/unwanted" });
+    expect(registry.statusFor("ws-a").tabs?.map((tab) => tab.url)).toEqual([initial, linked]);
+    registry.disposeAll();
   });
 
   it("reuses open only for plain HTTP(S) blank targets; only the explicit action uses the shell", async () => {

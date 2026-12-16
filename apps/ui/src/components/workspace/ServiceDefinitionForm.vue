@@ -2,7 +2,7 @@
 import { reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { ManagedServiceDefinition, WorkspaceRepositoryState } from "@vela/shared";
+import { DEFAULT_SERVICE_STARTUP_TIMEOUT_MS, type ManagedServiceDefinition, type WorkspaceRepositoryState } from "@vela/shared";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -20,7 +20,7 @@ const form = reactive({
   sourcePolicy: props.definition?.sourcePolicy ?? "unknown", trusted: props.definition?.trusted ?? false,
   keepAlive: props.definition?.keepAlive ?? false,
   healthType: props.definition?.health?.type ?? "none", healthPort: String(props.definition?.health?.port ?? ""),
-  healthUrl: props.definition?.health?.url ?? "", healthTimeout: String(props.definition?.health?.timeoutMs ?? 15000),
+  healthUrl: props.definition?.health?.url ?? "", healthTimeout: String(props.definition?.health?.timeoutMs ?? DEFAULT_SERVICE_STARTUP_TIMEOUT_MS),
 });
 const error = ref("");
 watch(() => [form.command, form.repositoryPath, form.cwd, form.sourcePolicy, form.dependencies.join(",")], () => { form.trusted = false; });
@@ -55,7 +55,7 @@ function save() {
     <label class="service-field"><span>{{ t('workspaceManagement.health') }}</span><Select v-model="form.healthType"><SelectTrigger :aria-label="t('workspaceManagement.health')"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="kind in ['none', 'tcp', 'http']" :key="kind" :value="kind">{{ t(`workspaceManagement.${kind}`) }}</SelectItem></SelectContent></Select></label>
     <label v-if="form.healthType === 'tcp'" class="service-field"><span>{{ t('workspaceManagement.healthPort') }}</span><Input v-model="form.healthPort" type="number" min="1" max="65535" required /></label>
     <label v-if="form.healthType === 'http'" class="service-field"><span>{{ t('workspaceManagement.healthUrl') }}</span><Input v-model="form.healthUrl" type="url" required placeholder="http://localhost:3000/health" /></label>
-    <label v-if="form.healthType !== 'none'" class="service-field"><span>{{ t('workspaceManagement.healthTimeout') }}</span><Input v-model="form.healthTimeout" type="number" min="1" required /></label>
+    <label v-if="form.healthType !== 'none'" class="service-field"><span>{{ t('workspaceManagement.healthTimeout') }}</span><Input v-model="form.healthTimeout" type="number" min="50" :max="DEFAULT_SERVICE_STARTUP_TIMEOUT_MS" required /></label>
     <label class="service-check mt-3"><Checkbox v-model="form.keepAlive" />{{ t('workspaceManagement.keepAlive') }}</label>
     <label class="service-check mt-3"><Checkbox v-model="form.trusted" />{{ t('workspaceManagement.trust') }}</label>
     <p class="service-muted mt-1">{{ t('workspaceManagement.trustHint') }}</p>

@@ -16,6 +16,7 @@ export const PASSWORD_CANDIDATE_CHANNEL = "browser:password-candidate";
 
 /** 已处理过的凭据指纹：避免同一表单反复弹窗（进程内，重启清空） */
 const handled = new Set<string>();
+const owners = new WeakMap<Electron.WebContents, { scope: string; isCurrent: () => boolean }>();
 const HANDLED_LIMIT = 200;
 
 interface CandidatePayload {
@@ -24,19 +25,19 @@ interface CandidatePayload {
   password?: unknown;
 }
 
-function fingerprint(url: string, username: string, password: string): string {
-  return createHash("sha256").update(`${url}\0${username}\0${password}`).digest("hex");
+function fingerprint(scope: string, url: string, username: string, password: string): string {
+  return createHash("sha256").update(`${scope}\0${url}\0${username}\0${password}`).digest("hex");
 }
 
 /** 已存在同 origin + 用户名且密码一致时，静默跳过，不打扰用户 */
-async function alreadyStored(origin: string, username: string, password: string): Promise<boolean> {
-  const match = listStoredPasswords().find(
+async function alreadyStored(scope: string, origin: string, username: string, password: string): Promise<boolean> {
+  const match = listStoredPasswords(scope).find(
     (entry) => entry.origin === origin && entry.username === username,
   );
   if (!match) {
     return false;
   }
-  return (await revealPassword(match.id)) === password;
+  return (await revealPassword(match.id, scope)) === password;
 }
 
 async function handleCandidate(event: Electron.IpcMainEvent, payload: CandidatePayload) {
@@ -48,7 +49,8 @@ async function handleCandidate(event: Electron.IpcMainEvent, payload: CandidateP
   }
 
   const sender = event.sender;
-  if (sender.isDestroyed()) {
+  const owner = owners.get(sender);
+  if (!owner?.isCurrent() || sender.isDestroyed() || event.senderFrame !== sender.mainFrame) {
     return;
   }
   // 只接受当前文档上报：SPA 里过期的旧表单不处理
@@ -62,7 +64,7 @@ async function handleCandidate(event: Electron.IpcMainEvent, payload: CandidateP
     return;
   }
 
-  const key = fingerprint(url, username, password);
+  const key = fingerprint(owner.scope, url, username, password);
   if (handled.has(key)) {
     return;
   }
@@ -72,12 +74,16 @@ async function handleCandidate(event: Electron.IpcMainEvent, payload: CandidateP
     if (oldest) handled.delete(oldest);
   }
 
-  if (await alreadyStored(origin, username, password)) {
+  if (await alreadyStored(owner.scope, origin, username, password)) {
     return;
   }
 
   const host = new URL(url).host;
   const locale = await currentLocale();
+  if (!owner.isCurrent()) {
+    handled.delete(key);
+    return;
+  }
   const options: Electron.MessageBoxOptions = {
     type: "question",
     noLink: true,
@@ -95,16 +101,21 @@ async function handleCandidate(event: Electron.IpcMainEvent, payload: CandidateP
   const { response } = win
     ? await dialog.showMessageBox(win, options)
     : await dialog.showMessageBox(options);
+  if (!owner.isCurrent()) {
+    handled.delete(key);
+    return;
+  }
   if (response !== 0) {
     return;
   }
-  await saveCapturedPassword({ url, username, password });
+  await saveCapturedPassword({ url, username, password }, owner.scope);
 }
 
 let installed = false;
 
 /** 幂等注册 IPC 监听（每个应用进程只装一次） */
-export function installPasswordCapture(): void {
+export function installPasswordCapture(wc: Electron.WebContents, scope: string, isCurrent: () => boolean): void {
+  owners.set(wc, { scope, isCurrent });
   if (installed) {
     return;
   }

@@ -6,6 +6,8 @@ export interface McpServerConfig {
   transport: McpTransport;
   /** stdio：启动命令与参数 */
   command?: string;
+  /** Local plugin stdio runs in its bundle directory with a minimal process environment. */
+  pluginRoot?: string;
   args?: string[];
   env?: Record<string, string>;
   /** sse / http：远程服务地址 */

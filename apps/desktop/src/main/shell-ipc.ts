@@ -447,7 +447,20 @@ async function openWithMac(openerId: string, path: string): Promise<void> {
   await shell.openPath(path);
 }
 
-export function registerShellIpc(): void {
+export function registerShellIpc(host?: () => Electron.WebContents | undefined): void {
+  function checkComposer(event: Electron.IpcMainInvokeEvent) {
+    if (event.sender !== host?.() || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Only the Vela composer may list references");
+    }
+  }
+  ipcMain.handle("shell:mention-apps", async (event) => {
+    checkComposer(event);
+    return (await import("./composer-references")).mentionApps();
+  });
+  ipcMain.handle("shell:default-browser-tabs", async (event) => {
+    checkComposer(event);
+    return (await import("./composer-references")).defaultBrowserTabs();
+  });
   ipcMain.handle("shell:platform-info", () => platformInfo());
 
   ipcMain.handle("shell:list-openers", async () => {

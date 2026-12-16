@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconExternalLink as ExternalLink, IconFolderOpen as FolderOpen, IconLoader2 as Loader2, IconPackageImport as PackagePlus, IconRefresh as RefreshCw, IconSearch as Search, IconShieldCheck as ShieldCheck, IconTrash as Trash2, IconUpload as Upload } from "@tabler/icons-vue";
+import { IconSparkles, IconExternalLink as ExternalLink, IconFolderOpen as FolderOpen, IconLoader2 as Loader2, IconPackageImport as PackagePlus, IconRefresh as RefreshCw, IconSearch as Search, IconShieldCheck as ShieldCheck, IconTrash as Trash2, IconUpload as Upload } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -378,17 +378,17 @@ const tabCls = (id: Tab) =>
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col overflow-hidden">
-    <header class="flex flex-none items-start gap-3 px-6 pb-3 pt-5">
+  <section class="resource-page">
+    <header class="resource-heading">
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 truncate text-[16px] font-semibold text-[var(--color-txt-strong)]">
+        <h2 class="m-0 truncate text-[length:var(--font-size-xl)] font-semibold text-[var(--color-txt-strong)]">
           {{ t("sidebar.skillsDialog.title") }}
         </h2>
-        <p class="m-0 truncate text-[12px] text-[var(--color-mut)]">
+        <p class="m-0 mt-1 text-[12px] text-[var(--color-mut)] [overflow-wrap:anywhere]">
           {{ t("sidebar.skillsDialog.desc") }}
         </p>
       </div>
-      <div class="flex flex-none flex-wrap items-center justify-end gap-1">
+      <div class="flex max-w-full flex-wrap items-center gap-1">
         <Button variant="ghost" size="sm" @click="dirsOpen = true">
           <FolderOpen class="size-3.5" />
           {{ t("sidebar.skillsDialog.manageDirs") }}
@@ -407,9 +407,10 @@ const tabCls = (id: Tab) =>
       </div>
     </header>
 
-    <div class="flex flex-none items-center gap-1 border-b border-[var(--color-line-soft)] px-6 py-2.5">
+    <div class="resource-switch flex flex-none flex-wrap items-center gap-1">
       <Button
         variant="ghost"
+        :aria-pressed="tab === 'installed'"
         :class="[tabCls('installed'), tab === 'installed' ? 'hover:bg-[var(--color-menu-active)] dark:hover:bg-[var(--color-menu-active)]' : 'font-normal']"
         @click="tab = 'installed'"
       >
@@ -418,6 +419,7 @@ const tabCls = (id: Tab) =>
       </Button>
       <Button
         variant="ghost"
+        :aria-pressed="tab === 'market'"
         :class="[tabCls('market'), tab === 'market' ? 'hover:bg-[var(--color-menu-active)] dark:hover:bg-[var(--color-menu-active)]' : 'font-normal']"
         @click="tab = 'market'"
       >
@@ -426,7 +428,7 @@ const tabCls = (id: Tab) =>
       </Button>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+    <div class="min-h-0 flex-1 resource-scroll overflow-y-auto">
       <template v-if="tab === 'installed'">
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center gap-2">
@@ -467,16 +469,16 @@ const tabCls = (id: Tab) =>
             </Button>
           </div>
 
-          <div v-if="filteredSkills.length" class="flex flex-col gap-1.5">
+          <div v-if="filteredSkills.length" class="resource-list">
             <div
               v-for="skill in filteredSkills"
               :key="skill.id"
-              class="flex items-start gap-2 rounded-lg border border-[var(--color-line)] px-3 py-2"
-              :class="updateOf(skill)?.hasUpdate ? 'border-[color-mix(in_srgb,var(--color-accent)_45%,var(--color-line))]' : ''"
+              class="resource-row"
             >
+              <IconSparkles class="resource-icon" aria-hidden="true" />
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ skill.name }}</span>
+                  <span class="text-[13px] font-semibold text-[var(--color-txt-strong)] [overflow-wrap:anywhere]">{{ skill.name }}</span>
                   <Tag size="compact" variant="secondary">
                     {{ skillSourceLabel(skill) }}
                   </Tag>
@@ -488,10 +490,10 @@ const tabCls = (id: Tab) =>
                     {{ t("sidebar.skillsDialog.updatable") }}
                   </Tag>
                 </div>
-                <p v-if="skill.description" class="m-0 mt-0.5 line-clamp-2 text-[11px] text-[var(--color-mut)]">
+                <p v-if="skill.description" :title="skill.description" class="m-0 mt-0.5 line-clamp-2 text-[12px] [overflow-wrap:anywhere] text-[var(--color-mut)]">
                   {{ skill.description }}
                 </p>
-                <p class="m-0 mt-0.5 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]">
+                <p :title="skill.dir" class="m-0 mt-0.5 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]">
                   {{ skill.dir }}
                 </p>
                 <p
@@ -526,7 +528,7 @@ const tabCls = (id: Tab) =>
                   v-if="skill.removable"
                   variant="ghost"
                   size="icon-sm"
-                  class="text-[var(--color-danger-fg)] hover:bg-transparent!"
+                  class="text-[var(--color-mut)] hover:text-[var(--color-danger-fg)]"
                   :disabled="busyId === skill.id"
                   :aria-label="t('sidebar.skillsDialog.uninstallAria', { name: skill.name })"
                   :title="t('sidebar.skillsDialog.uninstall')"
@@ -570,12 +572,13 @@ const tabCls = (id: Tab) =>
         </div>
         <p v-if="marketError" class="m-0 mb-2 text-[12px] text-[var(--color-danger-fg)]">{{ marketError }}</p>
         <div class="flex flex-col gap-3">
-          <div v-if="displayMarketItems.length" class="flex flex-col gap-1.5">
+          <div v-if="displayMarketItems.length" class="resource-list">
             <div
               v-for="hit in displayMarketItems"
               :key="hit.id"
-              class="flex items-center gap-2 rounded-lg border border-[var(--color-line)] px-3 py-2"
+              class="resource-row"
             >
+              <IconSparkles class="resource-icon" aria-hidden="true" />
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5">
                   <span class="truncate text-[12px] font-medium text-[var(--color-txt-strong)]">{{ hit.name }}</span>
@@ -614,7 +617,7 @@ const tabCls = (id: Tab) =>
               </Button>
             </div>
           </div>
-          <div class="flex items-start gap-3 rounded-lg border border-[var(--color-line-soft)] bg-[var(--color-sunken,#1c1c1c)] px-3.5 py-3">
+          <div class="flex items-start gap-3 rounded-lg border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-3.5 py-3">
             <div class="flex-none text-[12px] font-medium text-[var(--color-txt-strong)]">skills.sh</div>
             <p class="m-0 min-w-0 flex-1 text-[12px] leading-relaxed text-[var(--color-mut)]">
               {{ t("sidebar.skillsDialog.marketInfo") }}

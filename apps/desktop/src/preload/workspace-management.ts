@@ -1,6 +1,5 @@
 import { ipcRenderer } from "electron";
 import type {
-  WorkspaceOverview,
   WorkspaceActionResult,
   ManagedServicesApi,
   ManagedServiceInstance,
@@ -10,6 +9,7 @@ import type {
   WorkspaceProjectScan,
   WorkspaceReconnectResult,
   WorkspaceLocalService,
+  WorkspaceLocalServiceLog,
   WorkspaceProjectPlugin,
   WorkspaceProjectLaunchRequest,
   WorkspaceProjectLaunchResult,
@@ -32,6 +32,8 @@ export const workspaceManagementApi = {
     launchProjectCommand: (request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult> => ipcRenderer.invoke("workspace-management:launch-project-command", request),
     projects: (id: string): Promise<WorkspaceProjectScan> => ipcRenderer.invoke("workspace-management:projects", id),
     localServices: (id: string): Promise<WorkspaceLocalService[]> => ipcRenderer.invoke("workspace-management:local-services", id),
+    localServiceLogs: (id: string, projectPath: string, pid: number): Promise<WorkspaceLocalServiceLog> =>
+      ipcRenderer.invoke("workspace-management:local-service-logs", id, projectPath, pid),
     projectPlugins: (): Promise<WorkspaceProjectPlugin[]> => ipcRenderer.invoke("workspace-management:project-plugins"),
     installProjectPlugin: (plugin: WorkspaceProjectPlugin): Promise<WorkspaceActionResult> => ipcRenderer.invoke("workspace-management:install-project-plugin", plugin),
     removeProjectPlugin: (id: string): Promise<WorkspaceActionResult> => ipcRenderer.invoke("workspace-management:remove-project-plugin", id),
@@ -44,8 +46,6 @@ export const workspaceManagementApi = {
       sessionId: string,
     ): Promise<WorkspaceActionResult> =>
       ipcRenderer.invoke("workspace-management:remove-workcopy", id, sessionId),
-    overview: (id: string, sessionId?: string): Promise<WorkspaceOverview> =>
-      ipcRenderer.invoke("workspace-management:overview", id, sessionId),
     release: (
       id: string,
       ownerId: string,
@@ -58,8 +58,6 @@ export const workspaceManagementApi = {
       branch: string,
     ): Promise<WorkspaceActionResult> =>
       ipcRenderer.invoke("workspace-management:checkout", id, path, branch),
-    diff: (id: string, path: string, file: string): Promise<string> =>
-      ipcRenderer.invoke("workspace-management:diff", id, path, file),
     createWorkcopy: (
       id: string,
       sessionId: string,
@@ -73,6 +71,7 @@ export const workspaceManagementApi = {
       ),
   },
   managedServices: {
+    terminal: request => ipcRenderer.invoke("managed-services:terminal", request),
     acknowledge: (request) =>
       ipcRenderer.invoke("managed-services:acknowledge", request),
     definitions: (scope) =>
@@ -85,8 +84,10 @@ export const workspaceManagementApi = {
       ipcRenderer.invoke("managed-services:acquire", request),
     release: (request) =>
       ipcRenderer.invoke("managed-services:release", request),
-    restart: (request) => ipcRenderer.invoke("managed-services:restart", request),
-    stop: (request) => ipcRenderer.invoke("managed-services:stop", request),
+    restart: ({ instanceId, sessionId, workspaceId, force }) =>
+      ipcRenderer.invoke("managed-services:restart", { instanceId, sessionId, workspaceId, force }),
+    stop: ({ instanceId, sessionId, workspaceId, cancelStartupOnly, force }) =>
+      ipcRenderer.invoke("managed-services:stop", { instanceId, sessionId, workspaceId, cancelStartupOnly, force }),
     protect: (request) => ipcRenderer.invoke("managed-services:protect", request),
     renewValidation: (request) => ipcRenderer.invoke("managed-services:renew-validation", request),
     releaseValidation: (request) => ipcRenderer.invoke("managed-services:release-validation", request),

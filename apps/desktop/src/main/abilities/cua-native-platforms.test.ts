@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CUA_NATIVE_MACOS_SOURCE } from "./cua-native-macos";
+import { X11_INPUT } from "./cua-x11";
 import type { NativeCuaRequest } from "./cua-native";
 
 const run = vi.hoisted(() => vi.fn());
@@ -31,86 +33,45 @@ describe("portable computer use targeting and interruption", () => {
     expect(JSON.parse(options.env.VELA_CUA_NATIVE_REQUEST).action.text).toBe(text);
   });
 
-  it("releases a Windows drag using an independent budget after helper cancellation", async () => {
+  it("uses only process or window directed input, even for cancellation", () => {
+    expect(CUA_NATIVE_MACOS_SOURCE).toContain("postToPid(");
+    expect(CUA_NATIVE_MACOS_SOURCE).not.toMatch(/post\(tap:|\.activate\(|kAXRaiseAction|WarpMouse/);
+    expect(CUA_NATIVE_WINDOWS_SOURCE).toContain("PostMessageW");
+    expect(CUA_NATIVE_WINDOWS_SOURCE).not.toMatch(/SetForegroundWindow|SetPhysicalCursorPos|SendInput|mouse_event|SetCursorPos/);
+    expect(X11_INPUT).toContain("XSendEvent");
+    expect(X11_INPUT).not.toMatch(/XTestFake|XWarpPointer|XSetInputFocus/);
+  });
+
+  it.each(["click", "drag", "move", "scroll", "type", "key"])("never sends global cleanup after cancelled Windows %s", async type => {
     usePlatform("win32");
-    run.mockRejectedValueOnce(new Error("aborted")).mockResolvedValueOnce({ stdout: "", stderr: "" });
-    await expect(executePortableCua({ ...drag, appId: "win:17:42" })).rejects.toThrow("aborted");
-    expect(run).toHaveBeenCalledTimes(2);
-    const [, args, options] = callAt(1);
-    expect(options).toMatchObject({ timeout: 1500 });
-    expect(options.signal).toBeUndefined();
-    expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toContain("mouse_event(4");
+    run.mockRejectedValueOnce(new Error("aborted"));
+    await expect(executePortableCua({ ...drag, appId: "win:17:42", action: { type, key: "enter" } })).rejects.toThrow("aborted");
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it("releases a Linux drag even when cancellation interrupts the held button", async () => {
+  it.each(["click", "drag", "move", "scroll", "type", "key"])("targets the observed X11 window for %s", async type => {
     usePlatform("linux");
-    const controller = new AbortController();
-    run.mockImplementation((command, args) => {
-      if (args[0] === "mousedown") { controller.abort(); throw new Error("aborted"); }
-      return linuxFixture(command, args);
-    });
-    await expect(executePortableCua(drag, controller.signal)).rejects.toThrow("aborted");
-    const cleanup = run.mock.calls.find(([, args]) => args[0] === "mouseup");
-    expect(cleanup?.[2]).toMatchObject({ timeout: 1500 });
-    expect(cleanup?.[2].signal).toBeUndefined();
+    run.mockImplementation((command, args) => command === "python3" ? { stdout: '{"ok":true}' } : linuxFixture(command,args));
+    expect(await executePortableCua({ ...drag, action: { type, key: "enter" } })).toMatchObject({ ok: true });
+    expect(run.mock.calls.filter(([cmd]) => cmd === "xdotool").map(([,args]) => args[0])).toEqual(["getwindowname","getwindowpid","getwindowgeometry"]);
+    const [cmd, args, opts] = callAt(3);
+    expect(cmd).toBe("python3");
+    expect(args.at(-1)).toBe(X11_INPUT);
+    expect(JSON.parse(opts.env.VELA_CUA_NATIVE_REQUEST)).toMatchObject({ expectedPid: 17, windowId: "42", action: { type } });
   });
 
-  it.each([{ button: "left", up: 4 }, { button: "right", up: 16 }, { button: "middle", up: 64 }])("releases the Windows $button button if click helper is killed", async ({ button, up }) => {
-    usePlatform("win32");
-    const controller = new AbortController();
-    run.mockImplementationOnce(() => { controller.abort(); throw new Error("aborted during click"); }).mockResolvedValueOnce({ stdout: "", stderr: "" });
-    await expect(executePortableCua({ operation: "act", appId: "win:17:42", action: { type: "click", button, clickCount: 2, x: 1, y: 2 } }, controller.signal)).rejects.toThrow("aborted during click");
-    expect(run).toHaveBeenCalledTimes(2);
-    const [, args, options] = callAt(1);
-    expect(options).toMatchObject({ timeout: 1500 });
-    expect(options.signal).toBeUndefined();
-    expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toContain(`mouse_event(${up},`);
-  });
-
-  it.each([{ button: "left", number: "1" }, { button: "right", number: "3" }, { button: "middle", number: "2" }])("releases the Linux $button button if repeated click is cancelled", async ({ button, number }) => {
-    usePlatform("linux");
-    const controller = new AbortController();
-    run.mockImplementation((command, args) => {
-      if (args[0] === "click") { controller.abort(); throw new Error("aborted during click"); }
-      return linuxFixture(command, args);
-    });
-    await expect(executePortableCua({ ...drag, action: { type: "click", button, clickCount: 2, x: 1, y: 2 } }, controller.signal)).rejects.toThrow("aborted during click");
-    const cleanup = run.mock.calls.find(([, args]) => args[0] === "mouseup");
-    expect(cleanup?.[1]).toEqual(["mouseup", number]);
-    expect(cleanup?.[2]).toMatchObject({ timeout: 1500 });
-    expect(cleanup?.[2].signal).toBeUndefined();
-  });
-
-  it("refuses a recycled X11 window before activation or injection", async () => {
+  it("rejects recycled or moved X11 windows before delivery", async () => {
     usePlatform("linux"); run.mockImplementation(linuxFixture);
     expect(await executePortableCua({ ...drag, expectedPid: 18 })).toMatchObject({ ok: false });
-    expect(run.mock.calls.some(([, args]) => args[0] === "windowactivate")).toBe(false);
+    expect(await executePortableCua({ ...drag, expectedWindow: { title: "测试窗口", bounds: { x: 10, y: 20, width: 790, height: 600 } } })).toMatchObject({ ok: false });
+    expect(run.mock.calls.every(([cmd]) => cmd === "xdotool")).toBe(true);
   });
 
-  it("checks Linux focus between Unicode chunks and stops when the user switches windows", async () => {
-    usePlatform("linux"); let typed = false;
-    run.mockImplementation((command, args) => {
-      if (args[0] === "type") typed = true;
-      if (args[0] === "getactivewindow" && typed) return Promise.resolve({ stdout: "99", stderr: "" });
-      return linuxFixture(command, args);
-    });
-    await expect(executePortableCua({ ...drag, action: { type: "type", text: "中文😀测试输入你好接着继续" } })).rejects.toThrow("前台");
-    const calls = run.mock.calls.filter(([, args]) => args[0] === "type");
-    expect(calls).toHaveLength(1);
-    const first = calls[0]; if (!first) throw new Error("Expected a Unicode chunk");
-    expect(Array.from(first[1].at(-1))).toHaveLength(8);
-    expect(first[1].at(-1)).toContain("😀");
-  });
-
-  it("rejects changed window coordinates after X11 activation", async () => {
-    usePlatform("linux"); let activated = false;
-    run.mockImplementation((command, args) => {
-      if (args[0] === "windowactivate") activated = true;
-      if (args[0] === "getwindowgeometry" && activated) return Promise.resolve({ stdout: "X=10\nY=20\nWIDTH=700\nHEIGHT=600", stderr: "" });
-      return linuxFixture(command, args);
-    });
-    expect(await executePortableCua(drag)).toMatchObject({ ok: false });
-    expect(run.mock.calls.some(([, args]) => args[0] === "mousedown")).toBe(false);
+  it("does not advertise X11 support when libX11 is absent", async () => {
+    usePlatform("linux");
+    run.mockImplementation((command, args) => command === "python3"
+      ? { stdout: '{"ok":false,"error":"缺少 libX11"}' } : linuxFixture(command,args));
+    expect(await executePortableCua({ operation: "probe" })).toEqual({ ok: false, error: "缺少 libX11" });
   });
 
   it("reports Wayland limitations without attempting global input", async () => {

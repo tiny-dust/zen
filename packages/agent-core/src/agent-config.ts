@@ -106,7 +106,7 @@ export interface SessionTeamAgentBridge {
 /** 长驻服务桥（main 侧登记 runTerminal 进程组；settle 后收集存活服务） */
 export interface ServicesAgentBridge {
   /** runTerminal 已 spawn（detached，pid 即进程组 id）：登记命令与归属会话 */
-  track(request: { sessionId: string; command: string; cwd: string; pid: number }): void;
+  track(request: { sessionId: string; toolCallId?: string; command: string; cwd: string; pid: number; startedAt?: number }): void;
   /** 完成/超时收集存活服务；interrupted 时必须确认整组停止后才 resolve。 */
   settle(pid: number, outcome?: { interrupted: boolean }): void | Promise<void>;
 }
@@ -115,7 +115,7 @@ export interface ServicesAgentBridge {
 export interface ManagedServicesAgentBridge {
   list?(): Promise<unknown>;
   instances?(): Promise<ManagedServiceResult<ManagedServiceInstance[]>>;
-  tryAcquireCommand?(request: { command: string; cwd: string }): Promise<ManagedServiceResult<ManagedServiceInstance> | null>;
+  tryAcquireCommand?(request: { command: string; cwd: string; workspaceService?: boolean }): Promise<ManagedServiceResult<ManagedServiceInstance> | null>;
   acquire(definitionId: string): Promise<ManagedServiceResult<ManagedServiceInstance>>;
   release(instanceId: string): Promise<ManagedServiceResult<void>>;
   protect?(instanceId: string, reason?: string): Promise<ManagedServiceResult<ManagedServiceValidation>>;
@@ -356,6 +356,10 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
     );
   }
   parts.push(
+    "长任务有实质进展、切换阶段或遇到阻碍时，在下一次工具调用前用用户的语言简短说明已证实的发现和接下来要做什么。" +
+    "不逐次播报调用，不披露内部推理、原始命令或敏感数据。短任务、只要最终答案或有固定输出格式时省略进度说明。",
+  );
+  parts.push(
     "【工具错误与执行能力】工具返回的错误应按实际原因处理：审批、路径、文件格式、工作区协调和服务授权互不等同。" +
     "没有超时或进程失去响应的证据，不得把即时返回的错误描述为终端卡死。" +
     "遇到备份/隔离基线错误，保留用户文件并报告协调失败，不要求用户删除或移走备份来恢复普通探测。" +
@@ -425,6 +429,7 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
   }
   if (config.managedServicesBridge) {
     const services = config.managedServicesBridge;
+    if (services.tryAcquireCommand) parts.push("启动常驻服务请使用工作区管理。已保存的配方用 acquireManagedService，其余用 runTerminal({cwd, command, workspaceService: true})，cwd 指向项目目录，command 使用项目的启动命令。状态、端口和日志可在工作区管理中查看。不要使用 nohup、后台符号、重定向日志或独立终端绕开管理器。未识别时核对目录及启动脚本，不能当成启动成功。");
     parts.push("共享服务属于整个工作区，acquireManagedService 会复用已验证的服务及其依赖；releaseManagedService 只释放本会话的使用记录。文件编辑和普通命令不受服务验证保护影响。");
     if (services.instances) parts.push("listManagedServiceInstances 返回工作区当前服务实例、状态、归属与验证保护；listManagedServices 返回可启动的保存配方，两者的实例 ID 与配方 ID 不可混用。");
     if (services.protect) parts.push("验证已有服务前，先用 protectManagedService(instanceId, reason) 临时保护该服务及依赖，避免其它会话在验证中停止或重启。保护有到期时间，运行期间由宿主续期，结束、暂停、取消或失败时自动释放；不要把保护当作工作区锁或文件锁。");

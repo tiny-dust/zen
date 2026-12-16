@@ -125,13 +125,13 @@ describe("AppSidebar 会话分区头与层级", () => {
     wrapper.unmount();
   });
 
-  it("会话与工作区的新建按钮复用相同的线条加号，主入口使用更大的命中区", async () => {
+  it("会话与工作区的新建按钮复用相同的线条加号和 24px 命中区", async () => {
     const wrapper = await mountSidebar(pinia);
     const buttons = wrapper.findAll(`button[aria-label="${t("sidebar.newSession")}"], button[aria-label="${t("sidebar.newWorkspace")}"]`);
     expect(buttons.length).toBeGreaterThan(2);
     for (const button of buttons) {
       expect(button.find('[data-sidebar-icon="add"]').exists()).toBe(true);
-      expect(button.classes()).toContain(button.attributes("data-section-action") ? "size-[var(--control-h-ms)]" : "size-6");
+      expect(button.classes()).toContain("size-6");
     }
     wrapper.unmount();
   });
@@ -200,7 +200,7 @@ describe("SessionRow 两行式与会话选中态", () => {
       props: { session, active: true },
       global: { plugins: [pinia] },
     });
-    expect(active.find(".group\\/session").classes()).toContain("bg-[var(--color-side-active)]");
+    expect(active.find(".group\\/session").classes()).toContain("bg-[var(--color-side-sel)]");
 
     const inactive = mount(SessionRow, {
       props: { session, active: false },

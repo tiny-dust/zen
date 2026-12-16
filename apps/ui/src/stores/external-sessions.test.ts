@@ -2,6 +2,8 @@ import { flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useRightPanelStore } from "./right-panel";
+import { useWorkspaceStore } from "./workspace";
 import { useExternalSessionsStore } from "./external-sessions";
 
 import type {
@@ -85,6 +87,45 @@ describe("外部会话 store", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     localStorage.clear();
+  });
+
+  it("scopes external sessions, queries, drafts, counts and background streams by directory", async () => {
+    const panel = useRightPanelStore();
+    panel.bindWorkspaceScope("parent");
+    const workspaces = useWorkspaceStore();
+    workspaces.groups = ["parent", "child"].map((id, index) => ({
+      id, name: id, path: index ? "D:\\Work\\Nested" : "D:\\Work", kind: "workspace",
+      archived: false, pinned: false, createdAt: 0, sessions: [],
+    }));
+    const { emit } = stubZen({ sessions: [
+      { ...summary("claude:a"), cwd: "d:/work/a" },
+      { ...summary("claude:b"), cwd: "D:/Work/Nested/repo" },
+      { ...summary("claude:c"), cwd: "D:/Work-new" },
+    ] });
+    const store = useExternalSessionsStore();
+    await store.load();
+    expect(store.groups[0]?.count).toBe(1);
+    expect(store.filtered.map(item => item.id)).toEqual(["claude:a"]);
+    await store.select("claude:a");
+    await store.send("private question");
+    store.query = "alpha";
+    store.drafts.set("claude:a", "draft");
+    panel.bindWorkspaceScope("child");
+    store.dispose();
+    emit({ id: "claude:a", runId: "run-1", type: "delta", text: "background" });
+    expect(store.filtered.map(item => item.id)).toEqual(["claude:b"]);
+    expect(store.query).toBe("");
+    expect(store.selected).toBeNull();
+    expect(store.trace).toEqual([]);
+    expect(store.drafts.size).toBe(0);
+    expect(store.run).toBeNull();
+    await store.select("claude:a");
+    expect(store.selectedId).toBe("");
+    panel.bindWorkspaceScope("parent");
+    expect(store.selectedId).toBe("claude:a");
+    expect(store.activeRun?.assistantText).toBe("background");
+    expect(store.query).toBe("alpha");
+    expect(store.drafts.get("claude:a")).toBe("draft");
   });
 
   it("快速切换会话时丢弃过期响应", async () => {

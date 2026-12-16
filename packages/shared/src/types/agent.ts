@@ -103,6 +103,8 @@ export interface GitCommitBatch {
 /** 本地/远程分支条目 */
 export interface GitBranchInfo {
   name: string;
+  /** 本地分支实际跟踪的上游，如 upstream/release */
+  upstream?: string;
   current: boolean;
   /** 远程分支的 remote 名，如 origin */
   remote?: string;

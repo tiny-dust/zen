@@ -4,6 +4,18 @@ import { describe, expect, it, vi } from "vitest";
 import { listWorkspaceListeners, posixTcpOwners } from "./workspace-listeners";
 
 describe("workspace listener snapshots", () => {
+  it("allows the repository root without inspecting unrelated sibling processes", async () => {
+    const linuxArgv = vi.fn(async () => ["node", "apps/service/server.js"]);
+    const rows = await listWorkspaceListeners(["/repo/apps/service"], {
+      platform: "linux",
+      repositoryRoots: new Set(["/repo"]),
+      exec: async () => ({ stdout: 'LISTEN 0 128 *:8000 *:* users:(("node",pid=31,fd=1),("node",pid=32,fd=1))' }),
+      linuxCwd: async pid => pid === 31 ? "/repo" : "/repo/another",
+      linuxArgv,
+    });
+    expect(rows.map(row => row.pid)).toEqual([31]);
+    expect(linuxArgv).toHaveBeenCalledTimes(1);
+  });
   it("reads no local process information for an empty catalog", async () => {
     const exec = vi.fn();
     expect(await listWorkspaceListeners([], { exec })).toEqual([]);

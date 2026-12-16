@@ -90,7 +90,7 @@ function relativeTime(ts: number): string {
 <template>
   <div class="flex h-full min-h-0 flex-col gap-2" :aria-label="t('app.panel.errors')">
     <!-- 顶部：说明 + 刷新 / 清空 -->
-    <div class="flex flex-none items-center gap-1 px-1">
+    <div class="inspector-toolbar">
       <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-mut)]">
         {{ t("errors.description") }}
       </span>
@@ -131,10 +131,10 @@ function relativeTime(ts: number): string {
         <article
           v-for="record in reports"
           :key="record.id"
-          class="flex flex-col gap-1.5 rounded-[var(--radius)] border border-[var(--color-line-soft)] bg-[var(--color-set-card)] p-2.5"
+          class="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-set-card)] p-3 [overflow-wrap:anywhere]"
         >
           <!-- 头行：来源 / 类型 / 次数 / 相对时间 -->
-          <div class="flex items-center gap-1.5 text-[11px]">
+          <div class="flex flex-wrap items-center gap-1.5 text-[12px]">
             <Tag size="compact" variant="outline">
               {{ sourceLabel(record.source) }}
             </Tag>

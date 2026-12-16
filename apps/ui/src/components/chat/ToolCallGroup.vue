@@ -35,8 +35,8 @@ watch(
   },
 );
 /**
- * 委派里程碑单独成卡（不折叠），其余工具按原顺序收进折叠组。
- * 按出现顺序切段：委派前后的工具步骤各自成组，不再把委派卡整体提到最前面。
+ * 委派单独显示一行摘要，其余工具按原顺序收进折叠组。
+ * 按出现顺序切段：委派前后的工具步骤各自成组，保留委派与工具的原始顺序。
  */
 type ToolSegment =
   | { kind: "delegates"; key: string; tools: ToolPart[] }
@@ -44,7 +44,7 @@ type ToolSegment =
 
 /**
  * 先按顺序切出段落，再算每组摘要（摘要依赖该组最终的工具集合）。
- * 连续的委派合并成一个扇出：共享同一个主会话核心与连线，普通工具/正文仍在原位分段。
+ * 连续的委派合并成一行，普通工具/正文仍在原位分段。
  */
 const segments = computed<ToolSegment[]>(() => {
   const list: Array<Omit<Extract<ToolSegment, { kind: "steps" }>, "summary" | "current" | "attentionStates"> | Extract<ToolSegment, { kind: "delegates" }>> = [];

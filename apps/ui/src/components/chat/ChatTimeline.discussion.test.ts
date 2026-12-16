@@ -340,6 +340,31 @@ describe("ChatTimeline 讨论卡去重与会话隔离", () => {
 });
 
 describe("ChatTimeline 讨论卡详情与转任务", () => {
+  it("历史总结失败可从原卡重试，等待期间防重复，完成推送替换错误", async () => {
+    const failure = { status: "summary_failed" as const, error: "总结内容为空", conclusion: null };
+    const details = { d1: discussion(failure) };
+    const zen = stubZen({ list: async () => [summary(failure)], details });
+    const retry = vi.mocked(window.vela!.discussions.retrySummary);
+    let finish!: (result: Discussion) => void;
+    retry.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const w = await mountTimeline();
+    await w.get('[data-testid="discussion-card-toggle"]').trigger("click");
+    await flushPromises();
+    const button = w.get('[data-testid="discussion-retry"]');
+    await button.trigger("click");
+    await button.trigger("click");
+    expect(retry).toHaveBeenCalledExactlyOnceWith("d1");
+    expect(button.attributes("disabled")).toBeDefined();
+    finish(discussion({ status: "summarizing", generation: 2, conclusion: null }));
+    details.d1 = discussion({ generation: 2, updatedAt: 2000 });
+    zen.emit(summary({ updatedAt: 2000 }));
+    await flushPromises();
+    expect(w.find('[data-testid="discussion-retry"]').exists()).toBe(false);
+    expect(w.text()).toContain("先补组件测试");
+    expect(w.text()).not.toContain("总结内容为空");
+    expect(window.vela!.discussions.create).not.toHaveBeenCalled();
+  });
+
   it("展开时才拉详情，重复展开不再请求", async () => {
     const zen = stubZen({ list: async () => [summary()], details: { d1: discussion() } });
     const w = await mountTimeline();
@@ -441,7 +466,7 @@ describe("实时专家画板与本会话桌面控制", () => {
     const panel = useRightPanelStore();
     await w.find(".team-expert").trigger("click");
     expect(panel.discussionTarget).toMatchObject({ sessionId: SID, discussionId: "d1", memberId: "e1" });
-    await w.findAll(".team-round")[1]!.trigger("click");
+    await w.get(".team-board-hub").trigger("click");
     expect(panel.discussionTarget).toMatchObject({ sessionId: SID, discussionId: "d1", round: 2 });
   });
 

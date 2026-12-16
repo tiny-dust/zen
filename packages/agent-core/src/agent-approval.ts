@@ -8,6 +8,15 @@ import type { PermissionMode, ToolRisk } from "@vela/shared";
 
 export type ApprovalVerdict = "allow" | "confirm";
 
+/** 模型生成的进度文案仅用于展示，自动与人工审批均只接收实际执行参数。 */
+export function approvalInput(toolName: string, input: unknown): unknown {
+  if (toolName !== "runTerminal" || !input || typeof input !== "object" || !("progressLabel" in input)) {
+    return input;
+  }
+  const { progressLabel: _label, ...args } = input;
+  return args;
+}
+
 /** 仅识别有限的简单命令，不尝试解释完整 shell 语法；未知选项要求确认。 */
 const READONLY_OPTIONS: Record<string, RegExp> = {
   ls: /^(?:-[a-zA-Z1]+|--(?:all|almost-all|long|human-readable|recursive|color(?:=\w+)?))$/,

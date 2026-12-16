@@ -1,13 +1,73 @@
 import { createServer } from "node:net";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createSocket } from "node:dgram";
 import { createServer as createHttpServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ManagedServiceDefinition } from "@vela/shared";
-import { observeExistingManagedService, managedServicePortAvailable, probeManagedService, verifyManagedServicePortOwnership } from "./managed-services-process";
+import { observeExistingManagedService, managedServicePortAvailable, probeManagedService, spawnManagedService, terminateManagedService, verifyManagedServicePortOwnership } from "./managed-services-process";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
 const definition = (port: number): ManagedServiceDefinition => ({ id: "server", name: "Server", workspaceId: "w", workspaceRoot: process.cwd(), repositoryPath: process.cwd(), command: "unused", ports: [port], dependencies: [], trusted: true, sourcePolicy: "runtime" });
+
+describe("service process input", () => {
+  async function launch(script: string, interactive?: boolean) {
+    const cwd = await mkdtemp(join(tmpdir(), "vela service "));
+    cleanup.push(() => rm(cwd, { recursive: true, force: true }));
+    await writeFile(join(cwd, "prompt script.cjs"), script);
+    const node = process.platform === "win32" ? '"' + process.execPath + '"' : "'" + process.execPath.replaceAll("'", "'\\''") + "'";
+    const child = await spawnManagedService({ ...definition(0), ports: [], command: node + ' "prompt script.cjs"' }, cwd, interactive);
+    let output = "";
+    let exited = false;
+    child.output.on("data", chunk => { output += chunk; });
+    child.once("exit", () => { exited = true; });
+    cleanup.unshift(async () => { if (!exited) await terminateManagedService([child.pid], { identities: [child.identity!] }); });
+    return { child, output: () => output, exit: once(child, "exit") };
+  }
+
+  it("supports raw arrow/space/return input, resize and the final output before exit", async () => {
+    const run = await launch([
+      "if (!process.stdin.isTTY || !process.stdout.isTTY) process.exit(1);",
+      "process.stdin.setRawMode(true);",
+      "let data = '';",
+      "process.stdin.on('data', chunk => {",
+      "  data += chunk;",
+      "  if (data.endsWith('\\r')) {",
+      "    console.log('received', Buffer.from(data).toString('hex'));",
+      "    process.stdin.pause();",
+      "  }",
+      "});",
+      "process.stdout.on('resize', () => console.log('size', process.stdout.columns, process.stdout.rows));",
+      "console.log('select', process.stdout.columns, process.stdout.rows);",
+    ].join("\n"), true);
+    let resized = false;
+    let sent = false;
+    run.child.output.on("data", () => {
+      if (!resized && run.output().includes("select 90 24")) {
+        resized = true;
+        run.child.resize!(100, 30);
+      }
+      if (!sent && run.output().includes("size 100 30")) {
+        sent = true;
+        run.child.write!("\x1b[B");
+        run.child.write!(" ");
+        run.child.write!("\r");
+      }
+    });
+    expect((await run.exit)[0]).toBe(0);
+    expect(run.output()).toContain("received 1b5b42200d");
+  });
+
+  it("keeps non-interactive launches on pipes", async () => {
+    const run = await launch("console.log(process.stdin.isTTY ? 'tty' : 'pipe')");
+    expect(run.child.write).toBeUndefined();
+    expect((await run.exit)[0]).toBe(0);
+    expect(run.output()).toContain("pipe");
+  });
+});
 
 describe("real local service resource checks", () => {
   it("finds IPv6-only dev servers without relaxing an explicit IPv4 health check", async context => {

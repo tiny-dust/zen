@@ -35,14 +35,11 @@ export function useSessionDraft(state: SessionDraftSources, sessionId: Ref<strin
   }
 
   // 附件/标注多为原地增删（push/filter），deep 才能捕获；空状态也落库（清残留）
-  watch([state.input, state.attachments, state.elementMarks], schedulePersist, {
-    deep: true,
-  });
-
-  function schedulePersist() {
-    clearTimeout(timer);
+  watch([state.input, state.attachments, state.elementMarks], (_, __, onCleanup) => {
     timer = setTimeout(persistDraft, 400);
-  }
+    // 输入再次变化或会话 store 被销毁时，取消仍在排队的写入。
+    onCleanup(() => clearTimeout(timer));
+  }, { deep: true });
 
   function flushDraft() {
     clearTimeout(timer);

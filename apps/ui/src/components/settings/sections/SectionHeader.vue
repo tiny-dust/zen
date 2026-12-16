@@ -13,18 +13,18 @@ defineProps<{
 </script>
 
 <template>
-  <div class="flex flex-wrap items-start gap-3">
+  <div class="flex flex-wrap items-start gap-2.5">
     <span
-      class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)]"
+      class="mt-px flex size-6 flex-none items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-[var(--color-set-card)] text-[var(--color-mut)]"
       aria-hidden="true"
     >
-      <component :is="icon" :size="19" />
+      <component :is="icon" :size="14" />
     </span>
-    <div class="flex min-w-0 flex-[1_1_180px] flex-col gap-1 [overflow-wrap:anywhere]">
-      <h3 class="m-0 text-[15px] leading-6 font-semibold text-[var(--color-txt-strong)]">{{ title }}</h3>
-      <p v-if="desc" class="m-0 text-[13px] leading-relaxed text-[var(--color-mut)]">{{ desc }}</p>
+    <div class="flex min-w-0 flex-[1_1_180px] flex-col gap-0.5 [overflow-wrap:anywhere]">
+      <h3 class="m-0 text-[length:var(--font-size-md)] font-semibold text-[var(--color-txt-strong)]">{{ title }}</h3>
+      <p v-if="desc" class="m-0 text-[length:var(--font-size-sm)] leading-relaxed text-[var(--color-mut)]">{{ desc }}</p>
     </div>
-    <div v-if="$slots.actions" class="flex max-w-full flex-wrap items-center gap-2">
+    <div v-if="$slots.actions" class="flex max-w-full flex-wrap items-center gap-1.5">
       <slot name="actions" />
     </div>
   </div>

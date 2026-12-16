@@ -24,7 +24,7 @@ vi.mock("./git-exec", () => ({
 
 import { completeOnce } from "./model-api";
 import { git } from "./git-exec";
-import { fallbackCommitMessage, planBatches } from "./git-commit-ai";
+import { fallbackCommitMessage, generateAiMessage, planBatches } from "./git-commit-ai";
 
 const completeOnceMock = vi.mocked(completeOnce);
 const gitMock = vi.mocked(git);
@@ -127,5 +127,41 @@ describe("planBatches", () => {
       { message: "feat(a): 命中", files: ["src/app.ts"] },
       { message: "chore: 其余 1 个变更文件", files: ["docs/guide.md"] },
     ]);
+  });
+});
+
+describe("generateAiMessage", () => {
+  it("只发送已暂存的文本变化和脱敏草稿，不发送历史、二进制或凭证文件", async () => {
+    gitMock.mockResolvedValueOnce("2\t1\tsrc/模块.ts\x001\t0\t.env.local\0-\t-\tlogo.png\x001\t0\tkeys/server.pem\0")
+      .mockResolvedValueOnce("+修复图谱\n+const apiKey = 'FAKE_VALUE'\n+more\n" + "普通行\n".repeat(5000));
+    completeOnceMock.mockResolvedValue("```\nfix(git): 修复图谱\n```");
+    expect(await generateAiMessage("/repo", { modelId: "selected" }, undefined, "修复提交\npassword: FAKE_DRAFT")).toBe("fix(git): 修复图谱");
+    expect(gitMock.mock.calls).toHaveLength(2);
+    for (const [, args] of gitMock.mock.calls) {
+      expect(args).toEqual(expect.arrayContaining(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames"]));
+    }
+    const args = gitMock.mock.calls[1]![1];
+    expect(args.slice(args.indexOf("--") + 1)).toEqual(["src/模块.ts"]);
+    const [prompt, options] = completeOnceMock.mock.calls[0]!;
+    expect(options?.modelId).toBe("selected");
+    expect(prompt).toContain("润色");
+    expect(prompt).toContain("修复提交");
+    expect(prompt).toContain("修复图谱");
+    expect(prompt).not.toMatch(/FAKE|\.env|\.pem|\.png|最近提交/);
+    expect(prompt.length).toBeLessThan(15000);
+  });
+
+  it("没有可发送的暂存文件不调用模型", async () => {
+    gitMock.mockResolvedValueOnce("1\t0\tconfig/credentials.json\0");
+    await expect(generateAiMessage("/repo")).rejects.toThrow(/暂存/);
+    expect(completeOnceMock).not.toHaveBeenCalled();
+  });
+
+  it("未填写草稿时按实际暂存范围生成，模型未给合格提交信息则报错", async () => {
+    gitMock.mockResolvedValueOnce("1\t0\tsrc/app.ts\0").mockResolvedValueOnce("+new line");
+    completeOnceMock.mockResolvedValue("没有合规主题");
+    await expect(generateAiMessage("/repo", undefined, ["src/app.ts"])).rejects.toThrow(/提交信息/);
+    expect(gitMock.mock.calls[0]![1].slice(-2)).toEqual(["--", "src/app.ts"]);
+    expect(completeOnceMock.mock.calls[0]![0]).not.toContain("润色");
   });
 });

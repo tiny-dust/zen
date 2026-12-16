@@ -227,7 +227,7 @@ onUnmounted(() => {
   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="side-chat-panel">
     <!-- 头部：标题 / 状态 / 模型 / 更多 -->
     <header
-      class="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--color-line)] px-3 py-2"
+      class="inspector-toolbar"
     >
       <span
         class="size-1.5 flex-none rounded-full"
@@ -235,7 +235,7 @@ onUnmounted(() => {
         :aria-label="running ? t('sideChat.running') : t('sideChat.idle')"
         data-testid="side-chat-status"
       />
-      <span class="min-w-20 flex-1 truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
+      <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">
         {{ record?.title ?? t("sideChat.tabTitle") }}
       </span>
       <span class="flex-none text-[11px] text-[var(--color-dim)]">
@@ -244,7 +244,7 @@ onUnmounted(() => {
       <Select :model-value="modelValue" @update:model-value="onModelChange">
         <SelectTrigger
           size="sm"
-          class="h-7 min-w-20 max-w-40 flex-[1_1_120px] text-[12px]"
+          class="h-7 w-[150px] flex-none text-[12px]"
           :aria-label="t('sideChat.modelAria')"
           data-testid="side-chat-model"
         >
@@ -290,7 +290,7 @@ onUnmounted(() => {
     <!-- 消息区 -->
     <div
       ref="scrollEl"
-      class="min-h-0 flex-1 overflow-auto px-4 py-4"
+      class="min-h-0 flex-1 overflow-auto px-2 py-2"
       data-testid="side-chat-messages"
       @scroll="onScroll"
     >
@@ -305,7 +305,7 @@ onUnmounted(() => {
         {{ t("sideChat.empty") }}
       </p>
 
-      <ol v-if="messages.length || live" class="m-0 flex list-none flex-col gap-4 p-0">
+      <ol v-if="messages.length || live" class="m-0 flex list-none flex-col gap-2 p-0">
         <li
           v-for="message in messages"
           :key="message.id"
@@ -313,11 +313,11 @@ onUnmounted(() => {
           :class="message.role === 'user' ? 'items-end' : 'items-start'"
         >
           <div
-            class="max-w-full whitespace-pre-wrap break-words text-[13px] leading-relaxed"
+            class="max-w-[92%] whitespace-pre-wrap break-words rounded-[var(--radius-md)] px-2.5 py-1.5 text-[12px] leading-relaxed"
             :class="
               message.role === 'user'
-                ? 'max-w-[92%] rounded-[var(--radius-md)] bg-[var(--color-side-sel)] px-3 py-2 text-[var(--color-txt-strong)]'
-                : 'text-[var(--color-txt)]'
+                ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+                : 'bg-[var(--color-np-btn-bg)] text-[var(--color-txt)]'
             "
           >
             {{ message.text }}
@@ -337,14 +337,14 @@ onUnmounted(() => {
         <template v-if="live">
           <li v-if="live.userText" class="flex flex-col items-end gap-0.5">
             <div
-              class="max-w-[92%] whitespace-pre-wrap break-words rounded-[var(--radius-md)] bg-[var(--color-side-sel)] px-3 py-2 text-[13px] leading-relaxed text-[var(--color-txt-strong)]"
+              class="max-w-[92%] whitespace-pre-wrap break-words rounded-[var(--radius-md)] bg-[var(--color-menu-active)] px-2.5 py-1.5 text-[12px] leading-relaxed text-[var(--color-txt-strong)]"
             >
               {{ live.userText }}
             </div>
           </li>
           <li class="flex flex-col items-start gap-0.5">
             <div
-              class="flex max-w-full items-start gap-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[var(--color-txt)]"
+              class="flex max-w-[92%] items-start gap-1.5 whitespace-pre-wrap break-words rounded-[var(--radius-md)] bg-[var(--color-np-btn-bg)] px-2.5 py-1.5 text-[12px] leading-relaxed text-[var(--color-txt)]"
             >
               <Loader2
                 v-if="live.running && !live.text"
@@ -370,14 +370,14 @@ onUnmounted(() => {
     </div>
 
     <!-- 输入区 -->
-    <footer class="m-3 mt-0 flex flex-none flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--color-line-strong)] bg-[var(--color-composer-surface)] p-2 focus-within:border-[var(--ring)]">
+    <footer class="flex flex-none flex-col gap-1 border-t border-[var(--color-line-soft)] p-2">
       <p v-if="sendError" class="m-0 text-[11px] text-[var(--color-danger-fg)]" role="alert">
         {{ sendError }}
       </p>
       <div class="flex items-end gap-1">
         <Textarea
           :model-value="draft"
-          class="max-h-40 min-h-[60px] min-w-0 resize-none border-0 bg-transparent px-1 text-[13px] shadow-none"
+          class="max-h-40 min-h-[60px] text-[13px]"
           :placeholder="t('sideChat.placeholder')"
           :aria-label="t('sideChat.placeholder')"
           data-testid="side-chat-composer"

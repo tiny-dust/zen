@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain } from "electron";
-import { access, constants, realpath, readFile, stat } from "node:fs/promises";
-import { relative, isAbsolute, resolve, sep } from "node:path";
+import { access, constants, realpath, stat } from "node:fs/promises";
+import { dirname, relative, isAbsolute, resolve, sep } from "node:path";
 import type { SessionRepositoryAction, WorkspaceActionResult, WorkspaceLocalService, WorkspaceOverview, WorkspaceProject, WorkspaceProjectOrganization, WorkspaceProjectPlugin } from "@vela/shared";
 import { readSessionRepositoryChanges, runSessionRepositoryAction } from "./session-repository-actions";
 import {
@@ -18,7 +18,9 @@ import { resolveSessionWorktreeRoot } from "./session-worktree";
 import { getAutomaticWorkspaceStates } from "./workspace-auto-isolation";
 import { inside } from "./workspace-repository-state";
 import { installProjectPlugin, listProjectPlugins, removeProjectPlugin, scanWorkspaceProjectCatalog } from "./workspace-project-plugins";
+import { serviceCheckoutCatalog } from "./workspace-service-checkouts";
 import { discoverWorkspaceLocalServices } from "./workspace-local-services";
+import { readServiceRedirections } from "./workspace-service-logs";
 import { launchWorkspaceProjectCommand } from "./workspace-project-launch";
 import { getDb } from "./model-db-connection";
 import { readProjectOrganization, saveProjectOrganization } from "./workspace-project-organization";
@@ -147,23 +149,45 @@ export function registerWorkspaceManagementIpc(
     return saved;
   });
   // Poll only listeners. Project paths must come from the host catalog for the current canonical root.
-  const catalogs = new Map<string, { root: string; projects: WorkspaceProject[]; pending?: Promise<WorkspaceLocalService[]> }>();
+  const catalogs = new Map<string, { root: string; projects: WorkspaceProject[]; parentRoots: Set<string>; pending?: Promise<WorkspaceLocalService[]> }>();
   async function readCatalog(id: string, root: string) {
     const scan = await scanWorkspaceProjectCatalog(root);
+    const { checkouts, additional } = await serviceCheckoutCatalog(scan);
     catalogs.delete(id);
     if (catalogs.size >= 12) catalogs.delete(catalogs.keys().next().value!);
-    catalogs.set(id, { root, projects: scan.projects });
-    return scan;
+    const projectPaths = new Set(scan.projects.map(project => project.path));
+    const parentRoots = new Set<string>();
+    // Include only known roots that actually contain a catalogued app, never unrelated repositories.
+    const candidates = new Set([root, ...(scan.repositoryPaths ?? [])]);
+    for (const path of projectPaths) {
+      for (let dir = dirname(path); inside(root, dir); dir = dirname(dir)) {
+        if (candidates.has(dir) && !projectPaths.has(dir)) parentRoots.add(dir);
+        if (dir === root || dir === dirname(dir)) break;
+      }
+    }
+    for (const item of additional) if (item.repositoryPath !== item.path) parentRoots.add(item.repositoryPath);
+    catalogs.set(id, { root, projects: scan.projects.concat(additional), parentRoots });
+    return { ...scan, serviceCheckouts: checkouts };
   }
   ipcMain.handle("workspace-management:projects", async (_event, id: string) => readCatalog(id, await rootOf(id)));
-  ipcMain.handle("workspace-management:local-services", async (_event, id: string) => {
+  async function currentListeners(id: string) {
     const root = await rootOf(id);
     if (catalogs.get(id)?.root !== root) await readCatalog(id, root);
     const catalog = catalogs.get(id);
     if (!catalog || catalog.root !== root) return [];
-    catalog.pending ??= discoverWorkspaceLocalServices(catalog.projects).finally(() => { catalog.pending = undefined; });
+    catalog.pending ??= discoverWorkspaceLocalServices(catalog.projects, catalog.parentRoots).finally(() => { catalog.pending = undefined; });
     const snapshot = await catalog.pending;
     return catalogs.get(id) === catalog && await rootOf(id) === root ? snapshot : [];
+  }
+  ipcMain.handle("workspace-management:local-services", (_event, id: string) => currentListeners(id));
+  ipcMain.handle("workspace-management:local-service-logs", async (_event, id: string, projectPath: string, pid: number) => {
+    const unavailable = { source: "unavailable", text: "" };
+    if (typeof projectPath !== "string" || !Number.isSafeInteger(pid) || pid <= 0) return unavailable;
+    const services = await currentListeners(id);
+    const catalog = catalogs.get(id);
+    if (!catalog || !inside(catalog.root, projectPath) || !services.some(row => row.projectPath === projectPath && row.pids.includes(pid))) return unavailable;
+    const result = await readServiceRedirections(projectPath, pid);
+    return catalogs.get(id) === catalog && await rootOf(id) === catalog.root ? result : unavailable;
   });
   ipcMain.handle("workspace-management:project-plugins", () => listProjectPlugins());
   ipcMain.handle("workspace-management:install-project-plugin", (_event, plugin: WorkspaceProjectPlugin) => result(() => installProjectPlugin(plugin)));
@@ -187,10 +211,6 @@ export function registerWorkspaceManagementIpc(
           throw new Error("会话或终端正在执行，请先停止再移除工作副本");
         await removeAggregateWorkcopy(id, sessionId);
       }),
-  );
-  ipcMain.handle(
-    "workspace-management:overview",
-    (_event, id: string, sessionId?: string) => readWorkspaceOverview(id, sessionId),
   );
   ipcMain.handle(
     "workspace-management:release",
@@ -232,53 +252,6 @@ export function registerWorkspaceManagementIpc(
           },
         );
       }),
-  );
-  ipcMain.handle(
-    "workspace-management:diff",
-    async (_event, id: string, path: string, file: string) => {
-      const repo = await repoOf(id, path);
-      const rel = relative(repo, resolve(repo, file));
-      if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`))
-        throw new Error("文件超出仓库范围");
-      const tracked = await execFileAsync(
-        "git",
-        ["ls-files", "--error-unmatch", "--", file],
-        { cwd: repo, timeout: 5000, maxBuffer: 512 * 1024, windowsHide: true },
-      ).then(
-        () => true,
-        () => false,
-      );
-      const hasHead = await execFileAsync(
-        "git",
-        ["rev-parse", "--verify", "HEAD"],
-        { cwd: repo, timeout: 5000, maxBuffer: 4096, windowsHide: true },
-      ).then(
-        () => true,
-        () => false,
-      );
-      if (!tracked || !hasHead) {
-        const target = await realpath(resolve(repo, file));
-        const safe = relative(repo, target);
-        if (isAbsolute(safe) || safe === ".." || safe.startsWith(`..${sep}`))
-          throw new Error("文件超出仓库范围");
-        const info = await stat(target);
-        if (!info.isFile() || info.size > 512 * 1024)
-          throw new Error("文件过大或不是文本文件，请在文件面板预览");
-        const bytes = await readFile(target);
-        if (bytes.includes(0)) return "Binary file (preview in Files panel)";
-        const content = bytes.toString("utf8");
-        const lines = content.split("\n");
-        if (content.endsWith("\n")) lines.pop();
-        // /dev/null here is unified-diff notation, never a platform file-system access.
-        return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => "+" + line).join("\n")}\n`;
-      }
-      const { stdout } = await execFileAsync(
-        "git",
-        ["diff", "HEAD", "--", file],
-        { cwd: repo, timeout: 5000, maxBuffer: 512 * 1024, windowsHide: true },
-      );
-      return stdout;
-    },
   );
   ipcMain.handle(
     "workspace-management:create-workcopy",

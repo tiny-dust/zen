@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { RawMessage, RawMinutes } from "../work-integration/extract";
+import type { RawMinutes } from "../work-integration/extract";
 import { OUTBOUND_LINK_MAX_CHARS, sanitizeOutbound } from "../work-integration/extract";
 import { resolveLarkCliPath } from "./cli";
-import { displayNameOf, UNKNOWN_DM_NAME, UNKNOWN_GROUP_NAME } from "./source-name";
 
 const execFileAsync = promisify(execFile);
 
@@ -311,126 +310,6 @@ function isoLocal(ms: number): string {
   const sign = offsetMinutes >= 0 ? "+" : "-";
   const offset = `${sign}${pad(offsetMinutes / 60)}:${pad(offsetMinutes % 60)}`;
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${offset}`;
-}
-
-/** 发送者名：`+messages-search` 把发送者放在 sender 对象里，其它命令用扁平字段 */
-function senderNameOf(record: Record<string, unknown>): string | null {
-  const sender = record["sender"];
-  if (sender && typeof sender === "object") {
-    const name = str(sender as Record<string, unknown>, "name", "sender_name", "user_name");
-    if (name) {
-      return name;
-    }
-  }
-  return str(record, "sender_name", "senderName", "name");
-}
-
-/** 发送者 open_id：判断「这条是不是我自己发的」必须靠 id，不能靠名字 */
-function senderIdOf(record: Record<string, unknown>): string | null {
-  const sender = record["sender"];
-  if (sender && typeof sender === "object") {
-    const id = str(sender as Record<string, unknown>, "id", "open_id", "sender_id");
-    if (id) {
-      return id;
-    }
-  }
-  return str(record, "sender_id", "senderId", "sender_open_id");
-}
-
-/** 正文：CLI 已把消息体渲染成文本；对象形态兜底取 text */
-function contentOf(record: Record<string, unknown>): string | null {
-  const raw = record["content"] ?? record["text"];
-  if (typeof raw === "string") {
-    return raw.trim() || null;
-  }
-  if (raw && typeof raw === "object") {
-    return str(raw as Record<string, unknown>, "text", "content");
-  }
-  return null;
-}
-
-/** 消息检索；chatType 与 filter 决定「哪一类」消息，不在这里做范围兜底 */
-async function searchMessages(input: {
-  from: number;
-  to: number;
-  chatType: "group" | "p2p";
-  filter: string[];
-  sourceKind: RawMessage["sourceKind"];
-}): Promise<RawMessage[]> {
-  const payload = await cliJson([
-    "im",
-    "+messages-search",
-    "--chat-type",
-    input.chatType,
-    "--start",
-    isoLocal(input.from),
-    "--end",
-    isoLocal(input.to),
-    "--page-all",
-    "--no-reactions",
-    ...input.filter,
-  ]);
-  return pickArray(payload, ["items", "messages", "data"])
-    .map((record) => {
-      const messageId = str(record, "message_id", "messageId");
-      const chatId = str(record, "chat_id", "chatId");
-      const text = contentOf(record);
-      const sentAt = timeOf(record, "create_time", "sentAt", "createTime");
-      if (!messageId || !chatId || !text || !sentAt) {
-        return null;
-      }
-      const partner = record["chat_partner"];
-      const partnerName =
-        partner && typeof partner === "object"
-          ? str(partner as Record<string, unknown>, "name")
-          : null;
-      const senderName = senderNameOf(record);
-      return {
-        messageId,
-        chatId,
-        // 来源名只放「谁私聊我 / 哪个群」：拿不到人可读的名字就显式未知，绝不回退成 chat_id
-        chatName:
-          input.chatType === "p2p"
-            ? displayNameOf(partnerName) ?? displayNameOf(senderName) ?? UNKNOWN_DM_NAME
-            : displayNameOf(str(record, "chat_name", "chatName")) ?? UNKNOWN_GROUP_NAME,
-        senderName,
-        senderId: senderIdOf(record),
-        sentAt,
-        text,
-        sourceKind: input.sourceKind,
-      } satisfies RawMessage;
-    })
-    .filter((item): item is RawMessage => item !== null);
-}
-
-/**
- * 群里明确 @ 我的消息。
- * 只用 `--is-at-me`：`--at-chatter-ids` 会把 `@所有人` 也算进来，
- * 正文里写了名字、普通群回复都不算「@我」。
- */
-export async function searchGroupMentions(from: number, to: number): Promise<RawMessage[]> {
-  return searchMessages({ from, to, chatType: "group", filter: ["--is-at-me"], sourceKind: "group_mention" });
-}
-
-/**
- * 别人发给我的私聊。
- * 检索接口没有「排除发送者」的过滤条件，所以查询限定为 p2p + 时间窗，
- * 再按发送者 open_id 剔除本人发出的回复（按 id 判定，不按名字）。
- * 发送者 id 缺失时判不出方向，按 fail-closed 丢弃：宁可漏收，
- * 也不能把自己发出的消息当成「别人指派给我」。
- */
-export async function searchDms(
-  selfOpenId: string,
-  from: number,
-  to: number,
-): Promise<RawMessage[]> {
-  const all = await searchMessages({ from, to, chatType: "p2p", filter: [], sourceKind: "dm" });
-  return all.filter(
-    (message) =>
-      typeof message.senderId === "string" &&
-      message.senderId.trim() !== "" &&
-      message.senderId !== selfOpenId,
-  );
 }
 
 interface FoundMinute {

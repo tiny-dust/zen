@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nextTick, ref } from "vue";
+import { effectScope, nextTick, ref } from "vue";
 
 import type { BrowserElementRef } from "@vela/shared";
 
@@ -70,6 +70,16 @@ describe("useSessionDraft", () => {
       attachmentNames: [],
       markTokens: [],
     });
+  });
+
+  it("store 销毁后不会再触发延迟的草稿写入", async () => {
+    const scope = effectScope();
+    const { input } = scope.run(() => setup())!;
+    input.value = "旧会话";
+    await nextTick();
+    scope.stop();
+    vi.advanceTimersByTime(400);
+    expect(setDraft).not.toHaveBeenCalled();
   });
 
   it("连续输入只落库最后一次（防抖合并）", async () => {

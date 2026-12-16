@@ -25,7 +25,7 @@ function cssColor(name: string, fallback: string): string {
   return /^(#|rgb|hsl)/i.test(raw) ? raw : fallback;
 }
 
-function terminalTheme() {
+export function terminalTheme() {
   return {
     background: cssColor("--term-bg", "#141414"),
     foreground: cssColor("--term-fg", "#d8d8d4"),

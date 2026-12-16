@@ -32,3 +32,38 @@ it("refuses saving an editor whose parent execution scope is no longer valid", a
   wrapper.unmount();
   vi.unstubAllGlobals();
 });
+
+it("restores dirty edits only in the original workspace and prevents overwriting a newer file", async () => {
+  const { EditorView } = await import("@codemirror/view");
+  const { useRightPanelStore } = await import("@/stores/right-panel");
+  const panel = useRightPanelStore();
+  const writeFile = vi.fn();
+  let disk = "disk";
+  vi.stubGlobal("vela", { workspace: { readFile: async () => ({ content: disk, truncated: false }), writeFile } });
+  async function open(key: string) {
+    panel.bindWorkspaceScope(key);
+    const drafts = panel.fileView("/project").drafts;
+    const wrapper = mount(FileViewer, { props: { path: "test.ts", root: "/project", drafts } });
+    await flushPromises();
+    return wrapper;
+  }
+  const original = await open("A");
+  const editor = EditorView.findFromDOM(original.get(".cm-content").element as HTMLElement)!;
+  editor.dispatch({ changes: { from: 0, to: 4, insert: "draft" } });
+  original.unmount();
+  const second = await open("B");
+  expect(second.text()).not.toContain("draft");
+  expect(second.vm.dirty).toBe(false);
+  second.unmount();
+  disk = "changed outside";
+  const restored = await open("A");
+  expect(restored.text()).toContain("draft");
+  expect(restored.vm.dirty).toBe(true);
+  expect(await restored.vm.save()).toBe(false);
+  expect(writeFile).not.toHaveBeenCalled();
+  restored.vm.revert();
+  await flushPromises();
+  expect(restored.text()).toContain("changed outside");
+  restored.unmount();
+  vi.unstubAllGlobals();
+});

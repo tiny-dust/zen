@@ -93,6 +93,7 @@ export async function syncProjectUpstream(input: {
         status: seen.status,
         active: true,
         title: seen.title,
+        version: seen.version ?? null,
         ...(input.now ? { now: input.now } : {}),
       });
       if (changed && entry.upstreamActive === false) {
@@ -143,6 +144,7 @@ export async function syncProjectUpstream(input: {
       status: state.status,
       active: state.active,
       title: state.title,
+      version: state.version ?? null,
       ...(input.now ? { now: input.now } : {}),
     });
     if (!state.active && entry.wasActive !== false) {

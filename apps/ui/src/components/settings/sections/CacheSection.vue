@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { IconDatabase } from "@tabler/icons-vue";
 import { shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
-import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
+import { Card, CardContent } from "@/components/ui/card";
 
 const { t } = useI18n();
 const clearing = shallowRef(false);
@@ -28,21 +27,25 @@ async function clearCache() {
 </script>
 
 <template>
-  <section id="set-general-cache" class="flex flex-col gap-3 border-t border-[var(--color-line)] pt-6">
-    <SectionHeader :icon="IconDatabase" :title="t('settings.cache.title')" :desc="t('settings.cache.description')">
-      <template #actions>
-        <Button variant="outline" :disabled="clearing" @click="clearCache">
+  <section id="set-general-cache" class="flex flex-col scroll-mt-2">
+    <h3 class="settings-section-title">{{ t("settings.cache.title") }}</h3>
+    <Card size="sm" class="settings-card">
+      <CardContent class="flex flex-col items-start gap-3 p-4">
+        <p class="m-0 text-[12px] leading-relaxed text-[var(--color-mut)]">
+          {{ t("settings.cache.description") }}
+        </p>
+        <Button variant="outline" size="sm" :disabled="clearing" @click="clearCache">
           {{ clearing ? t("settings.cache.clearing") : t("settings.cache.clear") }}
         </Button>
-      </template>
-    </SectionHeader>
-    <p
-      v-if="result"
-      class="m-0 text-[13px]"
-      :class="result === 'error' ? 'text-[var(--color-err)]' : 'text-[var(--color-add)]'"
-      role="status"
-    >
-      {{ result === "error" ? t("settings.cache.failed") : t("settings.cache.cleared") }}
-    </p>
+        <p
+          v-if="result"
+          class="m-0 text-[12px]"
+          :class="result === 'error' ? 'text-[var(--color-err)]' : 'text-[var(--color-mut)]'"
+          role="status"
+        >
+          {{ result === "error" ? t("settings.cache.failed") : t("settings.cache.cleared") }}
+        </p>
+      </CardContent>
+    </Card>
   </section>
 </template>

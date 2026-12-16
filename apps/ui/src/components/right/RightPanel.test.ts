@@ -33,19 +33,6 @@ describe("RightPanel 面板本体", () => {
   });
 });
 
-it("shows session context and file tools in the same panel, one at a time", async () => {
-  const panel = useRightPanelStore();
-  panel.ensureTab("environment");
-  const wrapper = shallowMount(RightPanel);
-  expect(wrapper.get('[role="tabpanel"]').attributes("aria-labelledby")).toBe("panel-tab-environment");
-  expect(wrapper.findComponent({ name: "SessionInfoPanel" }).exists()).toBe(true);
-  panel.ensureTab("files");
-  await wrapper.vm.$nextTick();
-  expect(wrapper.findComponent({ name: "SessionInfoPanel" }).exists()).toBe(false);
-  expect(wrapper.findComponent({ name: "FilePanel" }).exists()).toBe(true);
-  wrapper.unmount();
-});
-
 it("renders workspace management as right-side content with its independent target", () => {
   const panel = useRightPanelStore(); panel.openWorkspace("workspace-A");
   const wrapper = shallowMount(RightPanel);
@@ -55,7 +42,7 @@ it("renders workspace management as right-side content with its independent targ
   wrapper.unmount();
 });
 
-it("switching to another session workspace keeps management open and shows that workspace", async () => {
+it("remounts management for another workspace even if it has the same active tab", async () => {
   const chat = useChatStore();
   chat.sessionWorkspaceId = "workspace-A";
   const panel = useRightPanelStore();
@@ -65,11 +52,14 @@ it("switching to another session workspace keeps management open and shows that 
   const management = () => wrapper.getComponent({ name: "WorkspaceManagementPanel" });
 
   expect(management().props("workspaceId")).toBe("workspace-A");
+  const first = management().vm;
   chat.sessionId = "session-B";
   chat.sessionWorkspaceId = "workspace-B";
   panel.bindWorkspaceScope("workspace-B");
+  panel.openWorkspace("workspace-B");
   await wrapper.vm.$nextTick();
 
+  expect(management().vm).not.toBe(first);
   expect(panel.workspaceTargetId).toBe("workspace-B");
   expect(management().props("workspaceId")).toBe("workspace-B");
   wrapper.unmount();

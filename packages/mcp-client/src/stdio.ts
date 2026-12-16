@@ -135,7 +135,13 @@ export class McpStdioClient extends McpBaseClient {
     if (!this.config.command) {
       throw new Error("stdio server 缺少 command");
     }
-    const env = { ...process.env, ...this.config.env };
+    // Do not leak the desktop session's tokens, injected loaders or auth sockets to plugin tools.
+    // Preserve executable lookup, user folders, locale and temp paths across Windows/macOS/Linux.
+    const pluginRoot = this.config.pluginRoot;
+    const env = pluginRoot
+      ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+          /^(PATH|PATHEXT|USERPROFILE|HOME|LANG|LC_ALL|SYSTEMROOT|COMSPEC|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMFILES|PNPM_HOME)$/i.test(key)))
+      : { ...process.env, ...this.config.env };
     const command = this.config.command;
     const invocation = command === "npx" || command === "pnpm"
       ? await resolvePackageManagerInvocation(command, env)
@@ -146,6 +152,7 @@ export class McpStdioClient extends McpBaseClient {
         (command === "npx" || command === "pnpm") && /^~[/\\]/.test(arg) ? join(homedir(), arg.slice(2)) : arg,
       ),
     ], {
+      ...(pluginRoot ? { cwd: pluginRoot } : {}),
       env: invocation?.env ?? env,
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -4,9 +4,9 @@ import type { LocaleModule } from "../index";
 export default {
   "zh-CN": {
     railLabel: "飞书任务",
-    title: "飞书项目需求",
+    title: "飞书项目任务",
     subtitle:
-      "只处理飞书项目里与本人相关的需求（我负责或我参与、状态为开始/进行中），交给 Vela 在指定目录推进。群消息、私聊与会议纪要已停用，不再读取；只使用本机已授权的飞书权限。",
+      "只读取飞书项目里与本人相关的需求、缺陷与任务（我负责或我参与），自动收集并判断是否推进；版本随工单一起读取。本人参加的会议只作为任务佐证，不读取群聊/私聊对话。",
     tabs: { items: "任务", memory: "记忆", runs: "收集记录", settings: "设置" },
     identity: {
       checking: "正在检查飞书登录状态…",
@@ -90,7 +90,7 @@ export default {
       workspaceEmpty: "未选择目录，自动推进不会执行",
       pickWorkspace: "选择目录",
       privacy:
-        "只读飞书项目里与本人相关的需求工单（我负责或我参与、状态为开始/进行中）：群消息、私聊与会议纪要已停用，不再读取。推进时只发送脱敏摘录与文档材料，凭据类内容会被移除，不申请新权限。",
+        "只读飞书项目里与本人相关的需求、缺陷与任务工单（我负责或我参与），不读取群聊或私聊对话；本人参加的会议纪要只作为任务佐证。推进时只发送脱敏摘录与文档材料，凭据类内容会被移除，不申请新权限。",
     },
     range: { today: "今天", week: "本周", all: "全部时间" },
     status: {
@@ -175,7 +175,7 @@ export default {
     /** 飞书项目空间：唯一一条；选择器列出可访问空间，列表缺项可手填 simple_name */
     project: {
       title: "飞书项目空间",
-      hint: "选一个项目空间，用来读取与本人相关、状态为「开始 / 进行中」的需求。列表是「最近访问」口径，缺项可以手动填写 simple_name；普通飞书登录不等于已具备项目读取权限。",
+      hint: "选一个项目空间，用来读取与本人相关的需求、缺陷与任务（按状态过滤：进行中、已确认缺陷、未完成任务才会推进）。列表是「最近访问」口径，缺项可以手动填写 simple_name；普通飞书登录不等于已具备项目读取权限。",
       selectPlaceholder: "选择项目空间",
       manual: "手动填写",
       useList: "用列表选择",
@@ -195,11 +195,11 @@ export default {
         cli_failed: "调用 meegle 失败，这次没有读到数据",
         incomplete: "项目工单分页没有取全，本次没有落任何项目任务",
         state_unverified: "无法确认「已关闭/已完成」对应哪些状态，本次没有读取",
-        type_unresolved: "该项目里没找到「需求」类型的工作项",
+        type_unresolved: "该项目里没找到「需求」「缺陷」或「任务」类型的工作项",
         denied: "无权读取该项目",
         failed: "读取失败",
-        ok: "可读取，上次读到 {n} 条需求",
-        empty: "可读取，上次没有与本人相关的进行中需求",
+        ok: "可读取，上次读到 {n} 条工单",
+        empty: "可读取，上次没有与本人相关的进行中工单",
       },
       errors: {
         invalid_input: "项目设置不合法，请重新选择或填写",
@@ -211,6 +211,7 @@ export default {
     projectKind: {
       requirement: "需求",
       defect: "缺陷",
+      task: "任务",
       item: "工单",
     },
     /** 上游（飞书项目工单）状态：只用于展示与手动推进前提醒，不改变本地是否完成 */
@@ -227,7 +228,7 @@ export default {
     },
     links: {
       title: "文档参考材料",
-      hint: "这些文档不再单独产生任务，只在推进需求时按相关性读取，作为参考材料（标注出处、脱敏、限量）。",
+      hint: "这些文档不单独产生任务，只在推进工单时按相关性读取，作为参考材料（标注出处、脱敏、限量）。",
       isolationHint: "某一份材料读取失败或被跳过，不会阻断推进，只在提示里说明缺了哪份。",
       add: "添加文档",
       draftHint: "填好地址再保存，保存后作为推进参考材料。",
@@ -247,7 +248,7 @@ export default {
     /** 整理用模型：只影响飞书任务的整理请求，默认跟随全局默认模型 */
     extractModel: {
       title: "整理用模型",
-      hint: "整理用模型只影响飞书任务的整理请求（把项目需求与文档材料整理成任务），不影响对话和其它功能。默认跟随全局默认模型；当前默认是 tars / C3KFV3DW/claude-fable-5-2 时曾出现 502，可以换一个模型测试。",
+      hint: "整理用模型只影响飞书任务的整理请求（把项目工单整理成任务），不影响对话和其它功能。默认跟随全局默认模型；当前默认是 tars / C3KFV3DW/claude-fable-5-2 时曾出现 502，可以换一个模型测试。",
       followGlobal: "跟随全局默认",
       custom: "指定模型",
       selectPlaceholder: "选择一个模型",
@@ -275,8 +276,8 @@ export default {
       sources: {
         group_mention: "群聊 {'@'} 我",
         dm: "私聊我",
-        meeting_minutes: "我参加的会议纪要",
-        feishu_project: "飞书项目需求",
+        meeting_minutes: "我参加的会议纪要（仅佐证）",
+        feishu_project: "飞书项目工单",
       },
       sourceStatus: {
         ok: "已查询 {n} 条",
@@ -286,7 +287,7 @@ export default {
         failed: "读取失败",
       },
       errors: {
-        lark_permission_denied: "飞书应用缺少读取消息或妙记的权限，请管理员授权后重试",
+        lark_permission_denied: "飞书应用缺少读取妙记的权限，请管理员授权 minutes 相关 scope 后重试",
         lark_not_logged_in: "飞书未登录",
         lark_timeout: "读取飞书超时，下次会重试",
         lark_cli_failed: "调用飞书命令失败，下次会重试",
@@ -306,9 +307,9 @@ export default {
   },
   "en-US": {
     railLabel: "Lark tasks",
-    title: "Lark project requirements",
+    title: "Lark project tasks",
     subtitle:
-      "Only requirements in your Lark project that involve you (you own it or you take part, status started / in progress) are turned into items Vela can push forward in a chosen folder. Group messages, direct messages and meeting minutes are disabled and no longer read; only already-granted Lark scopes are used.",
+      "Reads requirements, defects and tasks in your Lark project that involve you (you own or take part), collects them with their version and decides whether to advance. Meetings you attended are supporting evidence only; group and direct messages are never read.",
     tabs: { items: "Tasks", memory: "Memory", runs: "Collection log", settings: "Settings" },
     identity: {
       checking: "Checking Lark sign-in…",
@@ -392,7 +393,7 @@ export default {
       workspaceEmpty: "No folder chosen — auto advance stays off",
       pickWorkspace: "Choose folder",
       privacy:
-        "Only requirements in your Lark project that involve you are read (you own it or you take part, status started / in progress): group messages, direct messages and meeting minutes are disabled. Advancing sends redacted excerpts and document material only; credentials are removed and no new permissions are requested.",
+        "Only requirements, defects and tasks in your Lark project that involve you are read; group and direct messages are never read. Meeting notes you attended are used as supporting evidence only. Advancing sends redacted excerpts and document material only; credentials are removed and no new permissions are requested.",
     },
     range: { today: "Today", week: "This week", all: "All time" },
     status: {
@@ -479,7 +480,7 @@ export default {
     /** Lark Project space: exactly one; the picker lists accessible spaces, manual simple_name as fallback */
     project: {
       title: "Lark Project space",
-      hint: "Pick one project space to read the requirements that involve you and are in the started / in-progress states. The list only covers recently visited projects — fill in simple_name manually if it is missing. A normal Lark sign-in does not imply project read access.",
+      hint: "Pick one project space to read requirements, defects and tasks that involve you (in-progress requirements, confirmed defects and open tasks are eligible to advance). The list only covers recently visited projects — fill in simple_name manually if it is missing. A normal Lark sign-in does not imply project read access.",
       selectPlaceholder: "Select a project space",
       manual: "Enter manually",
       useList: "Pick from list",
@@ -499,11 +500,11 @@ export default {
         cli_failed: "The meegle command failed; nothing was read this time",
         incomplete: "Project issues were not fully paged, so no project tasks were saved",
         state_unverified: "Could not verify which states mean closed/done, so nothing was read",
-        type_unresolved: "No requirement work item type in this project",
+        type_unresolved: "No requirement, defect or task work item type in this project",
         denied: "No access to this project",
         failed: "Read failed",
-        ok: "Readable — last scan found {n} requirements",
-        empty: "Readable — no in-progress requirement involved you last time",
+        ok: "Readable — last scan found {n} issues",
+        empty: "Readable — no active issue involved you last time",
       },
       errors: {
         invalid_input: "Invalid project settings — pick or enter it again",
@@ -515,6 +516,7 @@ export default {
     projectKind: {
       requirement: "Requirement",
       defect: "Defect",
+      task: "Task",
       item: "Issue",
     },
     /** Upstream (Lark Project issue) status: display + a heads-up before manual advance only */
@@ -552,7 +554,7 @@ export default {
     /** Model used for sorting Lark tasks; follows the global default by default */
     extractModel: {
       title: "Model for sorting",
-      hint: "The sorting model only affects Lark task sorting (turning project requirements and document material into tasks); chat and other features are unaffected. It follows the global default model by default; the current default tars / C3KFV3DW/claude-fable-5-2 returned 502 before — try another model.",
+      hint: "The sorting model only affects Lark task sorting (turning project issues into tasks); chat and other features are unaffected. It follows the global default model by default; the current default tars / C3KFV3DW/claude-fable-5-2 returned 502 before — try another model.",
       followGlobal: "Follow global default",
       custom: "Use a specific model",
       selectPlaceholder: "Select a model",
@@ -580,8 +582,8 @@ export default {
       sources: {
         group_mention: "Group {'@'}-mentions",
         dm: "Direct messages to me",
-        meeting_minutes: "Notes from meetings I attended",
-        feishu_project: "Lark project requirements",
+        meeting_minutes: "Meeting notes I attended (evidence only)",
+        feishu_project: "Lark project issues",
       },
       sourceStatus: {
         ok: "Queried {n}",
@@ -599,7 +601,7 @@ export default {
       },
       errors: {
         lark_permission_denied:
-          "Lark is missing permission to read messages or meeting notes. Ask an admin to grant the scope, then retry.",
+          "Lark is missing permission to read meeting notes. Ask an admin to grant the minutes scopes, then retry.",
         lark_not_logged_in: "Lark is not signed in",
         lark_timeout: "Reading from Lark timed out; will retry",
         lark_cli_failed: "Lark command failed; will retry",

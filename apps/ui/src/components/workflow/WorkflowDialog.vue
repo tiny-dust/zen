@@ -340,7 +340,7 @@ async function resolveUncertain() {
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-[var(--color-txt)]">
     <!-- 头行：标题 + 说明（悬浮查看）+ 分区 tab；说明不再常驻占高度 -->
-    <header class="flex flex-none items-center gap-0.5 pb-2 pt-1">
+    <header class="inspector-toolbar">
       <h2 class="m-0 text-sm font-semibold">{{ t('workflow.title') }}</h2>
       <HoverCard :open-delay="120" :close-delay="80">
         <HoverCardTrigger as-child>

@@ -1,5 +1,5 @@
 import type { DiscussionAgentBridge, DiscussionAgentOutcome } from "@vela/agent-core";
-import type { Discussion, ExpertProfile } from "@vela/shared";
+import type { Discussion, ExpertProfile, PhaseModelRef } from "@vela/shared";
 
 import { discussions } from "./discussion-service";
 import { loadSessionTeams } from "./session-team-store";
@@ -17,7 +17,7 @@ function outcome(final: Discussion): DiscussionAgentOutcome {
 }
 
 /** 每个 run 拥有自己的讨论集合；取消不影响其他会话或用户单独发起的讨论。 */
-export function createSessionDiscussionBridge(sessionId: string): DiscussionAgentBridge {
+export function createSessionDiscussionBridge(sessionId: string, runModel?: PhaseModelRef): DiscussionAgentBridge {
   const owned = new Set<string>();
   let generation = 0;
   return {
@@ -32,7 +32,7 @@ export function createSessionDiscussionBridge(sessionId: string): DiscussionAgen
       })) ?? [];
       const created = await discussions.createDiscussion({ sessionId, topic: input.topic, memberIds,
         hostId: input.hostId?.trim() || memberIds[0]!, ...(input.rounds ? { rounds: input.rounds } : {}),
-      }, sessionExperts);
+      }, sessionExperts, runModel);
       owned.add(created.id);
       if (attempt !== generation) {
         await discussions.cancelDiscussion(created.id);

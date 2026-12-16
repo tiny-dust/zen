@@ -19,7 +19,7 @@ import {
 import { useAgentStore } from "@/stores/agent";
 import { useSettingsStore } from "@/stores/settings";
 
-import type { PromptViewVersion } from "@vela/shared";
+import { resolvePresetVersion, type PromptViewVersion } from "@vela/shared";
 
 defineProps<{
   /** 小屏底栏：只显示 agent icon，名称进 title */
@@ -63,16 +63,7 @@ const versionOptions = computed(() => {
   return options;
 });
 
-const activeVersion = computed<PromptViewVersion>(() => {
-  const saved = agentSettings.value.prompt.version;
-  if (saved && versionOptions.value.some((item) => item.id === saved)) {
-    return saved;
-  }
-  // 缺省提炼版；不可用时取第一个可选项
-  return versionOptions.value.some((item) => item.id === "distilled")
-    ? "distilled"
-    : (versionOptions.value[0]?.id ?? "distilled");
-});
+const activeVersion = computed(() => normalizeVersionFor(activePromptId.value, agentSettings.value.prompt.version));
 
 async function selectPromptPreset(id: unknown) {
   if (typeof id !== "string" || !id) {
@@ -82,25 +73,15 @@ async function selectPromptPreset(id: unknown) {
     prompt: {
       presetId: id,
       customText: agentSettings.value.prompt.customText,
-      // 切换预设时校准版本：新预设没有当前版本时回落到默认（提炼版优先）
+      // 切换预设时校准版本，新预设没有当前版本时回落到默认。
       version: normalizeVersionFor(id, agentSettings.value.prompt.version),
     },
   });
 }
 
-/** 目标预设可用版本里选一个：当前版本可用则保留，否则回落提炼版 */
 function normalizeVersionFor(presetId: string, current?: PromptViewVersion): PromptViewVersion | undefined {
-  if (presetId === "custom") {
-    return undefined;
-  }
-  const versions = presets.value.find((item) => item.id === presetId)?.versions;
-  if (!versions) {
-    return undefined;
-  }
-  if (current && versions[current]) {
-    return current;
-  }
-  return versions.distilled ? "distilled" : versions.zh ? "zh" : "en";
+  const preset = presets.value.find((item) => item.id === presetId);
+  return preset ? resolvePresetVersion(preset, current) : undefined;
 }
 
 async function selectPromptVersion(id: unknown) {

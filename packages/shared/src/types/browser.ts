@@ -53,6 +53,9 @@ export type BrowserHiddenReason =
   | "other-workspace";
 
 export interface BrowserStatus {
+  /** 工作区内独立的原生标签。尚未导航的标签也有稳定 id，旧主进程可省略。 */
+  activeTabId?: string;
+  tabs?: Array<{ id: string; title: string; url: string }>;
   state: BrowserRunState;
   /** 内嵌 Chromium 版本（Electron 自带，随 Zen 应用更新） */
   chromeVersion: string;
@@ -93,7 +96,35 @@ export interface BrowserHistoryItem {
   visitedAt: number;
 }
 
+export interface BrowserAnnotationScroll {
+  pageId: string;
+  url: string;
+  /** CSS 像素增量。 */
+  scrollY?: number;
+}
+
+export interface BrowserAnnotationFrame {
+  pageId: string;
+  url: string;
+  image: string;
+  /** 当前页面绝对滚动量与视口尺寸，单位均为 CSS 像素。 */
+  scrollY: number;
+  viewportHeight: number;
+  viewportWidth: number;
+}
+
+export interface BrowserAnnotationHit {
+  pageId: string;
+  url: string;
+  /** 坐标与返回的 rect 均按视口归一化，预览时仅提供 rect。 */
+  x: number;
+  y: number;
+  preview: boolean;
+}
+
 export interface BrowserElementRef {
+  /** 同一次点击与异步源码回填的关联键，由主进程分配。 */
+  pickId?: string;
   selector: string;
   selectorCandidates: string[];
   tag: string;

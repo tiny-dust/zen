@@ -24,7 +24,7 @@ import {
 } from "./agent-model";
 import { buildToolSet, MAX_TOOL_RESULT_CHARS } from "./agent-tools";
 import type { ToolHooks } from "./agent-tools";
-import { evaluateApproval, requiresManualFileWriteApproval, riskForTool } from "./agent-approval";
+import { approvalInput, evaluateApproval, requiresManualFileWriteApproval, riskForTool } from "./agent-approval";
 import { buildInstructions } from "./agent-config";
 import type { AgentProviderCredentials, AgentSessionConfig } from "./agent-config";
 import { errorMessage, outputFromPart, toolNameFromPart, uuidLike } from "./agent-parts";
@@ -545,7 +545,7 @@ export class AgentSession {
         if (config.planReadOnly && !PLAN_READ_TOOLS.has(toolName)) {
           return { type: "denied" as const, reason: "计划模式仅允许只读探查；请先批准执行" };
         }
-        const args = (toolCall as { input?: unknown; args?: unknown }).input;
+        const args = approvalInput(toolName, toolCall.input);
         const command =
           typeof args === "object" && args !== null && "command" in args
             ? String((args as { command: unknown }).command)

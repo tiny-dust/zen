@@ -20,7 +20,6 @@ import {
   readProjectWorkItems,
   readTrackedProjectStates,
   relationLabel,
-  REQUIREMENT_ACTIVE_STATE_LABELS,
   requirementStateLabelsOf,
   STATE_FILTER_UNVERIFIED,
 } from "./project";
@@ -54,6 +53,8 @@ interface FakeWorkItem {
   /** 已完成的节点（= get_node_attribute(x,'__节点时间_结束时间') 非空） */
   finishedNodes: string[];
   updatedAt: string;
+  /** 版本字段值（用于验证版本字段发现与解析） */
+  versionFields?: Array<{ key: string; label: string }>;
 }
 
 interface FakeProject {
@@ -63,6 +64,8 @@ interface FakeProject {
   types: FakeType[];
   /** 每种类型的 work_item_status 选项 */
   statuses: Record<string, Array<{ name: string; key: string }>>;
+  /** 每种类型的额外字段配置（如版本关联字段） */
+  versionFields?: Record<string, Array<{ field_key: string; field_name: string; field_type?: string }>>;
   items: FakeWorkItem[];
 }
 
@@ -156,6 +159,11 @@ function rowOf(item: FakeWorkItem): unknown {
         value_type: "user_value_list",
       },
       { key: "updated_at", value: { string_value: item.updatedAt }, value_type: "string_value" },
+      ...(item.versionFields ?? []).map((field) => ({
+        key: field.key,
+        value: { key_label_value: { key: field.key, label: field.label } },
+        value_type: "key_label_value",
+      })),
     ],
   };
 }
@@ -284,6 +292,11 @@ function fakeExec(projects: FakeProject[]): { exec: MeegleExec; calls: string[][
                 },
               ]
             : []),
+          ...(project.versionFields?.[typeKey] ?? []).map((field) => ({
+            field_key: field.field_key,
+            field_name: field.field_name,
+            field_type: field.field_type ?? "workitem_related_select",
+          })),
         ],
       });
     }
@@ -349,39 +362,41 @@ describe("飞书项目：类型与状态口径", () => {
     expect(kindOfTypeName("缺陷")).toBe("defect");
     expect(kindOfTypeName("缺陷管理")).toBe("defect");
     expect(kindOfTypeName("版本管理")).toBeNull();
-    expect(kindOfTypeName("任务")).toBeNull();
+    expect(kindOfTypeName("任务")).toBe("task");
+    expect(kindOfTypeName("任务管理")).toBe("task");
+    expect(kindOfTypeName("任务包管理")).toBeNull();
   });
 
-  it("同类多个候选：按规范名优先级取（需求 → 产品需求 → 功能需求）", () => {
+  it("同类多个候选全部收集：按规范名优先级排序（需求 → 产品需求 → 功能需求）", () => {
     const picked = pickTypes([
       { name: "需求", typeKey: "story" },
       { name: "产品需求", typeKey: "prd" },
+      { name: "功能需求", typeKey: "fr" },
       { name: "缺陷管理", typeKey: "issue" },
       { name: "任务", typeKey: "sub_task" },
     ]);
     expect(picked).toEqual([
       { typeKey: "story", kind: "requirement" },
+      { typeKey: "prd", kind: "requirement" },
+      { typeKey: "fr", kind: "requirement" },
       { typeKey: "issue", kind: "defect" },
+      { typeKey: "sub_task", kind: "task" },
     ]);
 
     // 只有一个候选时直接用
     expect(pickTypes([{ name: "功能需求", typeKey: "fr" }])).toEqual([
       { typeKey: "fr", kind: "requirement" },
     ]);
-    // 没有 `需求` 时退到 `产品需求`（本机空间里常见：需求类型被停用，需求实际在 产品需求）
+    // 本机空间常见：产品需求与功能需求同时启用，两类都读
     expect(
       pickTypes([
-        { name: "产品需求", typeKey: "a" },
-        { name: "功能需求", typeKey: "b" },
+        { name: "功能需求", typeKey: "fr" },
+        { name: "产品需求", typeKey: "prd" },
       ]),
-    ).toEqual([{ typeKey: "a", kind: "requirement" }]);
-    // 非规范名的多候选：认不准就跳过该类（不猜）
-    expect(
-      pickTypes([
-        { name: "业务需求", typeKey: "x" },
-        { name: "研发需求", typeKey: "y" },
-      ]),
-    ).toEqual([]);
+    ).toEqual([
+      { typeKey: "prd", kind: "requirement" },
+      { typeKey: "fr", kind: "requirement" },
+    ]);
   });
 
   it("空间里停用的类型（is_disable=1）不参与匹配", async () => {
@@ -442,12 +457,12 @@ describe("飞书项目：类型与状态口径", () => {
     ).toEqual(["已确认", "处理中"]);
   });
 
-  it("需求 MQL：关系条件 + 状态白名单（开始/进行中），不再拼流程节点", () => {
+  it("需求 MQL：关系条件 + 状态白名单，不再拼流程节点", () => {
     const mql = buildProjectWorkItemMql({
       projectKey: "proj_a",
       typeKey: "story",
       relation: "owner",
-      includeStateLabels: [...REQUIREMENT_ACTIVE_STATE_LABELS],
+      includeStateLabels: ["开始", "进行中"],
     });
     expect(mql).toContain("array_contains(`current_status_operator`, current_login_user())");
     expect(mql).toContain("`work_item_status` IN ('开始', '进行中')");
@@ -507,8 +522,8 @@ describe("飞书项目：合并去重", () => {
   });
 });
 
-describe("飞书项目：需求状态口径（开始 / 进行中）", () => {
-  it("开始 / 进行中纳入；未开始 / 已结束 / 已终止 / 挂起 / 已完成排除", async () => {
+describe("飞书项目：需求状态口径（活跃状态）", () => {
+  it("活跃状态纳入；未开始 / 已结束 / 已终止 / 挂起 / 已完成排除", async () => {
     const project = fakeProject({
       types: [{ name: "需求", typeKey: "story", nodes: REQUIREMENT_NODES }],
       statuses: {
@@ -540,12 +555,12 @@ describe("飞书项目：需求状态口径（开始 / 进行中）", () => {
       .filter((mql) => mql.includes("FROM `proj_a`.`story`"));
     expect(requirementMqls.length).toBeGreaterThan(0);
     for (const mql of requirementMqls) {
-      expect(stateLabelsIn(mql, "IN")).toEqual([...REQUIREMENT_ACTIVE_STATE_LABELS]);
+      expect(new Set(stateLabelsIn(mql, "IN"))).toEqual(new Set(["开始", "进行中"]));
       expect(mql).not.toContain("get_node_attribute");
     }
   });
 
-  it("状态选项里认不出「开始/进行中」→ state_filter_unverified（不是成功 0 条）", async () => {
+  it("状态选项里没有任何活跃状态 → state_filter_unverified（不是成功 0 条）", async () => {
     const project = fakeProject({
       types: [{ name: "需求", typeKey: "story", nodes: REQUIREMENT_NODES }],
       statuses: {
@@ -564,33 +579,101 @@ describe("飞书项目：需求状态口径（开始 / 进行中）", () => {
     expect(calls.filter((args) => args[1] === "query" && args.includes("--mql"))).toEqual([]);
   });
 
-  it("白名单与本类型真实选项求交：只认精确名字，交不出一个就报口径未核实", () => {
+  it("活跃状态从本类型真实选项动态求交：去掉终止/暂停/未开始，不写不存在的状态名", () => {
     expect(requirementStateLabelsOf(["开始", "进行中", "已完成"])).toEqual(["开始", "进行中"]);
-    // 功能需求流程里没有「进行中」：只查「开始」，不写不存在的状态名
-    expect(requirementStateLabelsOf(["开始", "需求导入", "已终止"])).toEqual(["开始"]);
-    expect(requirementStateLabelsOf(["产品评审", "开发中", "已完成"])).toBeNull();
+    // 功能需求流程里的开发/设计状态同样活跃
+    expect(requirementStateLabelsOf(["开始", "需求导入", "已终止"])).toEqual(["开始", "需求导入"]);
+    expect(requirementStateLabelsOf(["产品评审", "开发中", "已完成"])).toEqual([
+      "产品评审",
+      "开发中",
+    ]);
+    expect(requirementStateLabelsOf(["未开始", "已终止", "挂起"])).toBeNull();
   });
 });
 
-describe("飞书项目：默认只读需求（缺陷不再收集）", () => {
-  it("不传 kinds 时只查需求类型：缺陷类型连字段接口都不问", async () => {
+describe("飞书项目：默认读取需求 + 缺陷 + 任务", () => {
+  it("不传 kinds 时三类都读：需求与缺陷状态符合口径都落库", async () => {
     const project = fakeProject({
-      items: [requirement({ id: 1 }), workItem({ id: 2, name: "缺陷也要读吗" })],
+      items: [
+        requirement({ id: 1 }),
+        workItem({ id: 2, name: "缺陷也要读吗", statusLabel: "已确认", statusKey: "confirmed" }),
+      ],
     });
     const { exec, calls } = fakeExec([project]);
 
     const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
 
-    // 只落需求；缺陷即使状态符合口径也不读
-    expect(items.map((item) => item.kind)).toEqual(["requirement"]);
-    // 缺陷类型的 MQL 一次都不发
+    expect(items.map((item) => item.kind).sort()).toEqual(["defect", "requirement"]);
     const mqls = calls
       .filter((args) => args[1] === "query" && args.includes("--mql"))
       .map((args) => args[args.indexOf("--mql") + 1]!);
-    expect(mqls.every((mql) => mql.includes("FROM `proj_a`.`story`"))).toBe(true);
-    expect(calls.some((args) => args.includes("issue") && args.includes("--work-item-type"))).toBe(
-      false,
-    );
+    expect(mqls.some((mql) => mql.includes("FROM `proj_a`.`story`"))).toBe(true);
+    expect(mqls.some((mql) => mql.includes("FROM `proj_a`.`issue`"))).toBe(true);
+  });
+
+  it("任务类型：未完成纳入，已完成排除", async () => {
+    const project = fakeProject({
+      types: [{ name: "任务", typeKey: "sub_task", nodes: ["开始", "结束"] }],
+      statuses: {
+        sub_task: [
+          { name: "未完成", key: "open" },
+          { name: "已完成", key: "done" },
+        ],
+      },
+      items: [
+        workItem({ id: 1, typeKey: "sub_task", name: "补齐接口文档", statusLabel: "未完成", statusKey: "open" }),
+        workItem({ id: 2, typeKey: "sub_task", name: "已交付的任务", statusLabel: "已完成", statusKey: "done" }),
+      ],
+    });
+    const { exec } = fakeExec([project]);
+    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+    expect(items.map((item) => `${item.kind}:${item.id}`)).toEqual(["task:1"]);
+  });
+});
+
+describe("飞书项目：版本字段读取", () => {
+  it("按字段名识别版本关联字段并读出计划版本/实际版本", async () => {
+    const project = fakeProject({
+      types: [{ name: "功能需求", typeKey: "gnxq", nodes: REQUIREMENT_NODES }],
+      statuses: {
+        gnxq: [...REQUIREMENT_STATUSES, { name: "需求开发", key: "dev" }],
+      },
+      versionFields: {
+        gnxq: [
+          { field_key: "field_79beb2", field_name: "计划版本", field_type: "workitem_related_select" },
+          { field_key: "field_487ded", field_name: "实际版本", field_type: "workitem_related_select" },
+          { field_key: "field_ignored", field_name: "流程版本", field_type: "number" },
+        ],
+      },
+      items: [
+        requirement({
+          id: 9,
+          typeKey: "gnxq",
+          statusLabel: "需求开发",
+          versionFields: [
+            { key: "field_487ded", label: "S-XRobot-2.16.1" },
+            { key: "field_79beb2", label: "S-XRobot-2.16.1" },
+          ],
+        }),
+      ],
+    });
+    const { exec, calls } = fakeExec([project]);
+    const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: "requirement",
+      status: "需求开发",
+      version: "S-XRobot-2.16.1",
+    });
+    // SELECT 只带识别出的版本字段，不把「流程版本」当版本
+    const mql = calls
+      .filter((args) => args[1] === "query" && args.includes("--mql"))
+      .map((args) => args[args.indexOf("--mql") + 1]!)
+      .find((text) => text.includes("FROM `proj_a`.`gnxq`"))!;
+    expect(mql).toContain("`field_79beb2`");
+    expect(mql).toContain("`field_487ded`");
+    expect(mql).not.toContain("`field_ignored`");
   });
 });
 

@@ -3,6 +3,7 @@ import { ChevronDown } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { discussionRoundCount } from "./discussion-cards";
 import TeamDiscussionBoard from "@/components/chat/TeamDiscussionBoard.vue";
 import DiscussionDetail from "@/components/session/DiscussionDetail.vue";
 import { conclusionToTaskPrefill } from "@/components/session/discussion-draft";
@@ -29,6 +30,11 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const expanded = ref(false);
+const errorInRound = computed(() => {
+  const round = discussionRoundCount(props.summary);
+  return !!props.summary.error && round > props.summary.completedRounds
+    && !props.summary.roundSummaries?.some(record => record.round === round && record.summary);
+});
 const detail = ref<Discussion | null>(null);
 const loadingDetail = ref(false);
 const detailError = ref("");
@@ -107,16 +113,14 @@ function onToTask() {
   >
     <TeamDiscussionBoard :summary="summary" :pending-asks="pendingAsks">
       <template v-if="!expanded" #preview>
-        <div v-if="preview" class="flex min-w-0 flex-col gap-1 text-xs text-[var(--color-mut)]">
-          <strong class="font-semibold text-[var(--color-txt)]">
+        <div v-if="preview" class="flex min-w-0 items-baseline gap-2 text-xs text-[var(--color-mut)]">
+          <strong class="shrink-0 font-semibold text-[var(--color-txt)]">
             {{ t(`shell.discussion.conclusion.${preview.key}`) }}
           </strong>
-          <ul class="m-0 list-disc pl-4">
-            <li v-for="(item, index) in preview.items" :key="index" class="break-words">{{ item }}</li>
-          </ul>
-          <span v-if="preview.extra > 0">{{ t("chat.discussionCard.more", { n: preview.extra }) }}</span>
+          <span class="min-w-0 line-clamp-2 break-words" :title="preview.items.join(' · ')">{{ preview.items.join(" · ") }}</span>
+          <span v-if="preview.extra > 0" class="shrink-0">{{ t("chat.discussionCard.more", { n: preview.extra }) }}</span>
         </div>
-        <p v-else-if="!live" class="m-0 break-words text-xs text-[var(--color-dim)]">
+        <p v-else-if="!live && !errorInRound && summary.status !== 'cancelled'" class="m-0 break-words text-xs text-[var(--color-dim)]">
           {{ summary.error || t("chat.discussionCard.emptyConsensus") }}
         </p>
       </template>

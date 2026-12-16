@@ -8,32 +8,11 @@ import { useAgentsStore } from "@/stores/agents";
 import type { AgentNode } from "@/stores/agents";
 import type { ToolPart } from "./tool-part";
 
-// 粒子引擎换成可断言的替身：只验证组件何时该画、何时该停
-const dispatch = vi.fn();
-const converge = vi.fn();
-const setStates = vi.fn();
-const wake = vi.fn();
-const dispose = vi.fn();
-let reduced = false;
-
-vi.mock("@/components/chat/delegation-particles", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/chat/delegation-particles")>();
-  return {
-    ...actual,
-    reducedMotion: () => reduced,
-    DelegationParticles: class {
-      dispatch = dispatch;
-      converge = converge;
-      setStates = setStates;
-      wake = wake;
-      dispose = dispose;
-    },
-  };
-});
+const ensureTab = vi.hoisted(() => vi.fn());
+vi.mock("@/stores/right-panel", () => ({ useRightPanelStore: () => ({ ensureTab }) }));
 
 afterEach(() => {
   vi.clearAllMocks();
-  reduced = false;
   useAgentsStore().nodes = [];
 });
 
@@ -63,93 +42,70 @@ function node(id: string, status: AgentNode["status"]): AgentNode {
   };
 }
 
-describe("DelegationGroup 委派扇出", () => {
-  it("多个委派共享一个主会话核心节点", () => {
-    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a"), delegate("b")] } });
-    expect(wrapper.findAll(".delegation-core")).toHaveLength(1);
-    expect(wrapper.findAll("[data-delegation-card]")).toHaveLength(2);
-    expect(wrapper.get(".delegation-fanout").attributes("data-single")).toBeUndefined();
-    expect(wrapper.get(".delegation-fanout").attributes("aria-label")).toBe("委派给 2 个智能体");
-    wrapper.unmount();
-  });
-
-  it("单个委派标 data-single，仍只有一个核心节点", () => {
-    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a")] } });
-    expect(wrapper.findAll(".delegation-core")).toHaveLength(1);
-    expect(wrapper.findAll("[data-delegation-card]")).toHaveLength(1);
-    expect(wrapper.get(".delegation-fanout").attributes("data-single")).toBe("true");
-    // 单条没有汇总文案
-    expect(wrapper.text()).not.toContain("个执行中");
-    wrapper.unmount();
-  });
-
-  it("历史记录（fresh=false）不重播派发动画", () => {
-    const wrapper = mount(DelegationGroup, {
-      props: { parts: [delegate("a"), delegate("b")], fresh: false },
-    });
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(wrapper.get(".delegation-caller").attributes("data-flash")).toBeUndefined();
-    // 状态仍然同步给画布，只是不放粒子
-    expect(setStates).toHaveBeenCalled();
-    wrapper.unmount();
-  });
-
-  it("流式新派发（fresh=true）逐条 outward 并闪光", async () => {
-    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a"), delegate("b")], fresh: true } });
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith([0, 1]);
-    // 闪光在挂载后置位，等一次渲染刷新生效
+describe("DelegationGroup 委派摘要", () => {
+  it("连续派发默认仅显示总数与状态，展开可以定位子任务，原始任务始终不进入摘要", async () => {
+    const wrapper = mount(DelegationGroup, { props: { fresh: true, parts: [delegate("a"), delegate("b")] } });
+    const trigger = wrapper.get(".delegation-trigger");
+    expect(wrapper.text()).toBe("2 个 Agent 开始工作");
+    expect(trigger.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find("canvas").exists()).toBe(false);
+    expect(wrapper.find(".delegation-item").exists()).toBe(false);
+    await trigger.trigger("click");
+    expect(wrapper.emitted("review")).toHaveLength(1);
+    const rows = wrapper.findAll(".delegation-item");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.text()).toContain("a 专家");
+    expect(wrapper.text()).not.toContain("处理 a");
+    useAgentsStore().nodes = [node("b", "running")];
     await nextTick();
-    expect(wrapper.get(".delegation-caller").attributes("data-flash")).toBe("true");
-    // 卡片同样带 fresh 标记，让新卡入场
-    expect(wrapper.get("[data-delegation-card]").attributes("data-fresh")).toBe("true");
+    await rows[1]!.trigger("click");
+    expect(useAgentsStore().selectedId).toBe("b");
+    expect(ensureTab).toHaveBeenCalledWith("agents");
+    await trigger.trigger("click");
+    expect(trigger.attributes("aria-expanded")).toBe("false");
     wrapper.unmount();
   });
 
-  it("fresh=true 之后再加入卡片只派发新的一条", async () => {
-    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a")], fresh: true } });
-    dispatch.mockClear();
-    await wrapper.setProps({ parts: [delegate("a"), delegate("b")] });
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith([1]);
+  it("历史回执不当作仍在执行，无实时节点时不打开空面板", async () => {
+    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a"), delegate("b", "queued")] } });
+    expect(wrapper.text()).toBe("2 个 Agent 已派发");
+    await wrapper.get(".delegation-trigger").trigger("click");
+    expect(wrapper.get(".delegation-item").attributes("disabled")).toBeDefined();
+    const parts = ["a", "b"].map(id => ({ ...delegate(id), output: { started: false, reason: "请回答待定问题" } }));
+    await wrapper.setProps({ parts });
+    expect(wrapper.text().split("请回答待定问题")).toHaveLength(2);
     wrapper.unmount();
   });
 
-  it("减少动态偏好下不启动派发粒子与闪光", () => {
-    reduced = true;
-    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a")], fresh: true } });
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(wrapper.get(".delegation-caller").attributes("data-flash")).toBeUndefined();
-    wrapper.unmount();
-  });
-
-  it("全部结束后向核心回流一次", async () => {
-    useAgentsStore().nodes = [node("a", "running"), node("b", "running")];
-    const wrapper = mount(DelegationGroup, {
-      props: { parts: [delegate("a"), delegate("b")], fresh: false },
-    });
-    expect(wrapper.get(".delegation-caller").attributes("data-mood")).toBe("running");
-
-    useAgentsStore().nodes = [node("a", "done"), node("b", "done")];
+  it("实时状态覆盖派发快照，保留用户展开选择，等待回答和失败可见", async () => {
+    const wrapper = mount(DelegationGroup, { props: { fresh: true, parts: [delegate("a"), delegate("b", "queued")] } });
+    const trigger = wrapper.get(".delegation-trigger");
+    expect(trigger.text()).toContain("1 个排队中");
+    await trigger.trigger("click");
+    const agents = useAgentsStore();
+    agents.nodes = [node("a", "done"), node("b", "waiting_user")];
     await nextTick();
-    expect(wrapper.get(".delegation-caller").attributes("data-mood")).toBe("completed");
-    expect(converge).toHaveBeenCalledTimes(1);
+    expect(trigger.text()).toBe("2 个 Agent · 1 个等待回答 · 1 个已完成");
+    expect(trigger.attributes("aria-expanded")).toBe("true");
+    agents.nodes = [node("a", "done"), node("b", "error")];
+    await nextTick();
+    expect(trigger.text()).toContain("1 个失败");
+    agents.nodes = [node("a", "done"), node("b", "done")];
+    await nextTick();
+    expect(trigger.text()).toBe("2 个 Agent 已完成");
     wrapper.unmount();
   });
 
-  it("多委派状态摘要只数真实状态", () => {
-    useAgentsStore().nodes = [node("a", "running"), node("b", "done")];
-    const wrapper = mount(DelegationGroup, {
-      props: { parts: [delegate("a"), delegate("b")], fresh: false },
-    });
-    expect(wrapper.get(".delegation-caller").text()).toContain("1 个执行中");
-    expect(wrapper.get(".delegation-caller").text()).toContain("1 个已完成");
+  it("派发请求执行中、未通过讨论决策或回执缺状态时，不宣称已开始或已完成", async () => {
+    const part = delegate("a");
+    const wrapper = mount(DelegationGroup, { props: { fresh: true, parts: [{ ...part, state: "running", output: undefined }] } });
+    expect(wrapper.text()).toBe("1 个 Agent 派发中");
+    await wrapper.setProps({ parts: [{ ...part, output: { started: false } }] });
+    expect(wrapper.text()).toBe("1 个 Agent 未启动");
+    await wrapper.get(".delegation-trigger").trigger("click");
+    expect(wrapper.get(".delegation-item").attributes("disabled")).toBeDefined();
+    await wrapper.setProps({ parts: [{ ...part, output: { id: "a" } }] });
+    expect(wrapper.get(".delegation-trigger").text()).toBe("1 个 Agent 已派发");
     wrapper.unmount();
-  });
-
-  it("卸载时释放画布引擎", () => {
-    const wrapper = mount(DelegationGroup, { props: { parts: [delegate("a")] } });
-    wrapper.unmount();
-    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });

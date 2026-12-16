@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { IconDeviceDesktop, IconPlayerStop, IconMessageCircle, IconAlertTriangle } from "@tabler/icons-vue";
+import ComputerUsePreview from "./ComputerUsePreview.vue";
 import { computed, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import { storeToRefs } from "pinia";
@@ -37,13 +38,14 @@ async function openSession(id: string) {
         <span v-if="sessions.length > 1" class="shrink-0 text-[11px] tabular-nums">+{{ sessions.length - 1 }}</span>
       </Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" class="w-[300px] max-w-[calc(100vw-24px)] p-2">
+    <DropdownMenuContent align="start" class="w-[300px] max-w-[calc(100vw-24px)] max-h-[75vh] overflow-y-auto p-2">
       <DropdownMenuLabel>{{ t("computerUse.title") }}</DropdownMenuLabel>
       <template v-for="item in sessions" :key="item.id">
         <div class="px-1.5 py-1">
           <p class="m-0 truncate text-[12px] font-medium text-[var(--color-txt)]">{{ item.app?.name || t('computerUse.desktop') }}</p>
           <p class="m-0 truncate text-[11px] leading-5 text-[var(--color-mut)]">{{ item.title }}</p>
           <p class="m-0 truncate text-[11px] text-[var(--color-dim)]" role="status">{{ t(`computerUse.phase.${item.phase}`) }}<span v-if="item.action"> · {{ item.action }}</span></p>
+          <ComputerUsePreview :session="item" />
         </div>
         <DropdownMenuItem class="gap-2 text-[12px]" @select="openSession(item.sessionId)"><IconMessageCircle class="size-3.5" />{{ t('computerUse.openSession') }}</DropdownMenuItem>
         <DropdownMenuItem class="gap-2 text-[12px] text-[var(--color-err)]" :disabled="control.isStopping(item.id) || item.phase === 'stopping'" :data-control-stop="item.id" @select="control.stop(item.id)"><IconPlayerStop class="size-3.5" />{{ control.isStopping(item.id) || item.phase === 'stopping' ? t('computerUse.stopping') : t('computerUse.stop', { app: item.app?.name || t('computerUse.desktop') }) }}</DropdownMenuItem>

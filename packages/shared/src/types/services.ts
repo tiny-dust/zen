@@ -12,6 +12,8 @@ export interface ProcessStat {
 export interface AgentServiceInfo {
   id: string;
   sessionId: string;
+  /** 对应的 runTerminal 调用；不可仅凭命令文本推断进程归属。 */
+  toolCallId?: string;
   command: string;
   cwd: string;
   startedAt: number;

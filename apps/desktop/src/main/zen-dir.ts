@@ -32,6 +32,16 @@ export function sessionCacheDir(sessionId: string): string {
   return join(zenCacheRoot(), "sessions", sessionId);
 }
 
+/** 公共区新会话的文件和 Git 面板可能先于首轮 Agent 运行读取目录。 */
+export async function ensureSessionCacheDir(sessionId: string): Promise<string> {
+  if (!sessionId.trim() || sessionId === "." || sessionId === ".." || /[\\/:\0]/.test(sessionId)) {
+    throw new Error("无效的会话标识");
+  }
+  const dir = sessionCacheDir(sessionId);
+  await ensureDir(dir);
+  return dir;
+}
+
 export function zenMemoryDir(): string {
   return join(zenRoot(), "memory");
 }
@@ -114,6 +124,13 @@ function sanitizeApprovalRules(rules: unknown): CommandApprovalRule[] {
     .map((item) => ({ pattern: item.pattern.trim(), decision: item.decision }));
 }
 
+function promptOverrides(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter(([key, value]) =>
+    /^[a-z\d-]+:(zh|en|distilled)$/.test(key) && typeof value === "string" && value.trim(),
+  ));
+}
+
 function agentSettings(raw: Record<string, unknown>): AgentSettings {
   // 只返回 Agent 字段。旧窗口保存快照时不能把 browser 或未来版本的数据带回写入。
   const stored = Object.fromEntries(
@@ -127,6 +144,7 @@ function agentSettings(raw: Record<string, unknown>): AgentSettings {
       ? stored.skillExtraPaths.filter((path) => typeof path === "string")
       : [],
     prompt: { ...DEFAULT_AGENT_SETTINGS.prompt, ...stored.prompt },
+    promptOverrides: promptOverrides(stored.promptOverrides),
     // 旧配置缺 quickCommands 等新字段时按默认补齐，避免 undefined 进网关
     larkBridge: { ...DEFAULT_AGENT_SETTINGS.larkBridge, ...stored.larkBridge },
     // 旧配置缺审批规则表时按空表补齐；脏数据（空 pattern/非法 decision）清洗掉
@@ -142,7 +160,11 @@ export async function loadAgentSettings(): Promise<AgentSettings> {
 export function saveAgentSettings(partial: Partial<AgentSettings>): Promise<AgentSettings> {
   return saveConfig(async () => {
     const raw = await readConfig(true);
-    const next = agentSettings({ ...raw, ...partial });
+    // 队列内按版本合并，两个窗口修改不同版本时互不覆盖。
+    const next = agentSettings({
+      ...raw, ...partial,
+      promptOverrides: { ...promptOverrides(raw.promptOverrides), ...partial.promptOverrides },
+    });
     await writeSettingsJson(zenConfigFile(), { ...raw, ...next });
     return next;
   });

@@ -297,3 +297,27 @@ it("a newly started aggregate terminal attaches to its actual root bucket before
   terminal.bindWorkspaceScope("workspace");
   expect(terminal.sessions.map((item) => item.id)).toEqual(["copy-pty"]);
 });
+
+it("ignores delayed restarts and queued starts after switching workspaces", async () => {
+  const chat = useChatStore();
+  chat.sessionId = "s1"; chat.sessionWorkspaceId = "project";
+  let finish!: () => void;
+  const kill = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const create = vi.fn(async () => ({ ok: true, session: termOf("new") }));
+  vi.stubGlobal("vela", { terminal: { kill, create, shell: async () => ({ path: "sh", args: [], label: "sh" }) } });
+  const store = useTerminalStore();
+  store.bindWorkspaceScope("project");
+  store.sessions = [termOf("one")];
+  store.activeId = "one";
+  const restarting = store.restart();
+  const queued = store.start("/project");
+  chat.sessionId = "s2"; chat.sessionWorkspaceId = "other";
+  store.bindWorkspaceScope("other");
+  store.sessions = [termOf("two")];
+  store.activeId = "two";
+  finish();
+  await Promise.all([restarting, queued]);
+  expect(create).not.toHaveBeenCalled();
+  expect(store.activeId).toBe("two");
+  expect(store.sessions.map(item => item.id)).toEqual(["two"]);
+});

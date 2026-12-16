@@ -34,6 +34,12 @@ type MainFrameLoad = { url: string; sameDocument: boolean; committed: boolean; r
  * 由 applyBounds 统一裁决——散落的多份布尔字段会让一条路径修好、另一条路径又被覆盖。
  */
 export class BrowserViewManager {
+  constructor(readonly scope = "common") {}
+
+  protected canUsePasswords(): boolean {
+    return true;
+  }
+
   protected state: BrowserStatus = {
     state: "stopped",
     ...kernelLabels(),
@@ -50,6 +56,7 @@ export class BrowserViewManager {
   /** 本 scope 的视图意图（可见来源集合 / 几何 / 宿主 / 画中画窗）：applyBounds 唯一输入 */
   protected readonly viewState = new ViewState();
   protected view: WebContentsView | null = null;
+  protected sessionPartition?: string;
   protected consoleBuffer: BrowserConsoleEntry[] = [];
   protected networkBuffer: BrowserNetworkEntry[] = [];
   protected statusListeners = new Set<StatusListener>();
@@ -492,10 +499,9 @@ export class BrowserViewManager {
         throw new Error("当前 Electron 不支持 contentView.addChildView");
       }
 
-      // 保存密码：guest preload 提交表单时上报，主进程弹窗确认后入库
-      installPasswordCapture();
       const view = new WebContentsView({
         webPreferences: {
+          partition: this.sessionPartition,
           preload: join(__dirname, "../preload/browser-guest.js"),
           // 远程页面：关掉 sandbox，避免个别环境下 guest 网络/渲染异常
           sandbox: false,
@@ -514,6 +520,8 @@ export class BrowserViewManager {
       // 应用持久化设置（UA / 缩放）：新视图也要带上，重启后仍生效
       this.applyBrowserSettings(this.settings);
       const isCurrent = () => this.view === view && !wc.isDestroyed();
+      // 绑定到主进程实际创建的标签，忽略来自其他渲染器的保存请求。
+      installPasswordCapture(wc, this.scope, () => isCurrent() && this.canUsePasswords());
       wc.setWindowOpenHandler(({ url, disposition, frameName, features, postBody }) => {
         if (isCurrent() && httpUrl(url) && disposition === "foreground-tab" && !frameName && !features && !postBody) {
           this.openLinkInView(url);

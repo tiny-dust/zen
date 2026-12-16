@@ -317,7 +317,7 @@ describe("WorkIntegrationPage", () => {
     await runButton(wrapper).trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("飞书应用缺少读取消息或妙记的权限");
+    expect(wrapper.text()).toContain("飞书应用缺少读取妙记的权限");
     expect(wrapper.text()).not.toContain("lark_permission_denied");
 
     wrapper.unmount();
@@ -1328,7 +1328,7 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    expect(wrapper.text()).toContain("只在推进需求时按相关性读取");
+    expect(wrapper.text()).toContain("只在推进工单时按相关性读取");
     expect(wrapper.text()).toContain("不会阻断推进");
 
     wrapper.unmount();
@@ -1808,7 +1808,6 @@ describe("WorkIntegrationPage 设置页只保留有效控件", () => {
       status: vi.fn(async () =>
         statusOf(true, {
           settings: settingsOf({
-            ignoreSources: ["Zen Cli"],
             docSources: [
               { id: "l1", url: "https://a.feishu.cn/docx/1", label: "需求", intervalMinutes: 30, enabled: true, lastScannedAt: 100 },
             ],

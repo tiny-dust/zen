@@ -350,6 +350,33 @@ describe("isolated Agent session supervision", () => {
     expect(emit.mock.calls.some(([event]) => event.type === "delta")).toBe(false);
   });
 
+  it.each(["startup", "running"])("explicit cancellation during %s finishes start after cleanup without triggering a second error", async phase => {
+    vi.useFakeTimers();
+    const { session, child, emit } = setup();
+    let release!: () => void;
+    vi.mocked(terminateAgentCommands).mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    child.rpc.handle("session.cancel", () => undefined);
+    const settled = vi.fn();
+    const start = session.start("hello").then(() => settled("resolved"), error => settled(error));
+    if (phase === "running") child.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const cancel = session.cancel();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+    release();
+    await Promise.all([cancel, start]);
+    expect(settled).toHaveBeenCalledWith("resolved");
+    expect(emit.mock.calls.map(([event]) => event)).toEqual([{ type: "done", sessionId: "s1", reason: "cancelled" }]);
+    expect(emit.mock.invocationCallOrder[0]).toBeLessThan(settled.mock.invocationCallOrder[0]!);
+  });
+
+  it("does not mistake a worker error with cancellation text for a local stop", async () => {
+    const { session, child } = setup();
+    child.rpc.handle("session.start", () => { throw new Error("Agent session cancelled"); });
+    child.ready();
+    await expect(session.start("hello")).rejects.toThrow("Agent session cancelled");
+  });
+
   it("unresponsive cancellation is bounded and settles pending work", async () => {
     vi.useFakeTimers();
     const endRun = vi.fn(async () => undefined);
@@ -379,6 +406,22 @@ describe("isolated Agent session supervision", () => {
     await start;
   });
 
+  it("allows a workspace service to warm up and wait for user input beyond the ordinary bridge deadline", async () => {
+    vi.useFakeTimers();
+    let resolveLaunch!: (value: null) => void;
+    const { session, child } = setup({
+      managedServicesBridge: { acquire: vi.fn(), release: vi.fn(), tryAcquireCommand: () => new Promise(resolve => { resolveLaunch = resolve; }) },
+    }, { heartbeatMs: 200_000 });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    const operation = child.rpc.call("managedServicesBridge.tryAcquireCommand", [{ command: "npm start", cwd: "/workspace", workspaceService: true }], { timeoutMs: 0 });
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    resolveLaunch(null);
+    await expect(operation).resolves.toBeNull();
+    session.dispose(); await start;
+  });
+
   it("a host tool deadline retires the worker; late cleanup can recover on a later turn", async () => {
     vi.useFakeTimers();
     const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -400,6 +443,25 @@ describe("isolated Agent session supervision", () => {
     await expect(session.cancel()).resolves.toBeUndefined();
     await start; await operation;
     warning.mockRestore();
+  });
+
+  it("binds terminal registrations to the worker session or its sub-agents only", async () => {
+    const track = vi.fn();
+    const settle = vi.fn();
+    const { session, child } = setup({ servicesBridge: { track, settle } });
+    const start = session.start("hello").catch(() => undefined);
+    child.ready();
+    const request = { sessionId: "s1::agent", toolCallId: "tool", command: "fixture", cwd: "/workspace", pid: 90001 };
+    await expect(child.rpc.call("servicesBridge.track", [{ ...request, sessionId: "s10::agent" }])).rejects.toThrow();
+    await expect(child.rpc.call("servicesBridge.track", [{ ...request, pid: -1 }])).rejects.toThrow();
+    await expect(child.rpc.call("servicesBridge.settle", [90001])).rejects.toThrow();
+    expect(track).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+    await child.rpc.call("servicesBridge.track", [request]);
+    await child.rpc.call("servicesBridge.settle", [90001]);
+    expect(track).toHaveBeenCalledWith(request);
+    expect(settle).toHaveBeenCalledWith(90001);
+    session.dispose(); await start;
   });
 
   it("interrupted terminal settle must await verified command cleanup before returning", async () => {

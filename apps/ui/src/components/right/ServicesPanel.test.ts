@@ -96,3 +96,67 @@ it("shows the restarted generation once while retaining services at another work
   expect(wrapper.text()).toContain("Auth FE"); expect(wrapper.text()).toContain("Auth BE"); expect(wrapper.text()).not.toContain("已退出");
   wrapper.unmount();
 });
+
+it("confirms the terminal process group and never stops a replacement after confirmation", async () => {
+  pinia = createPinia(); setActivePinia(pinia);
+  const { useAgentServicesStore } = await import("@/stores/agent-services");
+  const services = useAgentServicesStore();
+  const kill = vi.spyOn(services, "kill").mockResolvedValue({ ok: true });
+  useChatStore().sessionId = "s";
+  const item = { id: "service", cwd: "/app", sessionId: "s", startedAt: 1, label: "Docs", command: "npm run dev", pids: [9], output: "ready" };
+  services.items = [item];
+  const wrapper = mount(ServicesPanel, { global: { plugins: [pinia] } });
+  await wrapper.get(".summary").trigger("click");
+  expect(wrapper.get("pre").text()).toBe("ready");
+  await wrapper.get(".stop").trigger("click");
+  expect(kill).not.toHaveBeenCalled();
+  const dialog = () => wrapper.findAllComponents(ConfirmDialog).find(component => component.props("open"))!;
+  expect(dialog().props("description")).toContain("整个进程组");
+  services.items = [{ ...item, startedAt: 2 }];
+  dialog().vm.$emit("confirm");
+  await flushPromises();
+  expect(kill).not.toHaveBeenCalled();
+  await wrapper.get(".stop").trigger("click");
+  dialog().vm.$emit("confirm");
+  await flushPromises();
+  expect(kill).toHaveBeenCalledWith(item.id);
+  wrapper.unmount();
+});
+
+it("uses session ownership first, then the nearest workspace for terminal services", async () => {
+  pinia = createPinia(); setActivePinia(pinia);
+  const { useWorkspaceStore } = await import("@/stores/workspace");
+  const { useRightPanelStore } = await import("@/stores/right-panel");
+  const { useAgentServicesStore } = await import("@/stores/agent-services");
+  const workspaces = useWorkspaceStore();
+  const chat = useChatStore();
+  const panel = useRightPanelStore();
+  const services = useAgentServicesStore();
+  workspaces.groups = ["one", "two"].map((id, index) => ({
+    id, name: id, path: index ? "/work/nested" : "/work", kind: "workspace", archived: false, pinned: false, createdAt: 0,
+    sessions: [{ id, title: id, workspaceId: id, draft: "", pinned: false, archived: false, createdAt: 0, updatedAt: 0 }],
+  }));
+  chat.sessionId = chat.sessionWorkspaceId = "one";
+  panel.bindWorkspaceScope("one", "one");
+  const item = { id: "service", cwd: "/work/app", sessionId: "one", startedAt: 1, label: "Docs", command: "dev", pids: [9], output: "ready" };
+  services.items = [
+    item,
+    { ...item, id: "other", sessionId: "two::subagent", label: "Auth" },
+    { ...item, id: "nested", sessionId: "external", cwd: "/work/nested/app", label: "Console" },
+  ];
+  const wrapper = mount(ServicesPanel, { global: { plugins: [pinia] } });
+  expect(wrapper.text()).toContain("Docs");
+  expect(wrapper.text()).not.toContain("Auth");
+  expect(wrapper.text()).not.toContain("Console");
+  await wrapper.get(".summary").trigger("click");
+  chat.sessionId = chat.sessionWorkspaceId = "two";
+  panel.bindWorkspaceScope("two", "two");
+  await flushPromises();
+  expect(wrapper.text()).not.toContain("Docs");
+  expect(wrapper.text()).toContain("Auth");
+  expect(wrapper.text()).toContain("Console");
+  expect(services.expandedId).toBe("");
+  panel.bindWorkspaceScope("one", "one");
+  expect(services.expandedId).toBe("service");
+  wrapper.unmount();
+});

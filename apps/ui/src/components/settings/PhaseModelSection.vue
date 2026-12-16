@@ -70,17 +70,17 @@ function onChange(phase: "plan" | "act", value: unknown) {
     />
 
     <div
-      class="grid gap-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-settings-card)] p-4 @[520px]/settings:grid-cols-2"
+      class="flex flex-col rounded-xl border border-[var(--color-line)] bg-[var(--color-set-card)] px-3 py-2"
     >
-      <div class="flex min-w-0 flex-col gap-2">
+      <div class="flex flex-col gap-1 py-1 @[360px]/settings:flex-row @[360px]/settings:items-center @[360px]/settings:gap-3">
         <label
           for="phase-model-plan"
-          class="text-[13px] font-medium text-[var(--color-txt-strong)]"
+          class="w-[96px] flex-none text-[12px] text-[var(--color-txt)]"
         >
           {{ t("settings.models.phasePlanLabel") }}
         </label>
         <Select :model-value="planValue" @update:model-value="(value) => onChange('plan', value)">
-          <SelectTrigger id="phase-model-plan" class="w-full min-w-0 text-[13px] [&_[data-slot=select-value]]:truncate">
+          <SelectTrigger id="phase-model-plan" size="sm" class="h-[30px] w-full min-w-0 text-[12px] @[360px]/settings:flex-1">
             <SelectValue :placeholder="t('settings.models.phaseInherit')" />
           </SelectTrigger>
           <SelectContent>
@@ -94,15 +94,15 @@ function onChange(phase: "plan" | "act", value: unknown) {
         </Select>
       </div>
 
-      <div class="flex min-w-0 flex-col gap-2">
+      <div class="flex flex-col gap-1 py-1 @[360px]/settings:flex-row @[360px]/settings:items-center @[360px]/settings:gap-3">
         <label
           for="phase-model-act"
-          class="text-[13px] font-medium text-[var(--color-txt-strong)]"
+          class="w-[96px] flex-none text-[12px] text-[var(--color-txt)]"
         >
           {{ t("settings.models.phaseActLabel") }}
         </label>
         <Select :model-value="actValue" @update:model-value="(value) => onChange('act', value)">
-          <SelectTrigger id="phase-model-act" class="w-full min-w-0 text-[13px] [&_[data-slot=select-value]]:truncate">
+          <SelectTrigger id="phase-model-act" size="sm" class="h-[30px] w-full min-w-0 text-[12px] @[360px]/settings:flex-1">
             <SelectValue :placeholder="t('settings.models.phaseInherit')" />
           </SelectTrigger>
           <SelectContent>
@@ -116,7 +116,7 @@ function onChange(phase: "plan" | "act", value: unknown) {
         </Select>
       </div>
 
-      <p v-if="!options.length" class="col-span-full m-0 text-[12px] text-[var(--color-dim)]">
+      <p v-if="!options.length" class="m-0 pt-1 text-[11px] text-[var(--color-dim)]">
         {{ t("settings.models.phaseEmpty") }}
       </p>
     </div>

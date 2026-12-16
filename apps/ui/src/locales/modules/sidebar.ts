@@ -34,8 +34,7 @@ export default {
     filterFailed: "失败",
     filterEmpty: "没有符合筛选条件的会话",
     // 会话搜索（侧栏）
-    searchSessions: "搜索项目与会话",
-    searchFailed: "会话搜索失败",
+    searchSessions: "搜索会话",
     searchResults: "搜索结果",
     searchNoResults: "未找到匹配会话",
     // 会话行与分组
@@ -203,6 +202,7 @@ export default {
       envPlaceholder: "环境变量（JSON，可选），如 {'{'}\"API_KEY\":\"xxx\"{'}'}",
       headersPlaceholder: "附加请求头（JSON，可选），如 {'{'}\"Authorization\":\"Bearer xxx\"{'}'}",
       refreshStatus: "刷新状态",
+      refreshFailed: "无法获取 MCP 服务状态，请点击刷新状态重试。",
       discoveredTitle: "发现自其它工具",
       importAll: "全部导入",
       scanning: "扫描中…",
@@ -269,8 +269,7 @@ export default {
     filterFailed: "Failed",
     filterEmpty: "No sessions match this filter",
     // Session search (sidebar)
-    searchSessions: "Search projects and sessions",
-    searchFailed: "Session search failed",
+    searchSessions: "Search sessions",
     searchResults: "Search results",
     searchNoResults: "No matching sessions",
     newSession: "New session",
@@ -438,6 +437,7 @@ export default {
       envPlaceholder: "Environment variables (JSON, optional), e.g. {'{'}\"API_KEY\":\"xxx\"{'}'}",
       headersPlaceholder: "Extra headers (JSON, optional), e.g. {'{'}\"Authorization\":\"Bearer xxx\"{'}'}",
       refreshStatus: "Refresh status",
+      refreshFailed: "Could not load MCP services. Select Refresh status to try again.",
       discoveredTitle: "Found in other tools",
       importAll: "Import all",
       scanning: "Scanning…",

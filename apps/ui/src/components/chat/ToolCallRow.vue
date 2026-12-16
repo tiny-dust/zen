@@ -17,7 +17,7 @@ import { useRightPanelStore } from "@/stores/right-panel";
 
 import type { ToolPart } from "@/components/chat/tool-part";
 
-const props = defineProps<{ part: ToolPart }>();
+const props = defineProps<{ part: ToolPart; compact?: boolean }>();
 
 const { t } = useI18n();
 const rightPanel = useRightPanelStore();
@@ -26,10 +26,31 @@ const open = ref(false);
 const display = computed(() => toolDisplay(props.part.toolName, props.part.args));
 const result = computed(() => toolResult(props.part));
 const state = computed(() => toolResultState(props.part));
+const action = computed(() => {
+  if (!props.compact || state.value !== "ok" || props.part.toolName === "contextCompact") return display.value.label;
+  return props.part.toolName === "runTerminal"
+    ? t("chat.tool.ran")
+    : t("chat.tool.doneAction", { action: display.value.label });
+});
+// 仅在已展开的历史中预览首行。跳过浏览器脚本、认证参数及可能含凭证的命令。
+const preview = computed(() => {
+  const target = display.value.target;
+  if (!props.compact || target?.kind !== "text" || props.part.state === "input-streaming") return "";
+  if (!["runTerminal", "searchFiles", "webSearch", "loadSkill"].includes(props.part.toolName)) return "";
+  const line = target.text.slice(0, 256).split(/[\r\n]/, 1)[0] ?? "";
+  if (/password|passwd|secret|token|bearer|authorization|credential|api[_-]?key|cookie|signature|密钥|口令|密码/i.test(line)
+    || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|[\w-]{28,}|:\/\/[^\s/]*@|(?:^|\s)\w+\s*=|(?:^|\s)-(?:H|u|p)\s/u.test(line)) return "";
+  const snippet = line.slice(0, 160);
+  return snippet.length < target.text.length ? snippet + "…" : snippet;
+});
 const preparing = computed(() => props.part.state === "input-streaming");
 const awaitingApproval = computed(() => props.part.state === "awaiting-approval");
 const running = computed(() => props.part.state === "running");
 const hasDetails = computed(() => result.value !== null);
+const actionLabel = computed(() => {
+  const label = preview.value ? `${action.value} ${preview.value}` : action.value;
+  return hasDetails.value ? label + (open.value ? t("chat.tool.collapseResult") : t("chat.tool.viewResult")) : label;
+});
 const statusLabel = computed(() => toolStateLabel(state.value, props.part.percent));
 /** 状态语义映射：执行/准备=思考色，等审批=警示色，完成=成功色，失败/拒绝=危险色 */
 const statusTone = computed(() => {
@@ -71,16 +92,17 @@ function revealFile() {
 </script>
 
 <template>
-  <Collapsible v-model:open="open" class="tool-row-wrap">
+  <Collapsible v-model:open="open" class="tool-row-wrap" :class="{ 'tool-compact': compact }">
     <div class="tool-row" :data-state="state">
       <CollapsibleTrigger
         class="tool-action"
         :disabled="!hasDetails"
-        :aria-label="display.label + (hasDetails ? (open ? t('chat.tool.collapseResult') : t('chat.tool.viewResult')) : '')"
+        :aria-label="actionLabel"
       >
-        <ChevronRight v-if="hasDetails" class="size-3 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
-        <component :is="display.icon" class="size-3.5 shrink-0" aria-hidden="true" />
-        <span>{{ display.label }}</span>
+        <ChevronRight v-if="hasDetails" class="tool-chevron size-3 shrink-0" :class="{ 'rotate-90': open }" aria-hidden="true" />
+        <component :is="display.icon" class="tool-icon size-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ action }}</span>
+        <span v-if="preview" class="tool-preview">{{ preview }}</span>
       </CollapsibleTrigger>
 
       <Button
@@ -88,29 +110,31 @@ function revealFile() {
         variant="link"
         class="tool-file-target"
         :title="targetTitle"
+        :aria-label="compact ? targetTitle : undefined"
         @click="revealFile"
       >
         <FileLabel
           :path="display.target.text"
-          :name="display.target.text"
+          :name="compact ? undefined : display.target.text"
           :kind="display.target.kind === 'dir' ? 'directory' : 'file'"
           variant="link"
           class="tool-file-path"
           :root="sessionRoot"
         />
       </Button>
-      <span v-else-if="display.target?.text && part.toolName !== 'runTerminal'" class="tool-target" :title="display.target.text">
+      <span v-else-if="!compact && display.target?.text && part.toolName !== 'runTerminal'" class="tool-target" :title="display.target.text">
         {{ display.target.text }}
       </span>
 
-      <span v-if="readRange" class="tool-range">{{ readRange }}</span>
-      <span v-if="(preparing || running || awaitingApproval) && part.message" class="tool-progress" :title="part.message">
+      <span v-if="!compact && readRange" class="tool-range">{{ readRange }}</span>
+      <span v-if="!compact && (preparing || running || awaitingApproval) && part.message" class="tool-progress" :title="part.message">
         {{ part.message }}
       </span>
       <StatusBadge
+        v-if="!compact || state !== 'ok'"
         :status="statusTone"
         :label="statusLabel"
-        :title="statusText"
+        :title="compact ? statusLabel : statusText"
         class="flex-none border-transparent bg-transparent"
         :class="statusTone === 'danger' ? 'text-[var(--color-err)]' : state === 'ok' ? 'text-[var(--color-dim)]' : ''"
       >
@@ -123,7 +147,7 @@ function revealFile() {
       </StatusBadge>
     </div>
 
-    <p v-if="failureText" class="tool-failure" :data-state="state" :title="failureText">{{ failureText }}</p>
+    <p v-if="!compact && failureText" class="tool-failure" :data-state="state" :title="failureText">{{ failureText }}</p>
 
     <CollapsibleContent v-if="result">
       <ToolResultView :result="result" />
@@ -238,5 +262,59 @@ function revealFile() {
 .tool-failure[data-state="error"],
 .tool-failure[data-state="denied"] {
   color: var(--color-err);
+}
+
+.tool-compact .tool-row {
+  padding: 0;
+  font-size: var(--font-size-sm);
+}
+
+.tool-compact .tool-action,
+.tool-compact .tool-file-target {
+  min-height: var(--control-h-sm);
+}
+
+.tool-compact .tool-action:disabled { opacity: 1; }
+
+.tool-compact .tool-action span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-compact .tool-action:has(.tool-preview),
+.tool-compact .tool-action .tool-preview {
+  flex: 1 1 0;
+}
+
+.tool-compact .tool-chevron {
+  display: none;
+  width: 0.875rem;
+}
+
+.tool-compact .tool-action:is(:hover, :focus-visible, [aria-expanded="true"]):enabled .tool-chevron {
+  display: block;
+}
+
+.tool-compact .tool-action:is(:hover, :focus-visible, [aria-expanded="true"]):enabled .tool-icon {
+  display: none;
+}
+
+.tool-compact .tool-file-path {
+  font: inherit;
+}
+
+.tool-compact .tool-file-path :deep(.file-label__icon) {
+  display: none;
+}
+
+.tool-compact .tool-file-path :deep(.file-label__name) {
+  color: var(--color-mut);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tool-compact .tool-file-target:is(:hover, :focus-visible) :deep(.file-label__name) {
+  color: var(--color-txt-strong);
 }
 </style>

@@ -117,6 +117,14 @@ describe("TTS 命令构造（execFile 数组参数，无 shell 拼接）", () =>
 });
 
 describe("Linux 语音链路（arecord + whisper）", () => {
+  it("复用本地多语模型，短句使用界面语言，其他语言保留自动检测", () => {
+    expect(buildWhisperCommand("a.wav", "out", "zh-CN", "small").args.slice(0, 4))
+      .toEqual(["--model", "small", "--language", "zh"]);
+    expect(buildWhisperCommand("a.wav", "out", "en-US", "base").args.slice(0, 4))
+      .toEqual(["--model", "base", "--language", "en"]);
+    expect(buildWhisperCommand("a.wav", "out", "fr-FR").args).not.toContain("--language");
+  });
+
   it("arecord 参数是数组", () => {
     expect(buildArecordCommand("/tmp/a.wav")).toEqual({
       command: "arecord",

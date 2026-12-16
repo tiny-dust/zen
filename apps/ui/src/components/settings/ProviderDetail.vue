@@ -84,6 +84,7 @@ const formTemplate = ref<CatalogModel | null>(null);
 const formPresetId = ref("");
 const editingModel = ref<ProviderModel | null>(null);
 const knownIds = computed(() => new Set(props.provider.models.map((item) => item.id)));
+const enabledModelCount = computed(() => props.provider.models.filter((item) => item.enabled).length);
 
 // ChatGPT 账号登录状态（仅 chatgpt-oauth 供应商展示）
 const chatgpt = ref<ChatGptAuthStatus | null>(null);
@@ -328,14 +329,15 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
 </script>
 
 <template>
-  <div class="@container/provider flex min-w-0 flex-col gap-4">
+  <div class="flex min-w-0 flex-col gap-3.5">
     <header class="flex items-center justify-between gap-3 border-b border-[var(--color-line)] pb-3">
-      <div class="flex min-w-0 items-center gap-3">
+      <div class="flex items-center gap-2.5">
         <VendorLogo :vendor="provider.name" :size="22" />
         <div>
-          <h3 class="m-0 text-[16px] font-semibold text-[var(--color-txt-strong)] [overflow-wrap:anywhere]">{{ form.name || provider.name }}</h3>
+          <div class="text-[14px] font-semibold text-[var(--color-txt-strong)]">{{ form.name || provider.name }}</div>
           <div class="text-[12px] text-[var(--color-mut)]">
             {{ form.enabled ? t("settings.models.enabled") : t("settings.models.disabled") }}
+            · {{ t("settings.models.modelCount", { enabled: enabledModelCount, total: provider.models.length }) }}
           </div>
         </div>
       </div>
@@ -347,8 +349,8 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
       />
     </header>
 
-    <div class="grid min-w-0 grid-cols-1 gap-3 @[500px]/provider:grid-cols-2">
-      <span class="col-span-full text-[14px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.models.connectionSection") }}</span>
+    <div class="flex flex-col gap-2">
+      <span class="text-[12px] font-medium text-[var(--color-txt)]">{{ t("settings.models.connectionSection") }}</span>
       <div :class="fieldStack">
         <Label for="pd-protocol" :class="stackLabel">{{ t("settings.models.protocol") }}</Label>
         <Select v-model="form.protocol" @update:model-value="markDirty">
@@ -368,14 +370,14 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
         <Label for="pd-name" :class="stackLabel">{{ t("settings.models.name") }}</Label>
         <Input id="pd-name" v-model="form.name" :class="ctrl" @input="markDirty" />
       </div>
-      <div class="col-span-full" :class="fieldStack">
+      <div :class="fieldStack">
         <Label for="pd-base" :class="stackLabel">{{ t("settings.models.baseUrlLabel") }}</Label>
         <Input id="pd-base" v-model="form.baseUrl" :class="ctrl" @input="markDirty" />
       </div>
       <!-- Codex / ChatGPT 账号：登录态与手动回调都收在一张卡里 -->
       <div
         v-if="isChatGpt"
-        class="col-span-full flex min-w-0 flex-col gap-2 rounded-[8px] border px-2.5 py-2"
+        class="flex min-w-0 flex-col gap-2 rounded-[8px] border px-2.5 py-2"
         :class="chatgpt?.loggedIn
           ? 'border-[color-mix(in_srgb,var(--color-accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
           : 'border-[var(--color-line)] bg-[var(--color-sunken)]'"
@@ -471,7 +473,7 @@ const fieldStack = "flex min-w-0 flex-col gap-1";
       </div>
     </div>
 
-    <div class="flex flex-wrap justify-end gap-1.5 border-t border-[var(--color-line)] pt-3">
+    <div class="flex justify-end gap-1.5 border-t border-[var(--color-line)] pt-3">
       <Button variant="ghost" size="sm" @click="onCancel">{{ t("common.cancel") }}</Button>
       <Button size="sm" @click="onSave">{{ t("common.save") }}</Button>
     </div>

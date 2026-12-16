@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconChevronDown as ChevronDown, IconChevronRight as ChevronRight, IconDownload as Download, IconLoader2 as Loader2, IconLogin as LogIn, IconPencil as Pencil, IconPlus as Plus, IconRefresh as RefreshCw, IconZoomScan as ScanSearch, IconTrash as Trash2 } from "@tabler/icons-vue";
+import { IconPlug, IconChevronDown as ChevronDown, IconChevronRight as ChevronRight, IconDownload as Download, IconLoader2 as Loader2, IconLogin as LogIn, IconPencil as Pencil, IconPlus as Plus, IconRefresh as RefreshCw, IconZoomScan as ScanSearch, IconTrash as Trash2 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -108,14 +108,22 @@ const expandedIds = ref<Set<string>>(new Set());
 /** 工具明细的展开状态（key: serverId:toolName） */
 const expandedToolIds = ref<Set<string>>(new Set());
 
-onMounted(() => {
-  void agentStore.refreshMcp().then(() => {
-    // 默认展开运行中的服务，便于直接查看工具清单
-    expandedIds.value = new Set(
-      mcpStatuses.value.filter((item) => item.state === "running").map((item) => item.config.id),
-    );
-  });
-});
+// 刷新仅更新服务数据，展开状态始终由用户控制。
+const refreshing = ref(false);
+const refreshFailed = ref(false);
+async function refreshStatus() {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  refreshFailed.value = false;
+  try {
+    await agentStore.refreshMcp();
+  } catch {
+    refreshFailed.value = true;
+  } finally {
+    refreshing.value = false;
+  }
+}
+onMounted(refreshStatus);
 
 function toggleInSet(set: Set<string>, key: string): Set<string> {
   const next = new Set(set);
@@ -381,24 +389,24 @@ async function authorizeServer(id: string) {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col overflow-hidden">
-    <header class="flex flex-none items-start gap-3 px-6 pb-3 pt-5">
+  <section class="resource-page">
+    <header class="resource-heading">
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 truncate text-[16px] font-semibold text-[var(--color-txt-strong)]">
+        <h2 class="m-0 truncate text-[length:var(--font-size-xl)] font-semibold text-[var(--color-txt-strong)]">
           {{ t("sidebar.mcp.title") }}
         </h2>
-        <p class="m-0 truncate text-[12px] text-[var(--color-mut)]">
+        <p class="m-0 mt-1 text-[12px] text-[var(--color-mut)] [overflow-wrap:anywhere]">
           {{ t("sidebar.mcp.descA") }}<code class="font-[family-name:var(--font-mono)]">{{ t("sidebar.mcp.toolPattern") }}</code>{{ t("sidebar.mcp.descB") }}
         </p>
       </div>
-      <div class="flex flex-none flex-wrap items-center justify-end gap-1">
+      <div class="flex max-w-full flex-wrap items-center gap-1">
         <Button variant="ghost" size="sm" :disabled="scanBusy" @click="runScan">
           <Loader2 v-if="scanBusy" class="size-3.5 animate-spin" />
           <ScanSearch v-else class="size-3.5" />
           {{ scanBusy ? t("sidebar.mcp.scanning") : t("sidebar.mcp.scan") }}
         </Button>
-        <Button variant="ghost" size="sm" @click="agentStore.refreshMcp()">
-          <RefreshCw class="size-3.5" />
+        <Button variant="ghost" size="sm" :disabled="refreshing" :aria-busy="refreshing" @click="refreshStatus">
+          <RefreshCw class="size-3.5" :class="{ 'animate-spin': refreshing }" />
           {{ t("sidebar.mcp.refreshStatus") }}
         </Button>
         <Button size="sm" data-testid="mcp-add-open" @click="openAdd">
@@ -408,7 +416,10 @@ async function authorizeServer(id: string) {
       </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-5">
+    <div class="flex min-h-0 flex-1 flex-col gap-4 resource-scroll overflow-y-auto">
+      <p v-if="refreshFailed" role="alert" class="m-0 text-[13px] text-[var(--color-danger-fg)]">
+        {{ t("sidebar.mcp.refreshFailed") }}
+      </p>
       <div
         v-if="scanNote || discovered.length"
         class="flex flex-col gap-1.5 rounded-lg border border-[var(--color-line)] px-3 py-2"
@@ -469,23 +480,29 @@ async function authorizeServer(id: string) {
         <div class="mb-2 text-[12px] font-medium text-[var(--color-mut)]">
           {{ t("sidebar.mcp.configuredCount", { n: mcpStatuses.length }) }}
         </div>
-        <div v-if="mcpStatuses.length" class="flex flex-col gap-1.5">
-          <div
-            v-for="item in mcpStatuses"
-            :key="item.config.id"
-            class="flex items-start gap-2 rounded-lg border border-[var(--color-line)] px-3 py-2"
-          >
+        <div v-if="mcpStatuses.length" class="resource-list">
+          <div v-for="item in mcpStatuses" :key="item.config.id" class="resource-row">
+            <IconPlug class="resource-icon" aria-hidden="true" />
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
-                  {{ item.config.name }}
+              <div class="flex flex-wrap items-center gap-1">
+                <div class="min-w-0 flex-[1_1_10rem]">
+                  <div class="truncate text-[13px] font-semibold text-[var(--color-txt-strong)]" :title="item.config.name">
+                    {{ item.config.name }}
+                  </div>
+                  <span class="text-[12px] text-[var(--color-mut)]">{{ item.config.transport }}</span>
+                </div>
+                <span
+                  class="mr-1 inline-flex items-center gap-1.5 text-[12px]"
+                  :class="item.state === 'running' ? 'text-[var(--color-ok)]' : item.state === 'error' ? 'text-[var(--color-danger-fg)]' : 'text-[var(--color-mut)]'"
+                >
+                  <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                  {{ stateLabel(item.state) }}
                 </span>
-                <Tag size="compact" variant="secondary">{{ stateLabel(item.state) }}</Tag>
                 <Button
                   v-if="item.state === 'needs-auth'"
                   variant="secondary"
                   size="sm"
-                  class="h-5 gap-0.5 px-1.5 text-[10px]"
+                  class="gap-1 px-2 text-[12px]"
                   :disabled="authorizingIds.has(item.config.id)"
                   :aria-label="t('sidebar.mcp.authorizeAria', { name: item.config.name })"
                   @click="authorizeServer(item.config.id)"
@@ -497,7 +514,8 @@ async function authorizeServer(id: string) {
                 <Button
                   variant="ghost"
                   size="sm"
-                  class="h-5 gap-0.5 px-1 text-[10px] text-[var(--color-dim)] hover:bg-transparent!"
+                  class="gap-1 px-2 text-[12px] tabular-nums text-[var(--color-mut)]"
+                  :aria-label="item.config.name + ' · ' + t('sidebar.mcp.toolCount', { n: item.tools.length })"
                   :aria-expanded="expandedIds.has(item.config.id)"
                   @click="toggleTools(item.config.id)"
                 >
@@ -505,12 +523,21 @@ async function authorizeServer(id: string) {
                   <ChevronRight v-else class="size-3" />
                   {{ t("sidebar.mcp.toolCount", { n: item.tools.length }) }}
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  :aria-label="t('sidebar.mcp.editAria', { name: item.config.name })"
+                  @click="startEdit(item.config)"
+                >
+                  <Pencil class="size-3.5" />
+                </Button>
+                <DangerIconButton
+                  :label="`${t('sidebar.mcp.removeServer')} ${item.config.name}`"
+                  @click="serverToRemove = item.config; removeError = ''"
+                >
+                  <Trash2 class="size-3.5" />
+                </DangerIconButton>
               </div>
-              <p class="m-0 mt-0.5 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]">
-                {{ item.config.transport === "stdio"
-                  ? [item.config.command, ...(item.config.args || [])].join(" ")
-                  : item.config.url }}
-              </p>
               <p v-if="item.error" class="m-0 mt-0.5 text-[11px] text-[var(--color-danger-fg)]">
                 {{ item.error }}
               </p>
@@ -522,18 +549,18 @@ async function authorizeServer(id: string) {
               </p>
               <div
                 v-if="expandedIds.has(item.config.id)"
-                class="mt-1.5 flex flex-col gap-1.5 rounded-lg border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-2.5 py-1.5"
+                class="mt-2 flex min-w-0 flex-col gap-1"
               >
                 <p
-                  v-if="item.state === 'running' && !item.tools.length"
+                  v-if="!item.tools.length"
                   class="m-0 text-[11px] text-[var(--color-dim)]"
                 >
                   {{ t("sidebar.mcp.noTools") }}
                 </p>
-                <div v-for="tool in item.tools" :key="tool.name" class="flex flex-col">
+                <div v-for="tool in item.tools" :key="tool.name" class="flex min-w-0 flex-col rounded-[var(--radius-sm)] bg-[var(--color-sunken)]">
                   <button
                     type="button"
-                    class="flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-[var(--color-menu-hover)]"
+                    class="flex min-h-8 min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-[var(--color-menu-hover)]"
                     :aria-expanded="expandedToolIds.has(`${item.config.id}:${tool.name}`)"
                     @click="toggleTool(item.config.id, tool.name)"
                   >
@@ -542,7 +569,7 @@ async function authorizeServer(id: string) {
                       class="size-3 flex-none text-[var(--color-dim)]"
                     />
                     <ChevronRight v-else class="size-3 flex-none text-[var(--color-dim)]" />
-                    <span class="truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-txt)]">
+                    <span :title="tool.name" class="truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-txt)]">
                       {{ tool.name }}
                     </span>
                   </button>
@@ -550,12 +577,12 @@ async function authorizeServer(id: string) {
                     v-if="expandedToolIds.has(`${item.config.id}:${tool.name}`)"
                     class="flex flex-col gap-0.5 pb-0.5 pl-5 pr-1"
                   >
-                    <p class="m-0 text-[11px] leading-4 text-[var(--color-mut)]">
+                    <p class="m-0 text-[12px] leading-5 [overflow-wrap:anywhere] text-[var(--color-mut)]">
                       {{ tool.description || t("sidebar.mcp.noDescription") }}
                     </p>
                     <p
                       v-if="schemaSummary(tool.inputSchema)"
-                      class="m-0 truncate font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]"
+                      class="m-0 pb-1 font-[family-name:var(--font-mono)] text-[11px] [overflow-wrap:anywhere] text-[var(--color-dim)]"
                       :title="schemaSummary(tool.inputSchema)"
                     >
                       {{ t("sidebar.mcp.params") }}{{ schemaSummary(tool.inputSchema) }}
@@ -564,23 +591,9 @@ async function authorizeServer(id: string) {
                 </div>
               </div>
             </div>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              :aria-label="t('sidebar.mcp.editAria', { name: item.config.name })"
-              @click="startEdit(item.config)"
-            >
-              <Pencil class="size-3.5" />
-            </Button>
-            <DangerIconButton
-              :label="`${t('sidebar.mcp.removeServer')} ${item.config.name}`"
-              @click="serverToRemove = item.config; removeError = ''"
-            >
-              <Trash2 class="size-3.5" />
-            </DangerIconButton>
           </div>
         </div>
-        <p v-else class="m-0 text-[12px] text-[var(--color-dim)]">{{ t("sidebar.mcp.noServers") }}</p>
+        <p v-else-if="!refreshing && !refreshFailed" class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("sidebar.mcp.noServers") }}</p>
         <p v-if="removeError" role="alert" class="m-0 mt-2 text-[11px] text-[var(--color-danger-fg)]">{{ removeError }}</p>
       </div>
     </div>

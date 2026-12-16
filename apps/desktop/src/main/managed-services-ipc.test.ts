@@ -7,14 +7,21 @@ import type { ManagedServiceDefinition } from "@vela/shared";
 
 const state = vi.hoisted(() => ({
   definitions: [] as ManagedServiceDefinition[], roots: [] as string[], calls: 0, databaseOpens: 0,
+  write: vi.fn(),
+  output: undefined as EventEmitter | undefined,
+  worktree: null as string | null,
   handlers: new Map<string, (...args: any[]) => any>(),
   automatic: [] as { sessionId: string; target: string }[], automaticReads: 0, signals: 0,
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (channel: string, handler: (...args: any[]) => any) => state.handlers.set(channel, handler) } }));
-vi.mock("./workspace-db", () => ({ getSessionRecord: (id: string) => ["session-A", "session-B"].includes(id) ? { workspaceId: "workspace-A" } : undefined }));
+vi.mock("./workspace-db", () => ({
+  getSessionRecord: (id: string) => ["session-A", "session-B"].includes(id) ? { workspaceId: "workspace-A" } : undefined,
+  getWorkspace: (id: string) => ["workspace-A", "workspace-B"].includes(id) ? { id, path: state.roots[0] } : undefined,
+}));
 vi.mock("./model-db-connection", () => ({ getDb: () => { state.databaseOpens++; return { prepare: () => ({ get: () => ({ path: state.roots[0] }) }) }; } }));
 vi.mock("./workspace-auto-isolation", () => ({ getAutomaticWorkspaceStates: () => { state.automaticReads++; return state.automatic; } }));
 vi.mock("./workspace-workcopies", () => ({ workspaceExecutionRoots: async () => state.roots }));
+vi.mock("./session-worktree", () => ({ resolveSessionWorktreeRoot: async (id: string) => id === "session-A" ? state.worktree : null }));
 vi.mock("./workspace-control", () => ({ getWorkspaceCoordinator: () => ({ async begin() { return "token"; }, async finish() {}, async pinCheckout() {}, unpinCheckout() {} }) }));
 vi.mock("./managed-services-store", () => ({ SqliteManagedServicesStore: class {
   load() { return { definitions: state.definitions, records: [] }; }
@@ -24,10 +31,11 @@ vi.mock("./managed-services-process", () => ({
   async observeExistingManagedService() { return null; },
   async verifyManagedServicePortOwnership() { return true; },
   async managedServiceRepositoryVersion() { return {}; }, async managedServicePortAvailable() { return true; }, async probeManagedService() { return true; }, async terminateManagedService() { state.signals++; },
-  async spawnManagedService() { state.calls++; return Object.assign(new EventEmitter(), { pid: 99000, output: new EventEmitter() }); },
+  async spawnManagedService() { state.calls++; return Object.assign(new EventEmitter(), { pid: 99000, output: state.output = new EventEmitter(), write: state.write }); },
 }));
 let root: string;
 beforeEach(async () => {
+  state.worktree = null;
   vi.resetModules(); state.automatic = []; state.automaticReads = 0; state.signals = 0; state.calls = 0; state.databaseOpens = 0; state.handlers.clear(); state.definitions = [];
   root = await realpath(await mkdtemp(join(tmpdir(), "zen-service-ipc-")));
   await mkdir(join(root, "source")); await mkdir(join(root, "copy"));
@@ -41,6 +49,74 @@ function recipe(id: string, workspaceId = "workspace-A"): ManagedServiceDefiniti
   return { id, workspaceId, workspaceRoot: state.roots[0]!, repositoryPath: state.roots[0]!, name: id, command: "unused", ports: [], dependencies: [], trusted: true, sourcePolicy: "runtime" };
 }
 describe("managed service host scope", () => {
+  it("owns one shared lease without a session and rejects controls outside the workspace", async () => {
+    state.definitions = [recipe("app"), recipe("foreign", "workspace-B")];
+    const { registerManagedServicesIpc, releaseManagedSessionServices } = await import("./managed-services-ipc");
+    registerManagedServicesIpc(() => undefined);
+    const acquire = state.handlers.get("managed-services:acquire")!;
+    const stop = state.handlers.get("managed-services:stop")!;
+    const restart = state.handlers.get("managed-services:restart")!;
+    const request = { definitionId: "app", workspaceId: "workspace-A" };
+    expect(await acquire({}, { ...request, definitionId: "foreign" })).toMatchObject({ ok: false });
+    expect(await acquire({}, { ...request, sessionId: "session-A" })).toMatchObject({ ok: false });
+    const [first, second] = await Promise.all([acquire({}, request), acquire({}, request)]);
+    expect(first.value.id).toBe(second.value.id);
+    expect(state.calls).toBe(1);
+    await releaseManagedSessionServices("session-A");
+    expect(state.signals).toBe(0);
+    const control = { workspaceId: "workspace-A", instanceId: first.value.id };
+    const terminal = state.handlers.get("managed-services:terminal")!;
+    const key = { ...control, type: "input", data: " " };
+    state.write.mockClear();
+    for (const invalid of [null, { ...key, workspaceId: "workspace-B" }, { ...key, sessionId: "session-A" },
+      { ...key, instanceId: "other" }, { ...key, data: "a".repeat(4097) }, { ...key, data: 5 }]) {
+      expect(terminal({}, invalid)).toMatchObject({ ok: false });
+    }
+    expect(state.write).not.toHaveBeenCalled();
+    expect(terminal({}, key)).toMatchObject({ ok: true });
+    expect(state.write).toHaveBeenCalledExactlyOnceWith(" ");
+    expect(await stop({}, { ...control, workspaceId: "workspace-B" })).toMatchObject({ ok: false });
+    expect(await restart({}, { ...control, workspaceId: "missing" })).toMatchObject({ ok: false });
+    const replacement = await restart({}, control);
+    expect(replacement.value.id).not.toBe(first.value.id);
+    expect(state.calls).toBe(2);
+    expect(await stop({}, control)).toMatchObject({ ok: true });
+    expect(state.signals).toBe(1);
+    expect(await stop({}, { ...control, instanceId: replacement.value.id })).toMatchObject({ ok: true });
+    expect(state.signals).toBe(2);
+  });
+  it("respects another session's validation then keeps a restarted service when the former session leaves", async () => {
+    state.definitions = [recipe("app")];
+    const { registerManagedServicesIpc, releaseManagedSessionServices, createManagedServiceBridge } = await import("./managed-services-ipc");
+    registerManagedServicesIpc(() => undefined);
+    const agent = createManagedServiceBridge("session-A");
+    const original = await agent.acquire("app");
+    if (!original.ok) throw new Error(original.error);
+    const guard = await agent.protect(original.value.id);
+    if (!guard.ok) throw new Error(guard.error);
+    const control = { workspaceId: "workspace-A", instanceId: original.value.id };
+    const stop = state.handlers.get("managed-services:stop")!;
+    const restart = state.handlers.get("managed-services:restart")!;
+    expect(await stop({}, control)).toMatchObject({ ok: false, code: "validation-protected" });
+    expect(await restart({}, control)).toMatchObject({ ok: false, code: "validation-protected" });
+    expect(state.signals).toBe(0);
+    await agent.releaseValidation(guard.value.id);
+    const replacement = await restart({}, control);
+    expect(replacement).toMatchObject({ ok: true, value: { status: "ready" } });
+    await releaseManagedSessionServices("session-A");
+    expect(state.signals).toBe(1);
+    expect(await stop({}, { ...control, instanceId: replacement.value.id })).toMatchObject({ ok: true });
+    expect(state.signals).toBe(2);
+  });
+  it("recognizes Vite Plus in a non-Git panel copy without broadening automatic agent discovery", async () => {
+    const { discoverManagedServiceCommand } = await import("./managed-services-command");
+    const cwd = state.roots[0]!;
+    await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "vp dev" } }));
+    const request = { cwd, command: "npm run dev -- --port 5100" };
+    expect(await discoverManagedServiceCommand(request, "workspace-A", [cwd])).toBeNull();
+    expect(await discoverManagedServiceCommand({ ...request, catalogRepository: cwd }, "workspace-A", [cwd]))
+      .toMatchObject({ cwd, ports: [5100], repositoryPath: cwd });
+  });
   it("lazily lists this session's recipes and rejects cross-workspace acquisition", async () => {
     state.definitions = [recipe("local"), recipe("foreign", "workspace-B")];
     const { createManagedServiceBridge } = await import("./managed-services-ipc");
@@ -143,6 +219,129 @@ it("matches manually saved services without auto-trusting unrecognized scripts",
   const bridge = createManagedServiceBridge("session-A");
   expect((await bridge.tryAcquireCommand({ command: "node auth-server.js", cwd: state.roots[0]! }))?.ok).toBe(true);
   expect(await bridge.tryAcquireCommand({ command: "node auth-server.js --other", cwd: state.roots[0]! })).toBeNull();
+  expect(state.calls).toBe(1);
+});
+
+it("shares a scanner-owned Spring service with the panel, including live logs and checkout status", async () => {
+  const cwd = state.roots[0]!;
+  await writeFile(join(cwd, "pom.xml"), "<project><artifactId>spring-boot</artifactId></project>");
+  const { createManagedServiceBridge, registerManagedServicesIpc } = await import("./managed-services-ipc");
+  const broadcast = vi.fn();
+  registerManagedServicesIpc(broadcast);
+  const request = { command: "mvn spring-boot:run", cwd };
+  const first = await createManagedServiceBridge("session-A").tryAcquireCommand(request);
+  if (!first?.ok) throw new Error(JSON.stringify(first));
+  expect(first.value).toMatchObject({ status: "ready", ports: [8080], cwd, definitionId: expect.stringMatching(/^project-service:/) });
+  state.output!.emit("data", "Started application\n");
+  const snapshot = { id: first.value.id, status: "ready", output: "Started application\n" };
+  await vi.waitFor(() => expect(broadcast).toHaveBeenCalledWith("managed-services:changed", [expect.objectContaining(snapshot)]));
+  const panel = await state.handlers.get("managed-services:list")!({}, { workspaceId: "workspace-A" });
+  expect(panel.value).toMatchObject([snapshot]);
+  expect(await state.handlers.get("managed-services:acquire")!({}, { workspaceId: "workspace-A", definitionId: first.value.definitionId }))
+    .toMatchObject({ ok: true, value: snapshot });
+  expect(state.calls).toBe(1);
+});
+
+it("reads the Vite port from the same project config and reuses the panel spelling of pnpm dev", async () => {
+  const cwd = state.roots[0]!;
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "web", scripts: { dev: "vite" }, devDependencies: { vite: "7" } }));
+  await writeFile(join(cwd, "pnpm-lock.yaml"), "");
+  await writeFile(join(cwd, "vite.config.ts"), "export default { server: { port: 10003 } }");
+  const { createManagedServiceBridge } = await import("./managed-services-ipc");
+  const first = await createManagedServiceBridge("session-A").tryAcquireCommand({ command: "pnpm dev", cwd });
+  if (!first?.ok) throw new Error(JSON.stringify(first));
+  expect(first.value).toMatchObject({ ports: [10003], command: "pnpm run dev" });
+  expect(await createManagedServiceBridge("session-B").tryAcquireCommand({ command: "pnpm run dev", cwd }))
+    .toMatchObject({ ok: true, value: { id: first.value.id } });
+  expect(state.calls).toBe(1);
+});
+
+it("starts a session's own Git worktree even if a sibling copy is gone; preserves an older shorthand recipe", async () => {
+  const cwd = state.worktree = join(root, "git-copy");
+  state.roots.push(join(root, "gone"));
+  await mkdir(cwd);
+  await writeFile(join(cwd, "pnpm-lock.yaml"), "");
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+  state.definitions = [{ ...recipe("saved"), command: "pnpm dev", workspaceRoot: cwd, repositoryPath: cwd, cwd }];
+  const { createManagedServiceBridge } = await import("./managed-services-ipc");
+  const request = { command: "pnpm dev", cwd, workspaceService: true };
+  expect(await createManagedServiceBridge("session-B").tryAcquireCommand(request)).toBeNull();
+  expect(await createManagedServiceBridge("session-A").tryAcquireCommand(request))
+    .toMatchObject({ ok: true, value: { cwd, definitionId: "saved" } });
+  expect(state.calls).toBe(1);
+});
+
+it("discards a queued project launch if the session has since paused and resumed", async () => {
+  const cwd = state.roots[0]!;
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+  const { createManagedServiceBridge, getManagedServicesManager } = await import("./managed-services-ipc");
+  const bridge = createManagedServiceBridge("session-A");
+  const manager = getManagedServicesManager();
+  const acquire = manager.tryAcquireCommand.bind(manager);
+  vi.spyOn(manager, "tryAcquireCommand").mockImplementationOnce(async request => {
+    await bridge.endRun("pause");
+    await bridge.beginRun();
+    return acquire(request);
+  });
+  expect(await bridge.tryAcquireCommand({ command: "npm run dev", cwd, workspaceService: true }))
+    .toMatchObject({ ok: false, code: "cancelled" });
+  expect(state.calls).toBe(0);
+});
+
+it("uses the catalog PTY for a dynamic port script despite historic port overrides", async () => {
+  const cwd = state.roots[0]!;
+  const command = "npm run dev";
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "node scripts/dev.mjs" } }));
+  state.definitions = [10010, 10011].map(port => ({
+    ...recipe("project-service:" + port), cwd, command, ports: [port], configurationVersion: "old-config",
+  }));
+  const { createManagedServiceBridge, registerManagedServicesIpc } = await import("./managed-services-ipc");
+  registerManagedServicesIpc(() => undefined);
+  const bridge = createManagedServiceBridge("session-A");
+  const launched = await bridge.tryAcquireCommand({ command, cwd, workspaceService: true });
+  expect(launched).toMatchObject({ ok: true, value: { ports: [], terminal: "available" } });
+  expect(state.calls).toBe(1);
+  const defs = await bridge.list();
+  expect(defs.ok && defs.value).toHaveLength(3);
+});
+
+it("still rejects ambiguity between two manual recipes for an explicit service", async () => {
+  const cwd = state.roots[0]!;
+  const command = "npm run dev";
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { dev: "node scripts/dev.mjs" } }));
+  state.definitions = ["custom-A", "custom-B"].map(id => ({ ...recipe(id), command, cwd }));
+  const { createManagedServiceBridge } = await import("./managed-services-ipc");
+  expect(await createManagedServiceBridge("session-A").tryAcquireCommand({ command, cwd, workspaceService: true }))
+    .toMatchObject({ ok: false, code: "conflict" });
+  expect(state.calls).toBe(0);
+});
+
+it("accepts an explicit custom catalog service with write protection but never promotes its trust or accepts shell wrappers", async () => {
+  const cwd = state.roots[0]!;
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { "serve:local": "custom-launcher" } }));
+  const { createManagedServiceBridge, registerManagedServicesIpc } = await import("./managed-services-ipc");
+  registerManagedServicesIpc(() => undefined);
+  const bridge = createManagedServiceBridge("session-A");
+  const request = { command: "npm run serve:local", cwd, workspaceService: true };
+  expect(await bridge.tryAcquireCommand({ ...request, command: request.command + " && echo done" })).toBeNull();
+  expect(await bridge.tryAcquireCommand({ ...request, cwd: root })).toBeNull();
+  const launch = await bridge.tryAcquireCommand(request);
+  if (!launch?.ok) throw new Error(JSON.stringify(launch));
+  expect(launch.value).toMatchObject({ status: "ready", creatorSessionId: "session-A", terminal: "available" });
+  expect(bridge).not.toHaveProperty("terminal");
+  state.output!.emit("data", "请选择项目：");
+  expect(await bridge.instances()).toMatchObject({ ok: true, value: [{ terminal: "waiting" }] });
+  const key = { instanceId: launch.value.id, type: "input", data: "1\r" };
+  const terminal = state.handlers.get("managed-services:terminal")!;
+  state.write.mockClear();
+  expect(terminal({}, { ...key, workspaceId: "workspace-B" }).ok).toBe(false);
+  expect(terminal({}, { ...key, workspaceId: "workspace-A", sessionId: "session-A" }).ok).toBe(false);
+  expect(terminal({}, { ...key, workspaceId: "workspace-A" }).ok).toBe(true);
+  expect(state.write).toHaveBeenCalledExactlyOnceWith("1\r");
+  expect(await bridge.list()).toMatchObject({ ok: true, value: [{ trusted: false, sourcePolicy: "unknown" }] });
+  expect(await createManagedServiceBridge("session-B").tryAcquireCommand(request)).toMatchObject({ ok: false, code: "conflict" });
+  await bridge.endRun("done");
+  expect(await bridge.tryAcquireCommand(request)).toMatchObject({ ok: false });
   expect(state.calls).toBe(1);
 });
 

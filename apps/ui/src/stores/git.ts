@@ -11,6 +11,7 @@ import type {
   GitStashEntry,
   GitStatus,
   GitSyncResult,
+  RepoWorktree,
 } from "@vela/shared";
 import { toast } from "@/components/ui/toast";
 import { useChatStore } from "@/stores/chat";
@@ -61,8 +62,11 @@ export function groupChanges(files: GitFileChange[]): {
 /** 提交/推送操作类型；空串 = 空闲。状态放 store：关闭提交弹窗后操作继续、信息卡仍能展示 loading */
 export type GitOpKind = "commit" | "commit-push" | "push";
 
-/** zen-api.ts 的 git 段暂未声明 stage / unstage（preload 已实现两个 channel、主进程已注册）：
- *  先用窄类型兜住调用，等主线程补完声明即可删掉。 */
+// POSIX、Windows 盘符和 UNC；拒绝相对路径，绝不让写操作回退到进程目录。
+function absolute(path: string) {
+  return /^(?:\/|[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(path) && !path.includes("\0");
+}
+
 export const useGitStore = defineStore("git", () => {
   const status = ref<GitStatus | null>(null);
   const branches = ref<GitBranches>({ local: [], remote: [] });
@@ -78,8 +82,6 @@ export const useGitStore = defineStore("git", () => {
   const commitPanelOpen = ref(false);
   const branchPickerOpen = ref(false);
   const feedback = ref("");
-  /** 提交/推送进行中的操作；跨组件（提交弹窗、信息卡）共享，弹窗关闭不影响操作继续执行 */
-  const opBusy = ref<GitOpKind | "">("");
   /** 贮藏列表（stash Popover 数据源）；打开浮层或操作后刷新 */
   const stashes = ref<GitStashEntry[]>([]);
   const stashesLoading = ref(false);
@@ -99,25 +101,38 @@ export const useGitStore = defineStore("git", () => {
   const selectedRepositoryPath = ref("");
   const selectedScopeKey = ref("");
   const selectionByScope = new Map<string, string>();
+  // 只记住视图选择。恢复时扫描真实仓库，重新读取状态、分支与文件差异。
+  const viewsByScope = new Map<string, {
+    repo: string;
+    tabs: string[];
+    sides: Record<string, DiffSide>;
+    active: string;
+    logRef: string;
+  }>();
   /** 扫描目录外的执行副本只属于当前会话及执行根目录，刷新不能退回共享源仓库。 */
   const additionalRepositoriesByScope = new Map<string, GitRepository[]>();
-  const mutationCount = ref(0);
-  const mutationBusy = computed(() => mutationCount.value > 0 || !!opBusy.value);
+  // 不同目录的后台提交互不阻塞；多个会话实际操作同一仓库时仍共享忙碌状态。
+  let mutationId = 0;
+  const mutations = ref<Array<{ id: number; root?: string; kind: GitOpKind | "" }>>([]);
+  const currentMutations = computed(() => mutations.value.filter(item => item.root === cwd()));
+  const mutationBusy = computed(() => currentMutations.value.length > 0);
+  const opBusy = computed(() => currentMutations.value.find(item => item.kind)?.kind ?? "");
   let discovery: { key: string; promise: Promise<void> } | null = null;
   let discoveryGeneration = 0;
   let summaryGeneration = 0;
 
-  async function runMutation<T>(action: () => Promise<T>): Promise<T> {
-    mutationCount.value += 1;
+  async function runMutation<T>(action: () => Promise<T>, kind: GitOpKind | "" = ""): Promise<T> {
+    const id = ++mutationId;
+    mutations.value.push({ id, root: cwd(), kind });
     try {
       return await action();
     } finally {
-      mutationCount.value -= 1;
+      mutations.value = mutations.value.filter(item => item.id !== id);
     }
   }
 
   function reportReadError(error: unknown, key: string, root: string) {
-    if (scopeKey.value === key && cwd() === root) {
+    if (isCurrentRepository(key, root)) {
       repositoryError.value = error instanceof Error ? error.message : String(error);
     }
   }
@@ -126,19 +141,174 @@ export const useGitStore = defineStore("git", () => {
     const chat = useChatStore();
     const localPath = useWorkspaceStore().pathOf(chat.sessionWorkspaceId);
     const root = useSessionWorktreeStore().cwd(chat.sessionId, localPath);
-    return { key: `${chat.sessionId}\0${root ?? ""}`, root };
+    return { key: `${chat.sessionWorkspaceId || "common"}\0${chat.sessionId}\0${root ?? ""}`, root };
   }
 
   const scopeKey = computed(() => directoryScope().key);
 
+  const selectedTrees = ref(new Map<string, string>());
+  const repoKey = computed(() => `${selectedScopeKey.value}\0${selectedRepositoryPath.value}`);
+  const worktreePath = computed(() => selectedTrees.value.get(repoKey.value) ?? selectedRepositoryPath.value);
+  const contextKey = computed(() => `${repoKey.value}\0${worktreePath.value}`);
+  const drafts = ref(new Map<string, string>());
+  const draft = computed({
+    get: () => drafts.value.get(contextKey.value) ?? "",
+    set: (message: string) => {
+      if (!cwd()) return;
+      if (message) drafts.value.set(contextKey.value, message);
+      else drafts.value.delete(contextKey.value);
+    },
+  });
+
   function cwd(): string | undefined {
     if (!directoryScope().root) return undefined;
-    return selectedScopeKey.value === scopeKey.value
+    return selectedScopeKey.value === scopeKey.value && absolute(worktreePath.value)
       && repositories.value.some((repo) => repo.path === selectedRepositoryPath.value)
-      ? selectedRepositoryPath.value
+      ? worktreePath.value
       : undefined;
   }
 
+  const worktrees = ref<RepoWorktree[]>([]);
+  const treesLoading = ref(false);
+  const treesError = ref("");
+  const closedTrees = ref(new Set<string>());
+  const treeKey = (path: string) => `${repoKey.value}\0${path}`;
+  const isClosed = (path: string) => closedTrees.value.has(treeKey(path));
+  let treeRequest = 0;
+  async function refreshTrees() {
+    const root = selectedRepositoryPath.value;
+    if (!cwd() || !window.vela?.git?.worktrees) return;
+    const request = ++treeRequest;
+    treesLoading.value = true;
+    treesError.value = "";
+    try {
+      const result = await window.vela.git.worktrees(root, directoryScope().root);
+      if (request !== treeRequest) return;
+      worktrees.value = result.repos[0]?.worktrees.filter(tree => absolute(tree.path)) ?? [];
+      treeCounts.value[root] = worktrees.value.length;
+      treesError.value = result.error ?? "";
+    } catch (error) {
+      if (request === treeRequest) treesError.value = String(error);
+    } finally {
+      if (request === treeRequest) treesLoading.value = false;
+    }
+  }
+
+  async function selectTree(path: string) {
+    if (!cwd() || mutationBusy.value || !absolute(path)) return;
+    if (path !== selectedRepositoryPath.value && !worktrees.value.some(t => t.path === path && t.operable)) return;
+    closedTrees.value.delete(treeKey(path));
+    if (cwd() === path) return;
+    selectedTrees.value.set(repoKey.value, path);
+    reset();
+    await Promise.all([refreshStatus(), refreshBranches(), refreshLog(), refreshStashes()]);
+  }
+
+  async function closeTree(path: string) {
+    if (mutationBusy.value || !worktrees.value.some(t => t.path === path && t.kind === "linked")) return;
+    if (cwd() === path) {
+      const fallback = worktrees.value.find(t => t.kind === "main" && t.operable);
+      if (!fallback) return;
+      void selectTree(fallback.path);
+    }
+    closedTrees.value.add(treeKey(path));
+  }
+
+  async function createTree(branchName: string) {
+    const root = cwd();
+    const key = contextKey.value;
+    const api = window.vela?.git;
+    if (!api?.createWorktree) throw new Error(i18n.global.t("worktree.createFailed"));
+    if (!root || mutationBusy.value || !branchName.trim()) return;
+    const result = await runMutation(() => api.createWorktree(root, branchName.trim()));
+    if (key !== contextKey.value) return;
+    if (!result.ok) throw new Error(result.error || i18n.global.t("worktree.createFailed"));
+    if (result.path) closedTrees.value.delete(treeKey(result.path));
+    await Promise.all([refreshTrees(), refreshBranches()]);
+  }
+
+  function canRemoveTree(tree: RepoWorktree) {
+    return tree.kind === "linked" && !tree.blockedReason && !tree.sessionId && !tree.current
+      && !tree.locked && tree.operable && tree.path !== selectedRepositoryPath.value && tree.path !== cwd();
+  }
+
+  async function removeTree(path: string) {
+    const repo = selectedRepositoryPath.value;
+    const key = contextKey.value;
+    const tree = worktrees.value.find(t => t.path === path);
+    const api = window.vela?.git;
+    if (!api?.removeWorktree) throw new Error(i18n.global.t("worktree.removeFailed"));
+    if (!cwd() || !absolute(repo) || !absolute(path) || mutationBusy.value || !tree || !canRemoveTree(tree)) return;
+    const result = await runMutation(() => api.removeWorktree(repo, path));
+    if (key !== contextKey.value) return;
+    if (!result.ok) throw new Error(result.error || i18n.global.t("worktree.removeFailed"));
+    drafts.value.delete(treeKey(path));
+    closedTrees.value.delete(treeKey(path));
+    toast.ok(i18n.global.t("worktree.removed", { branch: tree.branch }));
+    await Promise.all([refreshTrees(), refreshBranches()]);
+  }
+
+  watch(repoKey, () => {
+    treeRequest++;
+    worktrees.value = [];
+    treesError.value = "";
+    treesLoading.value = false;
+  }, { flush: "sync" });
+
+  // 仅在 Git 工作台打开或手动刷新时读取其余仓库；轮询仍只针对当前树。
+  type Summary = { dirty: number; branch: string; ahead?: number; behind?: number };
+  const summaries = ref<Record<string, Summary | null>>({});
+  const treeCounts = ref<Record<string, number>>({});
+  const summariesLoading = ref(false);
+  let overviewRequest = 0;
+  const pathForRepository = (path: string) => selectedTrees.value.get(`${scopeKey.value}\0${path}`) ?? path;
+  function recordSummary(path: string, data: GitStatus | null) {
+    summaries.value[path] = data && { dirty: data.files.length, branch: data.branch, ahead: data.ahead, behind: data.behind };
+  }
+  watch(scopeKey, () => {
+    overviewRequest++;
+    summariesLoading.value = false;
+    summaries.value = {};
+    treeCounts.value = {};
+  }, { flush: "sync" });
+
+  async function refreshSummaries(treesOnly = false) {
+    const api = window.vela?.git;
+    if (!api || !cwd()) return;
+    const request = ++overviewRequest;
+    const repos = repositories.value;
+    const paths = new Set(treesOnly ? [] : repos.map(repo => pathForRepository(repo.path)));
+    for (const tree of worktrees.value) if (tree.operable) paths.add(tree.path);
+    paths.delete(cwd()!);
+    const queue = [...paths];
+    summariesLoading.value = true;
+    const worker = async () => {
+      while (request === overviewRequest && queue.length) {
+        const path = queue.shift()!;
+        const previous = summaries.value[path];
+        const data = await api.status(path).catch(() => null);
+        if (request !== overviewRequest) return;
+        if (path !== cwd() && previous === summaries.value[path]) {
+          recordSummary(path, data && withoutNestedRepositories(data, path));
+        }
+      }
+    };
+    const counts = async () => {
+      if (treesOnly || !api.worktrees) return;
+      const others = repos.map(repo => repo.path).filter(path => path !== selectedRepositoryPath.value);
+      if (!others.length) return;
+      const result = await api.worktrees(others).catch(() => null);
+      if (request !== overviewRequest || !result) return;
+      for (const repo of result.repos) {
+        for (const tree of repo.worktrees) treeCounts.value[tree.path] = repo.worktrees.length;
+      }
+    };
+    try {
+      await Promise.all([worker(), worker(), worker(), counts()]);
+    } finally {
+      if (request === overviewRequest) summariesLoading.value = false;
+    }
+  }
   async function loadRepositoryBranches(found: GitRepository[], key: string, generation: number) {
     const zen = window.vela;
     if (!zen?.git) return;
@@ -184,7 +354,7 @@ export const useGitStore = defineStore("git", () => {
     repositoryError.value = "";
     const promise = (async () => {
       try {
-        const discovered = await zen.git.discover(root);
+        const discovered = (await zen.git.discover(root)).filter(item => absolute(item.path));
         if (!currentDiscovery()) return;
         const discoveredPaths = new Set(discovered.map(repo => repo.path));
         // 在响应到达时读取显式选择，覆盖「先点变更行、首次扫描稍后返回」的顺序。
@@ -203,6 +373,14 @@ export const useGitStore = defineStore("git", () => {
         repositoryBranches.value = {};
         void loadRepositoryBranches(found, key, ++summaryGeneration);
         if (changed && selected) {
+          const previous = viewsByScope.get(key);
+          if (previous?.repo === selected.path) {
+            diffTabs.value = previous.tabs;
+            diffSides.value = previous.sides;
+            activeDiffTab.value = previous.active;
+            logRef.value = previous.logRef;
+          }
+          viewsByScope.delete(key);
           void Promise.all([refreshStatus(), refreshBranches(), refreshLog(), refreshStashes()]);
         }
       } catch (error) {
@@ -229,9 +407,14 @@ export const useGitStore = defineStore("git", () => {
     return cwd();
   }
 
-  async function selectRepository(path: string): Promise<void> {
+  // 解析仓库和执行操作都可能跨过一次工作区切换，即使两个工作区最终指向同一仓库。
+  function isCurrentRepository(key: string, root: string) {
+    return scopeKey.value === key && cwd() === root;
+  }
+
+  async function selectRepository(path: string, restoreTree = false): Promise<void> {
     const { key, root } = directoryScope();
-    if (!root) return;
+    if (!root || !absolute(path)) return;
     if (mutationBusy.value) return;
     if (!repositories.value.some((repo) => repo.path === path)) {
       // 外部/Agent 创建的工作树不在扫描结果里：按作用域记忆，后续扫描仍能操作该副本。
@@ -241,7 +424,13 @@ export const useGitStore = defineStore("git", () => {
       additionalRepositoriesByScope.set(key, [...known.filter(item => item.path !== path), repo]);
       repositories.value = [...repositories.value, repo];
     }
-    if (selectedRepositoryPath.value === path && selectedScopeKey.value === key) return;
+    // 会话变更等外部调用明确指定绝对路径；仅工作台选仓时恢复上次查看的树。
+    if (selectedRepositoryPath.value === path && selectedScopeKey.value === key) {
+      if (!restoreTree) await selectTree(path);
+      return;
+    }
+    if (!restoreTree) selectedTrees.value.delete(`${key}\0${path}`);
+    repositoryError.value = "";
     selectedRepositoryPath.value = path;
     selectedScopeKey.value = key;
     selectionByScope.set(key, path);
@@ -301,7 +490,8 @@ export const useGitStore = defineStore("git", () => {
   function applyStatus(next: GitStatus | null) {
     const root = cwd();
     status.value = next && root ? withoutNestedRepositories(next, root) : next;
-    if (next && selectedRepositoryPath.value) {
+    if (root) recordSummary(root, status.value);
+    if (next && root === selectedRepositoryPath.value) {
       repositoryBranches.value = {
         ...repositoryBranches.value,
         [selectedRepositoryPath.value]: next.branch,
@@ -325,30 +515,39 @@ export const useGitStore = defineStore("git", () => {
         void selectFile(fallback);
       }
     }
+    if (!fixedView && valid.has(activeDiffTab.value) && !selectedPath.value) {
+      void selectFile(activeDiffTab.value);
+    }
     void useChatStore().refreshGit();
   }
 
+  let statusRequest = 0;
+  let branchRequest = 0;
+  let stashRequest = 0;
+  let diffRequest = 0;
   async function refreshStatus() {
     const zen = window.vela;
+    const key = scopeKey.value;
+    const request = ++statusRequest;
     const root = await resolvedCwd();
+    if (request !== statusRequest || key !== scopeKey.value) return;
     if (!zen?.git || !root) {
       applyStatus(null);
       return;
     }
-    const key = scopeKey.value;
     loading.value = true;
     try {
       const next = await zen.git.status(root);
-      if (scopeKey.value === key && cwd() === root) {
+      if (request === statusRequest && isCurrentRepository(key, root)) {
         repositoryError.value = "";
         applyStatus(next);
       }
     } catch (error) {
-      if (scopeKey.value === key && cwd() === root) {
+      if (request === statusRequest && isCurrentRepository(key, root)) {
         repositoryError.value = error instanceof Error ? error.message : String(error);
       }
     } finally {
-      if (scopeKey.value === key && cwd() === root) loading.value = false;
+      if (request === statusRequest && isCurrentRepository(key, root)) loading.value = false;
     }
   }
 
@@ -363,14 +562,15 @@ export const useGitStore = defineStore("git", () => {
   async function pollStatus() {
     const zen = window.vela;
     const root = cwd();
-    if (!zen?.git || !root || pollInFlight) {
+    if (!zen?.git || !root || loading.value || pollInFlight) {
       return;
     }
     pollInFlight = true;
     const key = scopeKey.value;
+    const request = ++statusRequest;
     try {
       const next = await zen.git.status(root);
-      if (scopeKey.value !== key || cwd() !== root) return;
+      if (request !== statusRequest || !isCurrentRepository(key, root)) return;
       const scoped = next ? withoutNestedRepositories(next, root) : null;
       if (JSON.stringify(scoped) === JSON.stringify(status.value)) {
         return;
@@ -447,46 +647,63 @@ export const useGitStore = defineStore("git", () => {
 
   async function refreshBranches() {
     const zen = window.vela;
+    const key = scopeKey.value;
+    const request = ++branchRequest;
     const root = await resolvedCwd();
+    if (request !== branchRequest || key !== scopeKey.value) return;
     if (!zen?.git || !root) {
       branches.value = { local: [], remote: [] };
       pullRequest.value = null;
       return;
     }
-    const key = scopeKey.value;
     branchesLoading.value = true;
     try {
       const [nextBranches, nextPr] = await Promise.all([zen.git.branches(root), zen.git.pr(root)]);
-      if (scopeKey.value === key && cwd() === root) {
+      if (request === branchRequest && isCurrentRepository(key, root)) {
         branches.value = nextBranches;
         pullRequest.value = nextPr;
       }
     } catch (error) {
-      reportReadError(error, key, root);
+      if (request === branchRequest) reportReadError(error, key, root);
     } finally {
-      if (scopeKey.value === key && cwd() === root) branchesLoading.value = false;
+      if (request === branchRequest && isCurrentRepository(key, root)) branchesLoading.value = false;
     }
   }
 
   /** 图谱分支筛选："" = 全部分支（--all），否则按指定 ref 取历史 */
   const logRef = ref("");
-  /** 提交历史（图谱视图数据源） */
-  async function refreshLog() {
+  const hasMoreLog = ref(false);
+  const logError = ref("");
+  let logRequest = 0;
+  let logSkip = 0;
+  function refreshLog() { return readLog(0); }
+  function loadMoreLog() {
+    if (hasMoreLog.value && !logLoading.value) return readLog(logSkip);
+  }
+
+  async function readLog(skip: number) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
-      log.value = [];
-      return;
-    }
     const key = scopeKey.value;
+    const root = cwd();
+    if (!zen?.git || !root) return;
+    const request = ++logRequest;
+    const current = () => request === logRequest && isCurrentRepository(key, root);
+    const range = logRef.value || undefined;
     logLoading.value = true;
+    logError.value = "";
     try {
-      const next = await zen.git.log(root, logRef.value || undefined);
-      if (scopeKey.value === key && cwd() === root) log.value = next;
+      const page = skip ? await zen.git.log(root, range, skip) : await zen.git.log(root, range);
+      if (!current()) return;
+      // 新提交可能移动分页边界，按实际请求偏移翻页，按 hash 去重。
+      const previous = skip ? log.value : [];
+      const seen = new Set(previous.map(entry => entry.hash));
+      log.value = [...previous, ...page.filter(entry => !seen.has(entry.hash))];
+      logSkip = skip + page.length;
+      hasMoreLog.value = page.length === 200 && log.value.length > previous.length;
     } catch (error) {
-      reportReadError(error, key, root);
+      if (current()) logError.value = String(error);
     } finally {
-      if (scopeKey.value === key && cwd() === root) logLoading.value = false;
+      if (current()) logLoading.value = false;
     }
   }
 
@@ -496,6 +713,8 @@ export const useGitStore = defineStore("git", () => {
       return;
     }
     logRef.value = ref;
+    log.value = [];
+    hasMoreLog.value = false;
     await refreshLog();
   }
 
@@ -516,7 +735,10 @@ export const useGitStore = defineStore("git", () => {
 
   async function selectFile(path: string, side?: DiffSide) {
     const zen = window.vela;
-    const root = await resolvedCwd();
+    const key = scopeKey.value;
+    const request = ++diffRequest;
+    const root = cwd();
+    diff.value = "";
     const target = side ?? diffSides.value[path] ?? inferDiffSide(path);
     selectedPath.value = path;
     diffSide.value = target;
@@ -524,27 +746,22 @@ export const useGitStore = defineStore("git", () => {
       diff.value = "";
       return;
     }
-    const key = scopeKey.value;
     diffLoading.value = true;
     try {
       const change = files.value.find((item) => item.path === path);
       if (change?.untracked && target === "unstaged") {
         const content = await zen.workspace.readFile(root, path);
-        if (scopeKey.value === key && cwd() === root && selectedPath.value === path) {
+        if (request === diffRequest && isCurrentRepository(key, root) && selectedPath.value === path) {
           diff.value = content ? toAddedDiff(path, content.content) : `Binary files ${path} differ`;
         }
         return;
       }
-      let raw = await zen.git.diff(root, path, target === "staged");
-      if (!raw) {
-        // 选中侧没有差异（如仅暂存文件点了「更改」），回落到另一侧
-        raw = await zen.git.diff(root, path, target !== "staged");
-      }
-      if (scopeKey.value === key && cwd() === root && selectedPath.value === path) diff.value = raw ?? "";
+      const raw = await zen.git.diff(root, path, target === "staged");
+      if (request === diffRequest && isCurrentRepository(key, root) && selectedPath.value === path) diff.value = raw ?? "";
     } catch (error) {
-      reportReadError(error, key, root);
+      if (request === diffRequest) reportReadError(error, key, root);
     } finally {
-      if (scopeKey.value === key && cwd() === root && selectedPath.value === path) diffLoading.value = false;
+      if (request === diffRequest && isCurrentRepository(key, root) && selectedPath.value === path) diffLoading.value = false;
     }
   }
 
@@ -592,17 +809,18 @@ export const useGitStore = defineStore("git", () => {
 
   async function checkout(name: string) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.checkout(root, name));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       branchPickerOpen.value = false;
       feedback.value = i18n.global.t("app.git.switchedTo", { name });
       toast.ok(i18n.global.t("app.git.switchedTo", { name }));
-      await Promise.all([refreshStatus(), refreshBranches()]);
+      await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     } else {
       feedback.value = result.error ?? i18n.global.t("app.git.switchFailed");
       toast.err(result.error ?? i18n.global.t("app.git.switchFailed"));
@@ -612,19 +830,20 @@ export const useGitStore = defineStore("git", () => {
 
   async function createBranch(name: string, base?: string) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.createBranch(root, name, base));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       branchPickerOpen.value = false;
       feedback.value = base
         ? i18n.global.t("shell.createdBranchFrom", { from: base, name })
         : i18n.global.t("app.git.createdAndSwitched", { name });
       toast.ok(feedback.value);
-      await Promise.all([refreshStatus(), refreshBranches()]);
+      await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     } else {
       feedback.value = result.error ?? i18n.global.t("app.git.createBranchFailed");
       toast.err(result.error ?? i18n.global.t("app.git.createBranchFailed"));
@@ -638,27 +857,22 @@ export const useGitStore = defineStore("git", () => {
     options: { push?: boolean; includeUnstaged?: boolean } = {},
   ) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     if (!filesToCommit.length) {
       return { ok: false, error: i18n.global.t("panels.noChanges") };
     }
-    opBusy.value = options.push ? "commit-push" : "commit";
-    let result: Awaited<ReturnType<typeof zen.git.commit>>;
-    try {
-      result = await runMutation(() => zen.git.commit(root, message, filesToCommit, {
-        push: options.push,
-        includeUnstaged: options.includeUnstaged ?? true,
-        // 空 message 一律允许后端自动生成（AI + 兜底），避免「提交信息不能为空」
-        autoMessage: true,
-        model: completionModel(),
-      }));
-    } finally {
-      opBusy.value = "";
-    }
-    if (cwd() !== root) return result;
+    const result = await runMutation(() => zen.git.commit(root, message, filesToCommit, {
+      push: options.push,
+      includeUnstaged: options.includeUnstaged ?? true,
+      // 空 message 一律允许后端自动生成（AI + 兜底），避免「提交信息不能为空」
+      autoMessage: true,
+      model: completionModel(),
+    }), options.push ? "commit-push" : "commit");
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       const base = options.push && !result.pushError
         ? i18n.global.t("app.git.committedAndPushed")
@@ -671,7 +885,7 @@ export const useGitStore = defineStore("git", () => {
         feedback.value += ` · ${i18n.global.t("app.git.pushFailed")}: ${result.pushError}`;
         toast.err(feedback.value);
       } else toast.ok(feedback.value);
-      await Promise.all([refreshStatus(), refreshBranches()]);
+      await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     } else {
       feedback.value = result.error ?? i18n.global.t("app.git.commitFailed");
       toast.err(result.error ?? i18n.global.t("app.git.commitFailed"));
@@ -682,36 +896,37 @@ export const useGitStore = defineStore("git", () => {
   /** 暂存（git add）：单文件行内 / 整组 / 冲突文件标记为已解决共用 */
   async function stage(paths: string[]) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     if (!paths.length) {
       return { ok: false, error: i18n.global.t("git-panel.gitPanel.nothingToStage") };
     }
     const result = await runMutation(() => zen.git.stage(root, paths));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (!result.ok) {
       toast.err(result.error ?? i18n.global.t("git-panel.gitPanel.stageFailed"));
     }
     // 暂存可能同时改变冲突状态：无论成功失败都刷新一次，失败时状态回到真实值
     await refreshStatus();
-    if (result.ok) await refreshLog();
     return result;
   }
 
   /** 取消暂存（git reset）：保留工作区改动 */
   async function unstage(paths: string[]) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     if (!paths.length) {
       return { ok: false, error: i18n.global.t("git-panel.gitPanel.nothingToUnstage") };
     }
     const result = await runMutation(() => zen.git.unstage(root, paths));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (!result.ok) {
       toast.err(result.error ?? i18n.global.t("git-panel.gitPanel.unstageFailed"));
     }
@@ -735,12 +950,14 @@ export const useGitStore = defineStore("git", () => {
   }
 
   /** AI 生成提交信息：失败返回空串，交由调用方保留原输入 */
-  async function generateMessage(): Promise<string> {
+  async function generateMessage(input?: string): Promise<string> {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) return "";
+    const key = scopeKey.value;
+    const root = cwd();
+    if (!stagedFiles.value.length || !zen?.git || !root || !isCurrentRepository(key, root)) return "";
     try {
-      return (await runMutation(() => zen.git.aiMessage(root, completionModel()))) ?? "";
+      const result = await zen.git.aiMessage(root, completionModel(), input);
+      return isCurrentRepository(key, root) ? result ?? "" : "";
     } catch {
       return "";
     }
@@ -749,27 +966,27 @@ export const useGitStore = defineStore("git", () => {
   /** 提交已暂存内容（VS Code 语义：不自动 add 工作区改动；暂存区为空直接失败） */
   async function commitStaged(message: string, options: { push?: boolean } = {}) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
+    }
+    if (!message.trim() || conflictFiles.value.length) {
+      return { ok: false, error: i18n.global.t("git-panel.gitPanel.messageRequired") };
     }
     const paths = stagedFiles.value.map((change) => change.path);
     if (!paths.length) {
       return { ok: false, error: i18n.global.t("git-panel.gitPanel.nothingStagedHint") };
     }
-    opBusy.value = options.push ? "commit-push" : "commit";
-    let result: Awaited<ReturnType<typeof zen.git.commit>>;
-    try {
-      result = await runMutation(() => zen.git.commit(root, message, paths, {
-        stagedOnly: true,
-        push: options.push,
-        autoMessage: true,
-        model: completionModel(),
-      }));
-    } finally {
-      opBusy.value = "";
-    }
-    if (cwd() !== root) return result;
+    const draftKey = contextKey.value;
+    const submitted = draft.value;
+    const result = await runMutation(() => zen.git.commit(root, message, paths, {
+      stagedOnly: true,
+      push: options.push === true,
+      autoMessage: false,
+    }), options.push ? "commit-push" : "commit");
+    if (result.ok && drafts.value.get(draftKey) === submitted) drafts.value.delete(draftKey);
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       const base = options.push && !result.pushError
         ? i18n.global.t("app.git.committedAndPushed")
@@ -792,24 +1009,19 @@ export const useGitStore = defineStore("git", () => {
   /** 分批提交：按变更内容自动分组，每批独立 commit；返回批次清单供 UI 反馈 */
   async function commitBatched(paths: string[], options: { push?: boolean } = {}) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, batches: [], error: i18n.global.t("app.git.noWorkDir") };
     }
     if (!paths.length) {
       return { ok: false, batches: [], error: i18n.global.t("panels.noChanges") };
     }
-    opBusy.value = options.push ? "commit-push" : "commit";
-    let result: Awaited<ReturnType<typeof zen.git.commitBatched>>;
-    try {
-      result = await runMutation(() => zen.git.commitBatched(root, paths, {
-        push: options.push,
-        model: completionModel(),
-      }));
-    } finally {
-      opBusy.value = "";
-    }
-    if (cwd() !== root) return result;
+    const result = await runMutation(() => zen.git.commitBatched(root, paths, {
+      push: options.push,
+      model: completionModel(),
+    }), options.push ? "commit-push" : "commit");
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       const hashes = result.batches.map((batch) => batch.hash).join(" ");
       const base = options.push
@@ -830,28 +1042,23 @@ export const useGitStore = defineStore("git", () => {
     if (!result.ok) {
       toast.err(result.error ?? i18n.global.t("app.git.batchedFailed"));
     }
-    await Promise.all([refreshStatus(), refreshBranches()]);
+    await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     return result;
   }
 
   async function push() {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
-    opBusy.value = "push";
-    let result: Awaited<ReturnType<typeof zen.git.push>>;
-    try {
-      result = await runMutation(() => zen.git.push(root));
-    } finally {
-      opBusy.value = "";
-    }
-    if (cwd() !== root) return result;
+    const result = await runMutation(() => zen.git.push(root), "push");
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       feedback.value = i18n.global.t("app.git.pushed");
       toast.ok(i18n.global.t("app.git.pushed"));
-      await Promise.all([refreshStatus(), refreshBranches()]);
+      await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     } else {
       feedback.value = result.error ?? i18n.global.t("app.git.pushFailed");
       toast.err(result.error ?? i18n.global.t("app.git.pushFailed"));
@@ -876,63 +1083,67 @@ export const useGitStore = defineStore("git", () => {
   /** 刷新远端状态（fetch）：不合并，仅更新 ahead/behind 与远端分支 */
   async function fetchRemote() {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.fetch(root));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     reportSyncResult(result, {
       ok: i18n.global.t("app.git.fetched"),
       failed: i18n.global.t("app.git.fetchFailed"),
     });
-    await Promise.all([refreshStatus(), refreshBranches()]);
+    await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     return result;
   }
 
   /** 拉取并合并上游（无上游时后端给清晰报错；冲突时返回冲突文件列表） */
   async function pull() {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.pull(root));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     reportSyncResult(result, {
       ok: i18n.global.t("app.git.pulled"),
       failed: i18n.global.t("app.git.pullFailed"),
     });
-    await Promise.all([refreshStatus(), refreshBranches()]);
+    await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     return result;
   }
 
   /** 合并指定分支：冲突时不自动提交，变更面板引导解决 */
   async function merge(branch: string) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.merge(root, branch));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     reportSyncResult(result, {
       ok: i18n.global.t("app.git.merged"),
       failed: i18n.global.t("app.git.mergeFailed"),
     });
-    await Promise.all([refreshStatus(), refreshBranches()]);
+    await Promise.all([refreshStatus(), refreshBranches(), refreshLog()]);
     return result;
   }
 
   /** 中止进行中的合并 */
   async function mergeAbort() {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.mergeAbort(root));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       feedback.value = i18n.global.t("app.git.mergeAborted");
       toast.ok(i18n.global.t("app.git.mergeAborted"));
@@ -948,12 +1159,13 @@ export const useGitStore = defineStore("git", () => {
    *  结果清单交给调用方展示，失败原因在这里统一提示 */
   async function cleanupBranches() {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, deleted: [], skipped: [], error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.cleanupBranches(root, true));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (!result.ok) {
       toast.err(result.error ?? i18n.global.t("shell.cleanupFailed"));
     }
@@ -964,12 +1176,13 @@ export const useGitStore = defineStore("git", () => {
   /** 撤回工作区改动：单文件（传 paths）或全部（不传）；不可恢复，调用方需先二次确认 */
   async function discard(paths?: string[]) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.discard(root, paths));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       feedback.value = paths?.length
         ? i18n.global.t("app.git.discardedFiles", { n: paths.length })
@@ -986,32 +1199,35 @@ export const useGitStore = defineStore("git", () => {
   /** 刷新贮藏列表（打开 Popover / 贮藏操作后调用） */
   async function refreshStashes() {
     const zen = window.vela;
-    const root = await resolvedCwd();
+    const key = scopeKey.value;
+    const request = ++stashRequest;
+    const root = cwd();
+    if (request !== stashRequest || key !== scopeKey.value) return;
     if (!zen?.git || !root) {
       stashes.value = [];
       return;
     }
-    const key = scopeKey.value;
     stashesLoading.value = true;
     try {
       const next = await zen.git.stashList(root);
-      if (scopeKey.value === key && cwd() === root) stashes.value = next;
+      if (request === stashRequest && isCurrentRepository(key, root)) stashes.value = next;
     } catch (error) {
-      reportReadError(error, key, root);
+      if (request === stashRequest) reportReadError(error, key, root);
     } finally {
-      if (scopeKey.value === key && cwd() === root) stashesLoading.value = false;
+      if (request === stashRequest && isCurrentRepository(key, root)) stashesLoading.value = false;
     }
   }
 
   /** 贮藏当前变更（-u 含未跟踪文件；message 可选） */
   async function stashPush(message?: string) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.stashPush(root, message));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       feedback.value = i18n.global.t("app.git.stashed");
       toast.ok(i18n.global.t("app.git.stashed"));
@@ -1026,12 +1242,13 @@ export const useGitStore = defineStore("git", () => {
   /** 应用贮藏：apply 保留条目，pop 应用成功后删除 */
   async function stashApply(index: number, mode: "apply" | "pop" = "apply") {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.stashApply(root, index, mode));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     reportSyncResult(result, {
       ok: mode === "pop" ? i18n.global.t("app.git.stashPopped") : i18n.global.t("app.git.stashApplied"),
       failed: i18n.global.t("app.git.stashApplyFailed"),
@@ -1043,12 +1260,13 @@ export const useGitStore = defineStore("git", () => {
   /** 删除指定贮藏 */
   async function stashDrop(index: number) {
     const zen = window.vela;
-    const root = await resolvedCwd();
-    if (!zen?.git || !root) {
+    const key = scopeKey.value;
+    const root = cwd();
+    if (mutationBusy.value || !zen?.git || !root || !isCurrentRepository(key, root)) {
       return { ok: false, error: i18n.global.t("app.git.noWorkDir") };
     }
     const result = await runMutation(() => zen.git.stashDrop(root, index));
-    if (cwd() !== root) return result;
+    if (!isCurrentRepository(key, root)) return result;
     if (result.ok) {
       feedback.value = i18n.global.t("app.git.stashDropped");
       toast.ok(i18n.global.t("app.git.stashDropped"));
@@ -1061,6 +1279,14 @@ export const useGitStore = defineStore("git", () => {
   }
 
   function reset() {
+    statusRequest++;
+    branchRequest++;
+    stashRequest++;
+    diffRequest++;
+    logRequest++;
+    hasMoreLog.value = false;
+    logError.value = "";
+    logSkip = 0;
     status.value = null;
     loading.value = false;
     branches.value = { local: [], remote: [] };
@@ -1084,6 +1310,15 @@ export const useGitStore = defineStore("git", () => {
   }
 
   watch(scopeKey, () => {
+    if (selectedScopeKey.value && selectedRepositoryPath.value) {
+      viewsByScope.set(selectedScopeKey.value, {
+        repo: selectedRepositoryPath.value,
+        tabs: [...diffTabs.value],
+        sides: { ...diffSides.value },
+        active: activeDiffTab.value,
+        logRef: logRef.value,
+      });
+    }
     discoveryGeneration++;
     discovery = null;
     repositories.value = [];
@@ -1114,6 +1349,11 @@ export const useGitStore = defineStore("git", () => {
   }
 
   return {
+    draft, drafts, contextKey, repoKey, selectedTrees, closedTrees, isClosed,
+    worktrees, refreshTrees, treesLoading, treesError, selectTree, closeTree, createTree, removeTree, canRemoveTree,
+    summaries, treeCounts, refreshSummaries, summariesLoading, pathForRepository,
+    workspacePath: computed(() => directoryScope().root),
+    hasMoreLog, loadMoreLog, logError,
     status,
     repositories,
     repositoriesLoading,

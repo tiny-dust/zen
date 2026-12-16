@@ -1,11 +1,15 @@
-import { stat } from "node:fs/promises";
-import { basename, isAbsolute, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, realpath, stat } from "node:fs/promises";
+import { basename, join, relative, resolve, sep } from "node:path";
 
 import type { RepoWorktree, WorktreeListResult, WorktreeRemoveResult } from "@vela/shared";
 
 import { git } from "./git-exec";
-import { describeGitError } from "./git-remote";
-import { findSessionIdByWorktreePath, removeSessionWorktree } from "./session-worktree";
+import { requireGitPath } from "./git-ipc-mutation";
+import { describeGitError, isSafeRefName } from "./git-remote";
+import { findSessionIdByWorktreePath } from "./session-worktree";
+import { canonical, inside } from "./workspace-repository-state";
+import { zenWorktreesRoot } from "./zen-dir";
 
 interface ParsedWorktree {
   path: string;
@@ -22,7 +26,7 @@ interface ParsedWorktree {
  * `git worktree list --porcelain -z`：字段之间用 \0 分隔，块之间多一个 \0。
  * 路径可能含空格/换行，不能按行切。
  */
-function parseWorktreeListPorcelain(output: string): ParsedWorktree[] {
+export function parseWorktreeListPorcelain(output: string): ParsedWorktree[] {
   const blocks: ParsedWorktree[] = [];
   let current: ParsedWorktree | null = null;
   for (const token of output.split("\0")) {
@@ -153,83 +157,70 @@ export async function listRepoWorktrees(
   }
 }
 
-/**
- * 删除一个链接工作树：永不加 --force，不顺带删分支。
- * 只接受该仓库 Git 当前登记的路径，防止渲染层伪造路径删任意目录。
- */
+/** 面板新建工作树不绑定会话，不从分支名或渲染层参数拼接目录。 */
+export async function createWorktree(
+  repoPath: string,
+  name: string,
+): Promise<{ ok: boolean; path?: string; error?: string }> {
+  try {
+    const repo = requireGitPath(repoPath);
+    const branch = typeof name === "string" ? name.trim() : "";
+    if (!isSafeRefName(branch) || branch.includes("@{")) return { ok: false, error: "分支名不合法" };
+    await git(repo, ["check-ref-format", "--branch", branch]);
+    const head = (await git(repo, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+    const root = zenWorktreesRoot();
+    const repoRoot = (await git(repo, ["rev-parse", "--show-toplevel"])).trimEnd();
+    if (inside(repoRoot, await canonical(root))) return { ok: false, error: "工作树目录不能位于当前仓库内" };
+    await mkdir(root, { recursive: true });
+    if (!(await lstat(root)).isDirectory()) return { ok: false, error: "工作树根目录不合法" };
+    const path = join(await realpath(root), `panel-${randomUUID()}`);
+    await git(repo, ["worktree", "add", "-b", branch, path, head]);
+    return { ok: true, path };
+  } catch (error) {
+    return { ok: false, error: describeGitError(error, "创建工作树失败") };
+  }
+}
+
+/** 只移除当前仓库登记的单个链接工作树，不强制删除、不删分支。 */
 export async function removeWorktree(
   repoPath: string,
   worktreePath: string,
 ): Promise<WorktreeRemoveResult> {
-  const repo = repoPath?.trim();
-  const target = worktreePath?.trim();
-  if (!repo || !target) {
-    return { ok: false, error: "仓库路径与工作树路径不能为空" };
-  }
-  if (!isAbsolute(repo) || !isAbsolute(target)) {
-    return { ok: false, error: "仓库路径与工作树路径必须是绝对路径" };
-  }
-
-  let entries: ParsedWorktree[];
   try {
-    entries = await readWorktrees(repo);
-  } catch (error) {
-    return { ok: false, error: describeGitError(error, "读取工作树列表失败") };
-  }
-  const targetPath = resolve(target);
-  const index = entries.findIndex((entry) => resolve(entry.path) === targetPath);
-  const entry = index >= 0 ? entries[index]! : null;
-  if (!entry) {
-    return { ok: false, error: "该目录不是这个仓库登记的工作树" };
-  }
-  if (index === 0 || entry.bare) {
-    return { ok: false, error: "主工作树不能删除" };
-  }
-  if (entry.locked) {
-    return {
-      ok: false,
-      error: entry.lockReason ? `该工作树已锁定（${entry.lockReason}）` : "该工作树已锁定",
-    };
-  }
+    const label = "仓库路径与工作树路径";
+    const repo = requireGitPath(repoPath, label);
+    const target = requireGitPath(worktreePath, label);
+    const entries = await readWorktrees(repo);
+    const index = entries.findIndex((entry) => resolve(entry.path) === target);
+    const entry = entries[index];
+    if (!entry) return { ok: false, error: "该目录不是这个仓库登记的工作树" };
+    const blocked = blockedReasonOf(entry, index, false);
+    if (blocked || entry.bare) return { ok: false, error: blocked || "主工作树不能删除" };
 
-  const repoRoot = resolve(entries[0]!.path);
-  if (!(await stat(targetPath).catch(() => null))?.isDirectory()) {
-    try {
-      // 目录已丢失：只清理 Git 登记。prune 清理该仓库全部可清理项，分支与提交保留
-      await git(repoRoot, ["worktree", "prune"]);
-      const remaining = await readWorktrees(repoRoot).catch(() => []);
-      if (remaining.some((item) => resolve(item.path) === targetPath)) {
-        return { ok: false, error: "Git 未能清理该工作树登记，请检查仓库状态" };
+    // 会话绑定及自动、多仓副本须通过对应的会话流程回迁并解除绑定。
+    const managed = await canonical(zenWorktreesRoot());
+    const container = relative(managed, target).split(sep)[0] ?? "";
+    if (findSessionIdByWorktreePath(target) || (inside(managed, target) && /^(automatic-|multi-)/.test(container))) {
+      return { ok: false, error: "工作树由会话管理，请先在对应会话中处理" };
+    }
+
+    const info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (info) {
+      if (!info.isDirectory() || entry.prunable || await realpath(target) !== target) {
+        return { ok: false, error: "工作树目录与 Git 登记不符，请先检查" };
       }
-      return { ok: true, pruned: true };
-    } catch (error) {
-      return { ok: false, error: describeGitError(error, "清理工作树登记失败") };
+      const changes = await git(target, ["status", "--porcelain", "--untracked-files=all", "--ignored"]);
+      if (changes.trim()) return { ok: false, error: "工作树内仍有修改、未跟踪或忽略的文件，请先处理后再移除" };
+    } else if (!entry.prunable) {
+      return { ok: false, error: "Git 未确认该工作树登记可清理，请检查仓库状态" };
     }
-  }
 
-  try {
-    const changes = await git(targetPath, ["status", "--porcelain", "--untracked-files=all", "--ignored"]);
-    if (changes.trim()) {
-      return { ok: false, error: "工作树内仍有修改、未跟踪或忽略的文件，请先处理后再移除" };
-    }
-  } catch (error) {
-    return { ok: false, error: describeGitError(error, "检查工作树状态失败") };
-  }
-
-  // Zen 管理的绑定走现有移除逻辑：保留它对路径与绑定的校验，并清理 session_worktrees 记录
-  const sessionId = findSessionIdByWorktreePath(targetPath);
-  if (sessionId) {
-    try {
-      await removeSessionWorktree(sessionId);
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: describeGitError(error, "移除会话工作树失败") };
-    }
-  }
-
-  try {
-    await git(repoRoot, ["worktree", "remove", targetPath]);
-    return { ok: true };
+    // 目录已丢失时也只删除目标登记；不能用会波及同仓其他工作树的 prune。
+    await git(resolve(entries[0]!.path), ["worktree", "remove", target]);
+    return info ? { ok: true } : { ok: true, pruned: true };
   } catch (error) {
     return { ok: false, error: describeGitError(error, "移除工作树失败") };
   }

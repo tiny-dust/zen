@@ -211,7 +211,7 @@ const summary = computed(() => {
 }
 
 .group-chip[data-status="done"] .group-dot {
-  background: var(--color-ok, #3d9a6a);
+  background: var(--color-ok);
 }
 
 .group-chip[data-status="running"] .group-dot {

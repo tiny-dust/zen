@@ -18,7 +18,7 @@ import { useWorkbenchPageStore } from "@/stores/workbench-page";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 /**
- * 顶栏左段「系统信息」：
+ * 顶栏左段「系统信息」（对齐 nomi 的 fleet indicator）：
  * 触发器常显在跑数量，浮层列出进行中的会话，底部跳 Agent 看板。
  */
 const { t } = useI18n();
@@ -57,7 +57,7 @@ const label = computed(() =>
         :title="label"
       >
         <Activity class="size-3.5 flex-none" aria-hidden="true" />
-        <span v-if="running.length">{{ running.length }}</span>
+        <span class="max-w-[190px] truncate">{{ label }}</span>
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" class="w-[288px] p-2">

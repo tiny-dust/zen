@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
+  annotationHitScript,
   ELEMENT_PICK_SCRIPT,
   ELEMENT_PICK_TEARDOWN,
   formatConsoleForPrompt,
@@ -15,8 +16,12 @@ import { zenCacheRoot } from "../zen-dir";
 
 import type {
   BrowserActionResult,
+  BrowserAnnotationFrame,
+  BrowserAnnotationHit,
+  BrowserAnnotationScroll,
   BrowserConsoleEntry,
   BrowserEvalResult,
+  BrowserElementRef,
   BrowserExtractResult,
   BrowserNetworkEntry,
   BrowserPerformanceMetrics,
@@ -26,6 +31,8 @@ import type {
 
 import { canCaptureSurface, delay, screenshotFailureMessage, withTimeout } from "./browser-utils";
 import { BrowserCdpClient } from "./browser-cdp";
+
+const PICK_WORLD = 1002;
 
 function screenshotDir(): string {
   // 临时截图一律进用户域 ~/.zen/cache/screenshots，不写入应用包/userData
@@ -309,40 +316,108 @@ export class BrowserContentApi extends BrowserCdpClient {
     }
   }
 
+  private matchesAnnotationPage(input: { pageId: string; url: string }): boolean {
+    const wc = this.view?.webContents;
+    return !!wc && !wc.isDestroyed() && String(wc.id) === input.pageId && wc.getURL() === input.url;
+  }
+
+  /** 原生视图隐藏时借用离屏合成器，批注帧只在内存中交给宿主。 */
+  async annotationFrame(input?: BrowserAnnotationScroll): Promise<BrowserAnnotationFrame> {
+    const wc = this.requireWebContents();
+    const page = { pageId: String(wc.id), url: wc.getURL() };
+    if (input && !this.matchesAnnotationPage(input)) throw new Error("标注页面已切换");
+    const delta = input?.scrollY ?? 0;
+    if (!Number.isFinite(delta)) throw new Error("无效的滚动距离");
+    return this.withAgentSurface(async () => {
+      await this.waitForPaintingSurface(wc);
+      if (!this.matchesAnnotationPage(page)) throw new Error("标注页面已切换");
+      const code = `(() => {
+        if (${delta}) {
+          if (window.__velaAnnotationFrame?.url !== location.href) return null;
+          window.scrollBy({top: ${delta}, behavior: 'instant'});
+        }
+        return window.__velaAnnotationFrame = {
+          url: location.href, scrollX, scrollY, viewportWidth: innerWidth, viewportHeight: innerHeight
+        };
+      })()`;
+      const metrics = await withTimeout(wc.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code }]), 3000, "读取标注视口");
+      if (!metrics?.viewportHeight || !metrics.viewportWidth) throw new Error("标注视口不可用");
+      // 给合成器一次呈现滚动结果的机会，隐藏页面的 requestAnimationFrame 可能暂停。
+      if (delta) await delay(32);
+      const png = await this.capturePagePng().catch(() => this.capturePngViaCdp());
+      if (!png || !this.matchesAnnotationPage(page)) throw new Error("未能获取当前标注页面");
+      return { ...page, image: "data:image/png;base64," + png.toString("base64"),
+        scrollY: metrics.scrollY, viewportWidth: metrics.viewportWidth, viewportHeight: metrics.viewportHeight };
+    });
+  }
+
+  async annotationHit(input: BrowserAnnotationHit): Promise<BrowserElementRef | null> {
+    if (!input || !this.matchesAnnotationPage(input) || typeof input.preview !== "boolean") return null;
+    const code = annotationHitScript(input.x, input.y, input.preview);
+    if (code === "null") return null;
+    const wc = this.requireWebContents();
+    const ref = await withTimeout(wc.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code }]), 3000, "定位标注元素");
+    return this.matchesAnnotationPage(input) ? ref : null;
+  }
+
+  private pickGeneration = 0;
+  private pickInstalling = false;
+
+  cancelPendingPick(): void {
+    if (this.pickInstalling || this.state.picking) void this.stopElementPick();
+  }
+
   async startElementPick(): Promise<{ ok: boolean; error?: string }> {
+    const generation = ++this.pickGeneration;
+    this.pickInstalling = true;
     try {
       await this.ensureRunning();
       const wc = this.requireWebContents();
-      const attached = await this.ensureDebugger(3000);
-      await withTimeout(wc.executeJavaScript(ELEMENT_PICK_SCRIPT, true), 4000, "启动标注");
+      if (generation !== this.pickGeneration) return { ok: false };
+      // 安装与等待拆开。调用方可以立即更新工具栏，网页主世界无法调用回调或伪造拾取结果。
+      const install = `(() => {
+        ${ELEMENT_PICK_TEARDOWN};
+        window.__velaTrustedPick = true;
+        window.__velaPickResult = new Promise(resolve => { window.velaElementPicked = resolve; });
+        return ${ELEMENT_PICK_SCRIPT};
+      })()`;
+      await withTimeout(wc.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: install }]), 4000, "启动标注");
+      if (generation !== this.pickGeneration || wc !== this.view?.webContents) return { ok: false };
       this.setStatus({ picking: true });
-      if (!attached) {
-        return { ok: true };
-      }
-      try {
-        await this.sendDebugger("Runtime.addBinding", { name: "zenElementPicked" }, 2000);
-      } catch {
-        // binding optional
-      }
+      const cancel = () => { if (generation === this.pickGeneration) void this.stopElementPick(); };
+      const navigation = ({ isMainFrame }: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+        if (isMainFrame) cancel();
+      };
+      wc.on("did-start-navigation", navigation);
+      const result = wc.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: "window.__velaPickResult" }]);
+      void result.then((payload: unknown) => {
+        if (generation !== this.pickGeneration || wc !== this.view?.webContents) return;
+        this.setStatus({ picking: false });
+        if (typeof payload !== "string") return; // Escape
+        const ref = JSON.parse(payload) as BrowserElementRef;
+        // 仅在用户正在操作这个标签时交回同一窗口内的键盘焦点，不激活后台窗口。
+        const host = this.viewState.hostWindow;
+        if (host && !host.isDestroyed() && host.isFocused?.() && wc.isFocused?.()) host.webContents.focus();
+        for (const listener of this.pickListeners) listener(ref);
+      }).catch(cancel).finally(() => wc.removeListener("did-start-navigation", navigation));
       return { ok: true };
     } catch (error) {
+      if (generation === this.pickGeneration) await this.stopElementPick();
       return { ok: false, error: error instanceof Error ? error.message : "无法启动标注" };
+    } finally {
+      if (generation === this.pickGeneration) this.pickInstalling = false;
     }
   }
 
   async stopElementPick(): Promise<{ ok: boolean }> {
-    try {
-      if (this.view && !this.view.webContents.isDestroyed()) {
-        await withTimeout(
-          Promise.resolve(this.view.webContents.executeJavaScript(ELEMENT_PICK_TEARDOWN, true)),
-          2000,
-          "停止标注",
-        ).catch(() => undefined);
-      }
-    } catch {
-      // ignore
+    const generation = ++this.pickGeneration;
+    this.pickInstalling = false;
+    const wc = this.view?.webContents;
+    if (wc && !wc.isDestroyed()) {
+      await withTimeout(wc.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: ELEMENT_PICK_TEARDOWN }]), 2000, "停止标注")
+        .catch(() => undefined);
     }
-    this.setStatus({ picking: false });
+    if (generation === this.pickGeneration) this.setStatus({ picking: false });
     return { ok: true };
   }
 

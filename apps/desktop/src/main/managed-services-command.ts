@@ -69,7 +69,7 @@ function serverOptions(script: string, extra: string[]): ServerOptions | null {
   let known = false;
   let entryFile: string | undefined;
   if (binary === "vite") { if (["dev", "serve"].includes(tokens[0] ?? "")) tokens.shift(); known = true; }
-  else if (["next", "nuxt", "nuxi"].includes(binary ?? "") && tokens.shift() === "dev") known = true;
+  else if (["next", "nuxt", "nuxi", "vp"].includes(binary ?? "") && tokens.shift() === "dev") known = true;
   else if (binary === "webpack" && tokens.shift() === "serve") known = true;
   else if (binary === "webpack-dev-server") known = true;
   else if (binary === "nest" && tokens.shift() === "start" && tokens.includes("--watch")) known = true;
@@ -107,7 +107,7 @@ function serverOptions(script: string, extra: string[]): ServerOptions | null {
 
 /** Recognized package scripts only. Unknown scripts never gain runtime trust from their name. */
 export async function discoverManagedServiceCommand(
-  request: { command: string; cwd: string }, workspaceId: string, allowedRoots: readonly string[],
+  request: { command: string; cwd: string; catalogRepository?: string }, workspaceId: string, allowedRoots: readonly string[],
 ): Promise<ManagedServiceDefinition | null> {
   const call = invocation(request.command);
   if (!call) return null;
@@ -131,7 +131,13 @@ export async function discoverManagedServiceCommand(
       try { await stat(resolve(repositoryPath, ".git")); break; }
       catch {
         const parent = dirname(repositoryPath);
-        if (parent === repositoryPath || !within(workspaceRoot, parent)) return null;
+        if (parent === repositoryPath || !within(workspaceRoot, parent)) {
+          // An explicitly selected panel project may be a non-Git copy. The host
+          // scanner must have identified that exact directory as its own root.
+          if (request.catalogRepository !== cwd) return null;
+          repositoryPath = cwd;
+          break;
+        }
         repositoryPath = parent;
       }
     }

@@ -39,6 +39,7 @@ import { loadExperts } from "./expert-store";
 import { loadTeams } from "./team-store";
 import { createSessionTeam, loadSessionTeams } from "./session-team-store";
 import { createSessionDiscussionBridge } from "./session-discussion-bridge";
+import { pluginSkillPaths } from "./codex-plugins";
 import { collectMcpReadiness } from "./mcp-ipc";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { chatGptUsageAccountKey, recordProviderUsage } from "./model-usage";
@@ -1082,12 +1083,13 @@ async function runAgentSinglePhase(
       }),
     ]).finally(() => clearTimeout(mcpTimer));
 
+    const skillExtraPaths = await preparation.wait(() => pluginSkillPaths(agentSettings.skillExtraPaths));
     // 技能与 MCP 惰性汇总（失败不阻塞会话）
     // skill-router 正文一并取出：作为系统提示常驻段落，保证新会话也有技能路由（不依赖模型主动 loadSkill）
     const [{ skills, skillRouter, explicitSkillNames }, mcpReadiness] = await preparation.wait(() => Promise.all([
       import("@vela/skills")
         .then(({ prepareSkillContext }) => prepareSkillContext(
-          agentSettings.skillExtraPaths,
+          skillExtraPaths,
           request.background ? "" : request.display?.content ?? request.userMessage,
         ))
         .catch(() => ({ skills: [], skillRouter: "", explicitSkillNames: [] })),
@@ -1252,7 +1254,7 @@ async function runAgentSinglePhase(
       skills,
       skillRouter,
       explicitSkillNames,
-      skillExtraPaths: agentSettings.skillExtraPaths,
+      skillExtraPaths,
       mcpTools,
       mcpConnectionIssues: mcpReadiness.issues,
       // 后台会话必须使用自己的浏览器 scope，不能借用用户当前正在看的工作区视图。
@@ -1288,7 +1290,9 @@ async function runAgentSinglePhase(
         create: (input) => createSessionTeam(request.sessionId, input, experts),
         list: () => loadSessionTeams(request.sessionId),
       } : undefined,
-      discussionBridge: collaborationEnabled ? createSessionDiscussionBridge(request.sessionId) : undefined,
+      discussionBridge: collaborationEnabled
+        ? createSessionDiscussionBridge(request.sessionId, { providerId: provider.id, modelId })
+        : undefined,
       checkpointBridge: {
         backupFile: async (rel) => {
           try {

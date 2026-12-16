@@ -9,7 +9,7 @@ import {
   IconX as X,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Tag } from "@/components/ui/tag";
@@ -132,16 +132,21 @@ function selectGroup(id: string) {
   selectedId.value = null;
 }
 
-/** 放大轨迹后回到用户原有栏宽，退出标签时也恢复。 */
+/**
+ * 宽屏查看：轨迹图按轮次横排，需要足够宽度才排得出多列。
+ * 打开时临时收起中央区的会话信息列，把右侧面板拉到当前可用的最宽；
+ * 退出时恢复之前的宽度和信息列。
+ */
 const wide = ref(false);
-let normalWidth = 0;
+
 function toggleWide() {
   wide.value = !wide.value;
-  if (wide.value) normalWidth = layoutStore.rightWidth;
-  layoutStore.setRightWidth(wide.value ? Math.floor(window.innerWidth * 0.62) : normalWidth);
+  if (wide.value) layoutStore.enterTraceFocus();
+  else layoutStore.exitTraceFocus();
 }
-onUnmounted(() => {
-  if (wide.value) layoutStore.setRightWidth(normalWidth);
+
+onBeforeUnmount(() => {
+  if (wide.value) layoutStore.exitTraceFocus();
 });
 
 const splitActive = computed(
@@ -514,11 +519,11 @@ function onSearchKeydown(event: KeyboardEvent) {
 
 <style scoped>
 .discussion-trace { display:flex; align-items:center; gap:6px; min-width:0; overflow-x:auto; padding:6px 10px; border-bottom:1px solid var(--color-line); }
-.discussion-trace-label { flex:none; color:var(--color-dim); font-size:10px; }
-.discussion-trace-link { flex:none; max-width:230px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:1px solid var(--color-line); border-radius:var(--radius-sm); background:var(--color-code-bg); padding:4px 7px; color:var(--color-mut); font-size:10px; cursor:pointer; }
+.discussion-trace-label { flex:none; color:var(--color-dim); font-size:var(--font-size-xs); }
+.discussion-trace-link { flex:none; max-width:230px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:1px solid var(--color-line); border-radius:var(--radius-sm); background:var(--color-code-bg); padding:4px 7px; color:var(--color-mut); font-size:var(--font-size-xs); cursor:pointer; }
 .discussion-trace-link:hover,.discussion-trace-selected { border-color:var(--color-accent); color:var(--color-accent); }
 .discussion-trace-view { display:flex; flex:1; min-height:0; flex-direction:column; gap:10px; overflow-y:auto; padding:12px; }
-.discussion-trace-group { border:1px solid var(--color-line); border-radius:var(--radius-sm); background:var(--color-code-bg); padding:10px; }
+.discussion-trace-group { border:1px solid var(--color-line); border-radius:var(--radius-sm); background:var(--color-set-card); padding:12px; }
 .discussion-trace-step { display:flex; align-items:center; gap:8px; min-height:30px; border:0; border-radius:var(--radius-sm); background:transparent; padding:4px 7px; color:var(--color-accent); font-size:11px; cursor:pointer; }
 .discussion-trace-step:hover,.discussion-trace-step:focus-visible { background:var(--color-chip-bg); outline:none; }
 .trace-wb {
@@ -538,11 +543,9 @@ function onSearchKeydown(event: KeyboardEvent) {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
-  padding: 6px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-md);
-  background: var(--color-sunken);
-  font-size: 11px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--color-line);
+  font-size: var(--font-size-xs);
 }
 
 .kpi-item {
@@ -575,7 +578,7 @@ function onSearchKeydown(event: KeyboardEvent) {
 
 .nav-tabs {
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
 }
 
 .filter-bar {

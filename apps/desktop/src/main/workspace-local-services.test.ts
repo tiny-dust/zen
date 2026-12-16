@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceProject } from "@vela/shared";
-import { matchWorkspaceListeners } from "./workspace-local-services";
+import { launcherListeners, matchWorkspaceListeners } from "./workspace-local-services";
 
 function project(path: string, pluginId: string, scripts: Record<string, string>): WorkspaceProject {
   return {
@@ -13,6 +13,31 @@ function spring(path: string): WorkspaceProject {
 }
 
 describe("read-only workspace listener matching", () => {
+  it("uses the nested entry when starting services from a parent repository", () => {
+    const repo = project("/workspace", "node", { dev: "node start.js" });
+    const app = project("/workspace/inspector", "node", { dev: "cross-env NODE_ENV=dev tsx watch src/index.ts" });
+    const auth = spring("/workspace/apps/auth");
+    const listeners = [
+      { pid: 60, cwd: repo.path, ports: [4001], argv: ["node", "--import", "tsx", "inspector/src/index.ts"] },
+      { pid: 61, cwd: repo.path, ports: [4002], argv: ["java", "-jar", "apps/auth/target/auth.jar"] },
+      { pid: 62, cwd: app.path, ports: [4003], argv: ["java", "-jar", "../apps/auth/target/auth.jar"] },
+    ];
+    expect(matchWorkspaceListeners([app, auth, repo], listeners, "linux")).toEqual([
+      { projectPath: app.path, command: "npm run dev", pids: [60], ports: [4001] },
+      { projectPath: auth.path, command: "mvn spring-boot:run", pids: [61], ports: [4002] },
+    ]);
+  });
+
+  it("distinguishes two matching dev scripts by their explicit ports", () => {
+    const web = project("/workspace/web", "vite", { console: "cross-env MODE=test vite --port 3001", docs: "vite --port=3002" });
+    web.commands[0]!.port = 3001;
+    web.commands[1]!.port = 3002;
+    const rows = [3001, 3002, 3003].map(port => ({
+      pid: port, cwd: web.path, ports: [port], argv: ["node", web.path + "/node_modules/vite/bin/vite.js"],
+    }));
+    expect(matchWorkspaceListeners([web], rows, "darwin").map(row => row.command)).toEqual(["npm run console", "npm run docs", undefined]);
+  });
+
   it("locates Node entry files without a declared port, merging workers and not disclosing arguments", () => {
     const app = project("/work/inspector", "node", { start: "node server.mjs", test: "node test.mjs" });
     const rows = [70, 71].map(pid => ({ pid, ports: [8099, 8100], cwd: app.path, argv: ["node", app.path + "/server.mjs", "--token=private"] }));
@@ -101,4 +126,23 @@ describe("read-only workspace listener matching", () => {
       ]);
     }
   });
+});
+
+it("attributes detached nested listeners to the actual launcher only, checking the full living ancestry", () => {
+  const roots = [{ id: "bi", pid: 11, birth: 100 }];
+  const rows = [
+    { pid: 11, parent: 1, birth: 100 },
+    { pid: 12, parent: 11, birth: 110 },
+    { pid: 13, parent: 12, birth: 120 },
+    { pid: 14, parent: 12, birth: 120 },
+    { pid: 15, parent: 1, birth: 120 },
+    { pid: 16, parent: 12, birth: 90 },
+  ];
+  const listeners = [
+    { pid: 13, ports: [8787, 9004] }, { pid: 14, ports: [5173] },
+    { pid: 15, ports: [5174] }, { pid: 16, ports: [8788] },
+  ];
+  expect(launcherListeners(roots, rows, listeners).get("bi")).toEqual({ pids: [13,14], ports: [5173,8787,9004] });
+  expect(launcherListeners([{ ...roots[0]!, birth: 99 }], rows, listeners).size).toBe(0);
+  expect(launcherListeners(roots, rows.filter(row => row.pid !== 12), listeners).size).toBe(0);
 });

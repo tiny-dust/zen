@@ -3,7 +3,7 @@
 // 断言 agent.run 被调起。store 层测试（chat-send 等）只覆盖 send() 本身，覆盖不到
 // update:modelValue → input 同步、keydown 拦截、发送按钮 disabled 这段 UI 绑定。
 import { flushPromises, mount } from "@vue/test-utils";
-import { createPinia, setActivePinia } from "pinia";
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatComposer from "@/components/chat/ChatComposer.vue";
@@ -14,6 +14,7 @@ import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
 import { useSkillUsageStore } from "@/stores/skill-usage";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { ProviderSummary } from "@vela/shared";
 
@@ -115,6 +116,8 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount();
+  const pinia = getActivePinia();
+  if (pinia) disposePinia(pinia);
   setAppLocale("zh-CN");
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -203,52 +206,6 @@ describe("ChatComposer Fast", () => {
 });
 
 describe("ChatComposer 发送交互", () => {
-  it.each([["reference", "@"], ["skill", "/"], ["mcp", "#"]])("新会话入口 %s 调用真实选择器，保留草稿且不发送", async (action, prefix) => {
-    const wrapper = composer();
-    type(wrapper, "草稿");
-    await wrapper.vm.$nextTick();
-    const editor = wrapper.get(".composer-editor").element as HTMLElement;
-    editor.focus();
-    window.getSelection()?.collapse(editor, editor.childNodes.length);
-    const button = wrapper.get(`[data-quick-action="${action}"]`);
-    await button.trigger("pointerdown");
-    await button.trigger("click");
-    await flushPromises();
-    expect(useChatStore().input).toBe("草稿 " + prefix);
-    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
-    expect(document.activeElement).toBe(editor);
-    expect(agentRun).not.toHaveBeenCalled();
-  });
-
-  it("最窄工具栏收起团队开关，仍能从加号菜单切换", async () => {
-    let resize: () => void = () => undefined;
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(private callback: ResizeObserverCallback) {}
-      observe(target: HTMLElement) {
-        if (!target.classList.contains("composer-toolbar")) return;
-        resize = () => this.callback([{
-          target, contentRect: new DOMRect(0, 0, 350, 32),
-          borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
-        }], this);
-      }
-      disconnect() {}
-      unobserve() {}
-    });
-    const wrapper = composer();
-    await wrapper.vm.$nextTick();
-    resize();
-    await wrapper.vm.$nextTick();
-    expect(wrapper.find('[data-testid="team-collaboration-toggle"]').exists()).toBe(false);
-    expect(wrapper.get("model-picker-stub").attributes("compact")).toBe("false");
-    await wrapper.get('button[aria-label="添加文件和更多"]').trigger("keydown", { key: "ArrowDown" });
-    await flushPromises();
-    const item = document.body.querySelector<HTMLElement>('[role="menuitemcheckbox"]');
-    expect(item?.textContent).toContain("团队讨论");
-    item?.click();
-    await flushPromises();
-    expect(useChatStore().collaborationEnabled).toBe(true);
-  });
-
   it("加号菜单提供真实的文件、引用、技能与工具入口", async () => {
     const wrapper = composer();
     const plus = wrapper.get('button[aria-label="添加文件和更多"]');
@@ -840,5 +797,149 @@ describe("ChatComposer 输入区顺序", () => {
     expect(wrapper.find(`[aria-label="${TAGS_LABEL}"]`).exists()).toBe(false);
     const shell = wrapper.get("[data-composer-shell]").element;
     expect(shell.contains(wrapper.get("[data-composer-attachments]").element)).toBe(true);
+  });
+});
+
+describe("ChatComposer 听写", () => {
+  const mic = '[aria-label="语音输入"]';
+  const finish = '[aria-label="结束并转写"]';
+  const abort = '[aria-label="取消语音输入"]';
+
+  function setupVoice() {
+    const voice = {
+      start: vi.fn(async () => ({ ok: true })),
+      stop: vi.fn(async () => ({ ok: true, text: "转写内容" })),
+      cancel: vi.fn().mockResolvedValue(undefined),
+      openSettings: vi.fn().mockResolvedValue(undefined),
+      onPartial: vi.fn((_fn: (text: string) => void) => vi.fn()),
+      onLevel: vi.fn((_fn: (level: number) => void) => vi.fn()),
+      onEnded: vi.fn((_fn: () => void) => vi.fn()),
+    };
+    Object.assign(window.vela!.voice, voice);
+    return voice;
+  }
+
+  it("听写只传当前会话的工作区名称，不传路径和草稿", async () => {
+    const voice = setupVoice();
+    const wrapper = composer();
+    useWorkspaceStore().groups = [{
+      id: "project", name: "Vela Desk", kind: "workspace", path: "/private/demo", sessions: [],
+      pinned: false, archived: false, createdAt: 1,
+    }];
+    useChatStore().sessionWorkspaceId = "project";
+    type(wrapper, "草稿");
+    await wrapper.get(mic).trigger("click");
+    await flushPromises();
+    expect(voice.start).toHaveBeenCalledWith("zh-CN", "Vela Desk");
+    await wrapper.get(abort).trigger("click");
+    wrapper.unmount();
+  });
+
+  it("实时字幕不会写进草稿，点确认才转写，保留已有输入并可继续编辑", async () => {
+    const voice = setupVoice();
+    let resolve!: (value: { ok: boolean; text: string }) => void;
+    voice.stop.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    const wrapper = composer();
+    type(wrapper, "已有");
+    await wrapper.get(mic).trigger("click");
+    await flushPromises();
+    expect(voice.start).toHaveBeenCalledWith("zh-CN");
+    voice.onPartial.mock.calls[0]![0]("部分内容");
+    voice.onLevel.mock.calls[0]![0](0.5);
+    await flushPromises();
+    expect(wrapper.text()).toContain("部分内容");
+    expect(useChatStore().input).toBe("已有");
+    await wrapper.get(".composer-editor").trigger("keydown", { key: "Enter" });
+    await wrapper.get(finish).trigger("click");
+    expect(wrapper.text()).toContain("转写中");
+    resolve({ ok: true, text: "转写内容" });
+    await flushPromises();
+    expect(useChatStore().input).toBe("已有转写内容");
+    expect(voice.onPartial.mock.results[0]!.value).toHaveBeenCalledOnce();
+    type(wrapper, "已有转写内容，补充");
+    expect(useChatStore().input).toBe("已有转写内容，补充");
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("准备期间 Esc 立即取消，迟到的启动成功也不会复活录音", async () => {
+    const voice = setupVoice();
+    let resolve!: (value: { ok: boolean }) => void;
+    voice.start.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    const wrapper = composer();
+    await wrapper.get(mic).trigger("click");
+    expect(wrapper.find('[data-voice-phase="starting"]').exists()).toBe(true);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    resolve({ ok: true });
+    await flushPromises();
+    expect(voice.cancel).toHaveBeenCalledOnce();
+    expect(voice.stop).not.toHaveBeenCalled();
+    expect(wrapper.find(mic).exists()).toBe(true);
+    expect(wrapper.find(abort).exists()).toBe(false);
+  });
+
+  it("语音识别授权失败提供专用设置入口，重试后可取消", async () => {
+    const voice = setupVoice();
+    const denied = { ok: false, error: "SPEECH_DENIED" };
+    voice.start.mockResolvedValueOnce(denied);
+    const wrapper = composer();
+    await wrapper.get(mic).trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("隐私与安全性 → 语音识别");
+    await wrapper.get('[role="alert"] button').trigger("click");
+    expect(voice.openSettings).toHaveBeenCalledWith("speech");
+    await wrapper.get(mic).trigger("click");
+    await flushPromises();
+    await wrapper.get(abort).trigger("click");
+    expect(voice.cancel).toHaveBeenCalledOnce();
+    expect(voice.stop).not.toHaveBeenCalled();
+  });
+
+  it("自动收尾时切换会话不会将延迟返回的文字写入新草稿", async () => {
+    const voice = setupVoice();
+    let resolve!: (value: { ok: boolean; text: string }) => void;
+    voice.stop.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    const wrapper = composer();
+    await wrapper.get(mic).trigger("click");
+    await flushPromises();
+    voice.onEnded.mock.calls[0]![0]();
+    useChatStore().sessionId = "another-session";
+    resolve({ ok: true, text: "上一条录音" });
+    await flushPromises();
+    expect(voice.cancel).toHaveBeenCalledOnce();
+    expect(useChatStore().input).toBe("");
+    expect(wrapper.find(abort).exists()).toBe(false);
+  });
+});
+
+describe("桌面引用", () => {
+  it("应用搜索、图标标签和发送正文使用相同的应用标识，只发送选中的引用", async () => {
+    const external = vi.fn();
+    Object.assign(window.vela!, { shell: {
+      defaultBrowserTabs: external,
+      mentionApps: async () => [{ name: "Figma", id: "com.figma.Desktop", icon: "data:image/png;base64,AA==" }],
+    } });
+    const wrapper = composer();
+    const editor = wrapper.get(".composer-editor");
+    type(wrapper, "@fig");
+    await flushPromises();
+    const picker = wrapper.get('[role="tablist"]');
+    expect(picker.findAll('[role="tab"]').map(tab => tab.text())).toEqual([
+      "文件", "应用", "文件夹", "内置浏览器", "默认浏览器", "智能体", "项目",
+    ]);
+    expect(picker.get('[aria-selected="true"]').text()).toBe("应用");
+    expect(wrapper.get('[role="option"]').text()).toContain("computer-use");
+    await editor.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(wrapper.get(".composer-token-reference img").attributes("src")).toContain("data:image/png");
+    expect(wrapper.get(".composer-token-reference").attributes("aria-label")).toBe("Figma");
+    const token = "[@Figma](computer-use:com.figma.Desktop)";
+    expect(editor.element.textContent?.trim()).toBe(token);
+    expect(useChatStore().input.trim()).toBe(token);
+    if (!useAgentStore().settings.cuaEnabled) expect(wrapper.text()).toContain("操作应用需开启桌面控制");
+    expect(external).not.toHaveBeenCalled();
+    expect(agentRun).not.toHaveBeenCalled();
+    await editor.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(agentRun.mock.calls[0]?.[0]).toMatchObject({ userMessage: token });
   });
 });

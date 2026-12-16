@@ -25,6 +25,7 @@ import {
   WEB_SEARCH_API_PROVIDERS,
 } from "./websearch-auth-store";
 import { loadAgentSettings, saveAgentSettings, zenSandboxRoot } from "./zen-dir";
+import { pluginSkillPaths } from "./codex-plugins";
 import { getCuaService } from "./abilities/cua";
 
 /**
@@ -71,7 +72,7 @@ export function registerAgentIpc(
 
   ipcMain.handle("agent:list-skills", async (): Promise<SkillSummary[]> => {
     const settings = await loadAgentSettings();
-    return listSkills(settings.skillExtraPaths);
+    return listSkills(await pluginSkillPaths(settings.skillExtraPaths));
   });
 
   // 技能调用 tag 弹窗：技能目录文件枚举（dir 来自 listSkills 结果，仍在 @vela/skills 内做根目录校验）
@@ -79,7 +80,7 @@ export function registerAgentIpc(
     "agent:skill-files",
     async (_event, dir: string): Promise<SkillFileInfo[]> => {
       const settings = await loadAgentSettings();
-      return listSkillFiles(String(dir ?? ""), settings.skillExtraPaths);
+      return listSkillFiles(String(dir ?? ""), await pluginSkillPaths(settings.skillExtraPaths));
     },
   );
 
@@ -87,7 +88,7 @@ export function registerAgentIpc(
     "agent:read-skill-file",
     async (_event, dir: string, path: string): Promise<SkillFileContent> => {
       const settings = await loadAgentSettings();
-      return readSkillFile(String(dir ?? ""), String(path ?? ""), settings.skillExtraPaths);
+      return readSkillFile(String(dir ?? ""), String(path ?? ""), await pluginSkillPaths(settings.skillExtraPaths));
     },
   );
 
@@ -96,7 +97,7 @@ export function registerAgentIpc(
     "agent:skill-panel",
     async (_event, dir: string): Promise<SkillPanelInfo | null> => {
       const settings = await loadAgentSettings();
-      return readSkillPanel(String(dir ?? ""), settings.skillExtraPaths);
+      return readSkillPanel(String(dir ?? ""), await pluginSkillPaths(settings.skillExtraPaths));
     },
   );
 

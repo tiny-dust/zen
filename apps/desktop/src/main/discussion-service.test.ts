@@ -24,7 +24,8 @@ vi.mock("./model-api", () => ({ completeOnce: vi.fn() }));
 vi.mock("./expert-store", () => ({ loadExperts: vi.fn(async () => []) }));
 
 import * as store from "./discussion-store";
-import { DiscussionService } from "./discussion-service";
+import { DiscussionService, discussions } from "./discussion-service";
+import { completeOnce } from "./model-api";
 
 import type { DiscussionCompletion } from "./discussion-service";
 
@@ -452,6 +453,33 @@ describe("取消与提前结束", () => {
 });
 
 describe("总结与重试", () => {
+  it("临时角色与主持人继承实际阶段模型，重试复用快照，显式专家优先", async () => {
+    const runModel = { providerId: "session", modelId: "act" };
+    const dedicated = { providerId: "dedicated", modelId: "explicit" };
+    let retry = false;
+    const { service, complete } = harness(async input => {
+      if (isSummaryRequest(input)) {
+        if (!retry) throw new Error("超时");
+        return conclusionJson();
+      }
+      return "发言";
+    }, { experts: [expert("b", "乙", { model: dedicated })] });
+    const { id } = await service.createDiscussion(
+      { sessionId: SESSION_A, topic: "方案", memberIds: ["temp", "b"], hostId: "temp", rounds: 1 },
+      [expert("temp", "临时主持")],
+      runModel,
+    );
+    await service.whenSettled(id);
+    expect(service.getDiscussion(id)?.status).toBe("summary_failed");
+    expect(service.getDiscussion(id)?.members.map(m => m.model)).toEqual([runModel, dedicated]);
+    retry = true;
+    await service.retrySummary(id);
+    await service.whenSettled(id);
+    expect(service.getDiscussion(id)?.status).toBe("completed");
+    expect(complete.mock.calls.map(([input]) => ({ providerId: input.providerId, modelId: input.modelId })))
+      .toEqual([runModel, dedicated, runModel, runModel, runModel]);
+  });
+
   it("总结失败落 summary_failed，重试后回到 completed", async () => {
     let summaryCalls = 0;
     const { service, complete } = harness(async (input) => {
@@ -613,5 +641,127 @@ describe("重启与隔离", () => {
     expect(rows.count).toBe(0);
     // 讨论自己的表里有内容
     expect(store.getDiscussion(discussion.id)!.posts).toHaveLength(2);
+  });
+});
+
+describe("主持人结构化输出恢复", () => {
+  const input = { sessionId: SESSION_A, topic: "只读评审筛选条件，不做实施决策", memberIds: ["a", "b", "c"], hostId: "a", rounds: 3 };
+  const members = EXPERTS.map(member => ({ ...member, model: { providerId: "p", modelId: "host" } }));
+
+  it("三轮全部成功但主持人返回空对象时，仅修复总结一次，沿用主持人和原始发言", async () => {
+    const attempts: DiscussionCompletion[] = [];
+    const { service, complete, emitted } = harness(async request => {
+      if (request.system.includes("阶段判断")) return "{}";
+      if (!isSummaryRequest(request)) return "高频筛选常驻，需核实实际角色";
+      attempts.push(request);
+      return attempts.length === 1 ? "{}" : JSON.stringify({
+        result: { consensus: "高频筛选常驻", openQuestions: ["主要角色？"], actions: [], disagreements: [] },
+      });
+    }, { experts: members });
+    const { id } = await service.createDiscussion(input);
+    await service.whenSettled(id);
+    const final = store.getDiscussion(id)!;
+    expect(final.status).toBe("completed");
+    expect(final.conclusion?.consensus).toEqual(["高频筛选常驻"]);
+    expect(final.conclusion?.openQuestions).toEqual(["主要角色？"]);
+    expect(final.conclusion?.coveredRounds).toBe(3);
+    expect(final.posts).toHaveLength(9);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]?.prompt).toContain("高频筛选常驻，需核实实际角色");
+    expect(attempts[1]?.prompt).not.toBe(attempts[0]?.prompt);
+    expect(attempts[1]).toMatchObject({ modelId: "host", providerId: "p" });
+    expect(complete).toHaveBeenCalledTimes(14);
+    expect(emitted).not.toContain("summary_failed");
+  });
+
+  it("两次无有效总结仍保留失败与手动重试，不把阶段摘要或待办充当共识", async () => {
+    let attempts = 0;
+    const { service } = harness(async request => {
+      if (!isSummaryRequest(request)) return "会议摘录";
+      attempts++;
+      if (attempts === 1) return '{"summary":"会议摘录"}';
+      if (attempts === 2) return '{"consensus":[],"actions":["核对文档"]}';
+      return conclusionJson();
+    });
+    const { id } = await service.createDiscussion(input);
+    await service.whenSettled(id);
+    expect(attempts).toBe(2);
+    expect(store.getDiscussion(id)).toMatchObject({ status: "summary_failed", conclusion: null });
+    await service.retrySummary(id);
+    await service.whenSettled(id);
+    expect(store.getDiscussion(id)?.posts).toHaveLength(9);
+    expect(store.getDiscussion(id)?.status).toBe("completed");
+    expect(attempts).toBe(3);
+  });
+
+  it("主持人使用 JSON 和最终正文，明确拒绝 response_format 的网关只降级一次", async () => {
+    const complete = vi.mocked(completeOnce);
+    complete.mockReset().mockImplementation(async (_, options) => {
+      if (options?.jsonObject) throw Object.assign(new Error("unsupported response_format"), { status: 400 });
+      if (options?.system?.includes("阶段判断")) return '{"summary":"阶段摘要"}';
+      if (options?.system?.includes("结构化结论")) return conclusionJson();
+      return "发言";
+    });
+    const { id } = await discussions.createDiscussion({ ...input, rounds: 1 }, members);
+    await discussions.whenSettled(id);
+    const options = complete.mock.calls.map(([, item]) => item);
+    expect(options.every(item => item?.finalTextOnly)).toBe(true);
+    expect(options.filter(item => item?.jsonObject)).toHaveLength(1);
+    expect(options.filter(item => item?.maxTokens === 4096)).toHaveLength(3);
+    expect(options.at(-1)).toMatchObject({ jsonObject: false, providerId: "p", modelId: "host" });
+    expect(store.getDiscussion(id)?.status).toBe("completed");
+    complete.mockReset();
+  });
+
+  it("空正文扩大一次总结预算，限流或认证错误不自动重试", async () => {
+    const complete = vi.mocked(completeOnce);
+    let code = 0;
+    complete.mockReset().mockImplementation(async (_, options) => {
+      if (!options?.system?.includes("结构化结论")) return "发言";
+      if (code) throw Object.assign(new Error("请求失败"), { status: code });
+      if (options.maxTokens === 4096) throw new Error("模型未返回文本内容");
+      return conclusionJson();
+    });
+    for (code of [0, 401, 429]) {
+      complete.mockClear();
+      const { id } = await discussions.createDiscussion({ ...input, rounds: 1 }, members);
+      await discussions.whenSettled(id);
+      const attempts = complete.mock.calls.filter(([, item]) => item?.system?.includes("结构化结论"));
+      expect(attempts.map(([, item]) => item?.maxTokens)).toEqual(code ? [4096] : [4096, 8192]);
+      expect(store.getDiscussion(id)?.status).toBe(code ? "summary_failed" : "completed");
+    }
+    complete.mockReset();
+  });
+
+  it("无共识占位词不能提前收敛，另一场正在讨论时不能并发重试旧场", async () => {
+    const { service } = harness(async request => {
+      if (request.system.includes("阶段判断")) {
+        return JSON.stringify({ summary: "分歧尚存", consensusReached: true, consensus: ["未达成共识"], disagreements: [], openQuestions: [] });
+      }
+      if (isSummaryRequest(request)) return '{"consensus":"暂无共识"}';
+      return "仍有分歧";
+    });
+    const { id } = await service.createDiscussion(input);
+    await service.whenSettled(id);
+    expect(store.getDiscussion(id)).toMatchObject({ status: "summary_failed", completedRounds: 3 });
+    const other = await service.createDiscussion(input);
+    await expect(service.retrySummary(id)).rejects.toThrow("本会话已有讨论进行中");
+    await service.whenSettled(other.id);
+  });
+
+  it("格式修复期间取消，不写入迟到结论", async () => {
+    let finish!: (value: string) => void;
+    let attempts = 0;
+    const { service } = harness(async request => {
+      if (!isSummaryRequest(request)) return "发言";
+      if (++attempts === 1) return '{"consensus":[';
+      return new Promise<string>(resolve => { finish = resolve; });
+    });
+    const { id } = await service.createDiscussion(input);
+    await waitUntil(() => attempts === 2);
+    await service.cancelDiscussion(id);
+    finish(conclusionJson());
+    await service.whenSettled(id);
+    expect(store.getDiscussion(id)).toMatchObject({ status: "cancelled", conclusion: null });
   });
 });

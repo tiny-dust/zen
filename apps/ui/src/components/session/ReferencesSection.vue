@@ -1,21 +1,9 @@
 <script setup lang="ts">
-import { Tag } from "@/components/ui/tag";
-import {
-  ChevronDown,
-  ExternalLink,
-  FileUp,
-  FolderOpen,
-  Globe,
-  Link2,
-} from "@lucide/vue";
-import type { Component } from "vue";
-import { computed, reactive, ref } from "vue";
+import { ExternalLink, Link2 } from "@lucide/vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import FilePreviewDialog from "@/components/base/FilePreviewDialog.vue";
-import SiteFavicon from "@/components/brand/SiteFavicon.vue";
-import FileLabel from "@/components/files/FileLabel.vue";
-import { resolveFileRefPath } from "@/components/files/file-ref";
 import SessionSectionHead from "@/components/session/SessionSectionHead.vue";
 import { Button } from "@/components/ui/button";
 import { useSessionRoot } from "@/composables/useSessionRoot";
@@ -30,6 +18,14 @@ const chat = useChatStore();
 const rightPanel = useRightPanelStore();
 const sessionRoot = useSessionRoot();
 const open = ref(true);
+
+const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
+const HTML_EXT = /\.html?$/i;
+
+function basename(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
 const refs = computed(() => {
   const files = sessionInfo.references.filter((item) => item.source === "user" || item.source === "project");
   const searchResults = new Map(
@@ -50,7 +46,36 @@ const refs = computed(() => {
   return [...files, ...cited.values()];
 });
 
-/** 用户上传文件点击 → 独立文件预览面板（不走右侧文件浏览器） */
+/** 扁平参考列表（1:1 对齐 vela.html .ref-list）：类型标签 + 名称 + 右侧元信息。 */
+const rows = computed(() => {
+  let imageIndex = 0;
+  return refs.value.map((item) => {
+    const source = item.source ?? "web";
+    const isFile = source !== "web";
+    const target = isFile ? basename(item.url) : (item.title || item.url);
+    if (source === "web") {
+      return { item, source, tag: "WEB", tagClass: "ref-tag--web", name: target, meta: "", mono: false };
+    }
+    const isImage = IMAGE_EXT.test(item.url);
+    const isHtml = HTML_EXT.test(item.url);
+    if (isImage) imageIndex += 1;
+    const meta = isImage
+      ? t("app.sessionReferences.imageIndex", { n: imageIndex })
+      : source === "user"
+        ? t("app.sessionReferences.fileMeta")
+        : t("app.sessionReferences.projectMeta");
+    return {
+      item,
+      source,
+      tag: isImage ? "IMG" : isHtml ? "HTML" : "FILE",
+      tagClass: isImage ? "ref-tag--img" : isHtml ? "ref-tag--html" : "ref-tag--img",
+      name: target,
+      meta,
+      mono: true,
+    };
+  });
+});
+
 const previewPath = ref("");
 const previewOpen = ref(false);
 
@@ -59,48 +84,23 @@ function openPreview(path: string) {
   previewOpen.value = true;
 }
 
-/** 每组独立折叠：用户上传 / 项目文件 / 网络搜索 */
-const groupOpen = reactive<Record<string, boolean>>({
-  user: true,
-  project: true,
-  web: true,
-});
-
-const groups = computed(() => {
-  const items = refs.value;
-  return [
-    {
-      key: "user",
-      label: t("app.sessionReferences.userUploads"),
-      icon: FileUp as Component,
-      items: items.filter((item) => item.source === "user"),
-    },
-    {
-      key: "project",
-      label: t("app.sessionReferences.projectFiles"),
-      icon: FolderOpen as Component,
-      items: items.filter((item) => item.source === "project"),
-    },
-    {
-      key: "web",
-      label: t("app.sessionReferences.webSearch"),
-      icon: Globe as Component,
-      items: items.filter((item) => (item.source ?? "web") === "web"),
-    },
-  ].filter((group) => group.items.length);
-});
-
 function reveal(path: string) {
   rightPanel.revealFile(path);
 }
 
-function toggleGroup(key: string) {
-  groupOpen[key] = !groupOpen[key];
+function titleOf(item: (typeof refs.value)[number]): string {
+  const path = item.source === "user"
+    ? t("app.sessionReferences.openPreview")
+    : sessionRoot
+      ? `${sessionRoot}/${item.url}`
+      : item.url;
+  const base = item.source === "web" ? item.url : path;
+  return item.agent ? `${base} · ${t("app.sessionReferences.fromAgent", { name: item.agent })}` : base;
 }
 </script>
 
 <template>
-  <section class="flex flex-col">
+  <section class="flex min-w-0 flex-col">
     <SessionSectionHead
       :icon="Link2"
       :title="t('app.sessionReferences.title')"
@@ -108,90 +108,80 @@ function toggleGroup(key: string) {
       :count="refs.length ? String(refs.length) : undefined"
       @toggle="open = !open"
     />
-    <div v-if="open" class="mt-1 flex flex-col gap-2 pb-1">
-      <!-- 空态文字与节内行文字同列（27px，见 EnvInfoSection noteIndentCls） -->
-      <p v-if="!refs.length" class="m-0 pl-[27px] text-[12px] text-[var(--color-dim)]">{{ t("app.sessionReferences.empty") }}</p>
-
-      <div v-for="group in groups" :key="group.key" class="flex flex-col gap-1">
-        <Button
-          variant="ghost"
-          class="flex h-auto items-center gap-1.5 px-1 text-left text-[11px] font-normal text-[var(--color-dim)] hover:bg-transparent hover:text-[var(--color-mut)] dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-[var(--color-dim)]"
-          :aria-expanded="groupOpen[group.key] !== false"
-          @click="toggleGroup(group.key)"
+    <div v-if="open" class="mt-0 flex min-w-0 flex-col gap-0.5">
+      <p v-if="!refs.length" class="m-0 text-[11.5px] leading-[1.45] text-[var(--color-dim)]">
+        {{ t("app.sessionReferences.empty") }}
+      </p>
+      <ul v-else class="m-0 flex list-none flex-col gap-0.5 p-0">
+        <li
+          v-for="row in rows"
+          :key="row.item.id"
+          class="-mx-1.5 flex min-w-0 items-center justify-between gap-2 rounded-[6px] px-1.5 py-[5px] hover:bg-[var(--color-side-hover)]"
+          :title="titleOf(row.item)"
         >
-          <component :is="group.icon" class="size-3 flex-none" aria-hidden="true" />
-          <span class="min-w-0 flex-1">{{ group.label }}</span>
-          <span class="tabular-nums">{{ group.items.length }}</span>
-          <ChevronDown
-            class="size-3 flex-none transition-transform duration-[var(--motion-fast)]"
-            :class="groupOpen[group.key] === false ? '-rotate-90' : ''"
-            aria-hidden="true"
-          />
-        </Button>
-        <ul
-          v-if="groupOpen[group.key] !== false"
-          class="m-0 flex list-none flex-col gap-1 p-0"
-        >
-          <li v-for="item in group.items" :key="item.id" class="flex items-start gap-1.5 pl-1">
-            <!-- ml-px：补上非 web 行按钮的 1px 边框，让站点图标与文件图标同列（15px）；
-                 站点图标由主进程抓取，取不到时回退 Globe -->
-            <span
-              v-if="group.key === 'web'"
-              class="ml-px mt-0.5 flex size-3 flex-none items-center justify-center"
-              aria-hidden="true"
-            >
-              <SiteFavicon :url="item.url" :size="12">
-                <Globe class="size-3 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-              </SiteFavicon>
-            </span>
+          <div class="flex min-w-0 items-center gap-[7px]">
+            <span class="ref-tag" :class="row.tagClass">{{ row.tag }}</span>
             <a
-              v-if="group.key === 'web'"
-              :href="item.url"
+              v-if="row.source === 'web'"
+              :href="row.item.url"
               target="_blank"
               rel="noreferrer"
-              class="min-w-0 flex-1 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-mut)] hover:text-[var(--color-txt)]"
-              :title="item.url"
+              class="min-w-0 truncate text-[12px] text-[var(--color-txt)] hover:text-[var(--color-link)]"
               @click.stop
             >
-              {{ item.title || item.url }}
+              {{ row.name }}
             </a>
             <Button
               v-else
               variant="ghost"
-              class="h-auto min-w-0 flex-1 justify-start truncate text-left font-[family-name:var(--font-mono)] text-[11px] font-normal hover:bg-transparent hover:text-[var(--color-txt)] dark:hover:bg-transparent"
-              :title="group.key === 'user'
-                ? t('app.sessionReferences.openPreview')
-                : sessionRoot
-                  ? resolveFileRefPath(item.url, sessionRoot)
-                  : item.url"
-              @click="group.key === 'user' ? openPreview(item.url) : reveal(item.url)"
+              class="h-auto min-w-0 justify-start truncate px-0 py-0 text-left text-[12px] font-normal leading-[1.45] text-[var(--color-txt)] hover:bg-transparent hover:text-[var(--color-link)] dark:hover:bg-transparent"
+              :class="row.mono ? 'font-[family-name:var(--font-mono)]' : ''"
+              @click="row.source === 'user' ? openPreview(row.item.url) : reveal(row.item.url)"
             >
-              <FileLabel
-                :path="item.url"
-                :name="group.key === 'user' ? item.title || undefined : undefined"
-                :root="sessionRoot"
-              />
+              <span class="truncate">{{ row.name }}</span>
             </Button>
-            <Tag
-            size="compact"
-            variant="secondary"
-              v-if="item.agent"
-              class="bg-[var(--color-menu-active)] text-[var(--color-mut)]"
-              :title="t('app.sessionReferences.fromAgent', { name: item.agent })"
-            >{{ item.agent }}</Tag>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span v-if="row.meta" class="text-[11px] text-[var(--color-dim)]">{{ row.meta }}</span>
             <ExternalLink
-              v-if="group.key === 'web'"
-              class="mt-0.5 size-3 flex-none text-[var(--color-dim)]"
+              v-if="row.source === 'web'"
+              class="size-[11px] flex-none text-[var(--color-dim)]"
               aria-hidden="true"
             />
-          </li>
-        </ul>
-      </div>
+          </div>
+        </li>
+      </ul>
     </div>
 
-    <FilePreviewDialog
-      v-model:open="previewOpen"
-      :path="previewPath"
-    />
+    <FilePreviewDialog v-model:open="previewOpen" :path="previewPath" />
   </section>
 </template>
+
+<style scoped>
+.ref-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.ref-tag--img {
+  background: color-mix(in srgb, var(--color-blue) 16%, transparent);
+  color: var(--color-blue);
+}
+
+.ref-tag--html {
+  background: color-mix(in srgb, var(--agent-approval) 16%, transparent);
+  color: var(--agent-approval);
+}
+
+.ref-tag--web {
+  background: var(--diff-add-bg);
+  color: var(--color-add);
+}
+</style>

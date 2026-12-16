@@ -5,6 +5,7 @@ import type {
   BrowserActionResult,
   BrowserConsoleEntry,
   BrowserElementRef,
+  BrowserAnnotationFrame,
   BrowserExtractResult,
   BrowserBookmarkItem,
   BrowserHiddenReason,
@@ -17,6 +18,7 @@ import type {
   StoredPasswordEntry,
 } from "@vela/shared";
 import { DEFAULT_BROWSER_SETTINGS } from "@vela/shared";
+import type { BrowserAnnotation } from "@/lib/browser-element";
 import { useChatStore } from "@/stores/chat";
 import { createBrowserHistory, loadSessionHistory, saveHistory } from "@/stores/browser-history";
 import { buildPageContextText, emptyStatus, normalizeBrowserUrl } from "@/stores/browser-utils";
@@ -40,7 +42,7 @@ export interface BrowserVisibility {
   reason: BrowserHiddenReason | null;
 }
 
-interface BrowserBucketState {
+interface BrowserPageState {
   urlInput: string;
   pageUrl: string | null;
   navigationFailure: NavigationFailure | null;
@@ -51,6 +53,13 @@ interface BrowserBucketState {
   lastPicked: BrowserElementRef | null;
   lastScreenshotPath: string;
   consoleEntries: BrowserConsoleEntry[];
+}
+
+interface BrowserBucketState {
+  annotations: BrowserAnnotation[];
+  page: BrowserPageState;
+  tabPages: Record<string, BrowserPageState>;
+  tabStatus: Pick<BrowserStatus, "tabs" | "activeTabId">;
   history: BrowserHistoryItem[];
   bookmarks: BrowserBookmarkItem[];
 }
@@ -96,10 +105,17 @@ function saveBookmarks(scopeId: string, items: BrowserBookmarkItem[]): void {
 
 export const useBrowserStore = defineStore("browser", () => {
   const status = ref<BrowserStatus>(emptyStatus());
+  const tabs = computed(() => status.value.tabs ?? []);
+  const activeTabId = computed(() => status.value.activeTabId ?? "");
+  let tabPages: Record<string, BrowserPageState> = {};
+  let tabRequest = 0;
+  let pageGeneration = 0;
   const urlInput = ref("");
   const consoleEntries = ref<BrowserConsoleEntry[]>([]);
   const lastSnapshot = ref<BrowserSnapshot | null>(null);
   const lastExtract = ref<BrowserExtractResult | null>(null);
+  let annotationId = 0;
+  const annotations = ref<BrowserAnnotation[]>([]);
   const lastPicked = ref<BrowserElementRef | null>(null);
   const panelNote = ref("");
   const busy = ref(false);
@@ -109,7 +125,7 @@ export const useBrowserStore = defineStore("browser", () => {
   const pageUrl = ref<string | null>(null);
   let navigationSequence = 0;
   const pendingOpens = new Map<string, number>();
-  /** 浏览历史本体（按工作区分桶）；初始用旧版全局历史兜底，bindWorkspaceScope 后按工作区恢复 */
+  /** 浏览历史按工作区存储，未绑定时不读取其他工作区的数据。 */
   const history = ref<BrowserHistoryItem[]>(loadSessionHistory(""));
   /** 书签本体（按工作区分桶）：系统浏览器导入 + 当前页收藏 */
   const bookmarks = ref<BrowserBookmarkItem[]>(loadBookmarks(""));
@@ -134,7 +150,8 @@ export const useBrowserStore = defineStore("browser", () => {
    * 弹层压制（overlayDepth>0）期间保留——视图只是暂时隐藏，几何未变。
    */
   const viewRect = ref<BrowserViewBounds | null>(null);
-  const annotating = ref(false);
+  const annotationFrame = ref<BrowserAnnotationFrame | null>(null);
+  const annotating = computed(() => Boolean(annotationFrame.value) || status.value.picking);
   const lastScreenshotPath = ref("");
   /** 浏览器设置（UA / 缩放），持久化在 ~/.zen/config.json */
   const browserSettings = ref<BrowserSettings>({ ...DEFAULT_BROWSER_SETTINGS });
@@ -186,14 +203,8 @@ export const useBrowserStore = defineStore("browser", () => {
     return i18n.global.t("app.browser.embeddedChromium");
   });
 
-  /**
-   * 浏览器面板状态按工作区分桶：地址栏 / 新标签页 / 提示 / 快照 / 历史 等
-   * 同一工作目录的会话共享浏览现场；切换工作区时快照入桶、切回恢复。
-   * 共享原生视图（单实例）不销毁；切换后若浏览器面板已打开，
-   * 把视图导航对齐到恢复工作区的页面。
-   */
-  const buckets = createSessionBuckets<BrowserBucketState>({
-    initial: (key) => ({
+  function blankPage(): BrowserPageState {
+    return {
       urlInput: "",
       pageUrl: null,
       navigationFailure: null,
@@ -204,10 +215,11 @@ export const useBrowserStore = defineStore("browser", () => {
       lastPicked: null,
       lastScreenshotPath: "",
       consoleEntries: [],
-      history: loadSessionHistory(key),
-      bookmarks: loadBookmarks(key),
-    }),
-    capture: () => ({
+    };
+  }
+
+  function capturePage(): BrowserPageState {
+    return {
       urlInput: urlInput.value,
       pageUrl: pageUrl.value,
       navigationFailure: navigationFailure.value,
@@ -218,24 +230,93 @@ export const useBrowserStore = defineStore("browser", () => {
       lastPicked: lastPicked.value,
       lastScreenshotPath: lastScreenshotPath.value,
       consoleEntries: consoleEntries.value,
+    };
+  }
+
+  function restorePage(state: BrowserPageState) {
+    urlInput.value = state.urlInput;
+    pageUrl.value = state.pageUrl;
+    navigationFailure.value = state.navigationFailure;
+    showHome.value = state.showHome;
+    panelNote.value = state.panelNote;
+    lastSnapshot.value = state.lastSnapshot;
+    lastExtract.value = state.lastExtract;
+    lastPicked.value = state.lastPicked;
+    lastScreenshotPath.value = state.lastScreenshotPath;
+    consoleEntries.value = state.consoleEntries;
+  }
+
+  // 工作区共享访问历史、书签，每个原生标签独立保留地址草稿、页面诊断与截图。
+  const buckets = createSessionBuckets<BrowserBucketState>({
+    initial: (key) => ({
+      annotations: [],
+      page: blankPage(),
+      tabPages: {},
+      tabStatus: {},
+      history: loadSessionHistory(key),
+      bookmarks: loadBookmarks(key),
+    }),
+    capture: () => ({
+      annotations: annotations.value,
+      page: capturePage(),
+      tabPages,
+      tabStatus: { activeTabId: activeTabId.value, tabs: tabs.value },
       history: history.value,
       bookmarks: bookmarks.value,
     }),
     restore: (state) => {
-      urlInput.value = state.urlInput;
-      pageUrl.value = state.pageUrl;
-      navigationFailure.value = state.navigationFailure;
-      showHome.value = state.showHome;
-      panelNote.value = state.panelNote;
-      lastSnapshot.value = state.lastSnapshot;
-      lastExtract.value = state.lastExtract;
-      lastPicked.value = state.lastPicked;
-      lastScreenshotPath.value = state.lastScreenshotPath;
-      consoleEntries.value = state.consoleEntries;
+      annotations.value = state.annotations;
+      restorePage(state.page);
+      tabPages = state.tabPages;
+      status.value = { ...emptyStatus(), ...state.tabStatus };
       history.value = state.history;
-      bookmarks.value = state.bookmarks ?? [];
+      bookmarks.value = state.bookmarks;
     },
   });
+
+  function invalidatePage() {
+    pageGeneration++;
+    navigationSequence++;
+    pendingOpens.clear();
+    opening.value = "";
+    annotationFrame.value = null;
+    busy.value = false;
+    viewRect.value = null;
+  }
+
+  /** 主进程决定活动标签。只还原 UI，不重复导航或丢掉网页内表单、滚动位置。 */
+  function acceptStatus(next: BrowserStatus, restoring = false) {
+    const id = next.activeTabId;
+    const previous = activeTabId.value;
+    const changed = Boolean(previous && id && previous !== id);
+    if (id && changed) {
+      tabPages[previous] = capturePage();
+      invalidatePage();
+      restorePage(tabPages[id] ?? blankPage());
+      delete tabPages[id];
+    }
+    if (next.tabs) {
+      for (const key of Object.keys(tabPages)) {
+        if (!next.tabs.some((tab) => tab.id === key)) delete tabPages[key];
+      }
+    }
+    status.value = next;
+    if (annotating.value && !next.picking && panelNote.value === i18n.global.t("app.browser.annotatingHint")) {
+      panelNote.value = "";
+    }
+    const frame = annotationFrame.value;
+    if (frame && (next.url !== frame.url || next.pip || next.pipHidden || next.error)) annotationFrame.value = null;
+    if (id && (changed || restoring) && !opening.value) {
+      if (next.url && next.url !== "about:blank" && !next.error) {
+        if (!urlInput.value || urlInput.value === pageUrl.value) urlInput.value = next.url;
+        if (pageUrl.value !== next.url) navigationFailure.value = null;
+        pageUrl.value = next.url;
+        showHome.value = false;
+      }
+      if (changed) void syncBoundsHost();
+    }
+    return changed;
+  }
 
   let scopeStatus: Promise<boolean> | undefined;
 
@@ -251,7 +332,7 @@ export const useBrowserStore = defineStore("browser", () => {
       pageUrl.value = current.url;
       urlInput.value ||= current.url;
       showHome.value = false;
-    } else if (!showHome.value && pageUrl.value && current.url !== pageUrl.value && !navigationFailure.value) {
+    } else if (!current.activeTabId && !showHome.value && pageUrl.value && current.url !== pageUrl.value && !navigationFailure.value) {
       await navigateTo(pageUrl.value, urlInput.value === pageUrl.value);
       return;
     }
@@ -263,13 +344,16 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!buckets.switchTo(workspaceId)) {
       return;
     }
-    navigationSequence += 1;
-    opening.value = "";
+    invalidatePage();
+    tabRequest++;
+    passwordRequest++;
+    settingsRequest++;
+    passwords.value = [];
+    browserSettings.value = { ...browserSettings.value, autoFillPasswords: false };
     scopeStatus = undefined;
-    status.value = emptyStatus();
-    annotating.value = false;
     window.vela?.browser?.setScope?.(workspaceId);
-    if (useRightPanelStore().hasKind("browser")) {
+    const visible = useRightPanelStore().hasKind("browser");
+    if (visible || window.vela?.browser?.newTab) {
       // 切换 IPC 生效前，队列里还可能有旧工作区广播。
       const snapshot = syncStatus();
       scopeStatus = snapshot;
@@ -278,7 +362,7 @@ export const useBrowserStore = defineStore("browser", () => {
           scopeStatus = undefined;
         }
       });
-      void reconcileView();
+      if (visible) void reconcileView();
     }
   }
 
@@ -289,14 +373,9 @@ export const useBrowserStore = defineStore("browser", () => {
       return () => undefined;
     }
     const offStatus = zen.browser.onStatus((next) => {
-      if (scopeStatus) {
-        return;
-      }
+      if (scopeStatus || (next.activeScope && buckets.activeKey && next.activeScope !== buckets.activeKey)) return;
       const prevUrl = status.value.url;
-      status.value = next;
-      if (!next.picking) {
-        annotating.value = false;
-      }
+      if (acceptStatus(next)) return;
       // open() 的结果才决定是否提交地址和历史；中间状态仅更新原生视图元数据。
       if (pendingOpens.has(buckets.activeKey)) {
         return;
@@ -319,10 +398,18 @@ export const useBrowserStore = defineStore("browser", () => {
       }
     });
     const offPick = zen.browser.onElementPicked((ref) => {
+      if (scopeStatus) return;
+      if (ref.pickId && ref.sourceFiles?.length) {
+        // 用户可能已删除或发送，迟到的源码只补充仍在编辑中的同一条标注。
+        const item = annotations.value.find(entry => entry.ref.pickId === ref.pickId);
+        if (item) item.ref.sourceFiles = ref.sourceFiles;
+        return;
+      }
       lastPicked.value = ref;
-      annotating.value = false;
+      annotationFrame.value = null;
       status.value = { ...status.value, picking: false };
-      insertElementAtCaret(ref);
+      panelNote.value = "";
+      addAnnotation(ref);
     });
     return () => {
       offStatus();
@@ -330,11 +417,24 @@ export const useBrowserStore = defineStore("browser", () => {
     };
   }
 
-  function insertElementAtCaret(ref: BrowserElementRef) {
+  function addAnnotation(ref: BrowserElementRef, anchor?: BrowserAnnotation["anchor"]) {
+    const id = ++annotationId;
+    annotations.value.push({ id, ref, note: "", anchor });
+    return id;
+  }
+
+  function submitAnnotations() {
+    if (!annotations.value.length || annotations.value.some(item => !item.note.trim())) return;
     const chat = useChatStore();
-    const mark = chat.insertBrowserElement(ref);
-    panelNote.value = i18n.global.t("app.browser.elementTagInserted", { label: mark.label });
-    lastPicked.value = ref;
+    // 锚点持有仅用于原页匹配的完整 URL，发送边界只传脱敏后的元素与备注。
+    const batch = annotations.value.map(({ id, ref, note }) => ({ id, ref, note }));
+    if (!chat.sendBrowserAnnotations(batch, buckets.activeKey || "common")) {
+      panelNote.value = i18n.global.t("app.browser.notesUnavailable");
+      return;
+    }
+    annotations.value = [];
+    annotationFrame.value = null;
+    panelNote.value = i18n.global.t("app.browser.notesSubmitted");
   }
 
   /** Agent 使用 browser* 工具时：自动展示右栏浏览器并同步导航 */
@@ -376,7 +476,7 @@ export const useBrowserStore = defineStore("browser", () => {
       return false;
     }
     if (status.value === before) {
-      status.value = next;
+      acceptStatus(next, true);
     }
     return true;
   }
@@ -394,7 +494,7 @@ export const useBrowserStore = defineStore("browser", () => {
       const next = await zen.ensureRunning();
       if (sequence === navigationSequence) {
         if (status.value === before) {
-          status.value = next;
+          acceptStatus(next);
         }
         panelNote.value = next.error || i18n.global.t("app.browser.ready");
       }
@@ -446,6 +546,26 @@ export const useBrowserStore = defineStore("browser", () => {
     return navigateTo(url, true);
   }
 
+  /** 产品内的链接优先定位原标签。只有当前页确实空白时，才直接复用它。 */
+  async function openLink(url: string) {
+    if (!window.vela?.browser?.newTab) return openUrl(url);
+    const scope = buckets.activeKey;
+    const request = tabRequest;
+    await (scopeStatus ?? syncStatus());
+    if (scope !== buckets.activeKey || request !== tabRequest) return;
+    ensurePanelVisible();
+    const target = URL.canParse(url) ? new URL(url).href : url;
+    const existing = tabs.value.find((tab) => tab.url === target);
+    if (existing) {
+      await selectTab(existing.id);
+      return;
+    }
+    if (opening.value || urlInput.value || !showHome.value) {
+      if (!(await openNewTab()) || buckets.activeKey !== scope) return;
+    }
+    await openUrl(url);
+  }
+
   function retryNavigation() {
     const failure = navigationFailure.value;
     if (failure) {
@@ -461,7 +581,6 @@ export const useBrowserStore = defineStore("browser", () => {
     }
     const url = normalizeBrowserUrl(raw);
     if (!url) {
-      openNewTab();
       panelNote.value = i18n.global.t("app.browser.enterAddress");
       return;
     }
@@ -514,8 +633,16 @@ export const useBrowserStore = defineStore("browser", () => {
 
   /** 由面板注入的 bounds 推送器（避免 store 无法直接读 DOM） */
   let boundsPusher: (() => Promise<void>) | null = null;
+  let pusherScope = "";
   function setBoundsPusher(fn: (() => Promise<void>) | null) {
+    pusherScope = buckets.activeKey;
     boundsPusher = fn;
+  }
+
+  function releaseBoundsPusher(fn: () => Promise<void>) {
+    if (boundsPusher !== fn) return;
+    boundsPusher = null;
+    if (pusherScope === buckets.activeKey) void syncBounds(null, false);
   }
   async function pushBoundsNow() {
     if (boundsPusher) {
@@ -552,8 +679,10 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen || !isRunning.value || showHome.value) {
       return async () => undefined;
     }
+    const page = pageGeneration;
     await zen.setVisible(false);
     return async () => {
+      if (page !== pageGeneration) return;
       await zen.setVisible(true);
       await pushBoundsNow();
     };
@@ -675,28 +804,40 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen) {
       return;
     }
+    const page = pageGeneration;
     await ensureRunning();
+    if (page !== pageGeneration) return;
     if (showHome.value) {
       panelNote.value = i18n.global.t("app.browser.openPageBeforeAnnotate");
       return;
     }
-    const result = await zen.pickStart();
-    if (!result.ok) {
-      panelNote.value = result.error || i18n.global.t("app.browser.cannotStartAnnotate");
-      return;
+    busy.value = true;
+    try {
+      if (zen.annotationFrame) {
+        const frame = await zen.annotationFrame();
+        if (page !== pageGeneration || frame.url !== status.value.url) return;
+        annotationFrame.value = frame;
+        panelNote.value = "";
+        return;
+      }
+      // 旧桌面桥继续使用原生单次拾取。
+      const result = await zen.pickStart();
+      if (page !== pageGeneration) return;
+      if (!result.ok) throw new Error(result.error);
+      status.value = { ...status.value, picking: true };
+      panelNote.value = i18n.global.t("app.browser.annotatingHint");
+    } catch {
+      if (page === pageGeneration) panelNote.value = i18n.global.t("app.browser.cannotStartAnnotate");
+    } finally {
+      if (page === pageGeneration) busy.value = false;
     }
-    annotating.value = true;
-    status.value = { ...status.value, picking: true };
-    panelNote.value = i18n.global.t("app.browser.annotatingHint");
   }
 
   async function stopAnnotate() {
-    const zen = window.vela?.browser;
-    if (!zen) {
-      return;
-    }
-    await zen.pickStop();
-    annotating.value = false;
+    annotationFrame.value = null;
+    const page = pageGeneration;
+    if (status.value.picking) await window.vela?.browser?.pickStop();
+    if (page !== pageGeneration) return;
     status.value = { ...status.value, picking: false };
     panelNote.value = "";
   }
@@ -707,9 +848,11 @@ export const useBrowserStore = defineStore("browser", () => {
       panelNote.value = i18n.global.t("app.browser.openPageBeforeScreenshot");
       return;
     }
+    const page = pageGeneration;
     busy.value = true;
     try {
       const result = await zen.screenshot();
+      if (page !== pageGeneration) return;
       if (!result.ok || !result.path) {
         panelNote.value = result.error || i18n.global.t("app.browser.screenshotFailed");
         return;
@@ -723,7 +866,7 @@ export const useBrowserStore = defineStore("browser", () => {
       });
       panelNote.value = i18n.global.t("app.browser.screenshotSaved", { path: result.path });
     } finally {
-      busy.value = false;
+      if (page === pageGeneration) busy.value = false;
     }
   }
 
@@ -732,7 +875,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen) {
       return;
     }
+    const page = pageGeneration;
     const result = await zen.console(80);
+    if (page !== pageGeneration) return;
     consoleEntries.value = result.entries;
   }
 
@@ -741,11 +886,13 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen) {
       return;
     }
+    const page = pageGeneration;
     busy.value = true;
     try {
-      lastSnapshot.value = await zen.snapshot();
+      const result = await zen.snapshot();
+      if (page === pageGeneration) lastSnapshot.value = result;
     } finally {
-      busy.value = false;
+      if (page === pageGeneration) busy.value = false;
     }
   }
 
@@ -754,16 +901,20 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen) {
       return;
     }
+    const page = pageGeneration;
     busy.value = true;
     try {
-      lastExtract.value = await zen.extract();
+      const result = await zen.extract();
+      if (page === pageGeneration) lastExtract.value = result;
     } finally {
-      busy.value = false;
+      if (page === pageGeneration) busy.value = false;
     }
   }
 
   async function pushPageContextToComposer() {
+    const page = pageGeneration;
     await captureExtract();
+    if (page !== pageGeneration) return;
     const extract = lastExtract.value;
     if (!extract) {
       return;
@@ -851,10 +1002,12 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
+    const scope = buckets.activeKey;
     let bookmarkCount: number | undefined;
     let historyCount: number | undefined;
     if (kinds.bookmarks) {
       const result = await zen.importBookmarks(sourceId);
+      if (scope !== buckets.activeKey) return { ok: false };
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
@@ -862,6 +1015,7 @@ export const useBrowserStore = defineStore("browser", () => {
     }
     if (kinds.history) {
       const result = await zen.importHistory(sourceId);
+      if (scope !== buckets.activeKey) return { ok: false };
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
@@ -870,7 +1024,9 @@ export const useBrowserStore = defineStore("browser", () => {
     return { ok: true, bookmarks: bookmarkCount, history: historyCount };
   }
 
-  /** 密码库（全局，不按工作区分桶）：列表不含明文 */
+  /** 密码面板按工作区重读，独立于页面快照，列表与明文都不进入持久化桶。 */
+  let passwordRequest = 0;
+  let settingsRequest = 0;
   const passwords = ref<StoredPasswordEntry[]>([]);
 
   async function loadPasswords() {
@@ -878,7 +1034,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.listPasswords) {
       return;
     }
-    passwords.value = await zen.listPasswords();
+    const request = ++passwordRequest;
+    const entries = await zen.listPasswords();
+    if (request === passwordRequest) passwords.value = entries;
   }
 
   /** 导入密码 CSV（主进程弹文件框）；成功后刷新列表 */
@@ -887,7 +1045,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.importPasswordsCsv) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
+    const page = pageGeneration;
     const result = await zen.importPasswordsCsv();
+    if (page !== pageGeneration) return { ok: true, canceled: true };
     if (result.ok && !result.canceled) {
       await loadPasswords();
     }
@@ -900,7 +1060,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.importPasswordsFromSource) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
+    const page = pageGeneration;
     const result = await zen.importPasswordsFromSource(sourceId);
+    if (page !== pageGeneration) return { ok: true, canceled: true };
     if (result.ok) await loadPasswords();
     return result;
   }
@@ -910,7 +1072,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.fillPassword) {
       return { ok: false, error: i18n.global.t("app.browser.ipcNotReady") };
     }
-    return zen.fillPassword(id);
+    const page = pageGeneration;
+    const result = await zen.fillPassword(id);
+    return page === pageGeneration ? result : { ok: false };
   }
 
   /** 取单条明文密码（复制到剪贴板用） */
@@ -919,7 +1083,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.revealPassword) {
       return null;
     }
-    return zen.revealPassword(id);
+    const page = pageGeneration;
+    const result = await zen.revealPassword(id);
+    return page === pageGeneration ? result : null;
   }
 
   async function removePassword(id: string) {
@@ -927,8 +1093,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.removePassword) {
       return;
     }
+    const scope = buckets.activeKey;
     await zen.removePassword(id);
-    await loadPasswords();
+    if (scope === buckets.activeKey) await loadPasswords();
   }
 
   async function clearPasswords() {
@@ -936,20 +1103,48 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.clearPasswords) {
       return;
     }
+    const scope = buckets.activeKey;
     await zen.clearPasswords();
-    await loadPasswords();
+    if (scope === buckets.activeKey) await loadPasswords();
   }
 
-  function openNewTab() {
-    navigationSequence += 1;
-    opening.value = "";
-    navigationFailure.value = null;
-    panelNote.value = "";
+  async function changeTab(action: () => Promise<BrowserStatus>) {
+    const request = ++tabRequest;
+    try {
+      const next = await action();
+      if (request !== tabRequest || (buckets.activeKey && next.activeScope && buckets.activeKey !== next.activeScope)) {
+        return false;
+      }
+      acceptStatus(next, true);
+      return true;
+    } catch (error) {
+      if (request === tabRequest) panelNote.value = error instanceof Error ? error.message : i18n.global.t("app.browser.openFailed");
+      return false;
+    }
+  }
+
+  async function openNewTab() {
+    const create = window.vela?.browser?.newTab;
+    if (create) return changeTab(create);
+    // 旧 preload 仍可打开历史页。
+    invalidatePage();
+    restorePage(blankPage());
     pageUrl.value = "";
-    showHome.value = true;
-    urlInput.value = "";
     status.value = { ...status.value, error: undefined };
     void syncBoundsHost();
+    return true;
+  }
+
+  async function selectTab(id: string) {
+    const select = window.vela?.browser?.selectTab;
+    if (!select || !id) return false;
+    return (await changeTab(() => select(id))) && activeTabId.value === id;
+  }
+
+  async function closeTab(id: string) {
+    const close = window.vela?.browser?.closeTab;
+    if (!close || !id) return false;
+    return changeTab(() => close(id));
   }
 
   function openPanel() {
@@ -962,7 +1157,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.getSettings) {
       return;
     }
-    browserSettings.value = await zen.getSettings();
+    const request = ++settingsRequest;
+    const next = await zen.getSettings();
+    if (request === settingsRequest) browserSettings.value = next;
   }
 
   /** 保存浏览器设置（UA / 缩放），主进程落盘并即时生效 */
@@ -971,7 +1168,9 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.setSettings) {
       return;
     }
-    browserSettings.value = await zen.setSettings(partial);
+    const request = ++settingsRequest;
+    const next = await zen.setSettings(partial);
+    if (request === settingsRequest) browserSettings.value = next;
   }
 
   /** 进入画中画悬浮窗（off/hidden → floating） */
@@ -980,7 +1179,10 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.pipEnter) {
       return;
     }
-    status.value = await zen.pipEnter();
+    const page = pageGeneration;
+    const next = await zen.pipEnter();
+    if (page !== pageGeneration) return;
+    acceptStatus(next);
     panelNote.value = status.value.pip ? i18n.global.t("app.browser.pipEntered") : panelNote.value;
   }
 
@@ -990,9 +1192,13 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.pipExit) {
       return;
     }
-    status.value = await zen.pipExit();
+    const page = pageGeneration;
+    const next = await zen.pipExit();
+    if (page !== pageGeneration) return;
+    acceptStatus(next);
     // 面板重新接管视图
     await pushBoundsNow();
+    if (page !== pageGeneration) return;
     panelNote.value = status.value.pipHidden ? i18n.global.t("app.browser.pipRunningInBackground") : "";
   }
 
@@ -1002,7 +1208,10 @@ export const useBrowserStore = defineStore("browser", () => {
     if (!zen?.pipHide) {
       return;
     }
-    status.value = await zen.pipHide();
+    const page = pageGeneration;
+    const next = await zen.pipHide();
+    if (page !== pageGeneration) return;
+    acceptStatus(next);
     panelNote.value = i18n.global.t("app.browser.pipClosed");
   }
 
@@ -1031,6 +1240,10 @@ export const useBrowserStore = defineStore("browser", () => {
     lastSnapshot,
     lastExtract,
     lastPicked,
+    annotations,
+    submitAnnotations,
+    annotationFrame,
+    addAnnotation,
     panelNote,
     busy: computed(() => busy.value || Boolean(opening.value)),
     opening,
@@ -1062,12 +1275,17 @@ export const useBrowserStore = defineStore("browser", () => {
     ensureRunning,
     syncBounds,
     openUrl,
+    openLink,
     loadBrowserSettingsState,
     updateBrowserSettings,
     enterPip,
     exitPip,
     hidePip,
+    tabs,
+    activeTabId,
     openNewTab,
+    selectTab,
+    closeTab,
     openHistoryItem,
     removeHistory,
     clearHistory,
@@ -1098,6 +1316,7 @@ export const useBrowserStore = defineStore("browser", () => {
     pushPageContextToComposer,
     openPanel,
     setBoundsPusher,
+    releaseBoundsPusher,
     focusHostInput,
     beginFileDialog,
     rescueVisibility,

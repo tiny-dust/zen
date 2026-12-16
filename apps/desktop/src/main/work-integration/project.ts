@@ -15,13 +15,15 @@ import {
 import type { MeegleExec } from "./meegle";
 
 /**
- * 飞书项目（Meegle）需求/缺陷读取。
+ * 飞书项目（Meegle）需求/缺陷/任务读取。
  *
  * 口径（已在本机 meegle v1.0.28 核对，见各函数注释里的 CLI 事实）：
  * - 取数范围 = 「当前负责」+「我参与」，两种关系各查一次；
- * - 需求：只留状态为「开始」「进行中」的需求（白名单与本类型 `meta-fields` 的真实
- *   option 名求交，交不出来报 state_filter_unverified）；不看流程节点；
+ * - 需求/任务：状态未终止、未暂停、未处于未开始/规划中等待办态（按类型真实 option
+ *   动态求交，交不出来报 state_filter_unverified）；不看流程节点；
  * - 缺陷：只留「已确认」之后、尚未结束的缺陷（挂起/关闭/完成/取消/归档都不算）；
+ * - 版本：从该类型字段配置里识别名称含「版本」的关联字段（计划版本/实际版本/影响版本等），
+ *   随工单一起读出，作为任务所属版本上下文；
  * - 合并去重键 = `project_key + work_item_type_key + work_item_id`（不按标题去重）；
  * - 任何「读不全 / 认不出」的情况都报可识别原因码，绝不返回 0 条冒充成功。
  *
@@ -29,8 +31,8 @@ import type { MeegleExec } from "./meegle";
  * `workitem query`，不创建也不修改任何工作项。
  */
 
-/** 工作项类型（只关心这两类） */
-export type ProjectWorkItemKind = "requirement" | "defect";
+/** 工作项类型：需求 / 缺陷 / 任务 */
+export type ProjectWorkItemKind = "requirement" | "defect" | "task";
 
 /** 与本人的关联关系：负责（当前负责人是我）/ 参与（参与人包含我） */
 export type ProjectWorkItemRelation = "owner" | "participant";
@@ -51,6 +53,8 @@ export interface ProjectWorkItem {
   kind: ProjectWorkItemKind;
   /** 状态名（label），未知为 null */
   status: string | null;
+  /** 工单关联的版本（计划版本/实际版本/影响版本等），未知或没有版本字段为 null */
+  version?: string | null;
   /** 本人与该工单的关系（可能同时是负责+参与） */
   relations: ProjectWorkItemRelation[];
   /** 当前负责人摘要（`current_status_operator` 的姓名，未知为 null） */
@@ -61,24 +65,17 @@ export interface ProjectWorkItem {
   url: string;
 }
 
-/**
- * 收集流程默认只读需求：群消息/私聊/纪要/文档/缺陷都不再作为任务来源。
- * 缺陷读取实现保留（kinds 可显式传 ["defect"]），但没有任何生产调用点。
- */
-export const DEFAULT_READ_KINDS: readonly ProjectWorkItemKind[] = ["requirement"];
+/** 收集流程默认读取需求、缺陷、任务三类工作项 */
+export const DEFAULT_READ_KINDS: readonly ProjectWorkItemKind[] = [
+  "requirement",
+  "defect",
+  "task",
+];
 
 /** 状态过滤口径认不出来：此时**不能**当成「全部未关闭」继续读 */
 export const STATE_FILTER_UNVERIFIED = "state_filter_unverified";
-/** 空间里没匹配到需求/缺陷类型：无类型可查，同样不是「成功 0 条」 */
+/** 空间里没匹配到需求/缺陷/任务类型：无类型可查，同样不是「成功 0 条」 */
 export const MEEGLE_TYPE_UNRESOLVED = "meegle_type_unresolved";
-
-/**
- * 需求纳入的状态白名单：只要「开始」「进行中」，不看流程节点。
- * 口径来源：用户明确要求「需求只统计开始、进行中两种状态」。
- * 运行时必须与该类型 `meta-fields` 的真实 option 名求交（见 requirementStateLabelsOf），
- * 交不出一个就报 state_filter_unverified，不静默返回 0 条。
- */
-export const REQUIREMENT_ACTIVE_STATE_LABELS = ["开始", "进行中"] as const;
 
 /** 项目读取依赖：默认走真实 CLI，测试注入假 runner */
 export interface ProjectReadDeps {
@@ -99,7 +96,7 @@ function nowOf(deps: ProjectReadDeps | undefined): number {
 
 /* ---------------- 类型与状态口径 ---------------- */
 
-/** 类型名 → 种类：`需求` 是需求，`缺陷` / `缺陷管理` 是缺陷；其余一律不算 */
+/** 类型名 → 种类：需求 / 缺陷 / 任务；版本、迭代、测试等其它类型不算 */
 export function kindOfTypeName(name: string): ProjectWorkItemKind | null {
   const text = name.trim();
   if (!text) {
@@ -110,6 +107,9 @@ export function kindOfTypeName(name: string): ProjectWorkItemKind | null {
   }
   if (text === "缺陷" || text === "缺陷管理") {
     return "defect";
+  }
+  if (text === "任务" || text === "任务管理" || text === "子任务") {
+    return "task";
   }
   // 允许「产品需求 / 功能需求 / 缺陷跟踪」这类同义名，但只有唯一候选时才采用（见 pickTypes）
   if (text.includes("缺陷")) {
@@ -129,6 +129,7 @@ export function kindOfTypeName(name: string): ProjectWorkItemKind | null {
  */
 const REQUIREMENT_TYPE_PRIORITY = ["需求", "产品需求", "功能需求"] as const;
 const DEFECT_TYPE_PRIORITY = ["缺陷", "缺陷管理"] as const;
+const TASK_TYPE_PRIORITY = ["任务", "子任务", "任务管理"] as const;
 
 /**
  * 从 meta-types 结果里挑出需要的类型（默认需求 + 缺陷，调用方按需收窄）。
@@ -136,7 +137,7 @@ const DEFECT_TYPE_PRIORITY = ["缺陷", "缺陷管理"] as const;
  */
 export function pickTypes(
   types: Array<{ name: string; typeKey: string }>,
-  kinds: readonly ProjectWorkItemKind[] = ["requirement", "defect"],
+  kinds: readonly ProjectWorkItemKind[] = DEFAULT_READ_KINDS,
 ): ProjectWorkItemType[] {
   const picked: ProjectWorkItemType[] = [];
   for (const kind of kinds) {
@@ -144,31 +145,29 @@ export function pickTypes(
     if (!candidates.length) {
       continue;
     }
-    const priority = kind === "requirement" ? REQUIREMENT_TYPE_PRIORITY : DEFECT_TYPE_PRIORITY;
-    const chosen = pickByPriority(candidates, priority);
-    if (chosen) {
-      picked.push({ typeKey: chosen.typeKey, kind });
+    const priority =
+      kind === "requirement"
+        ? REQUIREMENT_TYPE_PRIORITY
+        : kind === "defect"
+          ? DEFECT_TYPE_PRIORITY
+          : TASK_TYPE_PRIORITY;
+    const rankOf = (name: string): number => {
+      const index = priority.findIndex((entry) => entry === name.trim());
+      return index >= 0 ? index : priority.length;
+    };
+    // 同一空间可能同时有「产品需求」与「功能需求」（都启用）：两类都要收集，
+    // 不能只挑一个优先级最高的类型而漏掉另一类里的工单。
+    const sorted = [...candidates].sort(
+      (left, right) =>
+        rankOf(left.name) - rankOf(right.name) || left.typeKey.localeCompare(right.typeKey),
+    );
+    for (const candidate of sorted) {
+      picked.push({ typeKey: candidate.typeKey, kind });
     }
   }
   return picked;
 }
 
-function pickByPriority(
-  candidates: Array<{ name: string; typeKey: string }>,
-  priority: readonly string[],
-): { name: string; typeKey: string } | null {
-  for (const name of priority) {
-    const hits = candidates.filter((entry) => entry.name.trim() === name);
-    if (hits.length === 1) {
-      return hits[0]!;
-    }
-    // 同优先级有多个同名类型：名字重复，认不准
-    if (hits.length > 1) {
-      return null;
-    }
-  }
-  return candidates.length === 1 ? candidates[0]! : null;
-}
 
 /**
  * 关闭/完成态的名字白名单：只认明确表示「已结束」的状态名。
@@ -190,6 +189,10 @@ const TERMINAL_STATE_LABELS: ReadonlySet<string> = new Set([
   "已归档",
   "作废",
   "已作废",
+  "已发布",
+  "已上线",
+  "已交付",
+  "published",
   "拒绝",
   "已拒绝",
   "驳回",
@@ -242,6 +245,7 @@ const DEFECT_CONFIRMED_STATE_LABELS: ReadonlySet<string> = new Set([
   "已确认",
   "确认通过",
   "已受理",
+  "软件发布确认",
   "处理中",
   "修复中",
   "已修复",
@@ -260,6 +264,25 @@ const DEFECT_CONFIRMED_STATE_LABELS: ReadonlySet<string> = new Set([
   "accepted",
 ]);
 
+/** 未开始/规划中等待办态：可以收集展示，但不应自动推进 */
+const BACKLOG_STATE_LABELS: ReadonlySet<string> = new Set([
+  "未开始",
+  "待开始",
+  "未启动",
+  "尚未开始",
+  "待启动",
+  "规划中",
+  "待规划",
+  "需求池",
+  "待排期",
+  "待办",
+  "todo",
+  "backlog",
+  "notstarted",
+  "not started",
+  "planned",
+]);
+
 /** 去掉空白、统一小写后判断是否为终止态 */
 export function isTerminalStateLabel(label: string): boolean {
   const key = label.replace(/[\s\u3000]+/g, "").toLowerCase();
@@ -270,6 +293,12 @@ export function isTerminalStateLabel(label: string): boolean {
 export function isExcludedStateLabel(label: string): boolean {
   const key = label.replace(/[\s\u3000]+/g, "").toLowerCase();
   return TERMINAL_STATE_LABELS.has(key) || PAUSED_STATE_LABELS.has(key);
+}
+
+/** 待办/未开始态：收集时保留，但不算可自动推进的活跃状态 */
+export function isBacklogStateLabel(label: string): boolean {
+  const key = label.replace(/[\s\u3000]+/g, "").toLowerCase();
+  return BACKLOG_STATE_LABELS.has(key);
 }
 
 /** 缺陷「已确认」之后的状态名（先认名字，再由排除集兜一层） */
@@ -311,17 +340,20 @@ export function confirmedDefectStateLabelsOf(stateOptions: readonly string[]): s
 }
 
 /**
- * 需求纳入的状态名 = `REQUIREMENT_ACTIVE_STATE_LABELS` 与本类型选项求交。
- * 返回 null 表示该类型的选项里一个「开始/进行中」都没有：口径认不出，
- * 调用方必须报 state_filter_unverified，不能退化成「全部未关闭」或静默 0 条。
- * 只认精确名字（不做包含匹配），并再排除终止/暂停态兜一层。
+ * 需求/任务允许推进的状态名 = 本类型全部选项去掉终止、暂停、未开始/规划中。
+ * 返回 null 表示选项里除了排除项外没有任何活跃状态：口径认不出，
+ * 调用方必须报 state_filter_unverified，不能退化成「全部」或静默 0 条。
+ * 值必须来自本类型真实选项，否则服务端 MQL 直接报错。
  */
 export function requirementStateLabelsOf(stateOptions: readonly string[]): string[] | null {
-  const options = new Set(stateOptions.map((name) => name.trim()));
-  const included = REQUIREMENT_ACTIVE_STATE_LABELS.filter(
-    (name) => options.has(name) && !isExcludedStateLabel(name),
-  );
-  return included.length ? [...included] : null;
+  const included = stateOptions
+    .map((name) => name.trim())
+    .filter(
+      (name) =>
+        name.length > 0 && !isExcludedStateLabel(name) && !isBacklogStateLabel(name),
+    );
+  const unique = [...new Set(included)];
+  return unique.length ? unique : null;
 }
 
 /* ---------------- MQL ---------------- */
@@ -335,11 +367,21 @@ export interface ProjectMqlInput {
   projectKey: string;
   typeKey: string;
   relation: ProjectWorkItemRelation;
-  /** 纳入白名单（`work_item_status` IN ...）：需求与缺陷都只查允许状态 */
+  /** 纳入白名单（`work_item_status` IN ...）：三类工单都只查允许状态 */
   includeStateLabels?: string[];
-  /** 排除黑名单（`work_item_status` NOT IN ...）：一般不用，需求已改走白名单 */
+  /** 排除黑名单（`work_item_status` NOT IN ...）：保留给调用方按需使用 */
   excludeStateLabels?: string[];
+  /** 额外 SELECT 字段（版本关联字段等，来自本类型 meta-fields，已校验标识符） */
+  selectFields?: string[];
 }
+
+const BASE_SELECT_FIELDS = [
+  "work_item_id",
+  "name",
+  "work_item_status",
+  "current_status_operator",
+  "updated_at",
+] as const;
 
 /**
  * 组装一条查询。
@@ -368,8 +410,14 @@ export function buildProjectWorkItemMql(input: ProjectMqlInput): string {
     const list = input.excludeStateLabels.map(quoteMqlLiteral).join(", ");
     conditions.push(`\`work_item_status\` NOT IN (${list})`);
   }
+  const select: string[] = [...BASE_SELECT_FIELDS];
+  for (const field of input.selectFields ?? []) {
+    if (/^[A-Za-z0-9_]+$/.test(field) && !select.includes(field)) {
+      select.push(field);
+    }
+  }
   return [
-    "SELECT `work_item_id`, `name`, `work_item_status`, `current_status_operator`, `updated_at`",
+    `SELECT ${select.map((field) => `\`${field}\``).join(", ")}`,
     `FROM \`${input.projectKey}\`.\`${input.typeKey}\``,
     `WHERE ${conditions.join(" AND ")}`,
   ].join(" ");
@@ -516,6 +564,7 @@ export function mergeProjectWorkItems(
         ...existing,
         // 非空字段优先保留已有值，缺失时用后来的补上
         status: existing.status ?? item.status,
+        version: existing.version ?? item.version,
         ownerSummary: existing.ownerSummary ?? item.ownerSummary,
         updatedAt: existing.updatedAt ?? item.updatedAt,
         title: existing.title || item.title,
@@ -640,12 +689,25 @@ interface MetaTypeEntry {
 }
 
 const typesCache = new Map<string, MetaCacheEntry<MetaTypeEntry[]>>();
-const stateCache = new Map<string, MetaCacheEntry<string[] | null>>();
+
+/** 版本字段：从 meta-fields 里按字段名识别（计划版本/实际版本/影响版本等） */
+interface VersionField {
+  key: string;
+  name: string;
+}
+
+/** 单个类型字段配置里收集口径需要的部分 */
+interface TypeFieldMeta {
+  stateOptions: string[] | null;
+  versionFields: VersionField[];
+}
+
+const fieldMetaCache = new Map<string, MetaCacheEntry<TypeFieldMeta>>();
 
 /** 清 meta 缓存（测试 / 改过状态配置后刷新用） */
 export function invalidateProjectMetaCache(): void {
   typesCache.clear();
-  stateCache.clear();
+  fieldMetaCache.clear();
 }
 
 async function metaTypesOf(
@@ -693,17 +755,36 @@ async function metaTypesOf(
 }
 
 /**
- * 取该类型的 `work_item_status` 选项名（MQL 里唯一合法的值位）。
- * 返回 null 表示没有这份配置（字段缺失 / 没有选项），调用方必须按「口径未核实」处理。
+ * 取该类型的字段配置：`work_item_status` 选项名（MQL 里唯一合法的值位）与版本关联字段。
+ * 状态选项返回 null 表示没有这份配置，调用方必须按「口径未核实」处理。
  */
-async function stateOptionsOf(
+function fieldTypeNameOf(raw: unknown): string {
+  if (typeof raw === "string") {
+    return raw;
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const key = (raw as { type_key?: unknown; typeKey?: unknown }).type_key ??
+      (raw as { type_key?: unknown; typeKey?: unknown }).typeKey;
+    return typeof key === "string" ? key : "";
+  }
+  return "";
+}
+
+function versionPriority(name: string): number {
+  if (name.includes("计划版本")) return 0;
+  if (name.includes("实际版本")) return 1;
+  if (name.includes("影响版本")) return 2;
+  return 3;
+}
+
+async function fieldMetaOf(
   exec: MeegleExec,
   projectKey: string,
   typeKey: string,
   now: number,
-): Promise<string[] | null> {
+): Promise<TypeFieldMeta> {
   const cacheKey = `${projectKey}|${typeKey}`;
-  const cached = stateCache.get(cacheKey);
+  const cached = fieldMetaCache.get(cacheKey);
   if (cached && now - cached.at < META_CACHE_TTL_MS) {
     return cached.value;
   }
@@ -716,34 +797,111 @@ async function stateOptionsOf(
     typeKey,
   ]);
   const list = Array.isArray(body["list"]) ? (body["list"] as unknown[]) : [];
-  let options: string[] | null = null;
+  let stateOptions: string[] | null = null;
+  const versionFields: VersionField[] = [];
   for (const entry of list) {
-    const record = entry as { field_key?: unknown; option?: unknown };
-    if (record?.field_key !== "work_item_status" || !Array.isArray(record.option)) {
+    const record = entry as {
+      field_key?: unknown;
+      field_name?: unknown;
+      field_type?: unknown;
+      option?: unknown;
+    };
+    const key = typeof record?.field_key === "string" ? record.field_key.trim() : "";
+    const name = typeof record?.field_name === "string" ? record.field_name.trim() : "";
+    if (!key) {
       continue;
     }
-    const names = (record.option as unknown[]).flatMap((option) => {
-      const name = (option as { option_name?: unknown })?.option_name;
-      return typeof name === "string" && name.trim() ? [name.trim()] : [];
-    });
-    options = names.length ? names : null;
-    break;
+    if (key === "work_item_status" && Array.isArray(record.option)) {
+      const names = (record.option as unknown[]).flatMap((option) => {
+        const optionName = (option as { option_name?: unknown })?.option_name;
+        return typeof optionName === "string" && optionName.trim() ? [optionName.trim()] : [];
+      });
+      stateOptions = names.length ? names : null;
+      continue;
+    }
+    const typeName = fieldTypeNameOf(record.field_type);
+    const isVersionField =
+      name.includes("版本") &&
+      !name.includes("流程") &&
+      key !== "template_version" &&
+      /^[A-Za-z0-9_]+$/.test(key) &&
+      (typeName.startsWith("workitem_related") ||
+        typeName.includes("select") ||
+        typeName.includes("text"));
+    if (isVersionField) {
+      versionFields.push({ key, name });
+    }
   }
-  stateCache.set(cacheKey, { at: now, value: options });
-  return options;
+  versionFields.sort((left, right) => versionPriority(left.name) - versionPriority(right.name));
+  const value: TypeFieldMeta = {
+    stateOptions,
+    versionFields: versionFields.slice(0, 6),
+  };
+  fieldMetaCache.set(cacheKey, { at: now, value });
+  return value;
 }
 
+
 /**
- * 允许状态集合按类型算一次：需求 = 「开始/进行中」∩ 选项；缺陷 = 「已确认之后」∩ 选项。
+ * 允许状态集合按类型算一次：
+ * - 需求 / 任务 = 全部真实选项去掉终止、暂停、未开始/规划中；
+ * - 缺陷 = 「已确认之后」∩ 选项。
  * 返回 null 表示口径认不出（调用方必须报 state_filter_unverified）。
  */
 function allowedStateLabelsOf(
   kind: ProjectWorkItemKind,
   stateOptions: readonly string[],
 ): string[] | null {
-  return kind === "requirement"
-    ? requirementStateLabelsOf(stateOptions)
-    : confirmedDefectStateLabelsOf(stateOptions);
+  return kind === "defect"
+    ? confirmedDefectStateLabelsOf(stateOptions)
+    : requirementStateLabelsOf(stateOptions);
+}
+
+function labelsOfFieldValue(value: unknown): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return [];
+  }
+  const record = value as Record<string, unknown>;
+  const labels: string[] = [];
+  const single = record["key_label_value"];
+  if (single && typeof single === "object" && !Array.isArray(single)) {
+    const label = (single as { label?: unknown }).label;
+    if (typeof label === "string" && label.trim()) {
+      labels.push(label.trim());
+    }
+  }
+  const list = record["key_label_value_list"];
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      const label = (item as { label?: unknown })?.label;
+      if (typeof label === "string" && label.trim()) {
+        labels.push(label.trim());
+      }
+    }
+  }
+  for (const key of ["string_value", "text_value"]) {
+    const text = record[key];
+    if (typeof text === "string" && text.trim() && key === "string_value") {
+      labels.push(text.trim());
+    }
+  }
+  return labels;
+}
+
+/** 从一行工单里解析版本：多个版本字段按优先级去重合并成展示字符串 */
+function versionOf(
+  fields: Map<string, unknown>,
+  versionFields: readonly VersionField[],
+): string | null {
+  const labels: string[] = [];
+  for (const field of versionFields) {
+    for (const label of labelsOfFieldValue(fields.get(field.key))) {
+      if (!labels.includes(label)) {
+        labels.push(label);
+      }
+    }
+  }
+  return labels.length ? labels.slice(0, 4).join("、") : null;
 }
 
 /* ---------------- 对外入口 ---------------- */
@@ -769,10 +927,10 @@ export async function listProjects(
 }
 
 /**
- * 读取与本人相关、且符合口径的工作项（默认只读**需求**，缺陷读取已停用）：
- * - 需求：状态为「开始」或「进行中」（不看流程节点）；
- * - 缺陷：已确认之后且未完成（排除待确认/挂起/关闭/完成/取消/归档）。
- *   实现保留，但收集入口不再要求读缺陷（`kinds` 默认只有 requirement）。
+ * 读取与本人相关、且符合口径的工作项（默认读取需求、缺陷、任务三类）：
+ * - 需求/任务：未终止、未暂停、未处于未开始/规划中（不看流程节点）；
+ * - 缺陷：已确认之后且未完成（排除待确认/挂起/关闭/完成/取消/归档）；
+ * - 版本：读取本类型字段配置里的版本关联字段（计划版本/实际版本/影响版本等）。
  *
  * 失败语义：
  * - 类型匹配不到任何一类 → meegle_type_unresolved；
@@ -783,7 +941,7 @@ export async function listProjects(
  */
 export async function readProjectWorkItems(input: {
   projectKey: string;
-  /** 要读的类型；默认只有 requirement（缺陷不再收集） */
+  /** 要读的类型；默认 requirement + defect + task */
   kinds?: readonly ProjectWorkItemKind[];
   deps?: ProjectReadDeps;
 }): Promise<ProjectWorkItem[]> {
@@ -803,8 +961,10 @@ export async function readProjectWorkItems(input: {
 
   // 口径逐个类型确认；任一类认不出就整体失败（不能对某一类「全量」读取）
   const planByType = new Map<string, ProjectMqlInput>();
+  const metaByType = new Map<string, TypeFieldMeta>();
   for (const type of types) {
-    const stateOptions = await stateOptionsOf(exec, projectKey, type.typeKey, now);
+    const fieldMeta = await fieldMetaOf(exec, projectKey, type.typeKey, now);
+    const stateOptions = fieldMeta.stateOptions;
     if (!stateOptions) {
       throw new MeegleError(STATE_FILTER_UNVERIFIED, `${type.typeKey}:no_state_field`);
     }
@@ -812,22 +972,25 @@ export async function readProjectWorkItems(input: {
     if (!includeStateLabels) {
       throw new MeegleError(
         STATE_FILTER_UNVERIFIED,
-        type.kind === "requirement"
-          ? `${type.typeKey}:no_active_state`
-          : `${type.typeKey}:no_confirmed_state`,
+        type.kind === "defect"
+          ? `${type.typeKey}:no_confirmed_state`
+          : `${type.typeKey}:no_active_state`,
       );
     }
+    metaByType.set(type.typeKey, fieldMeta);
     planByType.set(type.typeKey, {
       projectKey,
       typeKey: type.typeKey,
       relation: "owner",
       includeStateLabels,
+      selectFields: fieldMeta.versionFields.map((field) => field.key),
     });
   }
 
   const groups: Array<{ relation: ProjectWorkItemRelation; items: ProjectWorkItem[] }> = [];
   for (const type of types) {
     const plan = planByType.get(type.typeKey)!;
+    const versionFields = metaByType.get(type.typeKey)?.versionFields ?? [];
     for (const relation of ["owner", "participant"] as const) {
       const rows = await queryAllPages(exec, { ...plan, relation });
       const items: ProjectWorkItem[] = [];
@@ -846,6 +1009,7 @@ export async function readProjectWorkItems(input: {
           title: title.trim().slice(0, 200),
           kind: type.kind,
           status: statusOf(fields.get("work_item_status")),
+          version: versionOf(fields, versionFields),
           relations: [relation],
           ownerSummary: ownerSummaryOf(fields.get("current_status_operator")),
           updatedAt: updatedAtOf(fields.get("updated_at")),
@@ -867,8 +1031,10 @@ export interface TrackedProjectState {
   title: string | null;
   /** 上游状态名；读不到为 null */
   status: string | null;
-  /** 是否仍在允许状态内（需求 开始/进行中；缺陷 已确认之后且未结束/未挂起） */
+  /** 是否仍在允许状态内（需求/任务 未终止未暂停未待办；缺陷 已确认之后且未结束/未挂起） */
   active: boolean;
+  /** 工单关联版本；未知为 null */
+  version?: string | null;
   updatedAt: number | null;
 }
 
@@ -889,7 +1055,7 @@ const TRACKED_STATE_CHUNK = 50;
 export async function readTrackedProjectStates(input: {
   projectKey: string;
   targets: Array<{ typeKey: string; id: string }>;
-  /** 只复查这些类型的工单；默认 requirement（历史缺陷任务不再收集，也不再复查） */
+  /** 只复查这些类型的工单；默认 requirement + defect + task */
   kinds?: readonly ProjectWorkItemKind[];
   deps?: ProjectReadDeps;
 }): Promise<TrackedProjectState[]> {
@@ -928,7 +1094,8 @@ export async function readTrackedProjectStates(input: {
     if (!ids?.length) {
       continue;
     }
-    const stateOptions = await stateOptionsOf(exec, projectKey, type.typeKey, now);
+    const fieldMeta = await fieldMetaOf(exec, projectKey, type.typeKey, now);
+    const stateOptions = fieldMeta.stateOptions;
     if (!stateOptions) {
       throw new MeegleError(STATE_FILTER_UNVERIFIED, `${type.typeKey}:no_state_field`);
     }
@@ -936,15 +1103,21 @@ export async function readTrackedProjectStates(input: {
     if (!allowed) {
       throw new MeegleError(
         STATE_FILTER_UNVERIFIED,
-        type.kind === "requirement"
-          ? `${type.typeKey}:no_active_state`
-          : `${type.typeKey}:no_confirmed_state`,
+        type.kind === "defect"
+          ? `${type.typeKey}:no_confirmed_state`
+          : `${type.typeKey}:no_active_state`,
       );
+    }
+    const select = ["work_item_id", "name", "work_item_status", "updated_at"];
+    for (const field of fieldMeta.versionFields) {
+      if (!select.includes(field.key)) {
+        select.push(field.key);
+      }
     }
     for (let start = 0; start < ids.length; start += TRACKED_STATE_CHUNK) {
       const chunk = ids.slice(start, start + TRACKED_STATE_CHUNK);
       const mql = [
-        "SELECT `work_item_id`, `name`, `work_item_status`, `updated_at`",
+        `SELECT ${select.map((field) => `\`${field}\``).join(", ")}`,
         `FROM \`${projectKey}\`.\`${type.typeKey}\``,
         `WHERE \`work_item_id\` IN (${chunk.join(", ")})`,
       ].join(" ");
@@ -963,9 +1136,9 @@ export async function readTrackedProjectStates(input: {
           id,
           title: title ? title.trim().slice(0, 200) : null,
           status,
-          // 状态下读不到时不判「已离开」：缺失不等于已结束，避免误停推进
           active:
             status === null ? true : allowed.includes(status) && !isExcludedStateLabel(status),
+          version: versionOf(fields, fieldMeta.versionFields),
           updatedAt: updatedAtOf(fields.get("updated_at")),
         });
       }
@@ -984,9 +1157,9 @@ export function projectFailureHint(code: string): string | null {
     case MEEGLE_NO_ACCESS:
       return "meegle 已登录，但当前账号读不到该项目：确认项目是否正确，或找项目管理员开通访问权限。";
     case STATE_FILTER_UNVERIFIED:
-      return "无法确认该项目里「开始/进行中」「已关闭/已完成/已确认」对应哪些状态，为避免把不该推进的工单当成待办，本次没有读取。请在项目里核对状态配置后重试。";
+      return "无法确认该项目里哪些状态代表进行中/已确认，为避免把不该推进的工单当成待办，本次没有读取。请在项目里核对状态配置后重试。";
     case MEEGLE_TYPE_UNRESOLVED:
-      return "该项目里没有找到「需求」或「缺陷」类型的工作项，无法读取。请确认选择的空间是否正确。";
+      return "该项目里没有找到「需求」「缺陷」或「任务」类型的工作项，无法读取。请确认选择的空间是否正确。";
     case MEEGLE_QUERY_INCOMPLETE:
       return "项目工单分页没有取全，为避免漏项，本次没有落任何项目任务。稍后重试。";
     case MEEGLE_CLI_FAILED:

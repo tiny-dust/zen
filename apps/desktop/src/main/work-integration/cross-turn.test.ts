@@ -300,19 +300,7 @@ describe("提示词：项目需求是唯一材料，聊天与文档块不出现"
 describe("提示词：已有任务块（extract 层能力）", () => {
   const input: ExtractInput = {
     selfName: "张三",
-    messages: [
-      {
-        messageId: "om_1",
-        chatId: "oc_dm_1",
-        chatName: "李四",
-        senderName: "李四",
-        senderId: "ou_other",
-        sentAt: 1,
-        text: "补充一下颜色",
-        sourceKind: "dm",
-      },
-    ],
-    minutes: [],
+    projectItems: [],
     maxItems: 5,
     existingItems: [
       {

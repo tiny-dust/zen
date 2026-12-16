@@ -46,6 +46,15 @@ describe("resolveElementSourceFiles", () => {
     expect(files).toHaveLength(2);
   });
 
+  it("通用动作词不关联其它项目，复合线索仍可命中真实控件", async () => {
+    await writeFile(join(root, "config.ts"), "save cancel login-card-suffix");
+    await writeFile(join(root, "components.d.ts"), "cancel login-card");
+    await writeFile(join(root, "Login.vue"), '<button id="save" class="login-card">');
+    for (const hint of ["save", "cancel"]) expect(await resolveElementSourceFiles([hint], root)).toEqual([]);
+    expect(await resolveElementSourceFiles(["save", "login-card"], root)).toEqual(["Login.vue"]);
+    expect(await resolveElementSourceFiles(["cancel", "login-card"], root)).toEqual([]);
+  });
+
   it("跳过 node_modules / dist 等目录与隐藏目录", async () => {
     await mkdir(join(root, "node_modules"), { recursive: true });
     await mkdir(join(root, "dist"), { recursive: true });

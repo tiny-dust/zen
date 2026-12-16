@@ -19,6 +19,12 @@ function loadCollapsed(): Set<string> {
   }
 }
 
+/** 保留 POSIX 的大小写，Windows 盘符与 UNC 目录按大小写不敏感处理。 */
+function normalizedDirectory(path: string) {
+  const value = path.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  return /^(?:[a-z]:|\/\/)/i.test(value) ? value.toLowerCase() : value;
+}
+
 export const useWorkspaceStore = defineStore("workspace", () => {
   const groups = ref<WorkspaceGroup[]>([]);
   const activeId = ref(localStorage.getItem(ACTIVE_KEY) || COMMON_ID);
@@ -78,6 +84,19 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
     return groups.value.find((item) => item.id === id)?.path ?? undefined;
   }
+
+  /** 未携带工作区标识的外部记录按最近的目录归属，避免父项目也显示子工作区数据。 */
+  const workspaceForPath = computed(() => {
+    const roots = groups.value
+      .filter(group => group.id !== COMMON_ID && group.path)
+      .map(group => ({ id: group.id, root: normalizedDirectory(group.path!) }))
+      .sort((a, b) => b.root.length - a.root.length);
+    return (path?: string | null) => {
+      if (!path) return COMMON_ID;
+      const cwd = normalizedDirectory(path);
+      return roots.find(({ root }) => cwd === root || cwd.startsWith(root === "/" ? "/" : root + "/"))?.id ?? COMMON_ID;
+    };
+  });
 
   /** 新会话就地插到对应分组顶部，免去整体刷新 */
   function appendSessionLocal(workspaceId: string, record: SessionRecord) {
@@ -263,6 +282,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     toggleExpanded,
     visibleSessions,
     pathOf,
+    workspaceForPath,
     appendSessionLocal,
     renameSessionLocal,
     updateSessionGoalLocal,

@@ -32,30 +32,15 @@ export function formatElementForPrompt(ref: BrowserElementRef): string {
   return `[页面元素] ${bits.join(" ")}`;
 }
 
-/** 注入页面的拾取脚本源码（由 CDP Runtime.evaluate 执行） */
-export const ELEMENT_PICK_SCRIPT = `(() => {
-  if (window.__velaElementPickInstalled) { return "installed"; }
-  window.__velaElementPickInstalled = true;
-  const style = document.createElement("style");
-  style.id = "vela-pick-style";
-  style.textContent = \`
-    #vela-pick-overlay{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #ff6a2b;background:rgba(255,106,43,.12);box-sizing:border-box;display:none}
-    #vela-pick-tip{position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#181818;color:#f2f2f2;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:4px 8px;border-radius:6px;border:1px solid #333;max-width:360px;word-break:break-all}
-  \`;
-  document.documentElement.appendChild(style);
-  const box = document.createElement("div");
-  box.id = "vela-pick-overlay";
-  document.documentElement.appendChild(box);
-  const tip = document.createElement("div");
-  tip.id = "vela-pick-tip";
-  document.documentElement.appendChild(tip);
-  let tipTimer = null;
-
+/** 隔离世界共用同一套选择器、可编辑内容脱敏与源码定位逻辑。 */
+const ELEMENT_DESCRIPTION = `
   function selectorFor(el) {
     if (!el || el.nodeType !== 1) return "";
     if (el.id && !/^\\d/.test(el.id)) return "#" + CSS.escape(el.id);
-    const testId = el.getAttribute("data-testid") || el.getAttribute("data-test");
-    if (testId) return '[data-testid="' + testId + '"]';
+    for (const attr of ["data-testid", "data-test"]) {
+      const testId = el.getAttribute(attr);
+      if (testId) return "[" + attr + '="' + CSS.escape(testId) + '"]';
+    }
     const parts = [];
     let node = el;
     let depth = 0;
@@ -134,34 +119,77 @@ export const ELEMENT_PICK_SCRIPT = `(() => {
 
   function describe(el) {
     const rect = el.getBoundingClientRect();
-    const text = (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 120);
-    const selector = selectorFor(el);
+    const editable = "input, textarea, [contenteditable], [role=textbox]";
+    const sensitive = el.closest(editable) || el.querySelector(editable);
+    // 只提供可定位的页面地址，不携带授权码、查询串或 data: 文档内容。
+    const hashRoute = location.hash.startsWith("#/") ? location.hash.split(/[?&]/)[0] : "";
+    const route = location.protocol.startsWith("http") ? location.pathname + hashRoute : "";
+    const text = (sensitive ? "" : (el.innerText ?? el.textContent ?? "")).trim().replace(/\\s+/g, " ").slice(0, 120);
+    const selector = selectorFor(el).slice(0, 1024);
     const candidates = [selector];
-    if (el.id) candidates.push("#" + CSS.escape(el.id));
-    const name = el.getAttribute("name") || "";
+    if (el.id && el.id.length <= 128) candidates.push("#" + CSS.escape(el.id));
+    const name = (el.getAttribute("name") || "").slice(0, 128);
     if (name) candidates.push(el.tagName.toLowerCase() + '[name="' + name + '"]');
     return {
       selector: selector,
       selectorCandidates: candidates.filter(function(v, i, a){ return a.indexOf(v) === i; }),
       tag: el.tagName.toLowerCase(),
-      id: el.id || "",
+      id: (el.id || "").slice(0, 128),
       className: (el.getAttribute("class") || "").slice(0, 160),
       text: text,
       name: name,
-      type: el.getAttribute("type") || "",
-      placeholder: el.getAttribute("placeholder") || "",
-      ariaLabel: el.getAttribute("aria-label") || "",
-      role: el.getAttribute("role") || "",
-      href: el.getAttribute("href") || "",
+      type: (el.getAttribute("type") || "").slice(0, 160),
+      placeholder: (el.getAttribute("placeholder") || "").slice(0, 160),
+      ariaLabel: (el.getAttribute("aria-label") || "").slice(0, 160),
+      role: (el.getAttribute("role") || "").slice(0, 160),
+      href: "",
       rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-      pageUrl: location.href,
-      pageTitle: document.title,
-      route: location.pathname + location.hash,
-      domPath: domPathFor(el),
+      pageUrl: route ? (location.origin + route).slice(0, 2048) : location.protocol,
+      pageTitle: document.title.slice(0, 160),
+      route: route.slice(0, 2048),
+      domPath: domPathFor(el).slice(0, 1024),
       sourceHints: sourceHintsFor(el)
     };
   }
 
+`;
+
+/** 只做命中测试，不安装页面监听器、不合成鼠标/键盘事件。 */
+export function annotationHitScript(x: number, y: number, preview: boolean): string {
+  if (![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return "null";
+  return `(() => {
+    const frame = window.__velaAnnotationFrame;
+    if (!frame || frame.url !== location.href || frame.scrollY !== scrollY || frame.scrollX !== scrollX ||
+        frame.viewportHeight !== innerHeight || frame.viewportWidth !== innerWidth) return null;
+    const el = document.elementFromPoint(${x} * innerWidth, ${y} * innerHeight);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const rect = { x: r.x / innerWidth, y: r.y / innerHeight, width: r.width / innerWidth, height: r.height / innerHeight };
+    ${preview ? "return { rect };" : ELEMENT_DESCRIPTION + "return { ...describe(el), rect };"}
+  })()`;
+}
+
+/** 注入页面的拾取脚本源码（在 Electron 隔离世界执行） */
+export const ELEMENT_PICK_SCRIPT = `(() => {
+  if (window.__velaElementPickInstalled) { return "installed"; }
+  window.__velaElementPickInstalled = true;
+  const previousCursor = document.documentElement.style.cursor;
+  const style = document.createElement("style");
+  style.id = "vela-pick-style";
+  style.textContent = \`
+    #vela-pick-overlay{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #ff6a2b;background:rgba(255,106,43,.12);box-sizing:border-box;display:none}
+    #vela-pick-tip{position:fixed;z-index:2147483647;pointer-events:none;display:none;background:#181818;color:#f2f2f2;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:4px 8px;border-radius:6px;border:1px solid #333;max-width:360px;word-break:break-all}
+  \`;
+  document.documentElement.appendChild(style);
+  const box = document.createElement("div");
+  box.id = "vela-pick-overlay";
+  document.documentElement.appendChild(box);
+  const tip = document.createElement("div");
+  tip.id = "vela-pick-tip";
+  document.documentElement.appendChild(tip);
+  let tipTimer = null;
+
+${ELEMENT_DESCRIPTION}
   function highlight(el) {
     const rect = el.getBoundingClientRect();
     box.style.display = "block";
@@ -198,16 +226,22 @@ export const ELEMENT_PICK_SCRIPT = `(() => {
     box.style.display = "none";
   }
 
-  function onClick(event) {
+  function suppress(event) {
     event.preventDefault();
-    event.stopPropagation();
+    event.stopImmediatePropagation();
+  }
+
+  function onClick(event) {
+    if (window.__velaTrustedPick && !event.isTrusted) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
     const el = event.target;
     if (!(el instanceof Element)) {
       cleanup();
       return;
     }
     const payload = describe(el);
-    cleanup();
+    cleanup(true);
     if (typeof window.velaElementPicked === "function") {
       window.velaElementPicked(JSON.stringify(payload));
     }
@@ -215,28 +249,33 @@ export const ELEMENT_PICK_SCRIPT = `(() => {
 
   function onKey(event) {
     if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       cleanup();
     }
   }
 
-  function cleanup() {
+  function cleanup(picked) {
     hideTip();
     document.removeEventListener("mousemove", onMove, true);
     document.removeEventListener("mouseout", onLeave, true);
-    document.removeEventListener("click", onClick, true);
+    for (const name of ["pointerdown", "mousedown", "pointerup", "mouseup"]) window.removeEventListener(name, suppress, true);
+    window.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKey, true);
     box.remove();
     tip.remove();
     style.remove();
     window.__velaElementPickInstalled = false;
     window.__velaElementPickCleanup = null;
-    document.documentElement.style.cursor = "";
+    document.documentElement.style.cursor = previousCursor;
+    if (!picked && typeof window.velaElementPicked === "function") window.velaElementPicked(null);
   }
 
   window.__velaElementPickCleanup = cleanup;
   document.addEventListener("mousemove", onMove, true);
   document.addEventListener("mouseout", onLeave, true);
-  document.addEventListener("click", onClick, true);
+  for (const name of ["pointerdown", "mousedown", "pointerup", "mouseup"]) window.addEventListener(name, suppress, true);
+  window.addEventListener("click", onClick, true);
   document.addEventListener("keydown", onKey, true);
   document.documentElement.style.cursor = "crosshair";
   return "started";

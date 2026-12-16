@@ -1,4 +1,4 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 
 import { i18n } from "@/locales";
 
@@ -6,7 +6,7 @@ import type { AbilityProbe } from "@vela/shared";
 
 /**
  * 系统层能力四件套的渲染层状态（语音输入 / TTS / OCR）。
- * - probe 结果模块级缓存一次：多个组件（Composer 麦克风、消息朗读、附件 OCR）共享；
+ * - 朗读和附件 OCR 探测结果共享，语音输入在点击时检查依赖；
  * - 平台不支持时 supported=false，对应入口直接隐藏（安全降级，不崩）；
  * - window.vela 缺失（单测 stub）或 IPC 异常一律按「不支持」处理，绝不抛错进组件；
  * - CUA 是 agent 工具域，无渲染层操作入口，此处不探测。
@@ -19,7 +19,6 @@ interface ProbeState {
   promise: Promise<AbilityProbe> | null;
 }
 
-const voiceState: ProbeState = { probe: null, promise: null };
 const ttsState: ProbeState = { probe: null, promise: null };
 const ocrState: ProbeState = { probe: null, promise: null };
 
@@ -44,89 +43,153 @@ function ensureProbe(
   return state.promise;
 }
 
-/** 语音输入（点击开始 → 再点结束 → 转写文本回填输入框） */
-const voicePartialText = ref("");
-let voicePartialUnsub: (() => void) | null = null;
-/** 点击串行化：开始/停止请求在途时忽略重复点击，避免「已有进行中的录音」类竞态 */
-let voiceInFlight = false;
-
-/**
- * 会话切换或组件销毁时取消录音：文本丢弃而不是插入到另一个会话的输入框。
- * 主进程一次只允许一路录音，这里不区分发起者。
- */
+/** 兼容仍只暴露 stop 的旧版桌面桥。新版本取消不做转写。 */
 export async function cancelVoiceInput(): Promise<void> {
-  voicePartialText.value = "";
+  const api = window.vela?.voice;
   try {
-    await window.vela?.voice?.stop();
+    if (api?.cancel) await api.cancel();
+    else await api?.stop();
   } catch {
-    // 没有进行中的录音时 stop 会报错，忽略
+    // 页面关闭时 IPC 可能已断开；主进程在窗口销毁时也会回收录音。
   }
 }
 
-/** partial 订阅懒接线：只在首次录音时订阅一次，模块级共享给所有调用方 */
-function ensureVoicePartialSubscription(): void {
-  if (voicePartialUnsub) {
-    return;
-  }
-  voicePartialUnsub =
-    window.vela?.voice?.onPartial?.((text) => {
-      voicePartialText.value = text;
-    }) ?? null;
-}
+const voiceErrors: Record<string, string> = {
+  MIC_DENIED: "micDenied",
+  SPEECH_DENIED: "speechDenied",
+  SWIFT_TOOL: "swiftTool",
+  WINDOWS_SPEECH: "windowsSpeech",
+  LOCAL_LANGUAGE: "language",
+  NO_INPUT: "noInput",
+  START_TIMEOUT: "timeout",
+  RECOGNITION: "transcribeFailed",
+  BUSY: "busy",
+  EMPTY: "emptyResult",
+  TOOLS_LINUX: "linuxTools",
+  TOOLS_WINDOWS: "windowsSpeech",
+};
 
-export function useVoiceInput() {
-  const supported = ref(false);
-  const recording = ref(false);
-  const transcribing = ref(false);
-
-  void ensureProbe(voiceState, () => window.vela?.voice?.probe()).then((probe) => {
-    supported.value = probe.supported;
+/** 听写只回填当前编辑器。取消会先使旧的异步回调失效，再通知原生进程。 */
+export function useVoiceInput(insert: (text: string) => void, workspaceName?: () => string | undefined) {
+  const api = window.vela?.voice;
+  const supported = typeof api?.start === "function";
+  const phase = ref<"idle" | "starting" | "recording" | "transcribing">("idle");
+  const partialText = ref("");
+  const levels = ref<number[]>([]);
+  const elapsed = ref(0);
+  const error = ref("");
+  const active = computed(() => phase.value !== "idle");
+  const duration = computed(() =>
+    [Math.floor(elapsed.value / 60), elapsed.value % 60].map((n) => String(n).padStart(2, "0")).join(":"),
+  );
+  const permission = computed(() => {
+    if (error.value === "SPEECH_DENIED") return "speech";
+    if (error.value === "MIC_DENIED" || error.value === "WINDOWS_SPEECH") return "microphone";
+    return null;
   });
+  const message = computed(() => error.value
+    ? i18n.global.t("system-abilities.voice." + (voiceErrors[error.value] ?? "transcribeFailed"))
+    : "",
+  );
+  let generation = 0;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const subscriptions: Array<(() => void) | undefined> = [];
 
-  /** 返回 null=本次点击只切换录音态；出错抛出消息供调用方提示 */
-  async function toggle(): Promise<string | null> {
-    if (!supported.value || transcribing.value || voiceInFlight) {
-      return null;
-    }
-    voiceInFlight = true;
+  function reset() {
+    generation++;
+    phase.value = "idle";
+    clearInterval(timer);
+    partialText.value = "";
+    elapsed.value = 0;
+    levels.value = [];
+    subscriptions.splice(0).forEach((unsubscribe) => unsubscribe?.());
+    document.removeEventListener("keydown", onEscape, true);
+  }
+
+  function cancel() {
+    error.value = "";
+    if (!active.value) return;
+    reset();
+    void cancelVoiceInput();
+  }
+
+  function onEscape(event: KeyboardEvent) {
+    if (event.isComposing || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  }
+
+  async function start() {
+    if (active.value || !api?.start) return;
+    const id = ++generation;
+    error.value = "";
+    phase.value = "starting";
+    document.addEventListener("keydown", onEscape, true);
     try {
-      return await runToggle();
-    } finally {
-      voiceInFlight = false;
+      const locale = i18n.global.locale.value;
+      const name = workspaceName?.();
+      const started = await (name ? api.start(locale, name) : api.start(locale));
+      if (id !== generation) return;
+      if (!started.ok) {
+        error.value = started.error ?? "NO_INPUT";
+        reset();
+        return;
+      }
+      phase.value = "recording";
+      const begin = Date.now();
+      timer = setInterval(() => {
+        elapsed.value = Math.floor((Date.now() - begin) / 1000);
+      }, 500);
+      subscriptions.push(api.onPartial?.((text) => {
+        if (id === generation) partialText.value = text;
+      }));
+      subscriptions.push(api.onLevel?.((level) => {
+        if (id === generation) levels.value = [...levels.value.slice(-19), level];
+      }));
+      subscriptions.push(api.onEnded?.(() => {
+        if (id === generation) void finish();
+      }));
+    } catch {
+      if (id !== generation) return;
+      cancel();
+      error.value = "NO_INPUT";
     }
   }
 
-  async function runToggle(): Promise<string | null> {
-    if (!recording.value) {
-      // locale = 当前界面语言：系统默认识别语言与用户口音不匹配时结果为空（macOS）
-      const started = await window.vela?.voice?.start(i18n.global.locale.value);
-      if (!started?.ok) {
-        throw new Error(started?.error ?? "无法开始录音");
-      }
-      recording.value = true;
-      voicePartialText.value = "";
-      ensureVoicePartialSubscription();
-      return null;
-    }
-    recording.value = false;
-    transcribing.value = true;
+  async function finish() {
+    if (phase.value !== "recording" || !api) return;
+    const id = generation;
+    phase.value = "transcribing";
+    clearInterval(timer);
     try {
-      const result = await window.vela?.voice?.stop();
-      if (!result?.ok) {
-        throw new Error(result?.error ?? "语音识别失败");
+      const result = await api.stop();
+      if (id !== generation) return;
+      const text = result.text?.trim();
+      if (!result.ok) error.value = result.error ?? "RECOGNITION";
+      else if (!text) error.value = "EMPTY";
+      else insert(text);
+    } catch {
+      if (id === generation) {
+        error.value = "RECOGNITION";
+        void cancelVoiceInput();
       }
-      const text = result.text?.trim() ?? "";
-      if (!text) {
-        throw new Error("EMPTY");
-      }
-      return text;
     } finally {
-      transcribing.value = false;
-      voicePartialText.value = "";
+      if (id === generation) reset();
     }
   }
 
-  return { supported, recording, transcribing, partialText: voicePartialText, toggle };
+  async function openSettings() {
+    if (!permission.value) return;
+    try {
+      await api?.openSettings(permission.value);
+    } catch {
+      // 系统深链不可用时保留包含手动操作路径的说明。
+    }
+  }
+
+  return { supported, phase, active, partialText, levels, duration, message, permission,
+    start, finish, cancel, openSettings };
 }
 
 /** TTS 播报（助手消息「朗读」/「停止」） */

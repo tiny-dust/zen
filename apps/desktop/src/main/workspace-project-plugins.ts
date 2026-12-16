@@ -143,7 +143,11 @@ async function projectAt(root: string, path: string, files: Set<string>, plugins
       : ["nuxt", "vue-vite", "vite"].includes(plugin.id) ? await Promise.all([...files].filter(name => /^(?:vite|nuxt)\.config\.(?:js|cjs|mjs|ts|mts)$/.test(name))
         .map(name => textFile(join(path, name), 64_000).catch(() => ""))) : [];
     const fingerprint = createHash("sha256").update(JSON.stringify({ plugin, markerContents, runtimeConfig })).digest("hex");
-    return { path, relativePath: relative(root, path) || ".", name: typeof packageData?.name === "string" ? packageData.name : basename(path), repositoryPath: repo,
+    // Mirror directories have no Git identity. Use the project artifact, not its Maven parent.
+    const manifestName = typeof packageData?.name === "string" ? packageData.name : plugin.id === "spring-maven"
+      ? /<artifactId>\s*([\w.-]+)\s*<\/artifactId>/.exec((markerContents[0] ?? "")
+          .replace(/<!--[\s\S]*?-->/g, "").replace(/<parent>[\s\S]*?<\/parent>/g, "").split(/<(?:dependencies|build|profiles)>/)[0]!)?.[1] : undefined;
+    return { ...(manifestName && { manifestName }), path, relativePath: relative(root, path) || ".", name: typeof packageData?.name === "string" ? packageData.name : basename(path), repositoryPath: repo,
       pluginId: plugin.id, language: plugin.language, framework: plugin.framework, icon: plugin.icon, fingerprint, commands };
   }
   return null;
@@ -155,6 +159,7 @@ export async function scanWorkspaceProjectCatalog(workspaceRoot: string): Promis
   const plugins = await listProjectPlugins();
   const queue: string[] = [root];
   const projects: WorkspaceProject[] = [];
+  const repositoryPaths: string[] = [];
   let inspected = 0;
   let cursor = 0;
   while (cursor < queue.length && inspected < 15_000) {
@@ -162,12 +167,15 @@ export async function scanWorkspaceProjectCatalog(workspaceRoot: string): Promis
     let entries;
     try { entries = await readdir(current, { withFileTypes: true }); } catch { continue; }
     const files = new Set(entries.map(entry => entry.name));
+    // A worktree or submodule can have a .git file instead of a directory.
+    if (entries.some(entry => entry.name === ".git" && (entry.isDirectory() || entry.isFile()))) repositoryPaths.push(current);
     const project = await projectAt(root, current, files, plugins);
     if (project) projects.push(project);
     for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && !skip.has(entry.name))
       queue.push(join(current, entry.name));
   }
-  return { projects: projects.sort((a, b) => a.relativePath.localeCompare(b.relativePath)), truncated: cursor < queue.length, scannedDirectories: inspected };
+  return { projects: projects.sort((a, b) => a.relativePath.localeCompare(b.relativePath)), repositoryPaths,
+    truncated: cursor < queue.length, scannedDirectories: inspected };
 }
 export async function scanWorkspaceProjects(workspaceRoot: string, selectedPath?: string): Promise<WorkspaceProject[]> {
   if (!selectedPath) return (await scanWorkspaceProjectCatalog(workspaceRoot)).projects;

@@ -236,3 +236,15 @@ describe("useSideChatStore", () => {
     expect(bridge.handlers).toHaveLength(0);
   });
 });
+
+it("a slow list from the previous workspace cannot remove the current side chats", async () => {
+  const bridge = stubZen([makeRecord("b", "two")]);
+  let finish!: (value: SideChatListResult) => void;
+  bridge.list.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const store = useSideChatStore();
+  const pending = store.load("one");
+  await store.load("two");
+  finish({ chats: [makeRecord("a", "one")] });
+  await pending;
+  expect(store.list.map(item => item.id)).toEqual(["b"]);
+});

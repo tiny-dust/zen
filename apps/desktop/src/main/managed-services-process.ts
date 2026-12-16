@@ -7,29 +7,67 @@ import { createServer, connect } from "node:net";
 import { createSocket } from "node:dgram";
 import { request as requestHttp } from "node:http";
 import { request as requestHttps } from "node:https";
-import { probeAgentCommandPids, resolveDefaultShell, terminateAgentCommands } from "@vela/tools-terminal";
+import * as pty from "@lydell/node-pty";
+import { probeAgentCommandPids, resolveDefaultShell } from "@vela/tools-terminal";
+import { trackManagedProcess } from "./managed-services-control";
 import type { ManagedServiceDefinition } from "@vela/shared";
 import type { ManagedServiceObservation, ManagedServiceProcess } from "./managed-services";
 import { cliExecutionEnv } from "./cli-env";
 import { posixTcpOwners } from "./workspace-listeners";
 import { managedServiceCommandWords, managedServiceRuntimeIdentity } from "./managed-services-identity";
 
-/** Main-owned detached groups are deliberately unrelated to Agent/CLI/PTY process groups. */
-export function spawnManagedService(definition: ManagedServiceDefinition, cwd: string): Promise<ManagedServiceProcess> {
+/** Main-owned groups are independent of the user terminal and Agent session lifetimes. */
+export function spawnManagedService(definition: ManagedServiceDefinition, cwd: string, interactive = false): Promise<ManagedServiceProcess> {
   return new Promise((resolve, reject) => {
     const shell = resolveDefaultShell();
     // Windows uses its native command processor; macOS/Linux use the user's login shell.
     const args = process.platform === "win32" ? ["/d", "/s", "/c", definition.command] : [...shell.args, "-c", definition.command];
-    const child = spawn(shell.path, args, { cwd, detached: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: cliExecutionEnv(shell.path) });
+    const env = cliExecutionEnv(shell.path);
     const output = new EventEmitter();
-    child.stdout.on("data", data => output.emit("data", data));
-    child.stderr.on("data", data => output.emit("data", data));
+    const startedAt = Date.now();
+    if (interactive) {
+      // cmd /s strips the outer quotes. Preserve inner quotes verbatim instead of
+      // letting ConPTY escape them for a C argv parser. POSIX forkpty owns its group.
+      const argv = process.platform === "win32" ? `/d /s /c "${definition.command}"` : args;
+      const term = pty.spawn(shell.path, argv, { cwd, env, name: "xterm-256color", cols: 90, rows: 24 });
+      const child = Object.assign(new EventEmitter(), {
+        pid: term.pid, output,
+        write: (data: string) => term.write(data),
+        resize: (cols: number, rows: number) => term.resize(cols, rows),
+      });
+      // @lydell/node-pty exposes these underlying socket events outside the IPty typings.
+      // On Windows pid is initially zero. Wait for the data pipe, not for the first
+      // output: a silent process must still be cancellable via the normal tree cleanup.
+      const socket = term as pty.IPty & Pick<EventEmitter, "on" | "once">;
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        // PTYs report EIO on normal close; the terminal handles transient EAGAIN.
+        if (error.code === "EIO" || error.code === "EAGAIN") return;
+        if (!child.pid) reject(error);
+        else child.emit("error", error);
+      });
+      term.onData(data => output.emit("data", data));
+      term.onExit(({ exitCode, signal }) => {
+        if (!child.pid) reject(new Error(`服务终端连接失败（退出码 ${exitCode}）`));
+        else child.emit("exit", signal ? null : exitCode);
+      });
+      if (child.pid) resolve(trackManagedProcess(child, startedAt));
+      else socket.once("ready_datapipe", () => {
+        child.pid = term.pid;
+        if (child.pid) resolve(trackManagedProcess(child, startedAt));
+        else reject(new Error("服务终端未能启动"));
+      });
+      return;
+    }
+    const child = spawn(shell.path, args, { cwd, detached: true, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env });
+    // Decode the streams independently so split multi-byte log characters survive pipe reads.
+    child.stdout.setEncoding("utf8").on("data", data => output.emit("data", data));
+    child.stderr.setEncoding("utf8").on("data", data => output.emit("data", data));
     const failed = (error: Error) => reject(error);
     child.once("error", failed);
     child.once("spawn", () => {
       child.removeListener("error", failed);
       // Keep exit/error events on the real child so no future log is associated by session recency.
-      resolve(Object.assign(child, { output }) as ManagedServiceProcess);
+      resolve(trackManagedProcess(Object.assign(child, { output }) as ManagedServiceProcess, startedAt));
     });
   });
 }
@@ -90,19 +128,26 @@ export async function probeManagedService(definition: ManagedServiceDefinition, 
     (await Promise.all(hosts.map(host => tcpHealthy(port, host, timeoutMs)))).some(Boolean)));
   return results.every(Boolean);
 }
-export const terminateManagedService = terminateAgentCommands;
+export { terminateManagedService } from "./managed-services-control";
 
 
 const execFileAsync = promisify(execFile);
 /** Bounded startup evidence. A non-Git service remains usable with an explicit unknown version. */
 export async function managedServiceRepositoryVersion(path: string) {
   try {
-    const { stdout } = await execFileAsync("git", ["-C", path, "status", "--porcelain=v1", "--branch", "--untracked-files=normal"], { timeout: 3000, maxBuffer: 512 * 1024, windowsHide: true });
+    const { stdout } = await execFileAsync("git", ["-C", path, "status", "--porcelain=v1", "--branch", "--untracked-files=normal"], {
+      timeout: 3000, maxBuffer: 512 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" },
+    });
     const { stdout: head } = await execFileAsync("git", ["-C", path, "rev-parse", "HEAD"], { timeout: 3000, maxBuffer: 1024, windowsHide: true });
     const lines = stdout.trimEnd().split("\n");
     const branch = lines[0]?.replace(/^## /, "").split("...")[0];
     return { branch, head: head.trim(), dirty: lines.slice(1).some(Boolean) };
-  } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+  } catch (error) {
+    // Ordinary directories and hosts without Git have no branch metadata.
+    const result = error as { code?: string | number; stderr?: string };
+    if (result.code === "ENOENT" || (result.code === 128 && /^fatal: not a git repository/m.test(result.stderr ?? ""))) return {};
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 

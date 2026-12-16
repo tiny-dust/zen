@@ -66,7 +66,7 @@ export class NativeCuaBackend {
       if (signal?.aborted) return { supported: false, reason: "桌面操作已取消" };
       if (raw?.ok !== true) return { supported: false, reason: nativeError(raw) };
       if (raw.accessibility === false) return { supported: false, reason: "请在系统设置 → 隐私与安全性 → 辅助功能中允许 Vela 及其桌面控制组件" };
-      return { supported: true, backend: process.platform === "darwin" ? "macOS Accessibility" : process.platform === "win32" ? "Windows foreground" : "X11 xdotool" };
+      return { supported: true, backend: process.platform === "darwin" ? "macOS Accessibility" : process.platform === "win32" ? "Windows window messages" : "X11 XSendEvent" };
     } catch (error) { return { supported: false, reason: error instanceof Error ? error.message : "桌面控制组件不可用" }; }
   }
 
@@ -184,6 +184,10 @@ async function executeNative(request: NativeCuaRequest, signal?: AbortSignal): P
   if (process.platform !== "darwin") return executePortableCua(request, signal);
   const binary = await macHelper(signal);
   signal?.throwIfAborted();
-  const { stdout } = await exec(binary, [JSON.stringify(request)], { signal, timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+  // Keep typed text, control values and window titles out of process arguments and error messages.
+  const pending = exec(binary, [], { signal, timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+  pending.child.stdin?.on("error", () => { /* exec reports helper failure or cancellation */ });
+  pending.child.stdin?.end(JSON.stringify(request));
+  const { stdout } = await pending;
   return JSON.parse(stdout);
 }

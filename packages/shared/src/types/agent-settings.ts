@@ -59,6 +59,8 @@ export interface AgentSettings {
   /** 技能额外目录（在系统目录之外，可多选/手动添加） */
   skillExtraPaths: string[];
   prompt: PromptSelection;
+  /** 本机内置提示词修改，按预设和版本独立保存。增量更新中空字符串表示恢复内置版本。 */
+  promptOverrides?: Record<string, string>;
   /** 配置云同步（GitHub 私密仓库）开关 */
   syncEnabled: boolean;
   /** 云同步仓库名，缺省 zen-config */
@@ -79,6 +81,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   sandboxRoot: null,
   skillExtraPaths: [],
   prompt: { presetId: "zen-default", customText: "", version: "distilled" },
+  promptOverrides: {},
   syncEnabled: false,
   syncRepo: null,
   larkBridge: DEFAULT_LARK_BRIDGE_SETTINGS,

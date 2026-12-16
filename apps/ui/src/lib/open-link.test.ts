@@ -5,7 +5,7 @@ import { installAppLinkInterceptor, isOpenInAppBrowser, openAppLink } from "@/li
 const { openUrl } = vi.hoisted(() => ({ openUrl: vi.fn(async () => undefined) }));
 
 vi.mock("@/stores/browser", () => ({
-  useBrowserStore: () => ({ openUrl }),
+  useBrowserStore: () => ({ openLink: openUrl }),
 }));
 
 function stubZen(openExternal: ReturnType<typeof vi.fn>) {

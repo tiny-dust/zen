@@ -15,10 +15,17 @@ export function registerAgentServicesIpc(registry: AgentServicesRegistry): void 
     return readProcessStats(pids.filter((pid): pid is number => typeof pid === "number"));
   });
 
-  ipcMain.handle("services:kill", async (_event, id: string) => {
+  ipcMain.handle("services:kill", async (_event, id: string, force?: boolean) => {
     if (typeof id !== "string" || !id.trim()) {
       return { ok: false, error: "invalid service id" };
     }
-    return registry.kill(id);
+    return registry.kill(id, force === true);
+  });
+
+  ipcMain.handle("services:kill-process", async (_event, sessionId: string, toolCallId: string, force?: boolean) => {
+    if (typeof sessionId !== "string" || !sessionId.trim() || typeof toolCallId !== "string" || !toolCallId.trim()) {
+      return { ok: false, error: "invalid process id" };
+    }
+    return registry.killProcess(sessionId, toolCallId, force === true);
   });
 }

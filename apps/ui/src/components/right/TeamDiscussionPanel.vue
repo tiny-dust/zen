@@ -74,6 +74,11 @@ function showAll() {
   if (!target.value) return;
   panel.openDiscussion({ sessionId: target.value.sessionId, discussionId: target.value.discussionId });
 }
+
+function showRound(round: number) {
+  if (!target.value) return;
+  panel.openDiscussion({ sessionId: target.value.sessionId, discussionId: target.value.discussionId, round });
+}
 </script>
 
 <template>
@@ -92,15 +97,26 @@ function showAll() {
         <GitBranch class="size-4" />
       </Button>
     </header>
-    <div ref="body" class="min-h-0 flex-1 overflow-y-auto p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
-      <p v-if="error" class="text-[var(--color-err)]" role="alert">{{ t("shell.discussion.loadFailed", { error }) }}</p>
+    <nav v-if="target?.round && roundCount > 1" :aria-label="t('chat.teamBoard.rounds')" class="round-nav">
+      <Button
+        v-for="n in roundCount" :key="n" variant="ghost" size="sm"
+        :aria-current="target.round === n ? 'true' : undefined" @click="showRound(n)"
+      >
+        {{ t("chat.teamBoard.roundLabel", { round: n }) }}
+      </Button>
+    </nav>
+    <div ref="body" class="min-h-0 flex-1 overflow-y-auto p-3 text-[length:var(--font-size-sm)] leading-relaxed [overflow-wrap:anywhere]">
+      <div v-if="error" role="alert">
+        <p class="text-[var(--color-err)]">{{ t("shell.discussion.loadFailed", { error }) }}</p>
+        <Button variant="outline" size="sm" @click="load">{{ t("common.retry") }}</Button>
+      </div>
       <p v-if="!detail && loading" class="text-[var(--color-mut)]" role="status">{{ t("chat.discussionCard.loadingDetail") }}</p>
       <p v-else-if="!detail && !error" class="text-[var(--color-mut)]" role="status">{{ t("chat.teamBoard.missing") }}</p>
       <DiscussionDetail v-else-if="detail && !filtered" :discussion="detail" presentation="panel" pending="" action-error="" />
       <template v-else-if="detail">
         <div class="mb-3 flex flex-wrap items-center gap-2">
           <Tag size="compact" variant="outline">{{ t(`shell.discussion.status.${DISCUSSION_STATUS_META[detail.status].key}`) }}</Tag>
-          <span v-if="roundCount" class="text-[var(--color-dim)]">
+          <span v-if="roundCount && !target?.round" class="text-[var(--color-dim)]">
             {{ t("chat.teamBoard.roundProgress", { done: roundCount, total: detail.rounds }) }}
           </span>
         </div>
@@ -113,9 +129,9 @@ function showAll() {
           </p>
         </div>
         <article v-for="item in visibleRounds" :key="item.round" class="mb-4 flex flex-col gap-2">
-          <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt)]">{{ t("chat.teamBoard.roundLabel", { round: item.round }) }}</h3>
-          <p v-if="item.summary" class="m-0 whitespace-pre-wrap text-[var(--color-txt)]">{{ item.summary }}</p>
-          <div v-for="post in item.posts" :key="post.id" class="border-l border-[var(--color-line-strong)] pl-2">
+          <h3 v-if="!target?.round || roundCount < 2" class="m-0 text-[13px] font-semibold text-[var(--color-txt)]">{{ t("chat.teamBoard.roundLabel", { round: item.round }) }}</h3>
+          <p v-if="item.summary" class="round-summary">{{ item.summary }}</p>
+          <div v-for="post in item.posts" :key="post.id" class="team-post">
             <p class="m-0 flex items-center gap-1 font-medium text-[var(--color-txt)]">
               <MessageCircle class="size-3 shrink-0" />{{ post.memberName }}
             </p>
@@ -132,3 +148,35 @@ function showAll() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.round-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px;
+  background: var(--color-sunken);
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-mut);
+}
+.round-nav [aria-current] {
+  background: color-mix(in srgb, var(--agent-success) 10%, var(--color-main-bg));
+  border-color: color-mix(in srgb, var(--agent-success) 40%, var(--color-line));
+  color: var(--agent-success);
+}
+.round-summary {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-line);
+  background: var(--color-sunken);
+  color: var(--color-txt);
+  white-space: pre-wrap;
+}
+.team-post {
+  display: grid;
+  gap: 4px;
+  padding: 4px 2px;
+}
+.team-post + .team-post { border-top: 1px solid var(--color-line-soft); padding-top: 12px; }
+</style>

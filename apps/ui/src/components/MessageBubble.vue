@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAlertCircle as CircleAlert, IconGitBranch as GitBranch, IconWorld as Globe, IconPencil as Pencil, IconPlayerPlay as Play, IconScan as ScanText, IconSparkles as Sparkles, IconAlertTriangle as TriangleAlert, IconVolume as Volume2, IconBolt as Zap, IconCopy as Copy, IconDownload as Download, IconRefresh as RefreshCw } from "@tabler/icons-vue";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import AssistantReply from "@/components/chat/AssistantReply.vue";
 import ContextCompactCard from "@/components/chat/ContextCompactCard.vue";
 import ToolCallCard from "@/components/chat/ToolCallCard.vue";
 import type { ToolPart } from "@/components/chat/tool-part";
+import ReferenceIcon from "@/components/chat/ReferenceIcon.vue";
+import { referencesIn, type ComposerReference } from "@/lib/composer-references";
 import FileTag from "@/components/files/FileTag.vue";
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
@@ -131,24 +133,27 @@ const userText = computed(() => {
  */
 const FILE_REF_RE = /\$([\p{L}_][\p{L}\p{N}_.\/-]*)/gu;
 
-const userSegments = computed<Array<{ type: "text" | "file"; text: string; path?: string }>>(() => {
+type UserSegment = { type: "text" | "file"; text: string; path?: string }
+  | { type: "reference"; text: string; reference: ComposerReference };
+const userSegments = computed(() => {
   const source = userText.value;
-  if (!source.includes("$")) {
-    return [{ type: "text", text: source }];
-  }
-  const segments: Array<{ type: "text" | "file"; text: string; path?: string }> = [];
+  const segments: UserSegment[] = [];
   let cursor = 0;
-  for (const match of source.matchAll(FILE_REF_RE)) {
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      segments.push({ type: "text", text: source.slice(cursor, start) });
+  function appendText(text: string) {
+    let index = 0;
+    for (const match of text.matchAll(FILE_REF_RE)) {
+      if (match.index! > index) segments.push({ type: "text", text: text.slice(index, match.index) });
+      segments.push({ type: "file", text: match[0], path: match[1] });
+      index = match.index! + match[0].length;
     }
-    segments.push({ type: "file", text: match[0], path: match[1] ?? "" });
-    cursor = start + match[0].length;
+    if (index < text.length) segments.push({ type: "text", text: text.slice(index) });
   }
-  if (cursor < source.length) {
-    segments.push({ type: "text", text: source.slice(cursor) });
+  for (const { start, text, reference } of referencesIn(source)) {
+    appendText(source.slice(cursor, start));
+    segments.push({ type: "reference", text, reference });
+    cursor = start + text.length;
   }
+  appendText(source.slice(cursor));
   return segments;
 });
 
@@ -268,22 +273,12 @@ function formatTime(ts: number): string {
 }
 
 const copied = ref(false);
-let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-onBeforeUnmount(() => clearTimeout(copiedTimer));
-// 分段回复可能没有旧版 content 字段。复制和朗读只取展示的正文，不带思考和工具结果。
-const actionText = computed(() => {
-  const message = props.message;
-  if (message.role !== "assistant") return message.content;
-  const blocks = message.parts?.flatMap(part => part.type === "text" && part.text ? [part.text] : []);
-  return blocks?.length ? blocks.join("\n\n") : message.content;
-});
 
 async function copyContent() {
   try {
-    await navigator.clipboard.writeText(actionText.value);
+    await navigator.clipboard.writeText(props.message.content);
     copied.value = true;
-    clearTimeout(copiedTimer);
-    copiedTimer = setTimeout(() => {
+    setTimeout(() => {
       copied.value = false;
     }, 1500);
   } catch {
@@ -310,7 +305,7 @@ const { supported: ttsSupported, speakingId: ttsSpeakingId, toggle: toggleTts } 
 
 async function speakMessage() {
   try {
-    await toggleTts(props.message.id, actionText.value);
+    await toggleTts(props.message.id, props.message.content);
   } catch (error) {
     chatStore.statusText =
       error instanceof Error && error.message !== "EMPTY"
@@ -390,6 +385,7 @@ async function ocrAttachment(path: string) {
 </script>
 
 <template>
+  <!-- A compact neutral surface distinguishes the user's request from the open answer. -->
   <div v-if="message.role === 'user'" class="message-user flex w-full flex-col items-end gap-1">
     <div class="message-user-body">
       <!-- 插入执行徽标：打断原任务、以最高权重先执行 -->
@@ -439,7 +435,11 @@ async function ocrAttachment(path: string) {
             interactive
             class="mx-0.5 max-w-[240px] bg-[var(--color-chip-bg)] text-[var(--color-link)] hover:underline"
             @activate="openFileRef(seg.path ?? '')"
-          /></template><template v-else>{{ seg.text }}</template></template></div>
+          /></template><Tag v-else-if="seg.type === 'reference'" variant="outline" size="compact"
+            :title="seg.reference.target" class="mx-0.5 max-w-full bg-[var(--color-chip-bg)] align-middle">
+            <template #icon><ReferenceIcon :reference="seg.reference" /></template>
+            <span class="max-w-[15rem] truncate">{{ seg.reference.label }}</span>
+          </Tag><template v-else>{{ seg.text }}</template></template></div>
       <!-- 图片附件：真实缩略图（点击在右侧面板打开），悬浮出 OCR 识别入口 -->
       <div v-if="imageThumbList.length" class="mt-2 flex max-w-full flex-wrap justify-end gap-1.5">
         <div v-for="thumb in imageThumbList" :key="thumb.path" class="group/th relative">
@@ -455,7 +455,7 @@ async function ocrAttachment(path: string) {
             v-if="ocrSupported"
             variant="ghost"
             size="icon-xs"
-            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100 group-focus-within/th:opacity-100"
+            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100"
             :disabled="ocrRecognizing"
             :aria-label="t('system-abilities.ocr.recognize')"
             :title="ocrRecognizing ? t('system-abilities.ocr.recognizing') : t('system-abilities.ocr.recognizeTitle')"
@@ -481,16 +481,15 @@ async function ocrAttachment(path: string) {
     </div>
 
     <!-- Hover and keyboard focus reveal actions without moving the message content. -->
-    <div class="message-actions flex items-center gap-1 pr-1 text-[var(--color-mut)]" :data-copied="copied">
+    <div class="message-actions flex items-center gap-1 pr-1 text-[var(--color-dim)]">
       <time
-        class="mr-1 text-[12px] tabular-nums"
+        class="text-[11px]"
         :datetime="new Date(message.createdAt).toISOString()"
         :title="formatTime(message.createdAt)"
       >
         {{ formatTime(message.createdAt) }}
       </time>
       <Button
-        v-if="actionText"
         variant="ghost"
         size="icon-xs"
         class="rounded-md hover:text-[var(--color-txt-strong)]"
@@ -561,21 +560,20 @@ async function ocrAttachment(path: string) {
     />
 
     <!-- 页脚：run 终态（图标+文字+用量）与操作行同一行，读完状态就能顺手复制/重试 -->
-    <div v-if="!streaming" class="message-footer flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-1 text-[var(--color-mut)]"
-      :data-attention="!!runBanner || canContinueGoal || copied || ttsSpeakingId === message.id"
+    <div v-if="!streaming" class="message-footer flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-1 text-[var(--color-dim)]"
+      :data-attention="!!runBanner || canContinueGoal"
     >
       <span
         v-if="runBanner"
-        class="message-status flex min-w-0 max-w-full items-start gap-x-1.5 text-[12px] [overflow-wrap:anywhere]"
+        class="flex min-w-0 max-w-full items-start gap-x-1.5 text-[12px] [overflow-wrap:anywhere]"
         :class="runToneClass"
         role="status"
       >
         <component :is="runBanner.icon" class="size-3.5 shrink-0" aria-hidden="true" />
-        <span class="shrink-0 font-medium">{{ runBanner.label }}</span>
+        <span class="font-medium">{{ runBanner.label }}</span>
         <span v-if="runBanner.detail" class="min-w-0 text-[var(--color-mut)]">{{ runBanner.detail }}</span>
       </span>
       <Button
-        v-if="actionText"
         variant="ghost"
         size="icon-xs"
         class="rounded-md hover:text-[var(--color-txt-strong)]"
@@ -619,7 +617,7 @@ async function ocrAttachment(path: string) {
       </Button>
       <!-- 朗读：TTS 播报本条消息（平台不支持时隐藏；播放中变停止） -->
       <Button
-        v-if="ttsSupported && actionText"
+        v-if="ttsSupported"
         variant="ghost"
         size="icon-xs"
         class="rounded-md transition-colors"
@@ -669,53 +667,45 @@ async function ocrAttachment(path: string) {
 .message-user-body {
   min-width: 0;
   width: fit-content;
-  max-width: min(84%, 68ch);
-  padding: 10px 16px;
+  max-width: 78%;
+  padding: 10px 15px;
   border-radius: var(--chat-bubble-radius);
-  border-end-end-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-side));
+  background: var(--color-side-sel);
   color: var(--color-txt-strong);
   font-size: var(--font-size-md);
-  line-height: 1.6;
+  line-height: 1.55;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
 .message-assistant {
   width: 100%;
-  gap: 12px;
+  gap: 14px;
 }
 
-.message-footer { width: 100%; margin-top: -4px; }
-.message-status {
-  width: 100%;
-  border-inline-start: 2px solid currentColor;
-  padding: 4px 8px;
-  line-height: 1.6;
-}
-.message-status svg { margin-top: 2px; }
+.message-footer { margin-top: -6px; }
 
 .message-assistant :deep(.md-content) {
   font-size: var(--font-size-md);
-  line-height: 1.6;
+  line-height: 1.55;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
 .message-assistant :deep(pre) {
   max-width: 100%;
   overflow-x: auto;
-  overscroll-behavior-inline: contain;
 }
 
 .message-actions,
 .message-footer {
-  min-height: var(--control-h-xs);
+  min-height: 24px;
   opacity: 0;
   transition: opacity var(--motion-fast);
 }
 
 .message-user:hover .message-actions,
 .message-user:focus-within .message-actions,
-.message-actions[data-copied="true"],
 .message-assistant:hover .message-footer,
 .message-assistant:focus-within .message-footer,
 .message-footer[data-attention="true"] {
@@ -728,8 +718,8 @@ async function ocrAttachment(path: string) {
   .message-footer { opacity: 1; }
 }
 
-@container (max-width: 520px) {
-  .message-user-body { max-width: 92%; padding: 8px 12px; }
+@container (max-width: 600px) {
+  .message-user-body { max-width: 92%; }
 }
 
 @media (prefers-reduced-motion: reduce) {

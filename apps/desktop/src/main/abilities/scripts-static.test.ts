@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { CUA_PS1 } from "./cua";
+import { CUA_NATIVE_WINDOWS_SOURCE as CUA_PS1 } from "./cua-native-platforms";
 import { OCR_PS1 } from "./ocr";
 import { TTS_PS1 } from "./tts";
 import { VOICE_PS1 } from "./voice";

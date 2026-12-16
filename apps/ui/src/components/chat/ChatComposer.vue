@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { IconArrowUp as ArrowUp, IconAt, IconBolt, IconCheck as Check, IconFolder as Folder, IconPlaylistAdd, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
+import { IconArrowUp as ArrowUp, IconCheck as Check, IconFolder as Folder, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ComposerAttachments from "@/components/chat/ComposerAttachments.vue";
 import ComposerActionsMenu, { type ComposerAction } from "@/components/chat/ComposerActionsMenu.vue";
+import ReferenceIcon from "@/components/chat/ReferenceIcon.vue";
+import { useBrowserStore } from "@/stores/browser";
 import FileIcon from "@/components/files/FileIcon.vue";
 import ComposerEditor from "@/components/chat/ComposerEditor.vue";
 import AskUserCard from "@/components/chat/AskUserCard.vue";
@@ -18,7 +20,6 @@ import QueuedMessages from "@/components/chat/QueuedMessages.vue";
 import SkillPanelHost from "@/components/chat/SkillPanelHost.vue";
 import SkillUsageTags from "@/components/chat/SkillUsageTags.vue";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { Tag } from "@/components/ui/tag";
 import {
   Dialog,
@@ -30,11 +31,13 @@ import { useComposerFiles } from "@/composables/useComposerFiles";
 import { useComposerTriggers } from "@/composables/useComposerTriggers";
 import { useMediaQuery } from "@/composables/useMediaQuery";
 import { useOverlayGeometry } from "@/composables/useOverlayGeometry";
-import { cancelVoiceInput, useVoiceInput } from "@/composables/useSystemAbilities";
+import { useVoiceInput } from "@/composables/useSystemAbilities";
 import { SLASH_COMMANDS, type SlashCommandId } from "@/lib/slash-commands";
 import { useChatStore } from "@/stores/chat";
 import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
+import { useAgentStore } from "@/stores/agent";
+import { useSettingsStore } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { ReasoningEffort } from "@vela/shared";
@@ -62,7 +65,7 @@ const {
 const { effectiveModel } = storeToRefs(chatStore);
 const hasDraft = computed(() => !!input.value.trim() || attachments.value.length > 0);
 const canQueue = computed(() => isRunning.value && !isPreparing.value && hasDraft.value);
-const canSubmit = computed(() => canSend.value || canQueue.value);
+const canSubmit = computed(() => !voiceActive.value && (canSend.value || canQueue.value));
 // 推理档位跟随当前会话生效模型（会话级覆盖优先）
 const selectedSupportsReasoning = computed(() =>
   Boolean(effectiveModel.value?.model.capabilities?.reasoning),
@@ -108,14 +111,17 @@ onBeforeUnmount(() => {
   barResizeObserver = null;
 });
 
-// 按拖动后的实际可用宽度收纳。先保留模型名，最窄时再将团队和 Fast 放进添加菜单。
-const isCompactBar = computed(() => bottomBarWidth.value ? bottomBarWidth.value < 640 : viewportCompact.value);
-const isNarrowBar = computed(() => bottomBarWidth.value > 0 && bottomBarWidth.value < 400);
-const iconOnlyModel = computed(() => bottomBarWidth.value ? bottomBarWidth.value < 336 : viewportCompact.value);
-const showStarters = computed(() =>
-  !chatStore.messages.length && !chatStore.pendingAsk && !chatStore.pendingApproval &&
-  !chatStore.lastError && !isPreparing.value && !isRunning.value,
-);
+/** 全文字底栏的最小内容宽度（实测约 630px：权限+团队+推理+双模型名+语音+发送）；
+ * 低于此值一律收成 icon，否则 flex-nowrap 一行放不下会左右两组互相叠压变形。 */
+const FULL_BAR_MIN_WIDTH = 700;
+
+/** 小屏/窄底栏：带文字的控件一律只显示 icon */
+const isCompactBar = computed(() => {
+  if (viewportCompact.value) {
+    return true;
+  }
+  return bottomBarWidth.value > 0 && bottomBarWidth.value < FULL_BAR_MIN_WIDTH;
+});
 
 /** 计划模式批准按钮：计划产出后（最后一条是 assistant）且空闲时显示 */
 const showPlanApproval = computed(
@@ -150,49 +156,30 @@ const editorRef = ref<InstanceType<typeof ComposerEditor> | null>(null);
 /** 悬浮引用 token 时高亮上方对应的附件 chip */
 const hoveredAttachmentId = ref<string | null>(null);
 
-// 语音输入（平台不支持时按钮隐藏；点击开始 → 再点结束 → 转写插入光标处）
+// 录音确认后只插入草稿。保留编辑器的选区、已有文字和附件，不自动发送。
 const {
   supported: voiceSupported,
-  recording: voiceRecording,
-  transcribing: voiceTranscribing,
+  phase: voicePhase,
+  active: voiceActive,
+  duration: voiceDuration,
+  levels: voiceLevels,
   partialText: voicePartial,
-  toggle: toggleVoice,
-} = useVoiceInput();
+  message: voiceMessage,
+  permission: voicePermission,
+  start: startVoice,
+  finish: finishVoice,
+  cancel: cancelVoice,
+  openSettings: openVoiceSettings,
+} = useVoiceInput((text) => {
+  editorRef.value?.insertAtCaret(text);
+  editorRef.value?.focus();
+}, () => useWorkspaceStore().groups.find(group =>
+  group.kind === "workspace" && group.id === sessionWorkspaceId.value,
+)?.name);
 
-/** macOS 麦克风/语音识别授权被拒的特征文案（Swift 工具 stderr 透传） */
-const MIC_PERMISSION_DENIED = /microphone permission|speech recognizer|permission denied|麦克风|权限/i;
-/** 权限引导横幅：关闭后本次会话内不再弹（重新触发错误会再展示） */
-const voicePermHint = ref(false);
-
-/** macOS 麦克风授权面板深链（TCC Privacy_Microphone；语音识别在同面板相邻项） */
-function openMicSettings() {
-  void window.vela?.app.openExternal(
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-  );
-}
-
-// 会话切换/组件销毁：丢掉未转写的录音，避免转写文本落到别的会话输入框
-watch(() => chatStore.sessionId, () => void cancelVoiceInput());
-onBeforeUnmount(() => void cancelVoiceInput());
-
-async function onMicClick() {
-  try {
-    const text = await toggleVoice();
-    if (text) {
-      editorRef.value?.insertAtCaret(text);
-      editorRef.value?.focus();
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "";
-    // macOS 权限被拒（麦克风 / 语音识别）：展示授权引导横幅而不是只报错
-    if (MIC_PERMISSION_DENIED.test(message)) {
-      voicePermHint.value = true;
-      return;
-    }
-    chatStore.statusText =
-      message && message !== "EMPTY" ? message : t("system-abilities.voice.emptyResult");
-  }
-}
+watch([() => chatStore.sessionId, sessionWorkspaceId, () => useSettingsStore().settingsOpen],
+  cancelVoice, { flush: "sync" });
+onBeforeUnmount(cancelVoice);
 
 let pickerDraft: string | null = null;
 
@@ -222,7 +209,19 @@ const {
   },
 });
 
+const agentSettings = useAgentStore();
+const permissions = useSettingsStore();
+const needsComputerUse = computed(() => !agentSettings.settings.cuaEnabled && input.value.includes("](computer-use:"));
+
 const triggers = useComposerTriggers({
+  tabs: () => useBrowserStore().tabs ?? [],
+  refreshTabs: () => { void useBrowserStore().syncStatus(); },
+  selectTab: async id => {
+    const browser = useBrowserStore();
+    if (!await browser.selectTab(id)) return false;
+    browser.ensurePanelVisible();
+    return true;
+  },
   caret: () => editorRef.value?.caretOffset() ?? 0,
   value: () => input.value,
   setValue: (next) => {
@@ -240,6 +239,13 @@ const triggers = useComposerTriggers({
   registerUploaded: (file) => chatStore.registerAttachmentRef(file),
   onCommand: (id) => runSlashCommand(id),
 });
+
+watch([() => chatStore.sessionId, sessionWorkspaceId], triggers.close, { flush: "sync" });
+watch([triggers.active, triggers.category, triggers.items], () => {
+  const menu = triggerListEl.value;
+  if (!menu) return;
+  menu.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+}, { flush: "post" });
 
 /** 输入法组字中：中文输入期间不把建议当占位，也不抢 Tab */
 const composing = ref(false);
@@ -325,11 +331,6 @@ function runSlashCommand(id: SlashCommandId) {
 
 const menuCaret = ref<number | null>(null);
 function rememberMenuCaret() { menuCaret.value = editorRef.value?.caretOffset() ?? input.value.length; }
-const quickActions = [
-  { action: "reference", label: "composerSurface.reference", icon: IconAt },
-  { action: "skill", label: "composerSurface.skills", icon: Sparkles },
-  { action: "mcp", label: "composerSurface.tools", icon: Wrench },
-] as const;
 async function onComposerAction(action: ComposerAction) {
   await nextTick();
   if (action === "file") { pickerDraft = input.value; openFilePicker(); return; }
@@ -369,6 +370,7 @@ function fillPlanApproval() {
 
 /** 发送：`//xxx` 表示字面量文本，去掉一个斜杠再发，避免被当成命令 */
 function sendMessage() {
+  if (voiceActive.value) return;
   if (input.value.startsWith("//")) {
     input.value = input.value.slice(1);
   }
@@ -467,56 +469,15 @@ function removeAttachment(id: string) {
 </script>
 
 <template>
-  <div :data-compact="isCompactBar || undefined" class="composer-dock flex-none bg-[var(--color-main-bg)] px-[var(--chat-gutter)] pb-3 pt-2">
+  <!-- 与消息区同一背板；输入面是一块深色圆角壳，内部上文本、下工具条。
+       左侧与消息区共用 --chat-gutter 引导线槽，保持两列对齐（见 styles.css） -->
+  <div :data-compact="isCompactBar || undefined" class="composer-dock flex-none bg-[var(--color-main-bg)] pl-[var(--chat-gutter)] pr-4 pb-4 pt-2">
     <div class="relative mx-auto max-w-[var(--chat-content-w)]">
       <!-- Agent 提问卡：贴在输入框上方，回答动作紧邻输入位置 -->
       <AskUserCard v-if="chatStore.pendingAsk" :key="chatStore.sessionId" class="mb-2" />
 
       <!-- 技能面板：技能目录带 panel.json 就渲染（自带 HTML 走沙箱 iframe，否则内置指标行） -->
       <SkillPanelHost />
-
-      <!-- 语音授权引导（macOS 拒绝麦克风/识别授权时）：报错旁直接给系统设置入口 -->
-      <div
-        v-if="voicePermHint"
-        class="mb-2 flex items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--agent-approval)_35%,var(--color-line))] bg-[color-mix(in_srgb,var(--agent-approval)_10%,transparent)] px-3 py-2 text-[12px] text-[var(--color-mut)]"
-      >
-        <TriangleAlert :size="14" class="flex-none text-[var(--agent-approval)]" />
-        <span class="min-w-0 flex-1">{{ t("system-abilities.voice.micDenied") }}</span>
-        <Button variant="outline" size="sm" class="flex-none" @click="openMicSettings">
-          {{ t("system-abilities.voice.openSettings") }}
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          class="flex-none rounded-md hover:text-[var(--color-txt-strong)]"
-          :aria-label="t('common.close')"
-          @click="voicePermHint = false"
-        >
-          <X :size="13" />
-        </Button>
-      </div>
-
-      <!-- 语音实时字幕：录音期间识别器 partial 结果实时上屏，说完即所见 -->
-      <div
-        v-if="voiceRecording"
-        class="mb-2 flex min-h-[34px] items-center gap-2.5 rounded-xl border border-[color-mix(in_srgb,var(--color-accent)_30%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_6%,transparent)] px-3 py-2 text-[13px] text-[var(--color-txt)]"
-        role="status"
-        :aria-label="t('system-abilities.voice.listening')"
-      >
-        <span class="relative flex size-2.5 flex-none">
-          <span class="absolute inline-flex size-full animate-ping rounded-full bg-[var(--color-accent)] opacity-60" />
-          <span class="relative inline-flex size-2.5 rounded-full bg-[var(--color-accent)]" />
-        </span>
-        <span class="min-w-0 flex-1 break-words text-[var(--color-txt)]">
-          {{ voicePartial || t("system-abilities.voice.listening") }}
-        </span>
-        <span
-          v-if="voiceTranscribing"
-          class="flex-none text-[11px] text-[var(--color-mut)]"
-        >
-          {{ t("system-abilities.voice.transcribing") }}
-        </span>
-      </div>
 
       <!-- 本会话调用感知：Agent 用了哪些技能 / MCP 服务，弹出动效 tag。
            固定在输入壳正上方：tag 与输入框永远相邻，附件一律排在它之上（无 tag 时自身不渲染） -->
@@ -525,8 +486,12 @@ function removeAttachment(id: string) {
       <!-- 输入壳：细边框 + 圆角，聚焦或拖入文件时描边强调色 -->
       <div
         data-composer-shell=""
-        class="composer-surface"
-        :data-dragging="dragging || undefined"
+        class="composer-surface border bg-[var(--color-composer-surface)] shadow-[var(--shadow-composer)] transition-colors focus-within:border-[var(--color-line-strong)]"
+        :class="
+          dragging
+            ? 'border-[color-mix(in_srgb,var(--color-accent)_50%,var(--color-line))]'
+            : 'border-[var(--color-line)]'
+        "
         @dragenter="onDragEnter"
         @dragover="onDragOver"
         @dragleave="onDragLeave"
@@ -578,32 +543,86 @@ function removeAttachment(id: string) {
           @compositionend="composing = false"
         />
 
-        <div ref="bottomBarEl" class="composer-toolbar">
+        <div v-if="needsComputerUse" class="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] text-[var(--color-mut)]">
+          <span>{{ t("chat.trigger.disabled") }}</span>
+          <Button variant="ghost" size="sm" class="h-6 px-1 text-[var(--color-link)]"
+            @click="triggers.close(); permissions.openSettings('permissions')">
+            {{ t("chat.trigger.permissions") }}
+          </Button>
+        </div>
+        <div
+          v-if="voiceMessage"
+          role="alert"
+          class="mt-2 flex items-center gap-2 text-[13px] text-[var(--color-mut)]"
+        >
+          <TriangleAlert :size="16" class="flex-none text-[var(--agent-approval)]" aria-hidden="true" />
+          <span class="min-w-0 flex-1">{{ voiceMessage }}</span>
+          <Button v-if="voicePermission" variant="outline" size="sm" @click="openVoiceSettings">
+            {{ t("system-abilities.voice.openSettings") }}
+          </Button>
+          <Button variant="ghost" size="icon-sm" :aria-label="t('common.close')" @click="cancelVoice">
+            <X :size="16" />
+          </Button>
+        </div>
+        <div
+          v-if="voiceActive"
+          :data-voice-phase="voicePhase"
+          class="mt-2 flex min-w-0 items-center gap-2 border-t border-[var(--color-line)] pt-2 text-[13px] text-[var(--color-txt)]"
+        >
+          <template v-if="voicePhase === 'recording'">
+            <Mic :size="16" aria-hidden="true" class="flex-none text-[var(--color-accent)]" />
+            <span class="tabular-nums text-[var(--color-mut)]">{{ voiceDuration }}</span>
+            <span v-if="voiceLevels.length" aria-hidden="true" class="flex h-6 w-16 flex-none items-center justify-end gap-px">
+              <span
+                v-for="(level, index) in voiceLevels"
+                :key="index"
+                class="w-0.5 rounded-full bg-[var(--color-accent)] motion-safe:transition-[height]"
+                :style="{ height: Math.max(2, Math.round(level * 24)) + 'px' }"
+              />
+            </span>
+          </template>
+          <LoaderCircle v-else :size="16" class="flex-none motion-safe:animate-spin" aria-hidden="true" />
+          <span role="status" class="min-w-0 flex-1 break-words">
+            <template v-if="voicePhase === 'starting'">{{ t("system-abilities.voice.starting") }}</template>
+            <template v-else-if="voicePhase === 'transcribing'">{{ t("system-abilities.voice.transcribing") }}</template>
+            <template v-else>{{ voicePartial.slice(-96) || t("system-abilities.voice.listening") }}</template>
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            :title="t('system-abilities.voice.cancel') + ' (Esc)'"
+            :aria-label="t('system-abilities.voice.cancel')"
+            @click="cancelVoice"
+          >
+            <X :size="18" />
+          </Button>
+          <Button
+            v-if="voicePhase === 'recording'"
+            size="icon-sm"
+            class="rounded-full"
+            :aria-label="t('system-abilities.voice.stop')"
+            :title="t('system-abilities.voice.stopTitle')"
+            @mousedown.prevent
+            @click="finishVoice"
+          >
+            <Check :size="18" />
+          </Button>
+        </div>
+
+        <!-- 底栏保留附件、实际权限与模型/发送；权限也支持 /mode 命令。 -->
+        <div ref="bottomBarEl" class="mt-3 flex flex-col gap-1.5">
+          <!-- 附件在左，模型与发送在右，共用一行。 -->
           <div data-composer-bar="" class="flex min-w-0 flex-nowrap items-center justify-between gap-x-2">
-            <div class="composer-tools flex shrink-0 items-center gap-1">
+            <div class="flex min-w-0 flex-nowrap items-center gap-1">
               <input ref="fileInputEl" type="file" multiple class="hidden" @change="onPickFiles" />
-              <ComposerActionsMenu @prepare="rememberMenuCaret" @choose="onComposerAction">
-                <template v-if="isNarrowBar" #options>
-                  <DropdownMenuCheckboxItem
-                    :model-value="chatStore.collaborationEnabled"
-                    :disabled="!!chatStore.sessionRuntimeCli"
-                    :title="t(chatStore.sessionRuntimeCli ? 'teamCollaboration.cliUnavailable' : isRunning ? 'teamCollaboration.nextRun' : 'teamCollaboration.hint')"
-                    @update:model-value="chatStore.setCollaborationEnabled($event === true)"
-                  >
-                    <UsersGroup aria-hidden="true" />{{ t('teamCollaboration.title') }}
-                  </DropdownMenuCheckboxItem>
-                  <DropdownMenuCheckboxItem v-if="fastModeAvailable" v-model="fastMode" :disabled="isPreparing" :title="t('chat.fastModeHint')">
-                    <IconBolt aria-hidden="true" />{{ t('chat.fastMode') }}
-                  </DropdownMenuCheckboxItem>
-                </template>
-              </ComposerActionsMenu>
+              <ComposerActionsMenu @prepare="rememberMenuCaret" @choose="onComposerAction" />
               <PermissionPicker ref="permissionPickerRef" :compact="isCompactBar" @closed="editorRef?.focus()" />
-              <TeamCollaborationToggle v-if="!isNarrowBar" :compact="isCompactBar" />
+              <TeamCollaborationToggle :compact="isCompactBar" />
             </div>
 
             <div class="composer-controls flex min-w-0 items-center gap-1">
               <Button
-                v-if="fastModeAvailable && !isNarrowBar"
+                v-if="fastModeAvailable"
                 type="button"
                 :variant="fastMode ? 'secondary' : 'ghost'"
                 size="xs"
@@ -621,25 +640,18 @@ function removeAttachment(id: string) {
                 :allowed="allowedEfforts"
                 :compact="isCompactBar"
               />
-              <ModelPicker ref="modelPickerRef" :compact="iconOnlyModel" />
-              <!-- 语音输入：平台不支持时隐藏；录音中变停止（点击结束并转写） -->
+              <ModelPicker ref="modelPickerRef" :compact="isCompactBar" />
               <Button
-                v-if="voiceSupported"
+                v-if="voiceSupported && !voiceActive"
                 variant="ghost"
                 size="icon-sm"
-                class="flex-none transition-colors"
-                :class="
-                  voiceRecording
-                    ? 'text-[var(--color-accent)] hover:text-[var(--color-accent)]'
-                    : 'text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]'
-                "
-                :disabled="voiceTranscribing"
-                :aria-label="voiceRecording ? t('system-abilities.voice.stop') : t('system-abilities.voice.start')"
-                :title="voiceRecording ? t('system-abilities.voice.stopTitle') : t('system-abilities.voice.startTitle')"
-                @click="onMicClick"
+                class="flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
+                :aria-label="t('system-abilities.voice.start')"
+                :title="t('system-abilities.voice.startTitle')"
+                @mousedown.prevent
+                @click="startVoice"
               >
-                <Square v-if="voiceRecording" class="size-[18px]" />
-                <Mic v-else class="size-[18px]" />
+                <Mic class="size-[18px]" />
               </Button>
               <!-- 计划模式批准：把「批准执行」填进正文（可编辑、不发送），由用户自己回车/点发送 -->
               <Button
@@ -658,7 +670,7 @@ function removeAttachment(id: string) {
               <Button
                 v-if="isRunning || isPaused"
                 variant="ghost"
-                class="composer-run"
+                class="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-send-empty)] text-[var(--color-send-fg)] transition-colors hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)]"
                 :aria-label="isPaused ? t('chat.resume') : t('chat.stop')"
                 :title="isPaused ? t('chat.resume') : t('chat.stop')"
                 @click="isPaused ? chatStore.resume() : chatStore.cancel()"
@@ -669,14 +681,17 @@ function removeAttachment(id: string) {
               <Button
                 v-if="!(isRunning || isPaused) || hasDraft"
                 variant="ghost"
-                class="composer-submit"
+                class="flex size-8 shrink-0 items-center justify-center rounded-full disabled:opacity-45"
+                :class="
+                  canSubmit
+                    ? 'bg-[var(--color-send)] text-[var(--color-send-fg)] hover:opacity-90'
+                    : 'bg-[var(--color-send-empty)] text-[var(--color-send-fg)]'
+                "
                 :disabled="!canSubmit"
                 :aria-label="isPreparing ? t('chat.bubble.thinking') : canQueue ? t('composerSurface.queue') : t('chat.send')"
-                :title="isPreparing ? t('chat.bubble.thinking') : canQueue ? t('composerSurface.queue') : t('chat.send')"
                 @click="sendMessage()"
               >
                 <LoaderCircle v-if="isPreparing" class="size-[18px] animate-spin" />
-                <IconPlaylistAdd v-else-if="canQueue" class="size-[18px]" />
                 <ArrowUp v-else class="size-[18px]" />
               </Button>
             </div>
@@ -685,36 +700,24 @@ function removeAttachment(id: string) {
         </div>
       </div>
 
-      <div v-if="showStarters" class="composer-starters">
-        <Button
-          v-for="item in quickActions" :key="item.action" variant="outline" size="sm"
-          :data-quick-action="item.action"
-          @pointerdown.capture="rememberMenuCaret" @keydown.capture="rememberMenuCaret"
-          @click="onComposerAction(item.action)"
-        >
-          <component :is="item.icon" aria-hidden="true" />
-          {{ t(item.label) }}
-        </Button>
-      </div>
-      <div class="composer-caption" :class="{ 'is-welcome': showStarters }">
-        <span>{{ t("chat.aiDisclaimer") }}</span>
-        <span v-if="!showStarters && !triggers.open.value" class="composer-keys">
-          {{ t(showReplySuggestion ? 'chat.acceptSuggestion' : 'chat.lineBreak') }}
-        </span>
+      <div
+        class="mt-1.5 flex h-4 items-center justify-center text-[11px] text-[var(--color-dim)]"
+      >
+        {{ t("chat.aiDisclaimer") }}
       </div>
 
       <div
         v-if="triggers.open.value"
         ref="triggerListEl"
-        class="composer-trigger-list absolute inset-x-0 bottom-[calc(100%+6px)] z-20 flex max-h-[300px] flex-col overflow-hidden rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
-        role="listbox"
+        class="absolute inset-x-0 bottom-[calc(100%+6px)] z-20 flex max-h-[300px] flex-col overflow-hidden rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
+        :role="triggers.kind.value === 'file' ? 'group' : 'listbox'"
         data-browser-overlay-geometry
         :aria-label="t('chat.triggerSuggestions')"
       >
-        <!-- @ 菜单：智能体 / 文件 / 项目 三个分类（计数取当前过滤结果） -->
+        <!-- 分类可换行，避免窄窗口遮挡当前条目 -->
         <div
           v-if="triggers.kind.value === 'file'"
-          class="flex flex-none items-center gap-1 border-b border-[var(--color-line-soft)] px-2 py-1.5"
+          class="flex flex-none flex-wrap items-center gap-0.5 border-b border-[var(--color-line-soft)] px-2 py-1.5"
           role="tablist"
           :aria-label="t('chat.triggerSuggestions')"
         >
@@ -734,16 +737,16 @@ function removeAttachment(id: string) {
             @click="triggers.setCategory(category.id)"
           >
             {{ t(`chat.trigger.category.${category.id}`) }}
-            <Tag size="compact" variant="outline" class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-dim)]">
+            <Tag v-if="category.count !== null" size="compact" variant="outline" class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-dim)]">
               {{ category.count }}
             </Tag>
           </button>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-auto p-1.5">
+        <div class="min-h-0 flex-1 overflow-auto p-1.5" :role="triggers.kind.value === 'file' ? 'listbox' : undefined" :aria-label="t('chat.triggerSuggestions')">
           <Button
             v-for="(item, index) in triggers.items.value"
-            :key="item.label + item.desc"
+            :key="item.insert + index"
             variant="ghost"
             class="flex w-full items-center justify-start gap-2 rounded-lg px-2 py-1.5 text-left font-normal"
             :class="
@@ -754,12 +757,13 @@ function removeAttachment(id: string) {
             role="option"
             :aria-selected="index === triggers.active.value"
             @mousedown.prevent
-            @mouseenter="triggers.active.value = index"
+            @mousemove="triggers.active.value = index"
             @click="triggers.apply(item)"
           >
             <!-- 左侧图标：文件/目录用文件图标，专家与项目用语义图标 -->
+            <ReferenceIcon v-if="item.reference" :reference="item.reference" class="size-[18px] shrink-0" />
             <FileIcon
-              v-if="item.icon === 'file' || item.icon === 'dir'"
+              v-else-if="item.icon === 'file' || item.icon === 'dir'"
               :path="item.label"
               :kind="item.icon === 'dir' ? 'directory' : 'file'"
               class="size-[18px] w-[18px] shrink-0"
@@ -770,7 +774,7 @@ function removeAttachment(id: string) {
               aria-hidden="true"
             />
             <Folder
-              v-else-if="item.icon === 'project'"
+              v-else-if="item.icon === 'project' || item.icon === 'pick'"
               class="size-[18px] shrink-0 text-[var(--color-mut)]"
               aria-hidden="true"
             />
@@ -785,8 +789,8 @@ function removeAttachment(id: string) {
               aria-hidden="true"
             />
             <Sparkles v-else class="size-[18px] shrink-0 text-[var(--color-mut)]" aria-hidden="true" />
-            <span class="min-w-0 flex-none max-w-[45%] truncate text-[13px]">{{ item.label }}</span>
-            <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-dim)]">
+            <span class="min-w-0 max-w-[62%] truncate text-[13px]" :title="item.label">{{ item.label }}</span>
+            <span v-if="item.desc !== item.label" class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-dim)]">
               {{ item.desc }}
             </span>
             <Tag size="compact" variant="outline"
@@ -796,7 +800,10 @@ function removeAttachment(id: string) {
               {{ t("chat.uploaded") }}
             </Tag>
           </Button>
-          <div v-if="!triggers.items.value.length" class="px-2.5 py-2 text-[12px] text-[var(--color-mut)]">
+          <div v-if="triggers.status.value" role="status" class="px-2.5 py-2 text-[12px] text-[var(--color-mut)]">
+            {{ triggers.status.value }}
+          </div>
+          <div v-else-if="!triggers.items.value.length" class="px-2.5 py-2 text-[12px] text-[var(--color-mut)]">
             {{ triggers.kind.value === "mcp" ? t("chat.noMcpRunning") : t("chat.noMatch") }}
           </div>
         </div>
@@ -837,89 +844,16 @@ function removeAttachment(id: string) {
 </template>
 
 <style scoped>
-.composer-surface {
-  position: relative;
-  padding: 14px 12px 10px;
-  border: 1px solid var(--color-line-strong);
-  border-radius: var(--chat-composer-radius);
-  background: var(--color-composer-surface);
-  box-shadow: var(--shadow-composer);
-  transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
-}
-.composer-surface:focus-within, .composer-surface[data-dragging] {
-  border-color: color-mix(in srgb, var(--color-accent) 65%, var(--color-line));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 10%, transparent), var(--shadow-composer);
-}
-.composer-surface[data-dragging] { border-style: dashed; }
-.composer-drop-hint { margin: 0 0 8px; color: var(--color-accent); font-size: var(--font-size-xs); }
-.composer-toolbar { margin-top: 12px; }
-.composer-controls { flex: 1; justify-content: flex-end; }
-.composer-submit, .composer-run {
-  width: var(--control-h-ms);
-  height: var(--control-h-ms);
-  flex: none;
-  padding: 0;
-  margin-inline-start: 4px;
-  border-radius: var(--radius-md);
-  background: var(--color-send);
-  color: var(--color-send-fg);
-}
-.composer-submit:enabled:hover, .composer-run:hover {
-  color: var(--color-send-fg);
-  background: color-mix(in srgb, var(--color-send) 92%, var(--color-txt-strong));
-}
-.composer-submit:disabled, .composer-run {
-  background: var(--color-sunken);
-  color: var(--color-mut);
-  opacity: 1;
-}
-.composer-submit:disabled { color: var(--color-dim); }
-.composer-run { border-color: var(--color-line-strong); }
-.composer-starters {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 16px;
-}
-.composer-starters button {
-  color: var(--color-mut);
-  font-size: var(--font-size-xs);
-  font-weight: 500;
-  gap: 6px;
-}
-.composer-starters button:hover, .composer-starters button:focus-visible { color: var(--color-txt-strong); }
-.composer-caption {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 8px 4px 0;
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-  color: var(--color-mut);
-}
-.composer-caption.is-welcome { justify-content: center; margin-top: 16px; }
-.composer-trigger-list { max-height: min(300px, 55cqh); }
-.composer-starters ~ .composer-trigger-list { max-height: clamp(120px, 50cqh - 92px, 300px); }
-@container conversation (max-width: 480px) {
-  .composer-surface { padding-inline: 8px; }
-  .composer-controls, .composer-tools { gap: 2px; }
-  .composer-caption { justify-content: center; }
-  .composer-keys { display: none; }
-  .composer-starters { gap: 4px; }
-  .composer-starters button { padding-inline: 6px; }
-}
-@container conversation (max-height: 440px) {
-  .composer-starters, .composer-caption { display: none; }
-  .composer-surface { padding-block: 8px; }
-  .composer-toolbar { margin-top: 4px; }
-}
+/* 通常让快捷输入菜单向上浮出。终端挤压对话区时才在输入区内滚动。 */
 @container conversation (max-height: 300px) {
   .composer-dock:has(.ask-card) { max-height: 100cqh; overflow-y: auto; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .composer-surface { transition: none; }
+.composer-surface { position:relative; border-radius:var(--chat-composer-radius); padding:11px 15px 6px 14px; }
+.composer-controls { flex-shrink:1; }
+.composer-controls :deep([data-slot="button"]) { flex-shrink:0; }
+.composer-drop-hint { margin:0 0 8px; color:var(--color-mut); font-size:12px; }
+.composer-dock[data-compact] .composer-surface {
+  border-radius:calc(var(--chat-composer-radius) - 6px);
+  padding-inline:12px;
 }
 </style>

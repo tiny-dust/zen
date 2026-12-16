@@ -67,7 +67,7 @@ onUnmounted(keepOpen);
       <Button
         ref="trigger"
         variant="ghost"
-        class="h-auto w-full min-w-0 justify-start gap-2 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] px-2.5 py-2 text-left text-[12px] font-normal leading-4 hover:bg-[var(--color-menu-hover)]"
+        class="changes-pill h-auto w-full min-w-0 justify-between gap-2 rounded-[7px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-[10px] py-[7px] text-left text-[12px] font-normal leading-4 hover:bg-[var(--color-side-hover)] dark:hover:bg-[var(--color-side-hover)]"
         :disabled="disabled"
         :title="row.executionPath + (row.binaryFiles ? ` · ${t('sessionEnvironment.binary', { count: row.binaryFiles })}` : '')"
         :data-repository="row.repositoryPath"
@@ -79,16 +79,17 @@ onUnmounted(keepOpen);
         @keydown.down.prevent="showActions(true)"
         @contextmenu.prevent="showActions(true)"
       >
-        <span class="flex min-w-0 flex-1 flex-col gap-1">
-          <span class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">{{ row.name }}</span>
-          <span class="flex items-center gap-1 text-[var(--color-mut)]">
-            <IconGitBranch class="size-3.5 flex-none" aria-hidden="true" />
-            <span class="truncate font-[family-name:var(--font-mono)]">{{ row.branch || 'HEAD' }}</span>
+        <span class="flex min-w-0 items-center gap-[6px] text-[12px] text-[var(--color-txt)]">
+          <IconGitBranch class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+          <span class="min-w-0 truncate">
+            <span class="font-[family-name:var(--font-mono)]">{{ row.name }}</span><span class="text-[var(--color-mut)]"> · {{ row.branch || "HEAD" }}</span>
           </span>
         </span>
-        <span class="flex-none tabular-nums text-[var(--color-add)]">+{{ row.additions }}</span>
-        <span class="flex-none tabular-nums text-[var(--color-del)]">-{{ row.deletions }}</span>
-        <span v-if="row.binaryFiles" class="sr-only">{{ t('sessionEnvironment.binary', { count: row.binaryFiles }) }}</span>
+        <span class="diff-nums flex flex-none items-center gap-[6px] font-[family-name:var(--font-mono)] text-[11.5px] font-semibold tabular-nums">
+          <span class="text-[var(--color-add)]">+{{ row.additions }}</span>
+          <span class="text-[var(--color-del)]">-{{ row.deletions }}</span>
+        </span>
+        <span v-if="row.binaryFiles" class="sr-only">{{ t("sessionEnvironment.binary", { count: row.binaryFiles }) }}</span>
       </Button>
     </PopoverAnchor>
     <PopoverContent

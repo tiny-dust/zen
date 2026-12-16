@@ -65,9 +65,6 @@ export const workIntegrationApi = {
      * 忽略项（会话名 / 应用名 / 机器人名）：走同一条设置通道，主进程按白名单校验
      * （字符串、≤40 条、每条 ≤60 字符），历史任务不受影响。
      */
-    setIgnoreSources(ignoreSources: string[]): Promise<WorkIntegrationSettings> {
-      return ipcRenderer.invoke("wi:settings:set", { ignoreSources });
-    },
     /** 飞书文档地址（多条）严格保存：非法 URL / 间隔过小 / 超上限回 ok:false + error */
     setDocSources(docSources: WorkDocSource[]): Promise<WorkDocSourcesSaveResult> {
       return ipcRenderer.invoke("wi:doc-sources:set", { docSources });

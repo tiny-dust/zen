@@ -3,10 +3,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ManagedServiceDefinition } from "@vela/shared";
 import type { ManagedServiceObservation } from "./managed-services";
+import { ManagedStopTimeout } from "./managed-services-control";
 import { managedServicePortAvailable, observeExistingManagedService } from "./managed-services-process";
 
 const exec = promisify(execFile);
 interface ControlOptions {
+  force?: boolean;
   observe?: typeof observeExistingManagedService;
   portAvailable?: typeof managedServicePortAvailable;
   sameProcess?: (pid: number, observation: ManagedServiceObservation) => Promise<boolean>;
@@ -85,11 +87,8 @@ export async function terminateObservedManagedService(
     } while (now() < deadline);
     return false;
   };
-  await send("SIGTERM");
-  if (await wait(options.graceMs ?? 3000)) return;
-  // Never signal a replacement process or an unverified draining process. An
-  // escalation requires the original runtime, birth and listeners to still match.
-  if (!sameObservation(await observe(definition), observation)) throw new Error("进程停止尚未确认，未发送进一步信号或重复启动服务");
-  await send("SIGKILL");
-  if (!await wait(options.forceMs ?? 2000)) throw new Error("进程退出尚未确认，请稍后刷新；其它服务和普通工具可继续使用");
+  await send(options.force ? "SIGKILL" : "SIGTERM");
+  if (await wait(options.force ? options.forceMs ?? 2000 : options.graceMs ?? 3000)) return;
+  if (!options.force) throw new ManagedStopTimeout();
+  throw new Error("进程退出尚未确认，请稍后刷新；其它服务和普通工具可继续使用");
 }

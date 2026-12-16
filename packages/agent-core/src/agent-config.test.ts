@@ -25,6 +25,12 @@ function baseConfig(overrides: Partial<AgentSessionConfig> = {}): AgentSessionCo
 }
 
 describe("buildInstructions", () => {
+  it("asks for public milestones while respecting fixed-format replies", () => {
+    const text = buildInstructions(baseConfig({ multiAgent: false }));
+    expect(text).toContain("已证实的发现和接下来要做什么");
+    expect(text).toContain("有固定输出格式时省略进度说明");
+  });
+
   it("distinguishes a configured unauthenticated MCP from missing installation", () => {
     const text = buildInstructions(baseConfig({ mcpTools: [], mcpConnectionIssues: [{ serverName: "x-doc", requiresAuth: true, message: "请重新连接授权" }] })) ?? "";
     expect(text).toContain("已配置但本轮未连接");

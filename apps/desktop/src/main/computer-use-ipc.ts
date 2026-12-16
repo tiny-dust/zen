@@ -36,6 +36,8 @@ export function registerComputerUseIpc(options: {
   }).catch(() => console.warn("[computer-use] 无法加载桌面控制设置"));
   const ready = Promise.all([trayReady, settingsReady]);
   ipcMain.handle("cua:state", async () => { await ready; return cua.state(); });
+  ipcMain.handle("cua:preview", (_event, id: unknown, token: unknown) =>
+    typeof id === "string" && typeof token === "string" ? cua.preview(id, token) : null);
   ipcMain.handle("cua:stop", (_event, id?: unknown) => {
     if (id !== undefined && (typeof id !== "string" || !id)) return { ok: false, error: "无效的桌面控制标识" };
     return cua.stop(id);
@@ -43,6 +45,7 @@ export function registerComputerUseIpc(options: {
   dispose = () => {
     if (closed) return;
     closed = true;
+    ipcMain.removeHandler("cua:preview");
     ipcMain.removeHandler("cua:state"); ipcMain.removeHandler("cua:stop");
     unsubscribe(); cua.dispose(); tray?.destroy();
   };

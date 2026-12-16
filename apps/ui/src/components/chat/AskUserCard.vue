@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { IconCheck as Check, IconChevronLeft as ChevronLeft, IconChevronRight as ChevronRight, IconCornerDownLeft as CornerDownLeft, IconHelpCircle as HelpCircle, IconSend as Send, IconUserCircle as UserRound } from "@tabler/icons-vue";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { Input } from "@/components/ui/input";
+import { userScrollBehavior } from "@/lib/motion";
+import { useAskNavigation } from "./ask-navigation";
 import { useChatStore } from "@/stores/chat";
 import { askSourceKey } from "@/stores/chat-events";
 
@@ -36,6 +38,16 @@ const drafts = reactive<Record<string, { freeText: string; picked: string[] }>>(
 const submitting = ref(false);
 const deliveryError = ref("");
 const card = ref<HTMLElement>();
+useAskNavigation().on(async askId => {
+  if (submitting.value) return;
+  const index = askId ? asks.value.findIndex(ask => ask.askId === askId) : currentIndex.value;
+  if (index < 0) return;
+  currentIndex.value = index;
+  await nextTick();
+  const target = card.value?.querySelector<HTMLElement>('[role="option"]:not(:disabled), input:not(:disabled)');
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView?.({ block: "nearest", behavior: userScrollBehavior() });
+});
 watch(() => current.value?.askId, () => {
   deliveryError.value = "";
   if (card.value) card.value.scrollTop = 0;
@@ -330,7 +342,7 @@ async function submitAll() {
         role="tab"
         :aria-selected="index === currentIndex"
         :aria-label="t('chat.ask.questionIndex', { n: index + 1 })"
-        class="size-4 rounded-full p-0"
+        class="size-6 rounded-full p-0"
         @click="currentIndex = index"
       >
         <span
@@ -355,7 +367,7 @@ async function submitAll() {
           <UserRound class="size-3" aria-hidden="true" />
           <span>{{ t("chat.ask.agentAsks", { name: current.agentName }) }}</span>
         </div>
-        <p class="m-0 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--color-txt-strong)]">
+        <p class="m-0 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--color-txt-strong)] [overflow-wrap:anywhere]">
           {{ current.question }}
         </p>
 

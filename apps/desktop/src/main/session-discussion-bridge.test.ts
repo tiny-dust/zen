@@ -13,9 +13,14 @@ beforeEach(() => {
 });
 
 it("只解析当前会话团队且未配置全局专家也能开始", async () => {
-  const bridge = createSessionDiscussionBridge("a");
+  const model = { providerId: "current", modelId: "session-model" };
+  const bridge = createSessionDiscussionBridge("a", model);
   await bridge.start!({ topic: "方案", teamId: "ta", memberIds: [] });
-  expect(service.createDiscussion).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a", memberIds: ["r1", "r2"] }), expect.arrayContaining([expect.objectContaining({ id: "r1", enabled: true })]));
+  expect(service.createDiscussion).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId: "a", memberIds: ["r1", "r2"] }),
+    expect.arrayContaining([expect.objectContaining({ id: "r1", enabled: true })]),
+    model,
+  );
   await expect(bridge.start!({ topic: "方案", teamId: "other", memberIds: [] })).rejects.toThrow("不属于当前会话");
   await expect(bridge.status!("other")).rejects.toThrow("不属于本次运行");
   await bridge.endRun!();

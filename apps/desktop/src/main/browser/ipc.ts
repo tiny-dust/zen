@@ -1,8 +1,12 @@
 import { BrowserWindow, ipcMain } from "electron";
 import { readFile } from "node:fs/promises";
 
+import { DEFAULT_BROWSER_SETTINGS } from "@vela/shared";
 import type {
   BrowserActionResult,
+  BrowserAnnotationFrame,
+  BrowserAnnotationHit,
+  BrowserAnnotationScroll,
   BrowserAgentBridge,
   BrowserElementRef,
   BrowserEvalResult,
@@ -29,10 +33,12 @@ import { resolveElementSourceFiles } from "./element-source";
 import { importBookmarks, importHistory, listImportSources, parsePasswordCsv } from "./import";
 import { importNativePasswords } from "./native-passwords";
 import {
+  autofillPreference,
   clearPasswords,
   listStoredPasswords,
   removePassword,
   revealPassword,
+  setAutofillPreference,
   upsertPasswords,
 } from "./passwords";
 import { showOpenDialogSafe } from "../dialog-safe";
@@ -52,6 +58,12 @@ export function registerBrowserIpc(
 
   /** 服务状态 + 注册表级诊断（activeScope / 非活动工作区标注 other-workspace） */
   const statusOf = (service: BrowserService): BrowserStatus => registry().statusFor(service.scope);
+
+  const currentScope = (scope: string) => scope === registry().currentScope();
+  const workspaceSettings = (scope: string, settings: BrowserSettings): BrowserSettings => ({
+    ...settings,
+    autoFillPasswords: autofillPreference(scope, settings.autoFillPasswords),
+  });
 
   // 注册只做一次性配置，并在新注册表创建时重放（否则恢复后的实例没有 sink / 解析器 / 设置）
   setupBrowserRegistry((target) => {
@@ -92,8 +104,10 @@ export function registerBrowserIpc(
 
     // 全局浏览器设置（UA/缩放/画中画几何，~/.zen/config.json）：每次新实例按磁盘现状重放，
     // 恢复后不会丢设置（用户在恢复前改过的值也一并生效）
+    // 启动时先关闭自动填充，直到拿到对应工作区的选择。
+    target.applySettings({ ...DEFAULT_BROWSER_SETTINGS, autoFillPasswords: false });
     void loadBrowserSettings()
-      .then((settings) => target.applySettings(settings))
+      .then((settings) => target.applySettings(settings, workspaceSettings))
       .catch(() => undefined);
   });
 
@@ -145,6 +159,21 @@ export function registerBrowserIpc(
     return registry().statusFor(scope);
   });
 
+  function updateTab(event: Electron.IpcMainInvokeEvent, scope: string, change: () => BrowserService) {
+    const active = registry();
+    if (scope !== active.currentScope()) return active.statusFor(scope);
+    const tab = change();
+    attachHost(event, tab);
+    return active.statusFor(scope);
+  }
+
+  ipcMain.handle("browser:new-tab", (event, scope: string) =>
+    updateTab(event, scope, () => registry().newTab(scope)));
+  ipcMain.handle("browser:select-tab", (event, id: string, scope: string) =>
+    updateTab(event, scope, () => registry().selectTab(scope, id)));
+  ipcMain.handle("browser:close-tab", (event, id: string, scope: string) =>
+    updateTab(event, scope, () => registry().closeTab(scope, id)));
+
   ipcMain.handle("browser:ensure-running", async (event, scope?: string): Promise<BrowserStatus> => {
     const service = serviceFor(event, scope);
     attachHost(event, service);
@@ -171,6 +200,7 @@ export function registerBrowserIpc(
     "browser:set-bounds",
     async (event, bounds: BrowserViewBounds | null, visible?: boolean, scope?: string) => {
       const service = serviceFor(event, scope);
+      if (service.scope !== registry().currentScope()) return statusOf(service);
       // 与 open/snapshot 一致先挂宿主窗口：否则 hostWindow 为空时只 setVisible 不 addChildView，
       // 视图没挂在窗口上 → status.visible=true 但窗口里看不到（面板推 bounds 也无法自愈）
       attachHost(event, service);
@@ -190,6 +220,7 @@ export function registerBrowserIpc(
     "browser:set-visible",
     async (event, visible: boolean, scope?: string) => {
       const service = serviceFor(event, scope);
+      if (service.scope !== registry().currentScope()) return statusOf(service);
       attachHost(event, service);
       service.setVisible(Boolean(visible));
       return statusOf(service);
@@ -272,6 +303,32 @@ export function registerBrowserIpc(
     },
   );
 
+  // 批注画面与命中结果只交给主窗口顶层，不允许页面、画中画或后台工作区读取。
+  function annotationTab(event: Electron.IpcMainInvokeEvent, scope: string) {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!isMainHostWindow(win) || win?.webContents !== event.sender ||
+        event.senderFrame !== event.sender.mainFrame || !currentScope(scope)) {
+      throw new Error("标注窗口或工作区已切换");
+    }
+    return registry().forScope(scope);
+  }
+  ipcMain.handle("browser:annotation-frame", async (
+    event, input: BrowserAnnotationScroll | undefined, scope: string,
+  ): Promise<BrowserAnnotationFrame> => {
+    const service = annotationTab(event, scope);
+    const frame = await service.annotationFrame(input);
+    if (service !== annotationTab(event, scope)) throw new Error("标注标签页已切换");
+    return frame;
+  });
+  ipcMain.handle("browser:annotation-hit", async (
+    event, input: BrowserAnnotationHit, scope: string,
+  ): Promise<BrowserElementRef | null> => {
+    const service = annotationTab(event, scope);
+    const ref = await service.annotationHit(input);
+    if (!ref || service !== annotationTab(event, scope)) return null;
+    return input.preview ? ref : registry().resolvePick(scope, ref);
+  });
+
   ipcMain.handle("browser:pick-start", async (event, scope?: string) => {
     const service = serviceFor(event, scope);
     attachHost(event, service);
@@ -282,10 +339,13 @@ export function registerBrowserIpc(
   );
 
   // ===== 浏览器设置（UA / 缩放，全局共享）与画中画 =====
-  ipcMain.handle("browser:get-settings", async () => loadBrowserSettings());
+  ipcMain.handle("browser:get-settings", async (_event, scope = "common") => {
+    const settings = await loadBrowserSettings();
+    return currentScope(scope) ? workspaceSettings(scope, settings) : settings;
+  });
 
-  ipcMain.handle("browser:set-settings", async (_event, partial: Partial<BrowserSettings>) => {
-    if (!partial || typeof partial !== "object") {
+  ipcMain.handle("browser:set-settings", async (_event, partial: Partial<BrowserSettings>, scope = "common") => {
+    if (!currentScope(scope) || !partial || typeof partial !== "object") {
       return loadBrowserSettings();
     }
     // 只接受合法字段，缩放钳制到 50–300%
@@ -295,11 +355,11 @@ export function registerBrowserIpc(
       patch.zoomPercent = Math.min(300, Math.max(50, Math.round(partial.zoomPercent)));
     }
     if (typeof partial.autoFillPasswords === "boolean") {
-      patch.autoFillPasswords = partial.autoFillPasswords;
+      setAutofillPreference(scope, partial.autoFillPasswords);
     }
-    const next = await saveBrowserSettings(patch);
-    registry().applySettings(next);
-    return next;
+    const next = await (Object.keys(patch).length ? saveBrowserSettings(patch) : loadBrowserSettings());
+    registry().applySettings(next, workspaceSettings);
+    return currentScope(scope) ? workspaceSettings(scope, next) : next;
   });
 
   ipcMain.handle("browser:pip-enter", async (event, scope?: string) => {
@@ -329,12 +389,15 @@ export function registerBrowserIpc(
     importHistory(sourceId),
   );
 
-  ipcMain.handle("browser:import-passwords-source", async (_event, sourceId: BrowserImportSourceId) => {
+  const canceled = { ok: true, canceled: true } satisfies PasswordImportResult;
+  ipcMain.handle("browser:import-passwords-source", async (_event, sourceId: BrowserImportSourceId, scope = "common") => {
+    if (!currentScope(scope)) return canceled;
     const result = await importNativePasswords(sourceId);
+    if (!currentScope(scope)) return canceled;
     if (!result.ok) {
       return { ok: false, error: result.error, skipped: result.skipped } satisfies PasswordImportResult;
     }
-    const saved = await upsertPasswords(result.rows);
+    const saved = await upsertPasswords(result.rows, scope);
     return {
       ok: true,
       imported: saved.imported,
@@ -343,7 +406,8 @@ export function registerBrowserIpc(
   });
 
   // 密码：只支持浏览器导出的 CSV（Chrome/Edge：设置 → 密码 → 导出）
-  ipcMain.handle("browser:import-passwords-csv", async (event) => {
+  ipcMain.handle("browser:import-passwords-csv", async (event, scope = "common") => {
+    if (!currentScope(scope)) return canceled;
     const parent = BrowserWindow.fromWebContents(event.sender);
     const picked = await showOpenDialogSafe(parent, {
       title: "选择浏览器导出的密码 CSV",
@@ -351,16 +415,17 @@ export function registerBrowserIpc(
       filters: [{ name: "CSV", extensions: ["csv"] }],
     });
     const file = picked.filePaths[0];
-    if (picked.canceled || !file) {
+    if (picked.canceled || !file || !currentScope(scope)) {
       return { ok: true, canceled: true } satisfies PasswordImportResult;
     }
     try {
       const text = await readFile(file, "utf8");
+      if (!currentScope(scope)) return canceled;
       const parsed = parsePasswordCsv(text);
       if (!parsed.ok) {
         return { ok: false, error: parsed.error ?? "CSV 解析失败", skipped: parsed.skipped };
       }
-      const { imported, skipped } = await upsertPasswords(parsed.rows);
+      const { imported, skipped } = await upsertPasswords(parsed.rows, scope);
       return {
         ok: true,
         imported,
@@ -374,14 +439,25 @@ export function registerBrowserIpc(
     }
   });
 
-  ipcMain.handle("browser:passwords-list", () => listStoredPasswords());
-  ipcMain.handle("browser:passwords-reveal", (_event, id: string) => revealPassword(id));
-  ipcMain.handle("browser:passwords-fill", (event, id: string, scope?: string) =>
-    serviceFor(event, scope).fillPassword(id),
+  ipcMain.handle("browser:passwords-list", (_event, scope = "common") =>
+    currentScope(scope) ? listStoredPasswords(scope) : [],
   );
-  ipcMain.handle("browser:passwords-remove", (_event, id: string) => removePassword(id));
-  ipcMain.handle("browser:passwords-clear", () => {
-    clearPasswords();
+  ipcMain.handle("browser:passwords-reveal", async (_event, id: string, scope = "common") => {
+    if (!currentScope(scope)) return null;
+    const password = await revealPassword(id, scope);
+    return currentScope(scope) ? password : null;
+  });
+  ipcMain.handle("browser:passwords-fill", (event, id: string, scope = "common") => {
+    if (!currentScope(scope)) return { ok: false };
+    const service = serviceFor(event, scope);
+    return service.scope === scope ? service.fillPassword(id) : { ok: false };
+  });
+  ipcMain.handle("browser:passwords-remove", (_event, id: string, scope = "common") =>
+    currentScope(scope) && removePassword(id, scope),
+  );
+  ipcMain.handle("browser:passwords-clear", (_event, scope = "common") => {
+    if (!currentScope(scope)) return false;
+    clearPasswords(scope);
     return true;
   });
 

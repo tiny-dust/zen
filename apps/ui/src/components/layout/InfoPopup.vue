@@ -37,7 +37,7 @@ function restoreFocus(event: Event) {
       align="end"
       :side-offset="8"
       :collision-padding="12"
-      class="block max-h-[min(720px,var(--reka-popover-content-available-height))] w-[min(360px,calc(100vw-24px))] overflow-y-auto rounded-[var(--radius-lg)] border-[var(--color-line)] bg-[var(--color-popover)] p-0"
+      class="flex max-h-[min(720px,var(--reka-popover-content-available-height))] w-[360px] flex-col overflow-hidden rounded-[var(--radius-lg)] bg-[var(--color-raise)] p-0"
       :aria-label="t('shell.sessionInfo')"
       @close-auto-focus="restoreFocus"
       @interact-outside="interactOutside"

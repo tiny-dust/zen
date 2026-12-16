@@ -25,6 +25,7 @@ vi.mock("./git-commit-ai", () => ({
 
 import { git } from "./git-exec";
 import { registerGitQueryIpc } from "./git-ipc-query";
+import { discardChanges } from "./git-remote";
 import { commitChanges, pushWithUpstream, stageFiles, switchBranch, unstageFiles } from "./git-ipc-write";
 
 registerGitQueryIpc();
@@ -78,6 +79,24 @@ afterEach(async () => {
 });
 
 describe("git stage / unstage", () => {
+  it("文件选择按字面处理方括号，暂存、取消和撤回均不触碰同名匹配项", async () => {
+    const selected = "[a].txt";
+    const other = "a.txt";
+    for (const name of [selected, other]) await writeFile(join(repo, name), "before");
+    await commitAll("init");
+    for (const name of [selected, other]) await writeFile(join(repo, name), "after");
+    expect(await stageFiles(repo, [selected])).toEqual({ ok: true });
+    expect(await entryOf(other)).toMatchObject({ x: " " });
+    expect(await stageFiles(repo, [other])).toEqual({ ok: true });
+    expect(await unstageFiles(repo, [selected])).toEqual({ ok: true });
+    expect(await entryOf(other)).toMatchObject({ x: "M" });
+    expect(await discardChanges(repo, [selected])).toEqual({ ok: true });
+    expect(await readFile(join(repo, selected), "utf8")).toBe("before");
+    expect(await readFile(join(repo, other), "utf8")).toBe("after");
+    expect(await discardChanges(repo, ["  "])).toMatchObject({ ok: false });
+    expect(await readFile(join(repo, other), "utf8")).toBe("after");
+  });
+
   it("stage 单文件只暂存目标文件，多文件一次暂存", async () => {
     await writeFile(join(repo, "a.txt"), "a1\n");
     await writeFile(join(repo, "b.txt"), "b1\n");

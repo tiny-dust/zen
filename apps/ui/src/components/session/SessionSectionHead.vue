@@ -2,21 +2,17 @@
 import { Tag } from "@/components/ui/tag";
 import { IconChevronDown as ChevronDown, IconInfoCircle as Info } from "@tabler/icons-vue";
 import type { Component } from "vue";
-
 import { Button } from "@/components/ui/button";
 
 /**
- * 会话信息卡节头：统一紧凑行盒，图标、文字与计数居中对齐。
- * hint 为可选说明文案：给一个问号图标，悬浮时以原生 tooltip 展示（图标在
- * 折叠按钮之外，避免按钮内嵌交互元素导致点击/键盘焦点串味）。
+ * 会话信息卡节头 (1:1 对齐 vela.html .sec-head)
  */
 defineProps<{
   icon: Component;
   title: string;
   open: boolean;
-  /** 计数徽标文案（如 2/5），缺省不显示 */
   count?: string;
-  /** 节说明：hover 时展示 */
+  alertCount?: string;
   hint?: string;
 }>();
 
@@ -26,33 +22,27 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex min-w-0 items-center gap-1">
-    <Button
-      variant="ghost"
-      class="flex h-auto min-h-8 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] px-1 text-left text-[13px] font-medium leading-5 text-[var(--color-txt-strong)] aria-expanded:bg-transparent hover:bg-[var(--color-side-hover)] aria-expanded:hover:bg-[var(--color-side-hover)]"
-      :aria-expanded="open"
-      @click="emit('toggle')"
-    >
-      <component :is="icon" class="size-4 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-      <span class="min-w-0 flex-1 truncate" :title="title">{{ title }}</span>
-      <Tag
-        v-if="count"
-        size="compact"
-        variant="secondary"
-        class="bg-[var(--color-sunken)] font-medium tabular-nums text-[var(--color-mut)]"
-      >
-        {{ count }}
-      </Tag>
+  <div class="sec-head flex min-w-0 items-center justify-between gap-1.5" @click="emit('toggle')">
+    <div class="sec-head-left flex min-w-0 items-center gap-[7px]">
+      <component :is="icon" class="size-[14px] flex-none text-[#96a0af]" aria-hidden="true" />
+      <span class="sec-title truncate text-[12.5px] font-semibold leading-[1.35] text-[#e6eaf0]">{{ title }}</span>
+      <slot name="title-extra" />
+    </div>
+
+    <div class="sec-head-right flex flex-none items-center gap-[5px]">
+      <span v-if="alertCount" class="count-chip red tabular text-[10.5px] font-semibold">{{ alertCount }}</span>
+      <span v-if="count" class="count-chip tabular text-[10.5px] font-semibold">{{ count }}</span>
       <ChevronDown
-        class="size-3.5 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
+        class="chevron size-3 text-[#646e7d] transition-transform duration-150"
         :class="open ? '' : '-rotate-90'"
         aria-hidden="true"
       />
-    </Button>
-    <!-- 说明图标：原生 title 悬浮提示，不占折叠按钮的点击区 -->
+      <slot name="actions" />
+    </div>
+
     <span
       v-if="hint"
-      class="flex-none cursor-help text-[var(--color-dim)] transition-colors duration-[var(--motion-fast)] hover:text-[var(--color-mut)]"
+      class="flex-none cursor-help text-[#969fad] hover:text-[#f0f2f6]"
       :title="hint"
       :aria-label="hint"
       role="img"
@@ -61,3 +51,26 @@ const emit = defineEmits<{
     </span>
   </div>
 </template>
+
+<style scoped>
+.sec-head {
+  cursor: pointer;
+  user-select: none;
+}
+
+.count-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 6px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 99px;
+  background: var(--bg-surface, #1a1e26);
+  color: var(--text-secondary, #96a0af);
+}
+
+.count-chip.red {
+  background: rgba(248, 113, 113, 0.12);
+  color: #f87171;
+}
+</style>

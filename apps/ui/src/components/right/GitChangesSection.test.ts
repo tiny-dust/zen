@@ -33,12 +33,12 @@ const FILES = [
 ];
 
 describe("GitChangesSection 三段分组", () => {
-  it("按 合并冲突 → 已暂存 → 更改 顺序渲染，空组不显示", async () => {
+  it("按 合并冲突 → 已暂存 → 未暂存 顺序渲染，空组不显示", async () => {
     const { wrapper } = mountSection(FILES);
     const headers = wrapper.findAll("header").map((node) => node.text());
     const conflictAt = headers.findIndex((text) => text.includes("合并冲突"));
     const stagedAt = headers.findIndex((text) => text.includes("已暂存"));
-    const changesAt = headers.findIndex((text) => text.includes("更改"));
+    const changesAt = headers.findIndex((text) => text.includes("未暂存"));
     expect(conflictAt).toBeGreaterThan(-1);
     expect(stagedAt).toBeGreaterThan(conflictAt);
     expect(changesAt).toBeGreaterThan(stagedAt);

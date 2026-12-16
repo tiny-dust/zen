@@ -14,7 +14,7 @@ export function projectCommandOnPort(project: WorkspaceProject, command: Project
   if (!["nuxt", "vue-vite", "vite"].includes(project.pluginId)
     || !["dev", "start", "preview"].includes(command.name)
     || !/^(?:npm|pnpm|yarn|bun) run (?:dev|start|preview)$/.test(command.command)) return null;
-  if (command.script && !/^(?:vite|nuxt|nuxi)(?:[ \t]+[\w@./:=+ \t-]*)?$/.test(command.script.trim())) return null;
+  if (command.script && !/^(?:vite|nuxt|nuxi|vp[ \t]+dev)(?:[ \t]+[\w@./:=+ \t-]*)?$/.test(command.script.trim())) return null;
   // npm consumes the separator. pnpm, Yarn and Bun pass subsequent arguments directly.
   return `${command.command}${command.command.startsWith("npm ") ? " --" : ""} --port ${port}`;
 }

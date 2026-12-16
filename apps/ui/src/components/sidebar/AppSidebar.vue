@@ -91,48 +91,39 @@ import { Tag } from "@/components/ui/tag";
 
   /** 会话搜索：防抖 200ms 查询；有词时会话区切换为结果列表（搜索结果行 = 标题 + 所属组名小字） */
   const searchQuery = ref("");
-  const remoteResults = ref<SessionRecord[]>([]);
-  const searching = ref(false);
-  const searchFailed = ref(false);
+  const searchResults = ref<SessionRecord[]>([]);
+  /** 搜索响应序号：快速连续输入时丢弃过期响应 */
   let searchSeq = 0;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 一次查询的结果条数上限（侧栏场景够用，避免大库全量返回） */
   const SEARCH_LIMIT = 30;
+
   const searchActive = computed(() => searchQuery.value.trim().length > 0);
-  const matchingProjects = computed(() => {
-    const query = searchQuery.value.trim().toLocaleLowerCase();
-    return query ? workspaceGroups.value.filter(group => group.name.toLocaleLowerCase().includes(query)) : [];
-  });
-  const searchResults = computed(() => {
-    const unique = new Map<string, SessionRecord>();
-    const rows = [...remoteResults.value, ...matchingProjects.value.flatMap(sessionsOf)];
-    for (const row of rows) {
-      if (matchesFilter(row) && !unique.has(row.id)) unique.set(row.id, row);
-      if (unique.size === SEARCH_LIMIT) break;
+
+  watch(searchQuery, (value) => {
+    clearTimeout(searchTimer);
+    const trimmed = value.trim();
+    if (!trimmed) {
+      // 空串/纯空格：立即恢复原列表，不发查询
+      searchSeq += 1;
+      searchResults.value = [];
+      return;
     }
-    return Array.from(unique.values());
+    searchTimer = setTimeout(() => void runSearch(trimmed), 200);
   });
 
-  function queueSearch(value: string) {
-    // 在输入变化时立即作废上一批请求，覆盖防抖等待期间返回的旧结果。
+  async function runSearch(query: string) {
+    const zen = window.vela;
+    if (!zen) {
+      return;
+    }
     const seq = ++searchSeq;
-    clearTimeout(searchTimer);
-    const query = value.trim();
-    remoteResults.value = [];
-    searchFailed.value = false;
-    searching.value = !!query;
-    if (!query) return;
-    searchTimer = setTimeout(async () => {
-      try {
-        const rows = await window.vela?.session.search(query, SEARCH_LIMIT);
-        if (seq === searchSeq) remoteResults.value = rows ?? [];
-      } catch {
-        if (seq === searchSeq) searchFailed.value = true;
-      } finally {
-        if (seq === searchSeq) searching.value = false;
-      }
-    }, 200);
+    const results = await zen.session.search(query, SEARCH_LIMIT);
+    if (seq !== searchSeq) {
+      return;
+    }
+    searchResults.value = results;
   }
-  watch(searchQuery, queueSearch);
 
   /** Esc：清空关键词并还原输入框，交还焦点给应用主体（不留在侧栏搜索框） */
   function onSearchEsc(event: KeyboardEvent) {
@@ -150,6 +141,18 @@ import { Tag } from "@/components/ui/tag";
     clearTimeout(searchTimer);
     searchSeq += 1;
   });
+
+  // ---------- 会话分区头：搜索 / 筛选 / 新建三个常显入口 ----------
+  /** 搜索框默认展开（保持原有「进来就能搜」），图标按钮只负责收起/展开 */
+  const searchOpen = ref(true);
+
+  function toggleSearch() {
+    searchOpen.value = !searchOpen.value;
+    // 收起时清空关键词，否则结果列表会顶掉会话分区却看不到搜索框
+    if (!searchOpen.value) {
+      searchQuery.value = "";
+    }
+  }
 
   /** 会话筛选：只按真实运行态过滤（进行中 / 待确认 / 已完成 / 失败），没有状态数据的会话在「全部」里 */
   type SessionFilter = "all" | "running" | "needs_action" | "done" | "error";
@@ -183,7 +186,6 @@ import { Tag } from "@/components/ui/tag";
 
   /** 分区头「新建」：在当前工作区新建会话（兜底公共区） */
   function onNewSessionHeader() {
-    searchQuery.value = "";
     void onNewSessionIn(workspaceStore.activeId || "common");
   }
 
@@ -207,7 +209,7 @@ import { Tag } from "@/components/ui/tag";
         break;
       }
     }
-    // 切会话即回到对话页
+    // 切会话即回到对话页（与 nomi 一致：选会话离开整页）
     pageStore.close();
     await chatStore.loadSession(record);
   }
@@ -549,23 +551,26 @@ import { Tag } from "@/components/ui/tag";
 
 <template>
   <aside class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" :aria-label="t('sidebar.sidebar')">
-    <div class="flex h-[52px] flex-none items-center gap-1 px-2">
-      <h2 class="sr-only">{{ t("sidebar.sessions") }}</h2>
-      <div class="relative min-w-0 flex-1">
-        <SidebarActionIcon name="search" class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-[var(--color-dim)]" />
-        <Input id="sidebar-session-search" data-section-action="search" v-model="searchQuery"
-          class="h-8 bg-[var(--color-panel)] pr-1 pl-7 text-[12px] shadow-none"
-          type="search" :aria-label="t('sidebar.searchSessions')" :placeholder="t('sidebar.searchSessions')"
-          @keydown.esc="onSearchEsc" />
-      </div>
-      <Button variant="ghost" size="icon-sm" data-section-action="filter" class="shrink-0"
-        :class="filterActive || filterOpen ? 'bg-[var(--color-side-sel)] text-[var(--color-accent)]' : 'text-[var(--color-mut)]'"
+    <!-- 会话分区头（对齐 Antumi）：标题 + 搜索 / 筛选 / 新建三个常显图标入口 -->
+    <div class="flex h-9 flex-none items-center gap-0.5 px-2">
+      <h2 class="min-w-0 flex-1 truncate px-1 text-[12px] font-semibold text-[var(--color-txt-strong)]">
+        {{ t("sidebar.sessions") }}
+      </h2>
+      <Button variant="ghost" size="icon-sm" data-section-action="search"
+        class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+        :aria-label="t('sidebar.searchSessions')" :title="t('sidebar.searchSessions')" :aria-expanded="searchOpen"
+        aria-controls="sidebar-session-search" @click="toggleSearch">
+        <SidebarActionIcon name="search" />
+      </Button>
+      <Button variant="ghost" size="icon-sm" data-section-action="filter"
+        class="size-6 flex-none hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
+        :class="filterActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-mut)]'"
         :aria-label="t('sidebar.filter')" :title="t('sidebar.filter')" :aria-expanded="filterOpen"
         aria-controls="sidebar-session-filter" @click="filterOpen = !filterOpen">
         <SidebarActionIcon name="filter" />
       </Button>
-      <Button variant="outline" size="icon" data-section-action="new-session"
-        class="shrink-0 bg-[var(--color-panel)] text-[var(--color-accent)] shadow-none"
+      <Button variant="ghost" size="icon-sm" data-section-action="new-session"
+        class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click="onNewSessionHeader">
         <SidebarActionIcon name="add" />
       </Button>
@@ -584,25 +589,25 @@ import { Tag } from "@/components/ui/tag";
       </Button>
     </div>
 
+    <!-- 搜索框：默认展开；收起后由分区头的搜索图标重新打开 -->
+    <div v-if="searchOpen" class="flex flex-none items-center px-2 pb-1">
+      <div class="relative min-w-0 flex-1">
+        <SidebarActionIcon name="search"
+          class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--color-mut)]" />
+        <Input id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
+          :aria-label="t('sidebar.searchSessions')" :placeholder="t('sidebar.searchSessions')"
+          @keydown.esc="onSearchEsc" />
+      </div>
+    </div>
+
     <!-- 会话分区：公共区 / 工作区（单层滚动容器，区块头可折叠）；有搜索词时整块切换为搜索结果 -->
-    <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-0 pt-0.5 pb-2">
+    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-0 pt-1 pb-2">
       <!-- 搜索结果：平铺列表（标题 + 所属组名小字），点击直接打开该会话 -->
       <template v-if="searchActive">
-        <div v-if="matchingProjects.length" class="flex flex-col gap-1 px-2">
-          <Button v-for="project in matchingProjects" :key="project.id" variant="ghost" size="sm"
-            class="justify-start gap-2 text-[12px]" :title="project.path ?? project.name" @click="pageStore.openWorkspace(project.id)">
-            <FeatureIcon name="workspace" class="size-4 shrink-0" />
-            <span class="truncate">{{ project.name }}</span>
-          </Button>
-        </div>
-        <div class="px-3 text-[12px] text-[var(--color-mut)]" role="status" v-if="searching || searchFailed || (!searchResults.length && !matchingProjects.length)">
-          <template v-if="searchFailed">
-            {{ t("sidebar.searchFailed") }}
-            <Button variant="link" size="xs" @click="queueSearch(searchQuery)">{{ t("common.retry") }}</Button>
-          </template>
-          <template v-else>{{ searching ? t("common.loading") : t("sidebar.searchNoResults") }}</template>
-        </div>
-        <ul v-if="searchResults.length" class="flex flex-col gap-0.5 px-2" :aria-label="t('sidebar.searchResults')">
+        <p v-if="!searchResults.length" class="px-2.5 pt-1 text-[12px] text-[var(--color-dim)]">
+          {{ t("sidebar.searchNoResults") }}
+        </p>
+        <ul v-else class="flex flex-col gap-0.5 px-2" :aria-label="t('sidebar.searchResults')">
           <li v-for="session in searchResults" :key="session.id">
             <button type="button"
               class="flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-[13px] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)] focus-visible:bg-[var(--color-side-hover)]"

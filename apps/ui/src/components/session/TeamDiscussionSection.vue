@@ -50,12 +50,12 @@ onBeforeUnmount(() => { generation++; unsubscribe?.(); });
 
 <template>
   <section v-show="visible" class="flex min-w-0 flex-col" data-testid="team-discussion-section">
-    <SessionSectionHead :icon="IconUsersGroup" :title="t('teamCollaboration.title')" :open="open" @toggle="open = !open" />
-    <div v-show="open" class="mt-1 flex min-w-0 flex-col gap-1">
+    <SessionSectionHead :icon="IconUsersGroup" :title="t('teamCollaboration.title')" :open="open" :count="teams.length ? String(teams.length) : t('teamCollaboration.pending')" @toggle="open = !open" />
+    <div v-show="open" class="mt-0 flex min-w-0 flex-col gap-1.5">
       <p v-if="error" class="m-0 px-1 text-[11px] text-[var(--color-err)]" role="alert">{{ error }}</p>
-      <p v-if="chat.collaborationEnabled && !teams.length && !hasDiscussions" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">{{ t('teamCollaboration.waiting') }}</p>
-      <div v-for="team in teams" :key="team.id" class="flex min-w-0 flex-col gap-1 px-1 py-1" data-testid="session-team">
-        <span class="truncate text-[12px] text-[var(--color-txt)]">{{ team.name }}</span>
+      <p v-if="chat.collaborationEnabled && !teams.length && !hasDiscussions" class="m-0 text-[11.5px] leading-[1.45] text-[var(--color-dim)]">{{ t('teamCollaboration.waiting') }}</p>
+      <div v-for="team in teams" :key="team.id" class="flex min-w-0 flex-col gap-1 rounded-[6px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-2 py-1.5" data-testid="session-team">
+        <span class="truncate text-[12px] font-medium leading-[1.45] text-[var(--color-txt)]">{{ team.name }}</span>
         <div class="flex min-w-0 flex-wrap items-center gap-1">
           <Tag v-for="member in team.members" :key="member.id" size="compact" variant="secondary" :title="member.role">{{ member.name }}</Tag>
         </div>

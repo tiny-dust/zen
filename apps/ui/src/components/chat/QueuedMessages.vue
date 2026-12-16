@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { referenceSummary } from "@/lib/composer-references";
 import {
   IconArrowUpBar as ArrowUpToLine,
   IconHourglass as Hourglass,
@@ -43,7 +44,7 @@ function confirmRemove() {
 
 /** 队列条目展示文本：正文为空（纯附件消息）时退回附件名列表 */
 function displayText(item: QueuedMessage): string {
-  return item.text || (item.attachments ?? []).map((att) => att.name).join("、");
+  return referenceSummary(item.text) || (item.attachments ?? []).map((att) => att.name).join("、");
 }
 
 /** 带附件的排队消息不能「插入执行」（插入通道只传文本），按队列顺序自动发送 */

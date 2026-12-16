@@ -4,13 +4,10 @@ import type {
   WorkIntegrationSettings,
   WorkSourceStatus,
 } from "@vela/shared";
-import {
-  WORK_DISABLED_SOURCE_IDS,
-  WORK_PROJECT_NOT_CONFIGURED,
-  WORK_SOURCE_DISABLED_REASON,
-} from "@vela/shared";
+import { WORK_PROJECT_NOT_CONFIGURED } from "@vela/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
+import { fetchMinuteArtifacts, searchMinutes } from "../lark/read";
 import { gateForSource } from "../lark/scopes";
 import { completeOnceWithUsage, describeCompletionTarget } from "../model-api";
 import type { CompletionTargetSummary } from "../model-api";
@@ -23,7 +20,8 @@ import {
   sanitizeOutbound,
   sourceRefsOf,
 } from "./extract";
-import type { ExtractInput, ExtractReply, RawProjectItem } from "./extract";
+import type { ExtractInput, ExtractReply, RawMinutes, RawProjectItem } from "./extract";
+import { matchMeetingsToItems } from "./meetings";
 import {
   projectFailureHint,
   projectWorkItemKey,
@@ -36,6 +34,8 @@ import { readWorkIntegrationSettings } from "./settings";
 import { errorCodeOf, statusOfError } from "./sources";
 import { syncProjectUpstream } from "./upstream";
 import {
+  attachItemEvidence,
+  findItemIdByProjectSource,
   finishRun,
   listAutoAdvanceCandidates,
   mergeDuplicateItems,
@@ -45,13 +45,14 @@ import {
 } from "./store";
 
 /**
- * 收集：只从「飞书项目里的需求」产生任务。
+ * 收集：只从「飞书项目工单」产生任务。
  *
  * 口径（与用户确认的规则一致）：
- * - 唯一来源是飞书项目：当前负责 **或** 我参与，且状态为「开始/进行中」的需求；
- * - 群 @我、私聊、会议纪要已停用：连接口都不查（收集记录里以 skipped + source_disabled 出现）；
- * - 飞书文档地址只作为**推进参考材料**（见 materials.ts），不再进入整理提示词、不产生任务；
- * - 缺陷不再读取（读取实现保留在 project.ts，但没有生产调用点）；
+ * - 唯一产生任务的来源是飞书项目：当前负责 **或** 我参与的需求、缺陷、任务（按各自状态口径）；
+ * - 不读取任何群聊 / 私聊对话；会议纪要只扫描本人参加的会议，作为已有工单的佐证材料，
+ *   不进入整理提示词、不单独产生任务；
+ * - 飞书文档地址只作为**推进参考材料**（见 materials.ts），不产生任务；
+ * - 同一条工单（项目+类型+ID）只更新同一条任务，不重复创建；
  * - 没配置项目空间时直接报 `project_not_configured`，不退化成「成功 0 条」。
  *
  * 失败一律落可识别原因码，绝不把「读不到」写成「成功 0 条」。
@@ -104,6 +105,11 @@ export interface CollectorDeps {
   describeModel: (
     override?: WorkExtractModelSelection | null,
   ) => Promise<CompletionTargetSummary | null>;
+  /**
+   * 扫描本人参加的会议纪要（只作项目工单佐证）：
+   * 默认 searchMinutes → fetchMinuteArtifacts，读取失败不拖垮项目收集。
+   */
+  readMeetingMinutes: (from: number, to: number) => Promise<RawMinutes[]>;
   /** 降载重试前的退避；测试替换成瞬时实现，不真等 2 秒 */
   sleep: (ms: number) => Promise<void>;
 }
@@ -127,6 +133,13 @@ const defaultDeps: CollectorDeps = {
       finalTextOnly: true,
     }),
   describeModel: describeCompletionTarget,
+  readMeetingMinutes: async (from, to) => {
+    const found = await searchMinutes(from, to);
+    if (!found.length) {
+      return [];
+    }
+    return fetchMinuteArtifacts(found);
+  },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
@@ -304,9 +317,10 @@ function logExtractFailureHint(failure: ExtractFailure): void {
   );
 }
 
-/** 一次收集的原始材料：只剩飞书项目需求（其它来源已停用） */
+/** 一次收集的材料：项目工单用于整理任务，会议纪要只作佐证 */
 interface Materials {
   projectItems: RawProjectItem[];
+  minutes: RawMinutes[];
 }
 
 /** 出境体积的实际值与条数：条数多时预算已前置换算，日志里核对不会被撑爆 */
@@ -342,6 +356,7 @@ function newestSubset<T>(list: readonly T[], atOf: (item: T) => number, ratio: n
 /** 降载重试的材料集：需求按更新时间只留最新 40% */
 function degradeMaterials(materials: Materials): Materials {
   return {
+    ...materials,
     projectItems: newestSubset(
       materials.projectItems,
       (item) => item.updatedAt ?? 0,
@@ -395,16 +410,6 @@ function isProjectFailure(status: WorkSourceStatus): boolean {
   );
 }
 
-/** 已停用来源的固定结局：不查接口，但要在收集记录里如实出现（界面显示「已停用」） */
-function disabledSourceStatuses(): WorkSourceStatus[] {
-  return WORK_DISABLED_SOURCE_IDS.map((id) => ({
-    id,
-    status: "skipped" as const,
-    count: 0,
-    reason: WORK_SOURCE_DISABLED_REASON,
-  }));
-}
-
 /** 项目工单 → 提示词材料：只带结构化摘要，不回读正文 */
 function toRawProjectItem(item: ProjectWorkItem, projectName: string | null): RawProjectItem {
   return {
@@ -416,6 +421,7 @@ function toRawProjectItem(item: ProjectWorkItem, projectName: string | null): Ra
     kind: item.kind,
     title: item.title,
     status: item.status,
+    version: item.version ?? null,
     relation: relationLabel(item.relations),
     ownerSummary: item.ownerSummary,
     updatedAt: item.updatedAt,
@@ -426,7 +432,8 @@ function toRawProjectItem(item: ProjectWorkItem, projectName: string | null): Ra
 /**
  * 收集一次（手动与定时共用同一套检查）。
  *
- * 只读飞书项目需求：群 @我 / 私聊 / 会议纪要 / 文档 / 缺陷都不再产生任务。
+ * 只读飞书项目工单（需求/缺陷/任务）产生任务；会议纪要只作佐证，
+ * 文档只作推进材料，不读取群聊/私聊对话。
  * 未配置项目空间时直接返回 project_not_configured，不回落到其它来源。
  */
 export async function collectNow(options: {
@@ -475,8 +482,8 @@ export async function collectNow(options: {
     emitRun({ phase: "started" });
 
     const granted = new Set(auth.userScopes);
-    const materials: Materials = { projectItems: [] };
-    const sources: WorkSourceStatus[] = disabledSourceStatuses();
+    const materials: Materials = { projectItems: [], minutes: [] };
+    const sources: WorkSourceStatus[] = [];
     const failureCodes: string[] = [];
 
     /**
@@ -549,6 +556,35 @@ export async function collectNow(options: {
         reason: code,
         ...(hint ? { hint } : {}),
       });
+    }
+
+    // 会议纪要扫描：只扫描本人参加的会议，作为项目工单的佐证材料。
+    // 缺 scope / 读取失败只记在本来源上，不影响项目工单收集与整理。
+    const minutesGate = gateForSource("meeting_minutes", granted);
+    if (!minutesGate.ok) {
+      sources.push({
+        id: "meeting_minutes",
+        status: "skipped",
+        count: 0,
+        reason:
+          minutesGate.reason === "scope_not_granted" && minutesGate.missing.length
+            ? `scope_not_granted:${minutesGate.missing.join(",")}`
+            : minutesGate.reason,
+      });
+    } else {
+      try {
+        const minutes = await deps.readMeetingMinutes(windowStart, windowEnd);
+        materials.minutes = minutes;
+        sources.push({ id: "meeting_minutes", status: "ok", count: minutes.length, reason: null });
+      } catch (error) {
+        const code = errorCodeOf(error);
+        sources.push({
+          id: "meeting_minutes",
+          status: statusOfError(code),
+          count: 0,
+          reason: code,
+        });
+      }
     }
 
     // 项目读取失败且没有别的材料：整批失败（error 取失败码）
@@ -637,9 +673,7 @@ async function persistMaterials(args: {
 
   const buildInput = (source: Materials): ExtractInput => ({
     selfName: args.selfName,
-    // 群聊 / 私聊 / 纪要已停用：这三类材料恒为空，prompt 里不会出现对话或文档块
-    messages: [],
-    minutes: [],
+    // 只整理飞书项目工单；会议纪要与文档只作佐证，不进入整理提示词
     projectItems: source.projectItems,
     maxItems: settings.maxItemsPerRun,
   });
@@ -778,45 +812,62 @@ async function persistMaterials(args: {
   let merged = 0;
   let changed = 0;
   let skipped = 0;
+  const sourceOf = (entry: RawProjectItem) => {
+    const kindLabel = entry.kind === "defect" ? "缺陷" : entry.kind === "task" ? "任务" : "需求";
+    return {
+      kind: "project" as const,
+      sourceId: entry.key,
+      sourceName: `飞书项目·${kindLabel}·${entry.title}`,
+      authorName: entry.ownerSummary,
+      sentAt: entry.updatedAt,
+      excerpt: sanitizeOutbound(
+        `状态：${entry.status ?? "未知"}；类型：${kindLabel}；版本：${entry.version ?? "未知"}；关联：${entry.relation}；链接：${entry.url}`,
+        200,
+      ),
+      url: entry.url,
+    };
+  };
   for (const draft of drafts) {
-    const draftSources = draft.sourceIndexes
+    const referenced = draft.sourceIndexes
       .map((index) => {
         const ref = refs[index];
-        if (!ref || ref.kind !== "project") {
-          // 本轮只有项目材料：其它编号一律视为无效，不挂错来源
-          return null;
-        }
-        const entry = inputProjects[ref.index];
-        if (!entry) {
-          return null;
-        }
-        const kindLabel = entry.kind === "defect" ? "缺陷" : "需求";
-        return {
-          kind: "project" as const,
-          sourceId: entry.key,
-          sourceName: `飞书项目·${kindLabel}·${entry.title}`,
-          authorName: entry.ownerSummary,
-          sentAt: entry.updatedAt,
-          excerpt: sanitizeOutbound(
-            `状态：${entry.status ?? "未知"}；类型：${kindLabel}；关联：${entry.relation}；链接：${entry.url}`,
-            200,
-          ),
-          url: entry.url,
-        };
+        return ref?.kind === "project" ? inputProjects[ref.index] ?? null : null;
       })
-      .filter((source): source is NonNullable<typeof source> => source !== null);
-    // 项目工单：把本轮读到的状态一并落库（只作快照，不代表本地完成）
-    const projectRef = draft.sourceIndexes
-      .map((index) => refs[index])
-      .find((ref) => ref?.kind === "project");
-    const projectEntry = projectRef ? inputProjects[projectRef.index] : undefined;
+      .filter((entry): entry is RawProjectItem => entry !== null);
+    // 模型漏填 sourceIndexes 时按标题兜底绑定；仍绑定不上就跳过，
+    // 绝不让项目工单的草稿退化成无来源任务，导致同一工单重复建任务。
+    let entries = referenced;
+    if (!entries.length) {
+      const byTitle = inputProjects.find((entry) => entry.title === draft.title);
+      const fallback = byTitle ?? (inputProjects.length === 1 ? inputProjects[0]! : null);
+      entries = fallback ? [fallback] : [];
+    }
+    if (!entries.length) {
+      skipped += 1;
+      continue;
+    }
+    const projectEntry = entries[0]!;
+    // 用户明确要求：未确认负责人的任务不要统计/收集，只统计跟我相关的任务、需求、缺陷等数据
+    const isOwnerKnownAndSelf = draft.ownerSelf === true || projectEntry.relation.includes("负责");
+    const isOwnerIdentified = Boolean(draft.ownerName || projectEntry.ownerSummary);
+    if (!isOwnerKnownAndSelf || !isOwnerIdentified) {
+      skipped += 1;
+      continue;
+    }
+    const draftSources = entries.map(sourceOf);
     const result = upsertItem({
       ownerOpenId: args.ownerOpenId,
       draft: { ...draft, relatedItemId: null, relation: "new" as const },
       sources: draftSources,
       selfName: args.selfName,
       ...(projectEntry
-        ? { upstream: { status: projectEntry.status, active: true } }
+        ? {
+            upstream: {
+              status: projectEntry.status,
+              active: true,
+              version: projectEntry.version ?? null,
+            },
+          }
         : {}),
     });
     if (result.skippedDeleted) {
@@ -842,7 +893,34 @@ async function persistMaterials(args: {
   // 否则老数据要等用户手动删；只记条数，不记正文。
   mergeDuplicateItems(args.ownerOpenId);
 
-  // 自动推进：只挑「来源含飞书项目需求」的未完成任务（历史群聊/私聊/纪要/文档任务不推进），
+  // 会议纪要只作为已收集项目工单的佐证：按标题/工单号匹配，挂到已有任务来源上；
+  // 不新建任务、不改任务状态，匹配不上任何工单的会议直接忽略。
+  if (materials.minutes.length) {
+    const targets = inputProjects
+      .map((entry) => {
+        const itemId = findItemIdByProjectSource(args.ownerOpenId, entry.key);
+        return itemId ? { itemId, title: entry.title, workItemId: entry.id } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    const matches = matchMeetingsToItems(materials.minutes, targets);
+    let attached = 0;
+    for (const match of matches) {
+      if (
+        attachItemEvidence({
+          ownerOpenId: args.ownerOpenId,
+          itemId: match.itemId,
+          source: match.source,
+        })
+      ) {
+        attached += 1;
+      }
+    }
+    if (attached > 0) {
+      console.info(`[work-integration] 会议佐证挂载 ${attached} 条`);
+    }
+  }
+
+  // 自动推进：只挑「来源含飞书项目工单」的未完成任务（历史来源任务不推进），
   // 每轮有上限；目录/归属/上游已结束等门禁在 advanceItem 里。
   if (settings.autoAdvance && settings.workspacePath) {
     const candidates = listAutoAdvanceCandidates(args.ownerOpenId, WORK_AUTO_ADVANCE_LIMIT);

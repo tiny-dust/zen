@@ -11,8 +11,11 @@ export const servicesApi = {
     stats(pids: number[]): Promise<ProcessStat[]> {
       return ipcRenderer.invoke("services:stats", pids);
     },
-    kill(id: string): Promise<{ ok: boolean; error?: string }> {
-      return ipcRenderer.invoke("services:kill", id);
+    kill(id: string, force?: boolean): Promise<{ ok: boolean; error?: string }> {
+      return ipcRenderer.invoke("services:kill", id, force);
+    },
+    killProcess(sessionId: string, toolCallId: string, force?: boolean): Promise<{ ok: boolean; error?: string }> {
+      return ipcRenderer.invoke("services:kill-process", sessionId, toolCallId, force);
     },
     onChange(handler: (services: AgentServiceInfo[]) => void): () => void {
       const listener = (_event: Electron.IpcRendererEvent, payload: AgentServiceInfo[]) => {

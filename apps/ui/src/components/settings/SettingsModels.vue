@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconPlus as Plus, IconSearch as Search } from "@tabler/icons-vue";
+import { IconChevronDown as ChevronDown, IconPlus as Plus, IconSearch as Search } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { classes } from "rattail";
@@ -143,8 +143,8 @@ function selectProvider(provider: ProviderSummary) {
 
 function railClass(id: string) {
   return classes(
-    "flex w-full min-h-9 items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]",
-    [id === activeProviderId.value && mode.value === "view", "bg-[var(--color-accent-soft)] text-[var(--color-accent)]"],
+    "flex min-h-[var(--control-h)] items-center gap-2 rounded-[var(--radius-sm)] px-2 text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]",
+    [id === activeProviderId.value && mode.value === "view", "bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]"],
     [!providers.value.find((p) => p.id === id)?.enabled, "text-[var(--color-mut)]"],
   );
 }
@@ -285,27 +285,35 @@ async function confirmRemoveModel() {
   <!-- 阶段模型（Plan / Act）全局默认：置于供应商主从网格之上 -->
   <PhaseModelSection />
 
-  <section class="grid items-start gap-4 grid-cols-[minmax(0,1fr)] @[650px]/settings:grid-cols-[clamp(192px,24%,244px)_minmax(0,1fr)]">
-    <aside class="flex max-h-[280px] min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-settings-card)] @[650px]/settings:sticky @[650px]/settings:top-4 @[650px]/settings:max-h-[max(240px,calc(100dvh-200px))]" :aria-label="t('settings.models.providerListAria')">
-      <div class="flex flex-col gap-3 px-3 pt-3 pb-2">
-        <h3 class="m-0 w-full text-[14px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.models.providerListAria") }}</h3>
-        <div class="relative w-full min-w-0">
+  <section class="grid items-start gap-3.5 grid-cols-[minmax(0,1fr)] @[610px]/settings:grid-cols-[208px_minmax(0,1fr)]">
+    <aside class="flex min-w-0 flex-col overflow-hidden rounded-[10px] border border-[var(--color-line)] bg-[var(--color-settings-card)]" :aria-label="t('settings.models.providerListAria')">
+      <div class="flex items-center gap-1 border-b border-[var(--color-line)] px-2 py-1.5">
+        <div class="relative min-w-0 flex-1">
           <Search
             class="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--color-mut)]"
             aria-hidden="true"
           />
           <Input
             v-model="providerQuery"
-            class="h-8 w-full pl-7 text-[13px]"
-            type="search"
-            :aria-label="t('settings.models.searchProviderPlaceholder')"
+            class="h-7 pl-6 text-[12px]"
             :placeholder="t('settings.models.searchProviderPlaceholder')"
           />
         </div>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="flex-none"
+          :aria-label="t('settings.models.addProvider')"
+          :title="t('settings.models.addProvider')"
+          @click="startAdd"
+        >
+          <Plus />
+        </Button>
       </div>
-      <div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto px-2 pb-2">
+      <div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto p-[5px]">
         <template v-for="group in providerGroups" :key="group.key">
-          <div v-if="group.items.length" class="flex items-center justify-between gap-1 px-2 pt-2 pb-1">
+          <div v-if="group.items.length" class="flex items-center gap-1 px-1 pt-1 pb-0.5">
+            <ChevronDown class="size-3 flex-none text-[var(--color-dim)]" aria-hidden="true" />
             <span class="text-[11px] text-[var(--color-mut)]">{{ group.label }}</span>
             <span class="font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]">
               {{ group.items.length }}
@@ -317,11 +325,10 @@ async function confirmRemoveModel() {
             variant="ghost"
             :class="[railClass(provider.id), 'h-auto font-normal dark:hover:bg-[var(--color-menu-hover)]']"
             :title="provider.name"
-            :aria-current="activeProviderId === provider.id && mode === 'view' ? 'true' : undefined"
             @click="selectProvider(provider)"
           >
             <VendorLogo :vendor="provider.name" :size="16" />
-            <span class="min-w-0 flex-1 truncate text-[13px]">{{ provider.name }}</span>
+            <span class="min-w-0 flex-1 truncate text-[12px]">{{ provider.name }}</span>
             <span
               class="size-1.5 flex-none rounded-full"
               :class="provider.enabled ? 'bg-[var(--color-add)]' : 'border border-[var(--color-line-strong)]'"
@@ -332,13 +339,12 @@ async function confirmRemoveModel() {
         <p v-if="!providers.length" class="m-0 px-2 py-1.5 text-[12px] text-[var(--color-dim)]">{{ t("settings.models.noProviders") }}</p>
         <p v-else-if="!visibleProviders.length" class="m-0 px-2 py-1.5 text-[12px] text-[var(--color-dim)]">{{ t("settings.models.noMatchProviders") }}</p>
       </div>
-      <div class="border-t border-[var(--color-line)] p-2">
+      <div class="border-t border-[var(--color-line)] p-[5px]">
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button
-              variant="outline"
-              class="h-8 w-full gap-1.5 text-[13px]"
-              :disabled="codexLoginPending"
+              variant="ghost"
+              class="h-7 w-full justify-start gap-1.5 px-2 text-[12px] font-normal text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]"
             >
               <Plus class="size-3.5" aria-hidden="true" />
               {{ t("settings.models.addProvider") }}
@@ -371,7 +377,7 @@ async function confirmRemoveModel() {
         @cancel="mode = 'view'"
       />
 
-      <div v-else-if="activeProvider" class="min-w-0 rounded-xl border border-[var(--color-line)] bg-[var(--color-settings-card)] p-4">
+      <div v-else-if="activeProvider" class="min-w-0 rounded-[10px] border border-[var(--color-line)] bg-[var(--color-settings-card)] p-3.5">
         <ProviderDetail
           :provider="activeProvider"
           :fetching="fetching"
@@ -389,7 +395,7 @@ async function confirmRemoveModel() {
         />
       </div>
 
-      <div v-else class="min-w-0 rounded-xl border border-[var(--color-line)] bg-[var(--color-settings-card)] p-4">
+      <div v-else class="min-w-0 rounded-[10px] border border-[var(--color-line)] bg-[var(--color-settings-card)] p-3.5">
         <p class="m-0 px-2 py-2.5 text-[12px] text-[var(--color-mut)]">
           {{ t("settings.models.emptyHint") }}
         </p>

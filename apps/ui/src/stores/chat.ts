@@ -1,3 +1,4 @@
+import { referenceSummary } from "@/lib/composer-references";
 import { defineStore } from "pinia";
 import { uuid } from "rattail";
 import { computed, ref, shallowRef, watch } from "vue";
@@ -18,7 +19,7 @@ import type {
   SessionRecord,
 } from "@vela/shared";
 import { restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@vela/shared";
-import { expandBrowserElementTokens } from "@/lib/browser-element";
+import { annotationMessage, type BrowserAnnotation, expandBrowserElementTokens } from "@/lib/browser-element";
 import { formatTokens } from "@/lib/format-tokens";
 import { parseSessionDraft } from "@/lib/session-draft";
 import type { SessionDraftState } from "@/lib/session-draft";
@@ -138,6 +139,8 @@ export const useChatStore = defineStore("chat", () => {
   const sessionName = ref(i18n.global.t("app.chat.newSession"));
   /** 会话是否已落库；启动后的本地会话在首发消息前补建，避免 agent:run 报 session not found */
   const sessionPersisted = ref(false);
+  // 本地草稿没有主进程记录，首次落库后才允许面板解析执行目录。
+  const persistedSessionId = computed(() => sessionPersisted.value ? sessionId.value : "");
   /** 当前会话归属的工作区（'common' = 公共区），决定 agent 工作目录与 git 信息来源 */
   const sessionWorkspaceId = ref<string>(useWorkspaceStore().activeId || "common");
   const appInfo = ref<AppInfo | null>(null);
@@ -461,7 +464,7 @@ export const useChatStore = defineStore("chat", () => {
       role: "user",
       content: item.text,
       createdAt: Date.now(),
-      meta: { inserted: true },
+      meta: { inserted: true, ...(item.elementMarks?.length ? { elementMarks: item.elementMarks } : {}) },
     };
     appendMessage(localMessage);
     status.value = "thinking";
@@ -475,7 +478,7 @@ export const useChatStore = defineStore("chat", () => {
     // 之后所有发送被队列守卫拦住、侧栏一直「进行中」
     let result: { ok: boolean; error?: string };
     try {
-      result = await zen.agent.insert(sessionId.value, item.text);
+      result = await zen.agent.insert(sessionId.value, expandBrowserElementTokens(item.text, item.elementMarks ?? []));
     } catch (error) {
       result = {
         ok: false,
@@ -890,8 +893,8 @@ export const useChatStore = defineStore("chat", () => {
     useAgentProcessesStore().ensureSession(sessionId.value);
     useTerminalStore().bindWorkspaceScope(sessionWorkspaceId.value);
     // 右栏 Tab 先恢复（浏览器视图对齐依赖当前工作区的 Tab 布局），再恢复浏览器面板状态
-    useRightPanelStore().bindWorkspaceScope(sessionWorkspaceId.value);
-    useBrowserStore().bindWorkspaceScope(sessionWorkspaceId.value);
+    useRightPanelStore().bindWorkspaceScope(sessionWorkspaceId.value || "common", sessionId.value);
+    useBrowserStore().bindWorkspaceScope(sessionWorkspaceId.value || "common");
   }
 
   function bootstrap(): () => void {
@@ -1207,6 +1210,18 @@ export const useChatStore = defineStore("chat", () => {
     }
   }
 
+  // 独立消息直接走已有队列。保留输入框草稿、附件和编辑锚点，准备失败时队列仍可重试。
+  function sendBrowserAnnotations(items: BrowserAnnotation[], scope: string) {
+    if (!items.length || items.some(item => !item.note.trim()) || !window.vela || switchInFlight || scope !== sessionWorkspaceId.value ||
+        isPreparing.value || editAnchorId.value) return false;
+    const { text, marks } = annotationMessage(items);
+    queue.enqueue(text, [], marks);
+    if (!isRunning.value && queue.queuedMessages.value.length === 1) {
+      void queue.dispatch(queue.queuedMessages.value[0]!.id);
+    }
+    return true;
+  }
+
   /**
    * 发送消息：重入保护 + 实际发送。
    *
@@ -1408,7 +1423,7 @@ export const useChatStore = defineStore("chat", () => {
 
     if (sessionName.value === i18n.global.t("app.chat.newSession")) {
       const first =
-        text || skills[0]?.name || attachmentRefs[0]?.name || i18n.global.t("app.chat.newSession");
+        referenceSummary(text) || skills[0]?.name || attachmentRefs[0]?.name || i18n.global.t("app.chat.newSession");
       sessionName.value = first.slice(0, 24) + (first.length > 24 ? "…" : "");
       // 侧栏标题同步：落库 + 本地分组刷新
       void zen.session.rename(sessionId.value, sessionName.value);
@@ -1416,7 +1431,7 @@ export const useChatStore = defineStore("chat", () => {
       // 首次发送即记录，run 完成后用模型生成更好的标题
       if (text) {
         autoTitleSessionId.value = sessionId.value;
-        autoTitleUserText.value = text;
+        autoTitleUserText.value = referenceSummary(text);
       }
     }
 
@@ -1884,7 +1899,6 @@ export const useChatStore = defineStore("chat", () => {
     sessionStatusStore.markSeen(record.id);
     sessionName.value = found.session.title;
     sessionWorkspaceId.value = found.session.workspaceId ?? "common";
-    zen.browser?.setScope?.(sessionWorkspaceId.value);
     // 恢复该会话的模型覆盖；无覆盖时跟随全局默认
     sessionModel.value =
       found.session.modelProviderId && found.session.modelId
@@ -2091,8 +2105,16 @@ export const useChatStore = defineStore("chat", () => {
       workspace.moveSessionLocal(id, workspaceId);
       if (id !== sessionId.value) return;
     }
+    // 先阻断旧执行目录的读取，等主进程返回新根再更新 Git。
+    const id = sessionId.value;
+    const pendingRoot = persistedSessionId.value && zen?.session?.root ? useSessionWorktreeStore().load(id) : undefined;
     sessionWorkspaceId.value = workspaceId;
     workspace.setActive(workspaceId);
+    void pendingRoot?.then(() => {
+      if (sessionId.value !== id || sessionWorkspaceId.value !== workspaceId) return;
+      void refreshGit();
+      void useGitStore().refreshStatus();
+    }).catch(() => undefined);
     void refreshGit();
     void useGitStore().refreshStatus();
     // 面板按工作区分桶：切换工作目录后右栏/终端/浏览器切到新工作区的现场
@@ -2120,6 +2142,7 @@ export const useChatStore = defineStore("chat", () => {
     statusText,
     lastError,
     sessionId,
+    persistedSessionId,
     sessionName,
     sessionWorkspaceId,
     appInfo,
@@ -2151,6 +2174,7 @@ export const useChatStore = defineStore("chat", () => {
     approvePlan,
     attachments,
     elementMarks,
+    sendBrowserAnnotations,
     insertBrowserElement,
     removeElementMark,
     pendingApproval,

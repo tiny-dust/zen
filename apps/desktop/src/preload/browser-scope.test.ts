@@ -51,6 +51,44 @@ function countBind(invoke: Invoke): number {
 }
 
 describe("syncBrowserScope（preload）", () => {
+  it("密码、导入及自动填充设置始终携带发起请求时的工作区", async () => {
+    const { mod, invoke } = await loadModule("ws-alpha");
+    const browser = mod.browserApi.browser;
+    await browser.listPasswords();
+    await browser.revealPassword("a");
+    await browser.fillPassword("b");
+    await browser.removePassword("c");
+    await browser.clearPasswords();
+    await browser.importPasswordsCsv();
+    await browser.getSettings();
+    await browser.setSettings({ autoFillPasswords: false });
+    expect(invoke.mock.calls).toEqual([
+      ["browser:bind-scope", "ws-alpha"],
+      ["browser:passwords-list", "ws-alpha"],
+      ["browser:passwords-reveal", "a", "ws-alpha"],
+      ["browser:passwords-fill", "b", "ws-alpha"],
+      ["browser:passwords-remove", "c", "ws-alpha"],
+      ["browser:passwords-clear", "ws-alpha"],
+      ["browser:import-passwords-csv", "ws-alpha"],
+      ["browser:get-settings", "ws-alpha"],
+      ["browser:set-settings", { autoFillPasswords: false }, "ws-alpha"],
+    ]);
+  });
+
+  it("标签操作绑定调用时的工作区，标签 id 不会被误传为工作区", async () => {
+    const { mod, invoke } = await loadModule("ws-alpha");
+    const browser = mod.browserApi.browser;
+    await browser.newTab();
+    await browser.selectTab("one");
+    await browser.closeTab("two");
+    expect(invoke.mock.calls).toEqual([
+      ["browser:bind-scope", "ws-alpha"],
+      ["browser:new-tab", "ws-alpha"],
+      ["browser:select-tab", "one", "ws-alpha"],
+      ["browser:close-tab", "two", "ws-alpha"],
+    ]);
+  });
+
   it("首次同步：即使与本地种子相同也只通知主进程一次", async () => {
     const { mod, invoke } = await loadModule("ws-alpha");
 
@@ -202,4 +240,20 @@ describe("browser:* 首次调用自动绑定 scope", () => {
       "browser:open",
     ]);
   });
+});
+
+it("后台会话读写和迟到的打开结果不会改变前台浏览器分区", async () => {
+  const { mod, invoke } = await loadModule("ws-a");
+  const { sessionApi } = await import("./session");
+  let finish!: (result: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const previous = sessionApi.session.open("session-a");
+  mod.syncBrowserScope("ws-b");
+  await sessionApi.session.create("ws-c");
+  await sessionApi.session.setWorkspace("other", "ws-d");
+  finish({ session: { workspaceId: "ws-a" } });
+  await previous;
+  await mod.browserApi.browser.status();
+  expect(countBind(invoke)).toBe(1);
+  expect(invoke).toHaveBeenLastCalledWith("browser:status", "ws-b");
 });

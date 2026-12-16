@@ -36,15 +36,18 @@ it("refuses a rebound port without killing the replacement", async () => {
   await expect(terminateObservedManagedService(definition, observation, runtime)).rejects.toThrow("重新占用");
   expect(runtime.signal.mock.calls).toEqual([[pid, "SIGTERM"]]);
 });
-it("escalates only while the original process and runtime still match", async () => {
+it("escalates only on a separate confirmed retry with the same process and runtime", async () => {
   const runtime = fixture(); runtime.signal.mockImplementation((_pid, kind) => { if (kind === "SIGKILL") runtime.setAlive(false); });
-  await terminateObservedManagedService(definition, observation, runtime);
+  await expect(terminateObservedManagedService(definition, observation, runtime)).rejects.toThrow("强制停止");
+  expect(runtime.signal.mock.calls).toEqual([[pid, "SIGTERM"]]);
+  await terminateObservedManagedService(definition, observation, { ...runtime, force: true });
   expect(runtime.signal.mock.calls).toEqual([[pid, "SIGTERM"], [pid, "SIGKILL"]]); expect(runtime.observe).toHaveBeenCalledTimes(2);
 });
 it("keeps an unverified draining process without further signals", async () => {
   const runtime = fixture(); runtime.signal.mockImplementation(() => {});
   runtime.observe.mockResolvedValueOnce(observation).mockResolvedValueOnce({ pids: [pid + 1], identity: "new" });
-  await expect(terminateObservedManagedService(definition, observation, runtime)).rejects.toThrow("尚未确认");
+  await expect(terminateObservedManagedService(definition, observation, runtime)).rejects.toThrow("强制停止");
+  await expect(terminateObservedManagedService(definition, observation, { ...runtime, force: true })).rejects.toThrow("身份已变化");
   expect(runtime.signal.mock.calls).toEqual([[pid, "SIGTERM"]]);
 });
 it.skipIf(process.platform === "win32")("stops a real validation-only external server and preserves another listener", async () => {

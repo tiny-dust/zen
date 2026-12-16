@@ -458,10 +458,31 @@ describe("McpDialog 工具列表与参数摘要", () => {
     },
   );
 
+  it("刷新失败保留可用清单，并支持重试", async () => {
+    const wrapper = await mountWith([withTools]);
+    const list = vi.mocked(window.vela!.mcp.list);
+    list.mockRejectedValueOnce(new Error("offline"));
+    const refresh = wrapper.findAll("button").find(item => item.text().includes("刷新状态"))!;
+    await refresh.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("重试");
+    expect(wrapper.get('button[aria-expanded="false"]').text()).toContain("2");
+    await refresh.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("工具明细默认收起，点击工具行展开描述与参数摘要", async () => {
     const wrapper = await mountWith([withTools]);
 
-    // 默认只显示工具名，描述与参数收起
+    // 运行中的服务也默认收起。刷新不能替用户打开或关闭清单。
+    const toggle = wrapper.get('button[aria-expanded="false"]');
+    expect(wrapper.text()).not.toContain("read_file");
+    await toggle.trigger("click");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    await wrapper.findAll("button").find(item => item.text().includes("刷新状态"))!.trigger("click");
+    await flushPromises();
     expect(wrapper.text()).toContain("read_file");
     expect(wrapper.text()).not.toContain("读取文件");
     expect(wrapper.text()).not.toContain("参数：path: string，offset: number?");
@@ -501,7 +522,7 @@ describe("McpDialog 工具列表与参数摘要", () => {
     );
     const wrapper = await mountWith([many]);
 
-    // 展开工具明细后再断言参数摘要
+    await wrapper.get('button[aria-expanded="false"]').trigger("click");
     const toolButton = wrapper.findAll("button").find((item) => item.text().includes("many_args"));
     expect(toolButton).toBeTruthy();
     await toolButton!.trigger("click");
@@ -520,6 +541,7 @@ describe("McpDialog 工具列表与参数摘要", () => {
     );
     const wrapper = await mountWith([emptyRunning]);
 
+    await wrapper.get('button[aria-expanded="false"]').trigger("click");
     expect(wrapper.text()).toContain("无工具");
 
     const toggle = wrapper.find('button[aria-expanded="true"]');

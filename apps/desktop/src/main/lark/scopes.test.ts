@@ -7,13 +7,13 @@ import {
   WORK_SOURCE_SCOPES,
 } from "./scopes";
 
-describe("gateForSource：已停用来源永不发请求", () => {
-  it("群 @我 / 私聊 / 会议纪要：无论授权什么都返回 source_disabled", () => {
+describe("gateForSource：对话来源已移除，会议纪要只按 scope 放行", () => {
+  it("群 @我 / 私聊：无论授权什么都返回 source_disabled（不再读取对话）", () => {
     const everything = [
       ...Object.values(WORK_SOURCE_SCOPES).flat(),
       "project:project:read",
     ];
-    for (const source of ["group_mention", "dm", "meeting_minutes"] as const) {
+    for (const source of ["group_mention", "dm"] as const) {
       for (const granted of [everything, new Set(everything), []]) {
         expect(gateForSource(source, granted)).toEqual({
           ok: false,
@@ -22,14 +22,23 @@ describe("gateForSource：已停用来源永不发请求", () => {
         });
       }
     }
-    // 停用清单与 shared 的来源枚举同源：这三个来源不再读取
-    expect([...DISABLED_WORK_SOURCES]).toEqual(["group_mention", "dm", "meeting_minutes"]);
+    expect([...DISABLED_WORK_SOURCES]).toEqual(["group_mention", "dm"]);
+    expect(WORK_SOURCE_SCOPES.group_mention).toBeUndefined();
+    expect(WORK_SOURCE_SCOPES.dm).toBeUndefined();
   });
 
-  it("scope 表保留作为能力记录（重新接回来源时按原口径判定）", () => {
-    expect(WORK_SOURCE_SCOPES.group_mention).toEqual(["search:message"]);
-    expect(WORK_SOURCE_SCOPES.dm).toContain("im:message.p2p_msg:get_as_user");
-    expect(WORK_SOURCE_SCOPES.meeting_minutes).toContain("minutes:minutes.artifacts:read");
+  it("会议纪要：授权两个 scope 才放行，缺任意一个都跳过并列缺失项", () => {
+    expect(
+      gateForSource("meeting_minutes", [
+        "minutes:minutes.search:read",
+        "minutes:minutes.artifacts:read",
+      ]),
+    ).toEqual({ ok: true });
+    expect(gateForSource("meeting_minutes", ["minutes:minutes.search:read"])).toEqual({
+      ok: false,
+      reason: "scope_not_granted",
+      missing: ["minutes:minutes.artifacts:read"],
+    });
   });
 });
 

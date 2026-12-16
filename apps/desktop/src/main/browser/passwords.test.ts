@@ -12,7 +12,10 @@ vi.mock("../secret", () => ({
 }));
 vi.mock("../zen-dir", () => ({ zenRoot: () => root.dir }));
 
-import { listStoredPasswords, revealPassword, saveCapturedPassword } from "./passwords";
+import {
+  autofillPreference, clearPasswords, listStoredPasswords, removePassword,
+  revealPassword, saveCapturedPassword, setAutofillPreference, upsertPasswords,
+} from "./passwords";
 
 beforeEach(() => {
   root.dir = mkdtempSync(join(tmpdir(), "zen-passwords-"));
@@ -67,5 +70,39 @@ describe("保存浏览器捕获的登录密码", () => {
       password: "",
     })).toBe("empty");
     expect(listStoredPasswords()).toHaveLength(0);
+  });
+});
+
+describe("密码按工作区隔离", () => {
+  const sample = { url: "https://example.test/", username: "test", name: "Test", password: "dummy" };
+
+  it("旧版密码仅公共区可见，不复制、不跨区覆盖或删除同名账号", async () => {
+    await upsertPasswords([sample]);
+    const legacy = listStoredPasswords("common")[0]!;
+    expect(listStoredPasswords("ws-a")).toEqual([]);
+    expect(await revealPassword(legacy.id, "ws-a")).toBeNull();
+    expect(removePassword(legacy.id, "ws-a")).toBe(false);
+    await saveCapturedPassword({ ...sample, password: "dummy-a" }, "ws-a");
+    await upsertPasswords([{ ...sample, password: "dummy-b" }], "ws-b");
+    const a = listStoredPasswords("ws-a")[0]!;
+    const b = listStoredPasswords("ws-b")[0]!;
+    expect(a.id).not.toBe(b.id);
+    expect(await revealPassword(a.id, "ws-a")).toBe("dummy-a");
+    expect(await revealPassword(a.id, "ws-b")).toBeNull();
+    expect(removePassword(b.id, "ws-a")).toBe(false);
+    setAutofillPreference("ws-a", false);
+    clearPasswords("ws-a");
+    expect(listStoredPasswords("ws-a")).toEqual([]);
+    expect(autofillPreference("ws-a", true)).toBe(false);
+    expect(autofillPreference("ws-b", true)).toBe(true);
+    expect(await revealPassword(b.id, "ws-b")).toBe("dummy-b");
+    expect(await revealPassword(legacy.id, "common")).toBe("dummy");
+  });
+
+  it("并发保存时合并当前工作区的新内容", async () => {
+    await Promise.all(["a", "b"].map((username) =>
+      upsertPasswords([{ ...sample, username }], "ws-a"),
+    ));
+    expect(listStoredPasswords("ws-a").map((item) => item.username).sort()).toEqual(["a", "b"]);
   });
 });

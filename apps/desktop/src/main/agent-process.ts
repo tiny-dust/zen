@@ -3,6 +3,7 @@ import { utilityProcess } from "electron";
 import type { AgentSession, AgentSessionConfig } from "@vela/agent-core";
 import type { AgentStreamEvent, PermissionMode } from "@vela/shared";
 import { AgentRpc } from "./agent-rpc";
+import { serviceBridgeTimeout } from "./managed-services";
 import { installFetchBridge } from "./agent-fetch-bridge";
 import { terminateAgentCommands } from "./agent-process-cleanup";
 import { BRIDGE_KEYS, IDLE_SESSION_STATE } from "./agent-process-types";
@@ -51,6 +52,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
   private initialization: Promise<unknown> | null = null;
   private permissionUpdates: Promise<void> = Promise.resolve();
   private cancelRequested = false;
+  private readonly cancellationError = new Error("Agent session cancelled");
   private cleanup: Promise<void> = Promise.resolve();
   private readonly trackedPids = new Set<number>();
   // Normal settlement hands background services to the registry. The worker may
@@ -94,10 +96,16 @@ export class ProcessAgentSession implements AgentSessionHandle {
           if (context.signal.aborted || this.closed) throw new Error("Agent session is closed");
           if (key === "servicesBridge" && name === "track") {
             const input = args[0];
-            if (input && typeof input === "object" && "pid" in input && Number.isSafeInteger(input.pid) && Number(input.pid) > 0) {
-              this.trackedPids.add(Number(input.pid));
-              this.ownedPids.add(Number(input.pid));
+            if (!input || typeof input !== "object" || !("pid" in input) || typeof input.pid !== "number"
+              || !Number.isSafeInteger(input.pid) || input.pid <= 1 || input.pid === process.pid
+              || !("sessionId" in input) || typeof input.sessionId !== "string"
+              || (input.sessionId !== this.sessionId && !input.sessionId.startsWith(`${this.sessionId}::`))) {
+              throw new Error("Invalid Agent command owner");
             }
+            this.trackedPids.add(input.pid);
+            this.ownedPids.add(input.pid);
+          } else if (key === "servicesBridge" && name === "settle" && !this.ownedPids.has(args[0] as number)) {
+            throw new Error("Agent command is not tracked by this run");
           }
           const operation = Promise.resolve().then(async () => {
             if (key === "servicesBridge" && name === "settle") {
@@ -120,7 +128,9 @@ export class ProcessAgentSession implements AgentSessionHandle {
           this.inFlightBridges.add(operation);
           // A side-effect deadline retires the entire worker. Rejecting only this RPC would
           // release its ResourceLock while the host operation might still be changing a page.
-          const deadline = setTimeout(() => this.fail(`Agent 宿主工具 ${key}.${name} 无响应，本轮已中断；待清理完成后可继续`), options.bridgeMs ?? 30_000);
+          const serviceStart = key === "managedServicesBridge" && ["tryAcquireCommand", "acquire", "restart"].includes(name);
+          const deadline = setTimeout(() => this.fail(`Agent 宿主工具 ${key}.${name} 无响应，本轮已中断；待清理完成后可继续`),
+            options.bridgeMs ?? (serviceStart ? serviceBridgeTimeout : 30_000));
           try {
             const result = await operation;
             if (key === "servicesBridge" && name === "settle") {
@@ -175,13 +185,20 @@ export class ProcessAgentSession implements AgentSessionHandle {
     this.state = { ...IDLE_SESSION_STATE, runActive: true };
     await this.config.managedServicesBridge?.beginRun?.();
     await this.config.cuaBridge?.beginRun?.();
-    await this.ready;
-    this.initialization = this.rpc.call("session.init", [this.wireConfig]);
-    await this.initialization;
-    // A policy received during initialization must reach the worker before its first tool.
-    await this.permissionUpdates;
-    this.initialized = true;
-    await this.rpc.call("session.start", args, { timeoutMs: 0 });
+    try {
+      await this.ready;
+      this.initialization = this.rpc.call("session.init", [this.wireConfig]);
+      await this.initialization;
+      // A policy received during initialization must reach the worker before its first tool.
+      await this.permissionUpdates;
+      this.initialized = true;
+      await this.rpc.call("session.start", args, { timeoutMs: 0 });
+    } catch (error) {
+      // 只有本会话主动停机关闭通道时才由 cancel() 收尾。提前 reject 会使
+      // runner 在 done(cancelled) 之前发出 error，掩盖真实的取消结果。
+      if (error !== this.cancellationError) throw error;
+      await this.cleanup;
+    }
   }
   async pause(): Promise<void> {
     await this.config.cuaBridge?.endRun?.();
@@ -246,7 +263,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
     try {
       if (this.initialized) await this.rpc.call("session.cancel", [], { timeoutMs: this.options.cancelMs ?? 3000 });
     } catch { /* hard termination below handles a blocked event loop or ignored abort */ }
-    this.close("Agent session cancelled", "cancel");
+    this.close(this.cancellationError, "cancel");
     await this.cleanup;
     if (!this.terminal) this.emitTerminal("cancelled");
   }
@@ -334,7 +351,7 @@ export class ProcessAgentSession implements AgentSessionHandle {
     }
   }
 
-  private close(reason: string, validationReason: "cancel" | "failure" | "dispose"): void {
+  private close(reason: string | Error, validationReason: "cancel" | "failure" | "dispose"): void {
     if (this.closed) return;
     this.closed = true;
     void this.config.cuaBridge?.endRun?.();
@@ -343,8 +360,9 @@ export class ProcessAgentSession implements AgentSessionHandle {
     ]);
     this.state = { ...IDLE_SESSION_STATE };
     clearTimeout(this.timers.startup); clearTimeout(this.timers.idle); clearInterval(this.timers.heartbeat);
-    this.rejectReady(new Error(reason));
-    this.rpc.close(reason);
+    const closedError = typeof reason === "string" ? new Error(reason) : reason;
+    this.rejectReady(closedError);
+    this.rpc.close(closedError);
     this.releaseFetch();
     live.delete(this);
     if (!this.exited) this.child.kill();

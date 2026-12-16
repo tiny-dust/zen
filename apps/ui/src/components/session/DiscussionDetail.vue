@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconArrowUpRight as ArrowUpRight, IconRotate as RotateCcw } from "@tabler/icons-vue";
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { discussionRoundCount } from "@/components/chat/discussion-cards";
@@ -22,7 +22,7 @@ const props = defineProps<{
   /** 在途操作：同一时刻只允许一个（重复点击不会发第二次请求） */
   pending: "" | "cancel" | "finish" | "retry";
   actionError: string;
-  /** 会话面板处理进程控制，时间线可转任务，独立详情页用于查阅。 */
+  /** 会话面板处理进程控制，时间线可转任务。三处都可重试已失败的总结。 */
   presentation?: "timeline" | "panel";
 }>();
 
@@ -49,7 +49,33 @@ const active = computed(
 );
 const canFinish = computed(() => !props.presentation && props.discussion.status === "running" && hasOkPost.value);
 const canCancel = computed(() => !props.presentation && active.value);
-const canRetry = computed(() => !props.presentation && props.discussion.status === "summary_failed");
+const retrying = ref(false);
+const retryError = ref("");
+watch(() => [props.discussion.id, props.discussion.generation, props.discussion.status], () => {
+  retrying.value = false;
+  retryError.value = "";
+});
+
+// 会话面板已有统一操作入口。时间线和右栏由各自的 discussion_updated 订阅刷新详情。
+async function retrySummary() {
+  if (props.pending || retrying.value || props.discussion.status !== "summary_failed") return;
+  if (!props.presentation) return emit("retry");
+  const { id, generation } = props.discussion;
+  const bridge = window.vela?.discussions;
+  if (!bridge?.retrySummary) return;
+  retrying.value = true;
+  retryError.value = "";
+  try {
+    await bridge.retrySummary(id);
+  } catch (cause) {
+    if (props.discussion.id === id && props.discussion.generation === generation) {
+      retryError.value = t("shell.discussion.actionFailed", { error: cause instanceof Error ? cause.message : String(cause) });
+    }
+  } finally {
+    if (props.discussion.id === id && props.discussion.generation === generation) retrying.value = false;
+  }
+}
+const canRetry = computed(() => !props.presentation || !!window.vela?.discussions?.retrySummary);
 const canToTask = computed(() => props.presentation !== "panel" && Boolean(props.discussion.conclusion));
 </script>
 
@@ -74,13 +100,19 @@ const canToTask = computed(() => props.presentation !== "panel" && Boolean(props
     >
       {{ t("shell.discussion.failedReason", { error: discussion.error ?? "" }) }}
     </p>
-    <p
-      v-else-if="discussion.status === 'summary_failed'"
-      class="m-0 break-words text-[11px] text-[var(--color-err)]"
-      role="status"
-    >
-      {{ t("shell.discussion.summaryFailedReason", { error: discussion.error ?? "" }) }}
-    </p>
+    <div v-else-if="discussion.status === 'summary_failed'" class="flex flex-wrap items-center gap-2">
+      <span class="min-w-0 break-words text-xs text-[var(--color-mut)]" role="status">
+        {{ t("shell.discussion.summaryFailedReason", { error: discussion.error ?? "" }) }}
+      </span>
+      <Button v-if="canRetry" type="button" variant="outline" size="xs" class="gap-1"
+        :disabled="!!pending || retrying" data-testid="discussion-retry" @click="retrySummary">
+        <RotateCcw class="size-3" aria-hidden="true" />
+        {{ retrying || pending === "retry" ? t("shell.discussion.retrying") : t("shell.discussion.retrySummary") }}
+      </Button>
+      <span v-if="retryError || actionError" class="w-full text-xs text-[var(--color-err)]" role="alert">
+        {{ retryError || actionError }}
+      </span>
+    </div>
     <p
       v-else-if="discussion.status === 'interrupted'"
       class="m-0 break-words text-[11px] text-[var(--agent-approval)]"
@@ -237,11 +269,11 @@ const canToTask = computed(() => props.presentation !== "panel" && Boolean(props
       </div>
     </div>
 
-    <p v-if="actionError" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
+    <p v-if="actionError && discussion.status !== 'summary_failed'" class="m-0 break-words text-[11px] text-[var(--color-err)]" role="alert">
       {{ actionError }}
     </p>
 
-    <div v-if="canFinish || canCancel || canRetry || canToTask" class="flex flex-wrap items-center gap-1">
+    <div v-if="canFinish || canCancel || canToTask" class="flex flex-wrap items-center gap-1">
       <Button
         v-if="canFinish"
         variant="outline"
@@ -263,18 +295,6 @@ const canToTask = computed(() => props.presentation !== "panel" && Boolean(props
         @click="emit('cancel')"
       >
         {{ pending === "cancel" ? t("shell.discussion.cancelling") : t("shell.discussion.cancel") }}
-      </Button>
-      <Button
-        v-if="canRetry"
-        variant="outline"
-        size="xs"
-        class="gap-1 text-[11px]"
-        :disabled="pending === 'retry'"
-        data-testid="discussion-retry"
-        @click="emit('retry')"
-      >
-        <RotateCcw class="size-3" aria-hidden="true" />
-        {{ pending === "retry" ? t("shell.discussion.retrying") : t("shell.discussion.retrySummary") }}
       </Button>
       <Button
         v-if="canToTask"

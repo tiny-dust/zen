@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 
 import type { ManagedServiceInstance } from "@vela/shared";
 
-import { visibleLocalServices, visibleManagedServiceInstances } from "./managed-services";
+import { managedServiceSessionConsumers, visibleLocalServices, visibleManagedServiceInstances } from "./managed-services";
 
 const instance: ManagedServiceInstance = { id: "old", definitionId: "auth", workspaceId: "workspace", repositoryPath: "/workspace", cwd: "/workspace/FE", name: "Auth", command: "pnpm dev", status: "exited", ports: [], pids: [], creatorSessionId: "one", consumers: [], output: "", startedAt: 1, configurationKey: "v1" };
 
@@ -30,4 +30,8 @@ it("keeps local observations separate from PID and port matches without letting 
   const other = { ...local, projectPath: "/workspace/BE", pids: [12] };
   expect(visibleLocalServices([{ ...local, pids: [10], ports: [5173] }, local, extra, extra, other], [active])).toEqual([extra, other]);
   expect(visibleLocalServices([local], [{ ...active, status: "exited" }])).toEqual([local]);
+});
+
+it("excludes the workspace lease from session consumers", () => {
+  expect(managedServiceSessionConsumers({ ...instance, consumers: ["workspace:workspace", "keepalive:one", "one"] })).toEqual(["one"]);
 });

@@ -1,5 +1,18 @@
 import type { ManagedServiceInstance, WorkspaceLocalService } from "@vela/shared";
 
+/** A launcher can be alive before it has selected a target or opened a socket.
+ * Keep observations separate from configured ports and lifecycle controls. */
+export function serviceDisplayState(item: ManagedServiceInstance) {
+  if (item.terminal === "waiting") return "waiting";
+  if (item.status === "ready" && item.ownership !== "external" && !item.ports.length)
+    return item.listeners?.ports.length ? "listening" : "process";
+  return item.status;
+}
+
+export function serviceDisplayPorts(item: ManagedServiceInstance) {
+  return serviceDisplayState(item) === "listening" ? item.listeners!.ports : item.ports;
+}
+
 export function serviceCanStop(instance: ManagedServiceInstance) {
   return (instance.ownership !== "external" || instance.controllable === true)
     && ["ready", "unhealthy", "cleanup-unconfirmed"].includes(instance.status);
@@ -7,7 +20,7 @@ export function serviceCanStop(instance: ManagedServiceInstance) {
 
 /** Internal retention leases are not session consumers. */
 export function managedServiceSessionConsumers(instance: ManagedServiceInstance): string[] {
-  return instance.consumers.filter((id) => !id.startsWith("keepalive:") && !id.startsWith("restart:"));
+  return instance.consumers.filter((id) => !id.startsWith("keepalive:") && !id.startsWith("restart:") && id !== `workspace:${instance.workspaceId}`);
 }
 
 export function managedServiceBelongsToSession(instance: ManagedServiceInstance, sessionId: string): boolean {
@@ -28,7 +41,7 @@ export function visibleManagedServiceInstances(instances: ManagedServiceInstance
 /** Observations are display-only. A live managed generation already represents its listeners. */
 export function visibleLocalServices(listeners: WorkspaceLocalService[], instances: ManagedServiceInstance[]) {
   const live = instances.filter(item => ["ready", "starting", "unhealthy", "stopping"].includes(item.status));
-  const seenPids = new Set(live.flatMap(item => item.pids ?? []));
+  const seenPids = new Set(live.flatMap(item => [...(item.pids ?? []), ...(item.listeners?.pids ?? [])]));
   const portKey = (path: string, port: number) => `${path}\0${port}`;
   const seenPorts = new Set(live.flatMap(item => item.ports.map(port => portKey(item.cwd, port))));
   const visible: WorkspaceLocalService[] = [];

@@ -41,7 +41,6 @@ describe("work-integration 设置读写", () => {
       "docSources",
       "enabled",
       "extractModel",
-      "ignoreSources",
       "intervalMinutes",
       "lookbackMinutes",
       "maxItemsPerRun",
@@ -92,8 +91,6 @@ describe("work-integration 设置读写", () => {
       projectUrl: null,
       docSources: [],
       extractModel: null,
-      // 旧配置没有忽略项：读成默认三项（Zen Cli / Reynold Agent / 假勤）
-      ignoreSources: [...DEFAULT_WORK_INTEGRATION_SETTINGS.ignoreSources!],
       // 旧配置没有 schedule：读成「每天 00:00–23:59」，行为不变
       schedule: { frequency: "daily", startTime: "00:00", endTime: "23:59" },
     });

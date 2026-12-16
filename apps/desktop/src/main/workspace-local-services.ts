@@ -7,6 +7,8 @@ type ProjectCommand = WorkspaceProject["commands"][number];
 type Paths = typeof posix;
 const frontendTools = new Set(["vite", "vp", "nuxt", "next"]);
 
+const nodeOptionValues = new Set(["-r", "--require", "--loader", "--experimental-loader", "--import", "--env-file", "--conditions", "-C", "--inspect-port"]);
+
 function runtimeEntry(args: string[], paths: Paths) {
   const executable = paths.basename(args[0] ?? "").toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
   if (executable === "java" || executable === "javaw") {
@@ -18,14 +20,24 @@ function runtimeEntry(args: string[], paths: Paths) {
       : undefined;
     return { runtime: "java", entry };
   }
+  if (executable === "uvicorn") return { runtime: "uvicorn", target: args[1] };
   if (/^python(?:\d+(?:\.\d+)?)?$/.test(executable) || executable === "py") {
     const module = args.indexOf("-m");
     if (module >= 0 && args[module + 1] === "uvicorn") return { runtime: "uvicorn", target: args[module + 2] };
-    return { runtime: "python", entry: args[executable === "py" && args[1] === "-3" ? 2 : 1] };
+    const entry = args[executable === "py" && args[1] === "-3" ? 2 : 1];
+    if (entry && paths.basename(entry) === "uvicorn") return { runtime: "uvicorn", target: args[2] };
+    return { runtime: "python", entry };
   }
-  if (["node", "nodejs", "bun", "deno"].includes(executable)) {
-    const index = args.findIndex((arg, i) => i > 0 && !arg.startsWith("-"));
-    const entry = index > 0 ? args[index] : undefined;
+  if (["node", "nodejs", "bun", "deno", "tsx", "ts-node"].includes(executable)) {
+    let index = 1;
+    if (["tsx", "ts-node"].includes(executable) && args[index] === "watch") index++;
+    if (["bun", "deno"].includes(executable) && args[index] === "run") index++;
+    while (args[index]?.startsWith("-")) {
+      const option = args[index++]!;
+      if (option === "--") break;
+      if (nodeOptionValues.has(option)) index++;
+    }
+    const entry = args[index];
     const file = entry?.replaceAll("\\", "/") ?? "";
     // After a Nuxt dev server reload the listening child may run the CLI's internal entry directly.
     const nuxtMode = /\/node_modules\/@nuxt\/cli\/dist\/(dev|preview)\/index\.m?js$/.exec(file)?.[1];
@@ -47,6 +59,11 @@ function matchesEntry(cmd: ProjectCommand, project: WorkspaceProject, run: Retur
   const isScript = /^(?:npm|pnpm|bun|yarn) run /.test(cmd.command);
   const words = managedServiceCommandWords(isScript ? cmd.script ?? "" : cmd.command);
   if (!words?.length) return false;
+  // Only strip declarative launch prefixes for display matching. Never execute the script.
+  if (words[0] === "cross-env" || words[0] === "env") words.shift();
+  while (words[0] && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+  if (words[0] === "npx" || words[0] === "pnpm" && words[1] === "exec") words.splice(0, words[0] === "npx" ? 1 : 2);
+  if (!words.length) return false;
   if (frontendTools.has(run.runtime)) {
     const tool = words[0] === "nuxi" ? "nuxt" : words[0];
     const mode = (value?: string) => !value || value.startsWith("-") || value === "serve" ? "dev" : value;
@@ -75,9 +92,14 @@ export function matchWorkspaceListeners(
     if (!ports.length || !argv.length) continue;
     const run = runtimeEntry(argv, paths);
     // Windows exposes no trustworthy cwd. Require an absolute runtime entry in the catalog.
-    const absolute = run.entry && paths.isAbsolute(run.entry) ? run.entry : undefined;
+    const absolute = run.entry && paths.isAbsolute(run.entry) ? run.entry
+      : cwd && run.entry && ["node", "java", "python"].includes(run.runtime) ? paths.resolve(cwd, run.entry) : undefined;
+    if (absolute) run.entry = absolute;
     const entry = absolute ? nearest(absolute) : undefined;
-    const project = cwd ? nearest(cwd) : entry;
+    // From a repository root, "node apps/api/server.js" and "-jar auth/target/..." run in a
+    // child project. A sibling or unrelated parent checkout is never evidence for that child.
+    const nested = entry && cwd && key(entry.path).startsWith(key(paths.join(cwd, paths.sep)));
+    const project = cwd && !nested ? nearest(cwd) : entry;
     if (!project) continue;
     const exact = !!cwd && key(cwd) === key(project.path);
     if (!exact && !entry) continue;
@@ -103,7 +125,9 @@ export function matchWorkspaceListeners(
       if (run.entry && ["node", "python"].includes(run.runtime)) continue;
       if (argv.length > 1 && !project.commands.some(cmd => cmd.port && ports.includes(cmd.port))) continue;
     }
-    const command = matches.length === 1 ? matches[0]!.command : undefined;
+    const declared = matches.filter(cmd => cmd.port && ports.includes(cmd.port)
+      && /(?:--port(?:=|\s+)|-p\s+)\d+\b/.test(cmd.script ?? ""));
+    const command = matches.length === 1 ? matches[0]!.command : declared.length === 1 ? declared[0]!.command : undefined;
     const shared = found.find(item => item.projectPath === project.path && item.ports.some(p => ports.includes(p)));
     if (shared) {
       if (!shared.pids.includes(pid)) shared.pids.push(pid);
@@ -116,8 +140,44 @@ export function matchWorkspaceListeners(
   return found;
 }
 
-export async function discoverWorkspaceLocalServices(projects: readonly WorkspaceProject[]) {
+export async function discoverWorkspaceLocalServices(projects: readonly WorkspaceProject[], parentRoots?: ReadonlySet<string>) {
   if (!projects.length) return [];
-  const listeners = await listWorkspaceListeners(projects.map(project => project.path));
+  const roots = projects.map(project => project.path);
+  const repositoryRoots = parentRoots ?? new Set(projects.map(project => project.repositoryPath));
+  const listeners = repositoryRoots.size ? await listWorkspaceListeners(roots, { repositoryRoots }) : await listWorkspaceListeners(roots);
   return matchWorkspaceListeners(projects, listeners);
+}
+
+/** For launchers which don't declare ports, follow live parent links, including
+ * children in separate POSIX process groups. Never infer ownership from a URL in logs.
+ * PID/birth evidence is for display only and is never copied to the control registry. */
+export function launcherListeners(
+  roots: { id: string; pid: number; birth: number }[],
+  rows: { pid: number; parent: number; birth: number }[],
+  listeners: { pid: number; ports: number[] }[],
+) {
+  const processes = new Map(rows.map(row => [row.pid, row]));
+  const leaders = new Map(roots.map(root => [root.pid, root]));
+  const result = new Map<string, { ports: number[]; pids: number[] }>();
+  for (const listener of listeners) {
+    let node = processes.get(listener.pid);
+    const visited = new Set<number>();
+    while (node && !visited.has(node.pid)) {
+      visited.add(node.pid);
+      const leader = leaders.get(node.pid);
+      if (leader) {
+        if (leader.birth !== node.birth) break;
+        const previous = result.get(leader.id);
+        result.set(leader.id, {
+          ports: [...new Set([...(previous?.ports ?? []), ...listener.ports])].sort((a, b) => a - b),
+          pids: [...new Set([...(previous?.pids ?? []), listener.pid])].sort((a, b) => a - b),
+        });
+        break;
+      }
+      const parent = processes.get(node.parent);
+      if (!parent || !(parent.birth <= node.birth)) break;
+      node = parent;
+    }
+  }
+  return result;
 }

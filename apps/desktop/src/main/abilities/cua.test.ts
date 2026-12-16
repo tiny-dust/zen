@@ -47,13 +47,38 @@ describe("CUA 实际可用状态", () => {
     const methods = Object.fromEntries(Object.entries(service.bridge()));
     expect(typeof methods.screenshot).toBe("function");
     expect(typeof methods.mouseMove).toBe("function");
-    expect(await methods.mouseMove(100, 50)).toEqual({ ok: true });
+    expect(await methods.mouseMove(100, 50)).toMatchObject({ ok: false });
   });
-  it("Windows 鼠标坐标把截图 DIP 转成显示器实际像素", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const result = await new CuaService().mouseMove(300, 200);
-    expect(result.ok).toBe(true);
-    expect(state.execLog[0]).toEqual(expect.arrayContaining(["-X", "600", "-Y", "400"]));
+  it("未选择应用时任何平台都不能使用全局输入", async () => {
+    const bridge = new CuaService().bridge();
+    for (const result of await Promise.all([bridge.mouseMove(1,2),bridge.mouseClick(),bridge.keyboardKey("a"),bridge.keyboardType("a")])) {
+      expect(result.ok).toBe(false);
+    }
+    expect(state.execLog).toEqual([]);
+  });
+
+  it("点击沿用会话虚拟指针，选择新窗口时清空，撤销后不能再读取预览", async () => {
+    const service = new CuaService();
+    const bridge = service.bridge({ sessionId: "chatA", runId: "run", title: "preview" });
+    service.setEnabled(true); bridge.beginRun!();
+    const image = { resize: () => ({ toJPEG: () => Buffer.from("thumb") }), toPNG: () => Buffer.from("photo") };
+    state.capture.mockResolvedValue([{ id: "window:42:0", thumbnail: { isEmpty: () => false, resize: () => image } }]);
+    const first = await bridge.selectApp!("app");
+    expect((await bridge.mouseClick()).ok).toBe(false);
+    state.nativeAct.mockResolvedValueOnce({ ...first, snapshotId: "s2" }).mockResolvedValueOnce({ ...first, snapshotId: "s3" });
+    await bridge.mouseMove(18, 25);
+    const lease = service.state().sessions[0]!;
+    expect(lease.pointer).toEqual({ x: 18, y: 25, width: 600, height: 400 });
+    expect(service.preview(lease.id, lease.previewId!)).toContain("data:image/jpeg");
+    expect(service.preview("foreign", lease.previewId!)).toBeNull();
+    await bridge.mouseClick();
+    expect(state.nativeAct.mock.calls[1]?.[1]).toMatchObject({ x: 18, y: 25, type: "click", snapshotId: "s2" });
+    expect(service.preview(lease.id, lease.previewId!)).toBeNull();
+    await bridge.selectApp!("app");
+    expect((await bridge.mouseClick()).ok).toBe(false);
+    const last = service.state().sessions[0]!;
+    bridge.endRun!();
+    expect(service.preview(last.id, last.previewId!)).toBeNull();
   });
   it("主屏截图写入受控缓存，使用 DIP 尺寸消除 Retina 缩放差异", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
@@ -90,7 +115,7 @@ describe("CUA 实际可用状态", () => {
   it("swiftc 存在但编译失败时不能报告可用", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     state.trusted = true;
-    state.compile.mockResolvedValue(null);
+    state.nativeProbe.mockResolvedValue({ supported: false, reason: "编译失败" });
     const result = await new CuaService().status();
     expect(result.supported).toBe(false);
     expect(result.reason).toContain("编译");

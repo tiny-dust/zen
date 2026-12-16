@@ -57,6 +57,41 @@ describe("BrowserPanel 地址栏焦点", () => {
     localStorage.clear();
   });
 
+  it("新标签聚焦地址栏，方向键切回原页面，删除后只留目标标签", async () => {
+    const page = { id: "one", title: "Example", url: "https://example.com/" };
+    const blank = { id: "two", title: "", url: "" };
+    const first = { ...runningStatus, ...page, activeTabId: page.id, tabs: [page] };
+    const pair = { ...first, tabs: [page, blank] };
+    const selectTab = vi.fn(async () => pair);
+    const closeTab = vi.fn(async () => ({ ...runningStatus, activeTabId: blank.id, tabs: [blank] }));
+    const { wrapper, browser } = await mountPanel(browserMock({
+      status: async () => first,
+      newTab: async () => ({ ...pair, ...blank, activeTabId: blank.id }),
+      selectTab,
+      closeTab,
+    }));
+    expect(wrapper.get('[role="tab"]').text()).toContain("Example");
+    await wrapper.get('button[aria-label="新标签页"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(2);
+    expect(document.activeElement).toBe(addressInput(wrapper).element);
+    const active = () => wrapper.get('[role="tab"][aria-selected="true"]');
+    expect(active().text()).toContain("新标签页");
+    await active().trigger("keydown", { key: "ArrowLeft" });
+    await flushPromises();
+    expect(selectTab).toHaveBeenCalledWith(page.id);
+    expect(active().text()).toContain("Example");
+    expect(document.activeElement).toBe(active().element);
+    expect((addressInput(wrapper).element as HTMLInputElement).value).toBe(page.url);
+    await active().trigger("keydown", { key: "Delete" });
+    await flushPromises();
+    expect(closeTab).toHaveBeenCalledWith(page.id);
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(1);
+    expect(active().text()).toContain("新标签页");
+    expect(browser.open).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("点击地址栏（DOM 焦点未变、不会触发 focus）也能唤起历史建议并抢回键盘焦点", async () => {
     const { wrapper, browser } = await mountPanel();
     const store = useBrowserStore();

@@ -276,6 +276,9 @@ export function buildAdvanceMessage(
   if (item.projectHint) {
     lines.push(`关联项目：${item.projectHint}`);
   }
+  if (item.upstreamVersion) {
+    lines.push(`工单版本：${item.upstreamVersion}`);
+  }
   if (options.currentVersion) {
     lines.push(
       `项目当前版本：${options.currentVersion}（仅作上下文参考；不要切换分支、不要改动 git）`,

@@ -190,8 +190,30 @@ describe("automatic workspace routing", () => {
       acquire: vi.fn(), release: vi.fn(), tryAcquireCommand,
     } });
     const result = await execTool(tools.runTerminal, { command: "cd sub && pnpm dev" });
-    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(result).toMatchObject({ ok: true, exitCode: 0, output: expect.stringContaining("尚未确认监听端口") });
     expect(tryAcquireCommand).toHaveBeenCalledWith({ cwd: join(workspaceRoot, "sub"), command: "pnpm dev" });
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it("never starts a detached fallback for an explicit workspace service and returns its own failure log", async () => {
+    const begin = vi.fn(async () => { throw new Error("unexpected shell fallback"); });
+    const tryAcquireCommand = vi.fn().mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ok: false, code: "startup-failed", error: "failed", instanceId: "instance-1" });
+    const managedServicesBridge = {
+      acquire: vi.fn(), release: vi.fn(), tryAcquireCommand,
+      instances: vi.fn().mockResolvedValue({ ok: true, value: [
+        { id: "instance-2", name: "another", cwd: workspaceRoot, status: "failed", output: "unrelated" },
+        { id: "instance-1", name: "web", cwd: workspaceRoot, status: "failed", output: "missing config" },
+      ] }),
+    };
+    expect(buildInstructions(config({ managedServicesBridge }))).toContain("workspaceService: true");
+    const tools = build({ mutationBridge: { begin, finish: vi.fn() }, managedServicesBridge });
+    const request = { command: "npm run serve", workspaceService: true };
+    await expect(execTool(tools.runTerminal, request)).resolves.toMatchObject({ ok: false, output: expect.stringContaining("未识别") });
+    expect(tryAcquireCommand).toHaveBeenCalledWith({ ...request, cwd: workspaceRoot });
+    const result = await execTool(tools.runTerminal, request);
+    expect(result).toMatchObject({ ok: false, output: expect.stringContaining("missing config") });
+    expect(JSON.stringify(result)).not.toContain("unrelated");
     expect(begin).not.toHaveBeenCalled();
   });
 });
@@ -726,6 +748,14 @@ describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
       expect(askEvent.question.options[0]).toEqual({ label: "A", priority: "strong" });
       // 缺省等级按 neutral 兜底
       expect(askEvent.question.options[4]).toEqual({ label: "E", priority: "neutral" });
+    }
+  });
+
+  it("updateTasks 保留本次执行的任务 ID，旧版清单无需此字段", async () => {
+    const tool = build().updateTasks!;
+    const tasks = [{ id: "t1", label: "核对接口", done: false }];
+    for (const input of [{ tasks }, { currentTaskId: "t1", tasks }]) {
+      expect(await asSchema(tool.inputSchema).validate?.(input)).toMatchObject({ success: true, value: input });
     }
   });
 

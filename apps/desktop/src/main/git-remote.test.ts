@@ -33,7 +33,7 @@ function mockGit(handlers: Record<string, (args: string[]) => GitResult>): void 
       _opts: unknown,
       callback: (err: unknown, value?: { stdout: string; stderr: string }) => void,
     ) => {
-      const sub = args[0] === "-c" ? (args[2] ?? "") : (args[0] ?? "");
+      const sub = args[0] === "--literal-pathspecs" ? args[1]! : args[0] === "-c" ? (args[2] ?? "") : (args[0] ?? "");
       const handler = handlers[sub];
       if (!handler) {
         throw new Error(`测试未预期的 git 子命令：${args.join(" ")}`);
@@ -312,13 +312,13 @@ describe("stashPush", () => {
 describe("discardChanges", () => {
   it("单文件：已跟踪 checkout HEAD，未跟踪 clean -f", async () => {
     mockGit({
-      status: () => ({ stdout: " M a.ts\n?? new.ts\n" }),
+      status: () => ({ stdout: " M a.ts\0?? new.ts\0" }),
       checkout: (args) => {
-        expect(args).toEqual(["checkout", "HEAD", "--", "a.ts"]);
+        expect(args).toEqual(["--literal-pathspecs", "checkout", "HEAD", "--", "a.ts"]);
         return { stdout: "" };
       },
       clean: (args) => {
-        expect(args).toEqual(["clean", "-f", "--", "new.ts"]);
+        expect(args).toEqual(["--literal-pathspecs", "clean", "-f", "--", "new.ts"]);
         return { stdout: "Removing new.ts\n" };
       },
     });

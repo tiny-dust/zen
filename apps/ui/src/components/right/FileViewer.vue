@@ -22,6 +22,7 @@ const props = defineProps<{
   path?: string;
   /** 工作区目录（绝对路径） */
   root?: string;
+  drafts?: Map<string, { base: string; content: string }>;
   /** 消息流行号锚点：渲染后滚动定位到该行 */
   line?: number;
   /** Parent checks the live execution scope before any write, including editor shortcuts. */
@@ -54,6 +55,17 @@ const readonlyView = ref(false);
 let view: EditorView | null = null;
 /** 当前已加载的磁盘内容，用于脏检查与保存 */
 let loadedContent = "";
+let draftBase = "";
+let diskChanged = false;
+let openedPath = "";
+let openedDrafts: typeof props.drafts;
+let renderVersion = 0;
+
+function preserveDraft() {
+  if (view && openedPath && dirty.value && !readonlyView.value) {
+    openedDrafts?.set(openedPath, { base: draftBase, content: view.state.doc.toString() });
+  }
+}
 
 function langExtension(path: string) {
   const ext = path.includes(".") ? path.split(".").pop()!.toLowerCase() : "";
@@ -113,7 +125,12 @@ function extensionList(path: string, readOnly: boolean) {
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         dirty.value = view ? view.state.doc.toString() !== loadedContent : false;
-        saveError.value = "";
+        if (!dirty.value) {
+          openedDrafts?.delete(openedPath);
+          draftBase = loadedContent;
+          diskChanged = false;
+        }
+        saveError.value = diskChanged ? t("panels.fileChangedOnDisk") : "";
         emit("dirtyChange", dirty.value);
       }
     }),
@@ -128,7 +145,12 @@ function destroyView() {
 }
 
 function render() {
+  preserveDraft();
   destroyView();
+  const version = ++renderVersion;
+  openedPath = props.path || "";
+  openedDrafts = props.drafts;
+  diskChanged = false;
   failure.value = "";
   failureSize.value = null;
   truncated.value = false;
@@ -145,11 +167,10 @@ function render() {
   if (!zen) {
     return;
   }
-  const requestId = `${props.root}::${props.path}`;
   // 图片：preview-file 返回 data URL，居中展示，不支持编辑
   if (isImagePath(props.path)) {
     void zen.workspace.previewFile(props.root, props.path).then((preview) => {
-      if (requestId !== `${props.root}::${props.path}`) {
+      if (version !== renderVersion) {
         return;
       }
       if (preview?.kind !== "image") {
@@ -162,7 +183,7 @@ function render() {
   }
   void zen.workspace.readFile(props.root, props.path).then((result) => {
     // 异步返回时组件可能已切换文件
-    if (requestId !== `${props.root}::${props.path}` || !hostEl.value) {
+    if (version !== renderVersion || !hostEl.value) {
       return;
     }
     if (result) {
@@ -171,7 +192,7 @@ function render() {
     }
     // read-file 沙箱拒绝的场景（工作区外绝对路径等）：退化为 preview-file 只读展示
     void zen.workspace.previewFile(props.root, props.path!).then((preview) => {
-      if (requestId !== `${props.root}::${props.path}` || !hostEl.value) {
+      if (version !== renderVersion || !hostEl.value) {
         return;
       }
       if (!preview) {
@@ -201,12 +222,18 @@ function mountEditor(content: string, truncatedFile: boolean, readOnly: boolean)
   truncated.value = truncatedFile;
   readonlyView.value = readOnly;
   loadedContent = content;
-  dirty.value = false;
+  const draft = readOnly ? undefined : openedDrafts?.get(openedPath);
+  dirty.value = !!draft && draft.content !== content;
+  draftBase = dirty.value && draft ? draft.base : content;
+  diskChanged = draftBase !== content;
+  if (diskChanged) saveError.value = t("panels.fileChangedOnDisk");
+  if (!dirty.value && !readOnly) openedDrafts?.delete(openedPath);
+  emit("dirtyChange", dirty.value);
   destroyView();
   view = new EditorView({
     parent: hostEl.value,
     state: EditorState.create({
-      doc: content,
+      doc: draft?.content ?? content,
       extensions: extensionList(props.path!, readOnly),
     }),
   });
@@ -235,20 +262,27 @@ async function save(): Promise<boolean> {
     saveError.value = t("workspaceManagement.rootUnavailable");
     return false;
   }
+  if (diskChanged) return false;
   if (!dirty.value) {
     return true;
   }
   saving.value = true;
   saveError.value = "";
   try {
+    const version = renderVersion;
+    const drafts = openedDrafts;
+    const path = openedPath;
     const content = view.state.doc.toString();
     const result = await zen.workspace.writeFile(props.root, props.path, content);
+    if (result.ok && drafts?.get(path)?.content === content) drafts.delete(path);
+    if (version !== renderVersion || !view) return false;
     if (!result.ok) {
       saveError.value = result.error || t("panels.saveFailed");
       return false;
     }
-    loadedContent = content;
-    dirty.value = false;
+    loadedContent = draftBase = content;
+    dirty.value = view.state.doc.toString() !== content;
+    if (dirty.value) return false;
     emit("saved", props.path);
     return true;
   } catch (error) {
@@ -261,6 +295,8 @@ async function save(): Promise<boolean> {
 
 /** 丢弃本地修改并重新读盘 */
 function revert() {
+  dirty.value = false;
+  openedDrafts?.delete(openedPath);
   render();
 }
 
@@ -284,6 +320,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  renderVersion++;
+  preserveDraft();
   destroyView();
 });
 
@@ -295,7 +333,7 @@ defineExpose({ render, save, revert, dirty, saving, saveError });
     <template v-if="path && (root || isAbsolutePathLike(path))">
       <div v-if="dirty || saveError" class="flex flex-none items-center gap-1.5 pb-1">
         <span v-if="dirty" class="text-[11px] text-[var(--color-accent)]">{{ t("panels.unsaved") }}</span>
-        <span v-if="saveError" class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-err)]">
+        <span v-if="saveError" class="min-w-0 flex-1 break-words text-[11px] text-[var(--color-err)]">
           {{ saveError }}
         </span>
         <span v-else class="flex-1" />

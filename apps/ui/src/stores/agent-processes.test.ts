@@ -47,6 +47,7 @@ describe("useAgentProcessesStore 移除记录", () => {
 
   it("remove 移除指定条目并收起其展开态", () => {
     const store = seedTwoItems();
+    store.noteToolEnd(SESSION, "call-1", "runTerminal", { ok: true, summary: "done" });
     store.toggle("call-1");
     expect(store.expandedId).toBe("call-1");
 
@@ -55,9 +56,9 @@ describe("useAgentProcessesStore 移除记录", () => {
     expect(store.expandedId).toBe("");
   });
 
-  it("移除运行中的条目后，后续 progress/end 事件静默跳过", () => {
+  it("运行中的条目不可移除，持续更新输出，结束后可移除", () => {
     const store = seedTwoItems();
-    store.remove("call-1");
+    expect(store.remove("call-1")).toBe(false);
 
     store.noteToolProgress(SESSION, {
       toolCallId: "call-1",
@@ -65,11 +66,14 @@ describe("useAgentProcessesStore 移除记录", () => {
       message: "运行中",
       outputTail: "tail output",
     });
+    expect(store.items[0]?.output).toBe("tail output");
     store.noteToolEnd(SESSION, "call-1", "runTerminal", {
       ok: true,
       summary: "工具执行完成",
       output: { output: "done", exitCode: 0 },
     });
+    expect(store.items[0]?.status).toBe("ok");
+    expect(store.remove("call-1")).toBe(true);
     expect(store.items.map((item) => item.id)).toEqual(["call-2"]);
     expect(store.items[0]!.status).toBe("running");
   });

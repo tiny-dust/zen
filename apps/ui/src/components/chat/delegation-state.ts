@@ -1,18 +1,10 @@
 import type { ToolPart } from "@/components/chat/tool-part";
 import type { AgentNode } from "@/stores/agents";
 
-/**
- * 委派扇出的纯状态映射（对齐 Antumi `delegation-particles.ts` 的 LineState / fanoutMood）：
- * 一个 spawnAgent 工具段 = 一次派发，状态取右侧 Agents 面板的实时节点，缺失时退回工具段自身
- * 的真实字段。这里只做映射，不推断结果、不估算耗时。
- */
-export type LineState = "queued" | "running" | "awaiting" | "completed" | "failed" | "cancelled";
-
-/** 主会话节点的情绪：等待回答 > 仍在跑 > 失败 > 全部完成 */
-export type FanoutMood = "running" | "awaiting" | "completed" | "failed";
-
-/** 卡片状态文案 key（chat.delegate.status.*）；spawning 是工具尚未返回时的派发中 */
+/** 派发工具成功仅代表请求已处理，执行状态仍以子任务节点或派发回执为准。 */
 export type DelegateStatusKey =
+  | "approval"
+  | "blocked"
   | "spawning"
   | "queued"
   | "waitingDeps"
@@ -23,7 +15,7 @@ export type DelegateStatusKey =
   | "cancelled";
 
 /** 子 Agent 状态（snake_case）→ 文案 key */
-export const STATUS_KEYS: Record<string, DelegateStatusKey> = {
+const STATUS_KEYS: Record<string, DelegateStatusKey> = {
   queued: "queued",
   waiting_deps: "waitingDeps",
   waiting_user: "waitingUser",
@@ -33,22 +25,34 @@ export const STATUS_KEYS: Record<string, DelegateStatusKey> = {
   cancelled: "cancelled",
 };
 
-/** 文案 key → 连线/卡片状态 */
-export const STATUS_LINE: Record<DelegateStatusKey, LineState> = {
-  spawning: "running",
-  queued: "queued",
-  waitingDeps: "queued",
-  waitingUser: "awaiting",
-  running: "running",
-  done: "completed",
-  error: "failed",
-  cancelled: "cancelled",
-};
-
 export function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+export type DelegateResult = { status: "done" | "error" | "cancelled"; detail: string };
+
+/** 重开会话后没有实时节点。仅采信本条回复中按 id 对应的成功查询，派发回执不代表终态。 */
+export function delegateResults(calls: readonly ToolPart[]) {
+  const results = new Map<string, DelegateResult>();
+  for (const call of calls) {
+    if (call.state !== "ok" || !["waitForAgents", "collectAgentResults", "listAgents"].includes(call.toolName)
+      || !Array.isArray(call.output)) continue;
+    for (const row of call.output) {
+      const { id, status, result, error } = record(row);
+      if (typeof id !== "string" || !id) continue;
+      if (status !== "done" && status !== "error" && status !== "cancelled") {
+        if (typeof status === "string" && Object.hasOwn(STATUS_KEYS, status)) results.delete(id);
+        continue;
+      }
+      const previous = results.get(id);
+      const text = status === "done" ? result : error;
+      const detail = typeof text === "string" && text.trim() ? text : previous?.status === status ? previous.detail : "";
+      results.set(id, { status, detail });
+    }
+  }
+  return results;
 }
 
 /** 子 Agent id：spawnAgent 结果里的 id，用它关联右侧面板的真实节点 */
@@ -73,6 +77,7 @@ export function delegateStatusKey(part: ToolPart, node: AgentNode | null): Deleg
     return STATUS_KEYS[live];
   }
   const state = part.state;
+  if (state === "awaiting-approval") return "approval";
   if (state === "input-streaming") {
     return "spawning";
   }
@@ -82,28 +87,12 @@ export function delegateStatusKey(part: ToolPart, node: AgentNode | null): Deleg
   if (state === "cancelled" || state === "interrupted") {
     return "cancelled";
   }
-  const reported = record(part.output).status;
-  if (typeof reported === "string" && STATUS_KEYS[reported]) {
-    return STATUS_KEYS[reported];
+  const output = record(part.output);
+  if (output.started === false) return "blocked";
+  if (typeof part.output === "string" && part.output.startsWith("expert unavailable:")) return "error";
+  const reported = output.status;
+  if (typeof reported === "string" && Object.hasOwn(STATUS_KEYS, reported)) {
+    return STATUS_KEYS[reported]!;
   }
-  return state === "running" ? "running" : "";
-}
-
-/** 一次派发在扇出里的连线状态；文档里没有结论时只当「已派发、未完成」 */
-export function lineStateOf(key: DelegateStatusKey | ""): LineState {
-  return key ? STATUS_LINE[key] : "queued";
-}
-
-export function fanoutMood(states: readonly LineState[]): FanoutMood {
-  if (states.includes("awaiting")) {
-    return "awaiting";
-  }
-  if (states.some((state) => state === "running" || state === "queued")) {
-    return "running";
-  }
-  return states.includes("failed") ? "failed" : "completed";
-}
-
-export function lineOver(state: LineState): boolean {
-  return state === "completed" || state === "failed" || state === "cancelled";
+  return state === "running" ? "spawning" : "";
 }

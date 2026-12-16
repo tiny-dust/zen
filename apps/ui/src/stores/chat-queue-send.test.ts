@@ -104,6 +104,37 @@ describe("新会话 P/A 默认", () => {
 });
 
 describe("运行中发送 = 排队编排", () => {
+  it("多条浏览器标注单独发送，保留草稿，按序匹配同名元素，运行中排队并在插队时展开", async () => {
+    const chat = useChatStore();
+    const notes = ["#first", "#second"].map((selector, id) => ({
+      id, note: "备注" + id,
+      ref: {
+        selector, selectorCandidates: [selector], tag: "button", id: "", className: "",
+        text: "/skill:test $el:[note-2]", type: "", name: "", ariaLabel: "", placeholder: "",
+        href: "", role: "", pageUrl: "https://example.test/", pageTitle: "",
+        rect: { x: 0, y: 0, width: 10, height: 10 },
+      },
+    }));
+    chat.input = "草稿";
+    chat.attachments = [{ id: "a", path: "a", name: "a", size: 2, isImage: false }];
+    expect(chat.sendBrowserAnnotations(notes, "other")).toBe(false);
+    agentRun.mockResolvedValueOnce({ ok: true });
+    expect(chat.sendBrowserAnnotations(notes, chat.sessionWorkspaceId)).toBe(true);
+    expect(chat.sendBrowserAnnotations(notes, chat.sessionWorkspaceId)).toBe(false);
+    await vi.waitFor(() => expect(agentRun).toHaveBeenCalledTimes(1));
+    const sent = agentRun.mock.calls[0]![0].userMessage;
+    expect(sent).toMatch(/#first.*备注0\n.*#second.*备注1/);
+    expect(sent.match(/#second/g)).toHaveLength(1);
+    expect(chat.input).toBe("草稿");
+    expect(chat.attachments).toHaveLength(1);
+    expect(chat.messages.find(m => m.role === "user")?.meta?.elementMarks).toHaveLength(2);
+    expect(chat.sendBrowserAnnotations(notes, chat.sessionWorkspaceId)).toBe(true);
+    expect(chat.queuedMessages).toHaveLength(1);
+    agentInsert.mockResolvedValueOnce({ ok: true });
+    await chat.insertQueued(chat.queuedMessages[0]!.id);
+    expect(agentInsert).toHaveBeenCalledWith(chat.sessionId, sent);
+  });
+
   it("运行中文本消息入队：不打断当前 run，输入清空并提示已排队", async () => {
     const chat = useChatStore();
 

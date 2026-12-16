@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { ChevronRight, CornerDownRight, MessageCircleQuestion, Pause, Play } from "@lucide/vue";
+import { ArrowDown, ChevronRight, MessageCircleQuestion, Pause, Play, UserRound } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { Loader } from "@/components/ai-elements/loader";
 import { Response } from "@/components/ai-elements/response";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useChatStore } from "@/stores/chat";
-import { getMessageRun, type ChatMessage } from "@vela/shared";
+import type { ChatMessage } from "@vela/shared";
 import DelegationGroup from "./DelegationGroup.vue";
-import ToolCallRow from "./ToolCallRow.vue";
+import ReplyStage from "./ReplyStage.vue";
+import { useAskNavigation } from "./ask-navigation";
+import { delegateResults } from "./delegation-state";
 import { replySections, summarizeTools } from "./message-groups";
-import { toolDisplay, type ToolPart } from "./tool-part";
+import { replyProgress } from "./reply-progress";
+import type { ToolPart } from "./tool-part";
 
 const props = defineProps<{
   message?: ChatMessage;
@@ -23,45 +24,75 @@ const props = defineProps<{
 const emit = defineEmits<{ review: [] }>();
 const { t } = useI18n();
 const chat = useChatStore();
+const asks = useAskNavigation();
 const open = ref(false);
 const sections = computed(() => replySections(props.message, props.beforeTools, props.afterTools));
 const tools = computed(() => sections.value.activity.filter((part): part is ToolPart => part.type === "tool"));
-const attention = computed(() => summarizeTools(tools.value).states.filter(item =>
+const results = computed(() => delegateResults(sections.value.calls));
+const summary = computed(() => summarizeTools(tools.value));
+const attention = computed(() => summary.value.states.filter(item =>
   !["ok", "running", "input-streaming"].includes(item.state),
 ));
+const pending = computed(() => new Set(props.streaming ? chat.pendingAsks?.map(item => item.askId) : []));
 
 function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60
     ? t("chat.bubble.secondsShort", { n: seconds })
-    : t("chat.bubble.minutesSeconds", { m: Math.floor(seconds / 60), s: String(seconds % 60).padStart(2, "0") });
+    : t("chat.bubble.minutesSeconds", { m: Math.floor(seconds / 60), s: seconds % 60 });
 }
 
-const elapsed = ref(0);
-watch(() => props.streaming, (active, _, onCleanup) => {
-  if (!active) return;
-  const started = chat.runStartedAt ?? Date.now();
-  const tick = () => { elapsed.value = Date.now() - started; };
-  tick();
-  const timer = window.setInterval(tick, 1000);
-  onCleanup(() => window.clearInterval(timer));
-}, { immediate: true });
+const expanded = ref(new Set<string>());
+const tail = computed(() => {
+  const last = sections.value.timeline.at(-1);
+  return last?.type === "stage" ? last : undefined;
+});
+const visible = computed(() => {
+  // 展开时恢复原序，确保派发和问答保持在对应的阶段之间。
+  if (!props.streaming) return open.value ? sections.value.timeline : sections.value.body;
+  return tail.value ? sections.value.timeline.slice(0, -1) : sections.value.timeline;
+});
+function toggleStage(key: string, value: boolean) {
+  if (value) {
+    expanded.value.add(key);
+    emit("review");
+  } else expanded.value.delete(key);
+}
+watch(() => props.message?.id, () => {
+  expanded.value.clear();
+  open.value = false;
+});
+watch(() => props.streaming, active => {
+  // 不打断用户正在查看的阶段。其余回复结束后默认收起。
+  if (!active) open.value = expanded.value.size > 0;
+});
 
+const progress = computed(() => {
+  if (!props.streaming) return;
+  const last = props.message?.parts?.at(-1);
+  return replyProgress(sections.value.calls, {
+    paused: chat.isPaused,
+    approving: !!chat.pendingApproval,
+    answering: pending.value.size > 0,
+    reasoning: last?.type === "reasoning" && !last.done,
+    writing: last?.type === "text" ? !last.done : !last && !!props.message?.content,
+  });
+});
 const heading = computed(() => {
-  if (props.streaming) {
-    if (chat.isPaused) return t("chat.bubble.paused");
-    const last = props.afterTools?.at(-1) ?? props.message?.parts?.at(-1) ?? props.beforeTools?.at(-1);
-    if (last?.type === "tool") return toolDisplay(last.toolName, last.args).label;
-    return t(last?.type === "text" ? "chat.bubble.running" : "chat.bubble.thinking");
-  }
+  if (timing.value) return timing.value;
   if (!tools.value.length) return t("chat.bubble.thoughts");
+  // 摘要只取动作名和成功次数，参数、命令、文件名与完整结果按需展开。
+  if (summary.value.completed.length) {
+    const actions = summary.value.completed.slice(0, 2)
+      .map(([name, count]) => t("chat.bubble.actionCount", { name, count }));
+    if (summary.value.completed.length > 2) actions.push(t("chat.bubble.otherActions", { count: summary.value.completed.length - 2 }));
+    return actions.join(t("chat.bubble.actionSeparator"));
+  }
   return t(tools.value.length === sections.value.activity.length ? "chat.bubble.toolActivity" : "chat.bubble.activity");
 });
 const timing = computed(() => {
-  if (props.streaming) return duration(elapsed.value);
-  const run = props.message && getMessageRun(props.message);
-  if (run?.startedAt == null || run.endedAt == null || run.endedAt < run.startedAt) return "";
-  return t("chat.bubble.elapsed", { time: duration(run.endedAt - run.startedAt) });
+  const ms = sections.value.durationMs;
+  return !props.streaming && ms != null ? t("chat.bubble.elapsed", { time: duration(ms) }) : "";
 });
 
 function toggle(value: boolean) {
@@ -71,68 +102,65 @@ function toggle(value: boolean) {
 </script>
 
 <template>
-  <Collapsible
-    v-if="sections.activity.length || streaming"
-    class="reply-activity"
-    :open="open"
-    @update:open="toggle"
-  >
-    <div class="activity-line" :role="streaming ? 'status' : undefined">
-      <Loader v-if="streaming && !chat.isPaused" :size="14" class="text-[var(--color-accent)]" aria-hidden="true" />
-      <CollapsibleTrigger v-if="sections.activity.length" class="activity-toggle">
-        <ChevronRight class="activity-arrow size-3.5 shrink-0" aria-hidden="true" />
-        <span class="activity-title">{{ heading }}</span>
-        <span v-if="timing" class="activity-meta" aria-live="off">{{ timing }}</span>
-        <span v-if="tools.length" class="activity-meta">{{ t('chat.bubble.toolCount', tools.length) }}</span>
+  <div v-if="!streaming && sections.activity.length" class="reply-activity">
+    <button type="button" class="activity-toggle" :aria-expanded="open" @click="toggle(!open)">
+      <span class="activity-title" :title="heading">{{ heading }}</span>
+      <template v-if="!timing">
+        <span v-if="tools.length && !summary.completed.length" class="activity-meta">{{ t('chat.bubble.toolCount', tools.length) }}</span>
         <span v-for="item in attention" :key="item.state" class="activity-state" :data-state="item.state">{{ item.label }}</span>
-      </CollapsibleTrigger>
-      <span v-else>{{ heading }} <span class="activity-meta" aria-live="off">{{ timing }}</span></span>
-      <Button
-        v-if="streaming"
-        variant="ghost" size="icon-xs"
-        :aria-label="t(chat.isPaused ? 'chat.bubble.resumeRun' : 'chat.bubble.pauseRun')"
-        :title="t(chat.isPaused ? 'chat.resume' : 'chat.bubble.pause')"
-        @click="chat.isPaused ? chat.resume() : chat.pause()"
-      >
-        <Play v-if="chat.isPaused" class="size-3.5" />
-        <Pause v-else class="size-3.5" />
-      </Button>
-    </div>
-    <CollapsibleContent class="activity-content">
-      <template v-for="(part, index) in sections.activity" :key="part.type === 'tool' ? part.toolCallId : 'thought-' + index">
-        <ToolCallRow v-if="part.type === 'tool'" :part="part" />
-        <div v-else class="reasoning-dim">
-          <Response :content="part.text" :streaming="!!streaming && !part.done" />
-        </div>
       </template>
-    </CollapsibleContent>
-  </Collapsible>
+      <ChevronRight class="activity-arrow size-3.5 shrink-0" aria-hidden="true" />
+    </button>
+  </div>
+  <span v-else-if="timing" class="reply-activity">{{ timing }}</span>
 
-  <template v-for="item in sections.body" :key="item.key">
+  <template v-for="item in visible" :key="item.key">
+    <ReplyStage v-if="item.type === 'stage'" :stage="item" :open="expanded.has(item.key)" @toggle="toggleStage(item.key, $event)" />
     <Response
-      v-if="item.type === 'text'"
+      v-else-if="item.type === 'text'"
       :content="item.text" :streaming="!!streaming && item.streaming"
       class="md-content w-full min-w-0 max-w-full"
     />
-    <DelegationGroup v-else-if="item.type === 'delegates'" :parts="item.tools" :fresh="streaming" />
-    <!-- 尚待作答时由输入区的 AskUserCard 接管，同一个问题只展示一次。 -->
-    <dl v-else-if="item.answer || !streaming" class="reply-question">
-      <div>
-        <dt>
+    <DelegationGroup v-else-if="item.type === 'delegates'" :parts="item.tools" :results="results" :fresh="streaming" @review="emit('review')" />
+    <ol v-else class="reply-questions" :aria-label="t('chat.ask.history')">
+      <li v-for="question in item.items" :key="question.key" class="reply-question">
+        <div class="question-heading">
           <MessageCircleQuestion class="size-4 shrink-0" aria-hidden="true" />
-          <span>{{ item.agentName ? t("chat.ask.agentAsks", { name: item.agentName }) : t("chat.ask.title") }}</span>
-        </dt>
-        <dd>{{ item.question }}</dd>
-      </div>
-      <div class="reply-answer">
-        <dt>
-          <CornerDownRight class="size-4 shrink-0" aria-hidden="true" />
-          <span>{{ t("chat.ask.yourAnswer") }}</span>
-        </dt>
-        <dd :class="{ 'no-answer': !item.answer }">{{ item.answer || t("chat.ask.unanswered") }}</dd>
-      </div>
-    </dl>
+          <span>{{ question.agentName ? t("chat.ask.agentAsks", { name: question.agentName }) : t("chat.ask.title") }}</span>
+        </div>
+        <p>{{ question.question }}</p>
+        <div class="question-answer">
+          <template v-if="question.answer">
+            <span class="answer-label"><UserRound class="size-3.5 shrink-0" aria-hidden="true" />{{ t("chat.ask.yourAnswer") }}</span>
+            <p>{{ question.answer }}</p>
+          </template>
+          <template v-else-if="question.askId && pending.has(question.askId)">
+            <Button variant="ghost" size="sm" class="answer-jump" type="button" @click="asks.emit(question.askId)">
+              {{ t(chat.askAnswers[question.askId] ? "chat.ask.editStaged" : "chat.ask.goToAnswer") }}
+              <ArrowDown class="size-3.5" aria-hidden="true" />
+            </Button>
+            <p v-if="chat.askAnswers[question.askId]">{{ chat.askAnswers[question.askId] }}</p>
+          </template>
+          <span v-else class="answer-label">{{ t("chat.ask.unanswered") }}</span>
+        </div>
+      </li>
+    </ol>
   </template>
+
+  <ReplyStage
+    v-if="progress" :stage="tail" :progress="progress" :open="!!tail && expanded.has(tail.key)"
+    @toggle="tail && toggleStage(tail.key, $event)"
+  >
+    <Button
+      variant="ghost" size="icon-xs"
+      :aria-label="t(chat.isPaused ? 'chat.bubble.resumeRun' : 'chat.bubble.pauseRun')"
+      :title="t(chat.isPaused ? 'chat.resume' : 'chat.bubble.pause')"
+      @click="chat.isPaused ? chat.resume() : chat.pause()"
+    >
+      <Play v-if="chat.isPaused" class="size-3.5" />
+      <Pause v-else class="size-3.5" />
+    </Button>
+  </ReplyStage>
 </template>
 
 <style scoped>
@@ -143,7 +171,7 @@ function toggle(value: boolean) {
   color: var(--color-mut);
   overflow-wrap: anywhere;
 }
-.activity-line, .activity-toggle {
+.activity-toggle {
   display: flex;
   align-items: center;
   gap: 4px 6px;
@@ -151,77 +179,68 @@ function toggle(value: boolean) {
   max-width: 100%;
   min-height: var(--control-h-sm);
   font-variant-numeric: tabular-nums;
-}
-.activity-toggle {
-  padding: 4px 8px 4px 4px;
-  border-radius: var(--radius-sm);
-  background: var(--color-side);
+  flex-wrap: wrap;
+  padding: 3px 0;
+  border-radius: var(--radius-xs);
   color: inherit;
   text-align: left;
-  transition: color var(--motion-fast), background-color var(--motion-fast);
+  transition: color var(--motion-fast);
   cursor: pointer;
 }
-.activity-toggle:hover, .activity-toggle:focus-visible, .activity-toggle[aria-expanded="true"] {
-  background: var(--color-menu-hover);
-  color: var(--color-txt-strong);
-}
+.activity-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-toggle:hover, .activity-toggle:focus-visible { color: var(--color-txt-strong); }
 .activity-toggle:focus-visible { outline: 1px solid var(--ring); outline-offset: 3px; }
-.activity-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.activity-meta, .activity-state { flex: none; font-size: var(--font-size-xs); white-space: nowrap; }
-.activity-meta::before { content: "·"; margin-right: 6px; }
+.activity-meta, .activity-state { font-size: var(--font-size-xs); }
+.activity-toggle .activity-meta::before { content: "·"; margin-right: 6px; }
 .activity-state { color: var(--agent-approval); }
 .activity-state[data-state="error"], .activity-state[data-state="denied"] { color: var(--agent-danger); }
 .activity-arrow { transition: transform var(--motion-fast) var(--ease-enter); }
 .activity-toggle[aria-expanded="true"] .activity-arrow { transform: rotate(90deg); }
-.activity-content {
+.reply-questions, .reply-question {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-width: 0;
+  list-style: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin: 8px 0 4px 10px;
-  padding: 4px 0 4px 12px;
-  border-left: 1px solid var(--color-line-strong);
 }
-.reasoning-dim { line-height: 1.6; min-width: 0; }
 .reply-question {
-  container-type: inline-size;
-  margin: 0;
-  width: 100%;
-  min-width: 0;
+  gap: 5px;
+  padding: 12px 14px 0;
+  background: var(--color-main-bg);
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-line);
   overflow-wrap: anywhere;
 }
-.reply-question > div {
-  display: grid;
-  grid-template-columns: minmax(96px, 22%) minmax(0, 1fr);
-  align-items: baseline;
-  gap: 4px 12px;
-  padding: 12px;
-}
-.reply-answer {
-  border-top: 1px solid var(--color-line-soft);
-  background: var(--color-side);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-}
-.reply-question dt {
+.question-heading, .answer-label {
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--color-mut);
   font-size: var(--font-size-xs);
 }
-.reply-question dd {
+.reply-question p {
   margin: 0;
   white-space: pre-wrap;
   color: var(--color-txt-strong);
   font-size: var(--font-size-md);
-  line-height: 1.6;
+  line-height: 1.55;
 }
-.reply-question .no-answer { color: var(--color-mut); font-size: var(--font-size-sm); }
-@container (max-width: 440px) {
-  .reply-question > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .activity-toggle { flex-wrap: wrap; }
+.reply-question > p { font-weight: 500; }
+.question-answer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 10px 14px;
+  margin: 5px -14px 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-top: 1px solid var(--color-line-soft);
+  background: var(--color-sunken);
 }
+.question-answer p { color: var(--color-txt); }
+.answer-jump { justify-self: start; margin: -2px 0 -2px -8px; color: var(--agent-thinking); }
 @media (prefers-reduced-motion: reduce) {
   .activity-arrow, .activity-toggle { transition: none; }
 }

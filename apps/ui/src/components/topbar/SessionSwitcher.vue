@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconChevronDown as ChevronDown, IconMessage as Message } from "@tabler/icons-vue";
+import { IconChevronDown as ChevronDown, IconFolder as FolderClosed } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -21,7 +21,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import type { SessionRecord } from "@vela/shared";
 
 /**
- * 会话标题和最近会话切换：
+ * 顶栏中段「会话名 + 下拉切换」（对齐 nomi 的 SessionTitle）：
  * 触发器是当前会话名，浮层列出最近会话，选中即切过去并回到对话页。
  */
 const { t } = useI18n();
@@ -59,10 +59,10 @@ async function createSession() {
       <Button
         variant="ghost"
         size="sm"
-        class="h-8 min-w-0 shrink max-w-full justify-start gap-1.5 overflow-hidden rounded-[var(--radius-md)] px-2 text-[14px] font-semibold text-[var(--color-txt-strong)]"
+        class="h-8 min-w-0 shrink max-w-[320px] justify-start gap-1.5 overflow-hidden rounded-[var(--radius-md)] px-2 text-[13px] font-medium text-[var(--color-txt)]"
         :title="sessionName"
       >
-        <Message class="size-4 flex-none text-[var(--color-mut)]" aria-hidden="true" />
+        <FolderClosed class="size-4 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         <span class="min-w-0 truncate">{{ sessionName }}</span>
         <ChevronDown class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
       </Button>

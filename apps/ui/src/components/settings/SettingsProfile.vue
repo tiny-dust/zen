@@ -499,7 +499,7 @@ function resetLark() {
 
         <!-- 登录方式选择（飞书优先 / GitHub） -->
         <div v-else-if="loginChoiceOpen" class="flex w-full flex-col gap-2">
-          <div class="grid w-full gap-2 @[460px]/settings:grid-cols-2">
+          <div class="grid w-full grid-cols-2 gap-2">
             <Button
               variant="outline"
               class="h-auto w-full flex-col items-start gap-1.5 whitespace-normal rounded-lg border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-left font-normal transition-colors duration-[var(--motion-fast)] hover:border-[var(--color-line)] hover:bg-[var(--color-np-btn-bg)] dark:hover:bg-[var(--color-np-btn-bg)]"
@@ -543,7 +543,7 @@ function resetLark() {
       </CardContent>
     </Card>
 
-    <Card id="set-profile-backup" size="sm" class="settings-card mt-5">
+    <Card size="sm" class="settings-card mt-3">
       <CardContent class="flex flex-col gap-2.5 p-4">
         <div class="text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.profile.fileTitle") }}</div>
         <p class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">{{ t("settings.profile.fileDesc") }}</p>

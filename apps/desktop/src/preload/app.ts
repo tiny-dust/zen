@@ -22,6 +22,8 @@ export const appApi = {
     },
   },
   shell: {
+    mentionApps: () => ipcRenderer.invoke("shell:mention-apps"),
+    defaultBrowserTabs: () => ipcRenderer.invoke("shell:default-browser-tabs"),
     listOpeners(): Promise<Array<{ id: string; label: string; icon: string }>> {
       return ipcRenderer.invoke("shell:list-openers");
     },

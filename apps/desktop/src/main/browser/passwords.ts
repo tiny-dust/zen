@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import { decryptSecret, encryptSecret } from "../secret";
@@ -10,7 +10,7 @@ import type { StoredPasswordEntry } from "@vela/shared";
 import type { ParsedPasswordRow } from "./import";
 
 /**
- * 内置浏览器的密码库（~/.zen/browser-passwords.json）。
+ * 旧版无工作区的密码库只归公共区。各工作区使用独立文件，不扫描或复制旧条目。
  *
  * 来自用户手动导入的浏览器 CSV（Chrome/Edge 导出格式）。密码一律用 aes:v1 加密存盘，
  * 明文只在「复制密码」时按条解密返回，列表接口不带明文；文件权限 0600。
@@ -33,12 +33,14 @@ interface StoreFile {
   entries: StoredRow[];
 }
 
-function storePath(): string {
-  return join(zenRoot(), "browser-passwords.json");
+function storePath(scope: string): string {
+  if (scope === "common") return join(zenRoot(), "browser-passwords.json");
+  const key = createHash("sha256").update(scope).digest("hex");
+  return join(zenRoot(), "browser-passwords", `${key}.json`);
 }
 
-function readStore(): StoreFile {
-  const file = storePath();
+function readStore(scope: string): StoreFile {
+  const file = storePath(scope);
   if (!existsSync(file)) {
     return { version: 1, entries: [] };
   }
@@ -54,8 +56,11 @@ function readStore(): StoreFile {
   }
 }
 
-function writeStore(data: StoreFile): void {
-  const file = storePath();
+function writeStore(scope: string, data: StoreFile): void {
+  writePrivateFile(storePath(scope), data);
+}
+
+function writePrivateFile(file: string, data: StoreFile | boolean): void {
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.tmp`;
   writeFileSync(temp, JSON.stringify(data, null, 2), { mode: 0o600 });
@@ -89,8 +94,8 @@ function toEntry(row: StoredRow): StoredPasswordEntry {
 }
 
 /** 列表（不含明文密码），最新导入在前 */
-export function listStoredPasswords(): StoredPasswordEntry[] {
-  return readStore().entries.map(toEntry).sort((a, b) => b.createdAt - a.createdAt);
+export function listStoredPasswords(scope = "common"): StoredPasswordEntry[] {
+  return readStore(scope).entries.map(toEntry).sort((a, b) => b.createdAt - a.createdAt);
 }
 
 /** 浏览器提交表单后捕获到的凭据：只接受 HTTPS，同 origin + 用户名覆盖 */
@@ -98,13 +103,13 @@ export async function saveCapturedPassword(input: {
   url: string;
   username: string;
   password: string;
-}): Promise<"saved" | "insecure" | "empty" | "exists"> {
+}, scope = "common"): Promise<"saved" | "insecure" | "empty" | "exists"> {
   const origin = originFromUrl(input.url);
   const username = input.username.trim();
   if (!origin.startsWith("https://") || !input.password) {
     return !origin.startsWith("https://") ? "insecure" : "empty";
   }
-  const store = readStore();
+  const store = readStore(scope);
   const existing = store.entries.find(
     (entry) => entry.origin === origin && entry.username === username,
   );
@@ -120,7 +125,7 @@ export async function saveCapturedPassword(input: {
   const host = new URL(input.url).host;
   await upsertPasswords([
     { url: input.url, name: existing?.title || host, username, password: input.password },
-  ]);
+  ], scope);
   return "saved";
 }
 
@@ -130,9 +135,9 @@ export async function saveCapturedPassword(input: {
  */
 export async function upsertPasswords(
   rows: ParsedPasswordRow[],
+  scope = "common",
 ): Promise<{ imported: number; skipped: number }> {
-  const store = readStore();
-  const index = new Map(store.entries.map((entry) => [`${entry.origin}|${entry.username}`, entry]));
+  const prepared: Array<Pick<StoredRow, "origin" | "username" | "title" | "passwordEnc">> = [];
   let imported = 0;
   let skipped = 0;
   const createdAt = Date.now();
@@ -143,19 +148,26 @@ export async function upsertPasswords(
       continue;
     }
     const passwordEnc = await encryptSecret(row.password);
-    const key = `${origin}|${row.username}`;
+    prepared.push({ origin, username: row.username, title: row.name, passwordEnc });
+  }
+
+  // 所有异步加密完成后再同步读、合并、原子写，避免并发导入覆盖较早已提交的更改。
+  const store = readStore(scope);
+  const index = new Map(store.entries.map((entry) => [`${entry.origin}|${entry.username}`, entry]));
+  for (const { origin, username, title, passwordEnc } of prepared) {
+    const key = `${origin}|${username}`;
     const existing = index.get(key);
     if (existing) {
       existing.passwordEnc = passwordEnc;
-      existing.title = row.name || existing.title;
+      existing.title = title || existing.title;
       imported += 1;
       continue;
     }
     const entry: StoredRow = {
       id: randomUUID(),
       origin,
-      title: row.name || origin.replace(/^https?:\/\//, ""),
-      username: row.username,
+      title: title || origin.replace(/^https?:\/\//, ""),
+      username,
       passwordEnc,
       createdAt,
     };
@@ -164,14 +176,14 @@ export async function upsertPasswords(
     imported += 1;
   }
   if (imported) {
-    writeStore(store);
+    writeStore(scope, store);
   }
   return { imported, skipped };
 }
 
 /** 取单条明文密码（复制按钮触发）；id 不存在或解密失败返回 null */
-export async function revealPassword(id: string): Promise<string | null> {
-  const row = readStore().entries.find((entry) => entry.id === id);
+export async function revealPassword(id: string, scope = "common"): Promise<string | null> {
+  const row = readStore(scope).entries.find((entry) => entry.id === id);
   if (!row) {
     return null;
   }
@@ -183,17 +195,32 @@ export async function revealPassword(id: string): Promise<string | null> {
 }
 
 /** 删除单条 */
-export function removePassword(id: string): boolean {
-  const store = readStore();
+export function removePassword(id: string, scope = "common"): boolean {
+  const store = readStore(scope);
   const next = store.entries.filter((entry) => entry.id !== id);
   if (next.length === store.entries.length) {
     return false;
   }
-  writeStore({ version: 1, entries: next });
+  writeStore(scope, { ...store, entries: next });
   return true;
 }
 
 /** 清空密码库 */
-export function clearPasswords(): void {
-  writeStore({ version: 1, entries: [] });
+export function clearPasswords(scope = "common"): void {
+  writeStore(scope, { version: 1, entries: [] });
+}
+
+/** 偏好单独存放，不必为了应用启动或缩放调整读取密码库。无法读取偏好时禁用自动填充。 */
+export function autofillPreference(scope: string, fallback: boolean): boolean {
+  const file = storePath(scope) + ".autofill";
+  if (!existsSync(file)) return fallback;
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function setAutofillPreference(scope: string, enabled: boolean): void {
+  writePrivateFile(storePath(scope) + ".autofill", enabled);
 }

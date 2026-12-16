@@ -124,11 +124,15 @@ export class WorkspaceCoordinator {
               ];
           for (const scope of scopes)
             for (const claim of this.claims.values()) {
-              if (
-                overlaps(scope, claim.path) &&
-                (claim.ownerId !== request.ownerId || claim.recoveryRequired)
-              ) {
-                throw new WorkspaceClaimConflict(claim.path, claim.ownerId, claim.recoveryRequired);
+              if (overlaps(scope, claim.path)) {
+                const isManualIdleOverride =
+                  request.ownerId === "manual" &&
+                  request.kind !== "command" &&
+                  claim.activeOperations === 0 &&
+                  !claim.recoveryRequired;
+                if (!isManualIdleOverride && (claim.ownerId !== request.ownerId || claim.recoveryRequired)) {
+                  throw new WorkspaceClaimConflict(claim.path, claim.ownerId, claim.recoveryRequired);
+                }
               }
             }
           const versionChange =
@@ -330,6 +334,21 @@ export class WorkspaceCoordinator {
         else this.save({ ...claim, activeOperations });
       }
       this.tickets.delete(token);
+    });
+  }
+
+  /** Only called for an exact, terminal generation by the host service manager. A
+   * command can touch several repositories; keep every file and its change log. */
+  releaseServiceClaims(instanceIds: readonly string[]): Promise<void> {
+    return this.atomic(async () => {
+      const owners = new Set(instanceIds.map(id => `service:${id}`));
+      for (const ticket of this.tickets.values()) owners.delete(ticket.request.ownerId);
+      for (const claim of this.claims.values()) {
+        if (claim.activeOperations) owners.delete(claim.ownerId);
+      }
+      for (const claim of this.claims.values()) {
+        if (owners.has(claim.ownerId)) this.remove(claim.path);
+      }
     });
   }
 

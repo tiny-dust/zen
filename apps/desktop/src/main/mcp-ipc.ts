@@ -5,6 +5,7 @@ import { createMcpClient, runBrowserAuthorization } from "@vela/mcp-client";
 import type { McpDiscoveredServer, McpServerConfig, McpServerStatus, McpToolInfo } from "@vela/shared";
 import type { McpClient } from "@vela/mcp-client";
 import { clearMcpAuthExcept, getValidAccessToken, saveMcpAuthEntry } from "./mcp-auth-store";
+import { listPlugins, pluginServers, setPluginEnabled } from "./codex-plugins";
 import { scanMcpSources } from "./mcp-scan";
 import { currentLocale, mainT } from "./i18n";
 import { readMcpConfig, writeMcpConfig } from "./zen-dir";
@@ -25,6 +26,7 @@ function configSignature(config: McpServerConfig): string {
     config.name,
     config.transport,
     config.command ?? "",
+    config.pluginRoot ?? "",
     config.args ?? [],
     config.env ?? {},
     config.url ?? "",
@@ -57,7 +59,7 @@ function clientFor(config: McpServerConfig): McpClient {
 
 /** 远程服务注入已存 OAuth token；本地 stdio 或无凭据时原样返回。token 变化会体现在签名里，从而触发重连 */
 async function configWithAuth(config: McpServerConfig, forceRefresh = false): Promise<McpServerConfig> {
-  if (config.transport !== "http" && config.transport !== "sse") {
+  if (config.id.startsWith("plugin:") || (config.transport !== "http" && config.transport !== "sse")) {
     return config;
   }
   const token = await getValidAccessToken(config.id, { forceRefresh });
@@ -144,7 +146,7 @@ async function runAuthorization(serverId: string): Promise<McpServerStatus[]> {
   if (!config) {
     throw new Error(mainT(locale, "mcp.serverNotFound", { id: serverId }));
   }
-  if (config.transport !== "http" && config.transport !== "sse") {
+  if (config.id.startsWith("plugin:") || (config.transport !== "http" && config.transport !== "sse")) {
     throw new Error(mainT(locale, "mcp.stdioNoAuth"));
   }
   // 401 时 client 里留着 WWW-Authenticate 挑战，传给授权流程可精确匹配 scope/resource
@@ -174,7 +176,31 @@ function authorizeServer(serverId: string): Promise<McpServerStatus[]> {
   return promise;
 }
 
-export function registerMcpIpc(): void {
+async function runtimeServers() {
+  const [{ servers }, plugins] = await Promise.all([readMcpConfig(), pluginServers()]);
+  const additional = plugins.filter(plugin => !servers.some(server => server.name === plugin.name || server.id === plugin.id));
+  for (const id of clients.keys()) {
+    if (id.startsWith("plugin:") && !additional.some(server => server.id === id)) dropClient(id);
+  }
+  return [...servers, ...additional];
+}
+
+export function registerMcpIpc(host?: () => Electron.WebContents | undefined): void {
+  const checkSender = (event: Electron.IpcMainInvokeEvent) => {
+    if (!event.sender || event.sender !== host?.() || event.senderFrame !== event.sender.mainFrame) throw new Error("Unauthorized");
+  };
+  ipcMain.handle("plugins:list", async event => {
+    checkSender(event);
+    const plugins = await listPlugins();
+    await runtimeServers();
+    return plugins;
+  });
+  ipcMain.handle("plugins:set-enabled", async (event, id: string, revision: string, enabled: boolean) => {
+    checkSender(event);
+    const plugins = await setPluginEnabled(id, revision, enabled);
+    await runtimeServers();
+    return plugins;
+  });
   ipcMain.handle("mcp:list", async (): Promise<McpServerStatus[]> => {
     const { servers } = await readMcpConfig();
     return collectStatuses(servers);
@@ -228,7 +254,7 @@ export interface McpConnectionIssue {
 }
 
 export async function collectMcpReadiness(): Promise<{ tools: McpToolSpec[]; issues: McpConnectionIssue[] }> {
-  const { servers } = await readMcpConfig();
+  const servers = await runtimeServers();
   const readiness = await Promise.all(servers.filter(config => config.enabled).map(async config => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
@@ -276,7 +302,7 @@ export async function callMcpTool(
   if (signal?.aborted) {
     return cancelled;
   }
-  const { servers } = await readMcpConfig();
+  const servers = await runtimeServers();
   const config = servers.find((item) => item.enabled && item.name === serverName);
   if (!config) {
     return {

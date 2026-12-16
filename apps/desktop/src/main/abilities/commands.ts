@@ -185,12 +185,15 @@ export function buildArecordCommand(outputPath: string): CommandSpec {
   return { command: "arecord", args: ["-q", "-f", "cd", "-t", "wav", outputPath] };
 }
 
-export function buildWhisperCommand(audioPath: string, outputDir: string): CommandSpec {
+export function buildWhisperCommand(audioPath: string, outputDir: string, locale?: string, model: "tiny" | "base" | "small" = "tiny"): CommandSpec {
+  // 短句的自动语种检测容易误判。仅对 Vela 提供的语言传入提示，其余仍自动识别。
+  const language = locale?.split("-")[0]?.toLowerCase();
   return {
     command: "whisper",
     args: [
       "--model",
-      "tiny",
+      model,
+      ...(language === "zh" || language === "en" ? ["--language", language] : []),
       "--task",
       "transcribe",
       "--output_format",

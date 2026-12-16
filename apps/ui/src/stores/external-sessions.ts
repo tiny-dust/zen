@@ -1,6 +1,9 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 
+import { createPanelState } from "@/stores/panel-state";
+import { useRightPanelStore } from "@/stores/right-panel";
+import { useWorkspaceStore } from "@/stores/workspace";
 import type { VelaApi } from "@/types/zen-api";
 import type {
   ExternalAgentClient,
@@ -62,24 +65,49 @@ export type ExternalSendResult =
  * 进度事件 external-sessions:run 由本 store 统一订阅，组件只读状态。
  */
 export const useExternalSessionsStore = defineStore("externalSessions", () => {
-  const sessions = ref<ExternalSessionSummary[]>([]);
-  const groups = ref<ExternalScanGroup[]>([]);
+  const rightPanel = useRightPanelStore();
+  const workspaces = useWorkspaceStore();
+  const allSessions = ref<ExternalSessionSummary[]>([]);
+  const allGroups = ref<ExternalScanGroup[]>([]);
+  const scope = computed(() => rightPanel.workspaceScope || "common");
+  const sessions = computed(() => allSessions.value.filter(session =>
+    workspaces.workspaceForPath(session.cwd) === scope.value,
+  ));
+  const groups = computed(() => {
+    if (!rightPanel.workspaceScope && !workspaces.groups.length) return allGroups.value;
+    return allGroups.value.map(group => ({
+      ...group,
+      count: sessions.value.filter(session => session.client === group.client).length,
+    }));
+  });
   const capabilities = ref<ExternalClientCapability[]>([]);
   const skipped = ref(0);
   const loading = ref(false);
   const error = ref("");
-  const clientFilter = ref<ExternalAgentClient | "all">("all");
-  const query = ref("");
-  const selectedId = ref("");
-  const trace = ref<ExternalTraceEvent[]>([]);
-  const traceLoading = ref(false);
-  const traceTruncated = ref(false);
-  const traceError = ref("");
-
-  /** 当前这次续聊（同一时刻只跑一条） */
-  const run = ref<LocalRun | null>(null);
-  /** 失败时交还给输入框的原文；对象每次新建，组件靠引用变化触发回填 */
-  const restoreDraft = ref<{ text: string } | null>(null);
+  const views = createPanelState(() => ({
+    clientFilter: "all" as ExternalAgentClient | "all",
+    query: "",
+    selectedId: "",
+    trace: [] as ExternalTraceEvent[],
+    traceVersion: 0,
+    traceLoading: false,
+    traceTruncated: false,
+    traceError: "",
+    run: null as LocalRun | null,
+    sending: false,
+    restoreDraft: null as { id: string; text: string } | null,
+    drafts: new Map<string, string>(),
+  }));
+  const clientFilter = views.field("clientFilter");
+  const query = views.field("query");
+  const selectedId = views.field("selectedId");
+  const trace = views.field("trace");
+  const traceLoading = views.field("traceLoading");
+  const traceTruncated = views.field("traceTruncated");
+  const traceError = views.field("traceError");
+  const run = views.field("run");
+  const restoreDraft = views.field("restoreDraft");
+  const drafts = views.field("drafts");
 
   let unbindRun: (() => void) | null = null;
 
@@ -181,13 +209,9 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     error.value = "";
     try {
       const result = await api.list();
-      sessions.value = result.sessions;
-      groups.value = result.groups;
+      allSessions.value = result.sessions;
+      allGroups.value = result.groups;
       skipped.value = result.skipped;
-      // 选中的会话在刷新后消失时清掉选中，避免详情区停在已不存在的会话上
-      if (selectedId.value && !result.sessions.some((item) => item.id === selectedId.value)) {
-        clearSelection();
-      }
     } catch (err) {
       error.value = message(err);
     } finally {
@@ -197,45 +221,34 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     ensureRunSubscription(api);
   }
 
-  /** 只重读轨迹（续聊 done 后替换本地流式内容） */
-  async function refreshTrace(id: string): Promise<void> {
+  // 目录迁移、删除、嵌套工作区新增时不允许沿用已不属于此目录的详情。
+  watch(sessions, (list) => {
+    if (selectedId.value && !list.some(item => item.id === selectedId.value)) clearSelection();
+  });
+
+  async function refreshTrace(id: string, view = views.current.value): Promise<void> {
     const api = bridge();
-    if (!api) {
-      return;
-    }
+    if (!api || view.selectedId !== id) return;
+    const version = ++view.traceVersion;
     try {
       const result = await api.trace(id);
-      if (selectedId.value !== id) {
-        return;
-      }
-      trace.value = result.events;
-      traceTruncated.value = result.truncated;
-      // 主进程读文件失败时返回 error：界面要说「读不到」，不能显示成「这个会话没有轨迹」
-      traceError.value = result.error ?? "";
+      if (view.selectedId !== id || view.traceVersion !== version) return;
+      view.trace = result.events;
+      view.traceTruncated = result.truncated;
+      view.traceError = result.error ?? "";
     } catch (err) {
-      if (selectedId.value === id) {
-        traceError.value = message(err);
-      }
+      if (view.selectedId === id && view.traceVersion === version) view.traceError = message(err);
+    } finally {
+      if (view.traceVersion === version) view.traceLoading = false;
     }
   }
 
   async function select(id: string): Promise<void> {
-    const api = bridge();
-    if (!api || selectedId.value === id) {
-      return;
-    }
+    if (!bridge() || selectedId.value === id || !sessions.value.some(item => item.id === id)) return;
+    clearSelection();
     selectedId.value = id;
-    trace.value = [];
-    traceError.value = "";
-    traceTruncated.value = false;
     traceLoading.value = true;
-    try {
-      await refreshTrace(id);
-    } finally {
-      if (selectedId.value === id) {
-        traceLoading.value = false;
-      }
-    }
+    await refreshTrace(id);
   }
 
   function clearSelection(): void {
@@ -254,8 +267,9 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
   }
 
   function handleRunEvent(event: ExternalRunEvent): void {
-    const current = run.value;
-    if (!current || current.runId !== event.runId) {
+    const view = [...views.states.values()].find(item => item.run?.runId === event.runId);
+    const current = view?.run;
+    if (!view || !current || current.id !== event.id) {
       return;
     }
     if (event.type === "started") {
@@ -271,7 +285,7 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
       current.stopping = false;
       current.error = event.error || "run failed";
       // 原文回填输入框，用户改一下就能重发
-      restoreDraft.value = { text: current.userText };
+      view.restoreDraft = { id: current.id, text: current.userText };
       return;
     }
     if (event.type === "stopped") {
@@ -285,11 +299,11 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     current.stopping = false;
     const id = current.id;
     void (async () => {
-      if (id === selectedId.value) {
-        await refreshTrace(id);
+      if (id === view.selectedId) {
+        await refreshTrace(id, view);
       }
-      if (run.value === current) {
-        run.value = null;
+      if (view.run === current) {
+        view.run = null;
       }
       void load();
     })();
@@ -301,6 +315,7 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
    */
   async function send(text: string, codexFast = false): Promise<ExternalSendResult> {
     const api = bridge();
+    const view = views.current.value;
     const body = text.trim();
     if (!api) {
       return { ok: false, error: "window.vela.externalSessions unavailable" };
@@ -313,10 +328,11 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     if (blocked) {
       return { ok: false, blocked };
     }
-    if (!body) {
+    if (!body || view.sending) {
       return { ok: false };
     }
     ensureRunSubscription(api);
+    view.sending = true;
     try {
       const request = { id, message: body };
       const result = await api.send(codexFast && selected.value?.client === "codex"
@@ -329,7 +345,7 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
           blocked: result.blocked as ExternalResumeBlocked | undefined,
         };
       }
-      run.value = {
+      view.run = {
         id,
         runId: result.runId,
         userText: body,
@@ -342,6 +358,8 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
       return { ok: true };
     } catch (err) {
       return { ok: false, error: message(err) };
+    } finally {
+      view.sending = false;
     }
   }
 
@@ -375,13 +393,17 @@ export const useExternalSessionsStore = defineStore("externalSessions", () => {
     clientFilter.value = client;
   }
 
-  /** 面板卸载时退订进度事件（列表与选中状态保留，重开沿用） */
+  /** 任务执行期间即使面板切走也要继续接收结束事件。 */
   function dispose(): void {
+    if ([...views.states.values()].some(view => view.sending || view.run?.running)) return;
     unbindRun?.();
     unbindRun = null;
   }
 
+  onScopeDispose(() => unbindRun?.());
+
   return {
+    drafts,
     sessions,
     groups,
     capabilities,

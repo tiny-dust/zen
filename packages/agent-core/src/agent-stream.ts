@@ -1,7 +1,7 @@
 import type { AgentStreamEvent } from "@vela/shared";
 import type { ToolLoopAgent } from "ai";
 
-import { riskForTool } from "./agent-approval";
+import { approvalInput, riskForTool } from "./agent-approval";
 import type { PendingApproval } from "./agent-parts";
 import {
   argsFromPart,
@@ -187,7 +187,7 @@ export function processStreamPart(part: StreamPart, ctx: StreamPartContext): voi
             approvalId: part.approvalId,
             toolCallId: toolIdFromPart(part),
             toolName: toolNameFromPart(part),
-            input: argsFromPart(part),
+            input: approvalInput(toolNameFromPart(part), argsFromPart(part)),
             reason: part.reason,
             risk: riskForTool(toolNameFromPart(part)),
           },

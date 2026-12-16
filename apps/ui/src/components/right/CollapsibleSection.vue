@@ -25,7 +25,7 @@ defineEmits<{ toggle: [] }>();
 
 <template>
   <section class="flex min-h-0 flex-col" :class="open ? 'flex-1' : 'flex-none'">
-    <header class="flex h-7 min-w-0 flex-none items-center gap-0.5 overflow-hidden select-none">
+    <header class="flex min-h-8 min-w-0 flex-none flex-wrap items-center gap-0.5 border-b border-[var(--color-line-soft)] select-none">
       <button
         v-if="collapsible"
         type="button"

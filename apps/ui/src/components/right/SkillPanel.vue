@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { IconFileText as FileText, IconLoader2 as Loader2, IconSparkles as Sparkles } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Response } from "@/components/ai-elements/response";
@@ -61,7 +61,13 @@ function formatSize(bytes: number): string {
   return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
 }
 
+let directoryVersion = 0;
+let fileVersion = 0;
+onBeforeUnmount(() => { directoryVersion++; fileVersion++; });
+
 async function loadFile(dir: string, path: string): Promise<void> {
+  const request = ++fileVersion;
+  if (skillPreview.value?.dir === dir) skillPreview.value.path = path;
   activePath.value = path;
   content.value = "";
   contentError.value = "";
@@ -72,6 +78,7 @@ async function loadFile(dir: string, path: string): Promise<void> {
   contentLoading.value = true;
   try {
     const result = await agentStore.readSkillFile(dir, path);
+    if (request !== fileVersion) return;
     if (!result) {
       contentError.value = t("chat.usage.missing");
       return;
@@ -82,13 +89,19 @@ async function loadFile(dir: string, path: string): Promise<void> {
     } else {
       contentError.value = result.error ?? t("chat.usage.missing");
     }
+  } catch (cause) {
+    if (request === fileVersion) contentError.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    contentLoading.value = false;
+    if (request === fileVersion) contentLoading.value = false;
   }
 }
 
 /** 切换技能：重新枚举目录文件并载入 SKILL.md */
 async function loadSkill(dir: string): Promise<void> {
+  const request = ++directoryVersion;
+  fileVersion++;
+  contentLoading.value = false;
+  loadingFiles.value = false;
   files.value = [];
   filesError.value = "";
   content.value = "";
@@ -100,19 +113,21 @@ async function loadSkill(dir: string): Promise<void> {
   loadingFiles.value = true;
   try {
     const list = await agentStore.skillFiles(dir);
+    if (request !== directoryVersion) return;
     files.value = list;
     if (!list.length) {
       filesError.value = t("chat.usage.missing");
       return;
     }
-    const first = list.find((item) => item.path === "SKILL.md") ?? list[0];
+    const first = list.find(item => item.path === skillPreview.value?.path)
+      ?? list.find(item => item.path === "SKILL.md") ?? list[0];
     if (first) {
       await loadFile(dir, first.path);
     }
   } catch (error) {
-    filesError.value = error instanceof Error ? error.message : t("chat.usage.missing");
+    if (request === directoryVersion) filesError.value = error instanceof Error ? error.message : t("chat.usage.missing");
   } finally {
-    loadingFiles.value = false;
+    if (request === directoryVersion) loadingFiles.value = false;
   }
 }
 
@@ -129,7 +144,7 @@ watch(
       {{ t("app.skill.empty") }}
     </p>
     <template v-else>
-      <div class="flex flex-none items-center gap-1.5 px-1">
+      <div class="inspector-toolbar">
         <Sparkles class="size-3.5 flex-none text-[var(--color-accent)]" aria-hidden="true" />
         <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--color-txt-strong)]">
           {{ skillPreview.name }}
@@ -145,7 +160,7 @@ watch(
 
       <div
         v-if="files.length > 1"
-        class="flex flex-none flex-wrap gap-1 px-1"
+        class="flex max-h-[30%] flex-none flex-wrap gap-1 overflow-y-auto px-1"
       >
         <Tag
           v-for="file in files"
@@ -181,7 +196,7 @@ watch(
           {{ contentError }}
         </p>
         <template v-else-if="content">
-          <Response :content="markdown" class="text-[12px]" />
+          <Response :content="markdown" class="text-[13px] [overflow-wrap:anywhere]" />
           <p v-if="truncated" class="m-0 mt-2 text-[10px] text-[var(--color-dim)]">
             {{ t("chat.usage.truncated") }}
           </p>

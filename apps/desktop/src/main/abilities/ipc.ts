@@ -1,4 +1,4 @@
-import { ipcMain } from "electron";
+import { ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 
 import { registerFeatureProbe } from "../feature-catalog";
 import { getCuaService, shutdownCuaService } from "./cua";
@@ -13,7 +13,7 @@ import { shutdownVoiceService, getVoiceService } from "./voice";
  *   这里只提供 status probe 供未来 UI 开关使用；
  * - 同步把四件套 probe 接线到功能目录（feature:list 据此亮灯）。
  */
-export function registerSystemAbilitiesIpc(): void {
+export function registerSystemAbilitiesIpc(mainContents: () => WebContents | undefined): void {
   const voice = getVoiceService();
   const tts = getTtsService();
   const ocr = getOcrService();
@@ -25,9 +25,26 @@ export function registerSystemAbilitiesIpc(): void {
   registerFeatureProbe("cua", async () => (await cua.status()).supported);
 
   ipcMain.handle("voice:probe", () => voice.probe());
-  // sender 透传：partial 实时字幕通过 voice:partial 推回发起录音的窗口
-  ipcMain.handle("voice:start", (event, locale?: string) => voice.start(event.sender, locale));
-  ipcMain.handle("voice:stop", () => voice.stop());
+  // 内置浏览器标签和网页 iframe 不参与听写，系统设置也只允许固定的隐私面板。
+  function owner(event: IpcMainInvokeEvent) {
+    if (event.sender !== mainContents() || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Voice input requires the main window");
+    }
+    return event.sender;
+  }
+  ipcMain.handle("voice:start", (event, locale?: string, workspaceName?: string) =>
+    voice.start(owner(event), locale, workspaceName));
+  ipcMain.handle("voice:stop", (event) => voice.stop(owner(event)));
+  ipcMain.handle("voice:cancel", (event) => voice.cancel(owner(event)));
+  ipcMain.handle("voice:settings", async (event, permission: "speech" | "microphone") => {
+    owner(event);
+    if (process.platform === "darwin") {
+      const panel = permission === "speech" ? "Privacy_SpeechRecognition" : "Privacy_Microphone";
+      await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?" + panel);
+    } else if (process.platform === "win32") {
+      await shell.openExternal("ms-settings:privacy-microphone");
+    }
+  });
 
   ipcMain.handle("tts:probe", () => tts.probe());
   ipcMain.handle("tts:speak", (event, text: string, options?: { voice?: string; rate?: number }) =>

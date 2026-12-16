@@ -211,6 +211,10 @@ const dict: Record<string, { "zh-CN": string; "en-US": string }> = {
     "zh-CN": "开发模式不支持在线更新",
     "en-US": "Online updates are not supported in dev mode",
   },
+  "update.configMissing": {
+    "zh-CN": "当前版本缺少更新配置（app-update.yml），无法在线更新，请使用正式打包版本",
+    "en-US": "This build is missing the update config (app-update.yml), so online updates are unavailable. Use a packaged release build.",
+  },
   "update.downloadFailed": {
     "zh-CN": "下载更新失败",
     "en-US": "Failed to download the update",

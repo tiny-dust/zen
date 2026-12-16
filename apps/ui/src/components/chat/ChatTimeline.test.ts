@@ -62,18 +62,6 @@ function mountTimeline() {
 }
 
 describe("ChatTimeline 思考占位", () => {
-  it("新会话发起失败时展示真实失败原因，避免欢迎页遮住提示", () => {
-    chatState.messages.value = [];
-    chatState.isRunning = false;
-    chatState.isPreparing = false;
-    chatState.lastError.value = "暂时无法连接模型";
-    const wrapper = mountTimeline();
-    expect(wrapper.get('[role="alert"]').text()).toBe("暂时无法连接模型");
-    expect(wrapper.find(".chat-welcome").exists()).toBe(false);
-    chatState.lastError.value = "";
-    wrapper.unmount();
-  });
-
   it("运行中且助手尚未开口：立刻显示思考占位", () => {
     chatState.messages.value = [userMsg("u1")];
     chatState.isRunning = true;

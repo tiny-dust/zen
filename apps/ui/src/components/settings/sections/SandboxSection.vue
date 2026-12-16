@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import SectionHeader from "@/components/settings/sections/SectionHeader.vue";
-import { IconBox, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -46,13 +45,13 @@ async function rebuild() {
 
 <template>
   <section id="set-agent-sandbox" class="flex flex-col gap-2.5 scroll-mt-2">
-    <SectionHeader :icon="IconBox" :title="t('settings.agent.sandboxTitle')" />
+    <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.agent.sandboxTitle") }}</h3>
     <p class="m-0 text-[12px] text-[var(--color-mut)]">
       {{ t("settings.agent.sandboxDescPrefix") }}<code
-        class="rounded bg-[var(--color-chip-bg)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[12px]"
+        class="rounded bg-[var(--color-chip-bg)] px-1 py-0.5 font-[family-name:var(--font-mono)] text-[11px]"
       >{{ sandboxDir || '~/.zen/sandbox' }}</code>{{ t("settings.agent.sandboxDescSuffix") }}
     </p>
-    <div class="grid gap-3 @[430px]/settings:grid-cols-2">
+    <div class="flex gap-2">
       <Button
         v-for="item in [
           { id: 'direct' as SandboxMode, labelKey: 'settings.agent.sandboxDirectLabel', descKey: 'settings.agent.sandboxDirectDesc' },
@@ -60,7 +59,7 @@ async function rebuild() {
         ]"
         :key="item.id"
         variant="ghost"
-        class="h-auto flex min-w-0 flex-col items-start justify-start whitespace-normal rounded-xl border p-4 text-left font-normal transition-colors"
+        class="h-auto flex flex-col flex-1 whitespace-normal rounded-xl border p-3 text-left font-normal transition-colors"
         :class="
           settings.sandboxMode === item.id
             ? 'border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
@@ -69,8 +68,8 @@ async function rebuild() {
         :aria-pressed="settings.sandboxMode === item.id"
         @click="pickSandbox(item.id)"
       >
-        <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t(item.labelKey) }}</span>
-        <p class="m-0 mt-1 text-[12px] text-[var(--color-mut)]">{{ t(item.descKey) }}</p>
+        <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t(item.labelKey) }}</span>
+        <p class="m-0 mt-1 text-[11px] text-[var(--color-mut)]">{{ t(item.descKey) }}</p>
       </Button>
     </div>
     <div
@@ -84,14 +83,14 @@ async function rebuild() {
         <RefreshCw :size="13" data-icon="inline-start" />{{ t("settings.agent.rebuildSandbox") }}
       </Button>
     </div>
-    <p v-if="rebuildMessage" class="m-0 text-[12px] text-[var(--color-mut)]">
+    <p v-if="rebuildMessage" class="m-0 text-[11px] text-[var(--color-mut)]">
       {{ rebuildMessage }}
     </p>
-    <p v-if="chatStore.appInfo" class="m-0 text-[12px] text-[var(--color-dim)]">
+    <p v-if="chatStore.appInfo" class="m-0 text-[11px] text-[var(--color-dim)]">
       {{ t("settings.agent.sandboxTip") }}
     </p>
     <!-- 如实说明能力边界：目录副本不是 OS 级隔离 -->
-    <p class="m-0 text-[12px] leading-relaxed text-[var(--color-dim)]">
+    <p class="m-0 text-[11px] leading-relaxed text-[var(--color-dim)]">
       {{ t("settings.agent.sandboxLimits") }}
     </p>
   </section>

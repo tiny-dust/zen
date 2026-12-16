@@ -32,8 +32,14 @@ describe("session environment card", () => {
   it("opens the trace beside the chat and supports the embedded card", async () => {
     const wrapper = render();
     await wrapper.setProps({ embedded: true });
-    await wrapper.get('[data-environment-section="trace"] button').trigger("click");
+    await wrapper.get('[data-environment-section="trace"]').trigger("click");
     expect(useRightPanelStore().activeTab?.kind).toBe("trace");
+    wrapper.unmount();
+  });
+  it("pins the footer outside the scroll body", () => {
+    const wrapper = render();
+    expect(wrapper.find(".rail-scroll [data-environment-section='actions']").exists()).toBe(false);
+    expect(wrapper.find(".docked-rail > [data-environment-section='actions']").exists()).toBe(true);
     wrapper.unmount();
   });
 });

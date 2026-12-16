@@ -36,6 +36,22 @@ interface Control {
   queue: Promise<unknown>;
 }
 
+function nextPointer(previous: CuaAppState | null, next: CuaAppState, input?: CuaAppAction) {
+  const window = next.window;
+  if (!window || previous?.window?.id !== window.id || previous.app?.pid !== next.app?.pid) return;
+  let point = previous.pointer;
+  if (input?.elementId !== undefined) {
+    const box = previous.elements?.find(node => node.id === input.elementId)?.bounds;
+    const origin = previous.window.bounds;
+    point = box ? { x: box.x - origin.x + box.width / 2, y: box.y - origin.y + box.height / 2 } : undefined;
+  } else if (input && ["click", "move", "scroll", "drag"].includes(input.type)) {
+    const x = input.type === "drag" ? input.toX : input.x;
+    const y = input.type === "drag" ? input.toY : input.y;
+    point = x != null && y != null ? { x, y } : undefined;
+  }
+  if (point && point.x >= 0 && point.y >= 0 && point.x < window.bounds.width && point.y < window.bounds.height) return point;
+}
+
 /** Main-process ownership, cancellation and ordering; no native handles cross IPC. */
 export class ComputerUseController {
   private enabled = false;
@@ -53,6 +69,13 @@ export class ComputerUseController {
   state(): ComputerUseState {
     return { enabled: this.enabled, sessions: [...this.controls].flatMap(control => control.state ? [structuredClone(control.state)] : []),
       ...(this.lastError ? { lastError: this.lastError } : {}) };
+  }
+  // Only an active lease may request its last thumbnail. Never broadcast window pixels.
+  previewState(id: string, previewId: string): CuaAppState | null {
+    for (const control of this.controls) {
+      if (control.active && control.id === id && control.state?.previewId === previewId) return control.snapshot;
+    }
+    return null;
   }
   subscribe(listener: (state: ComputerUseState) => void): () => void {
     this.listeners.add(listener);
@@ -98,7 +121,7 @@ export class ComputerUseController {
       stopped: false, requested: false, appId: "", snapshot: null, state: null, queue: Promise.resolve() };
     const error = (): string | null => !this.enabled ? "Computer Use 已关闭" : control.stopped
       ? "用户已停止本轮桌面控制，请等待新的用户指令" : !control.active ? "该会话的桌面控制已结束" : null;
-    const execute = (phase: "observing" | "acting", action: string, operation: (signal: AbortSignal) => Promise<CuaAppState>, exclusive = false): Promise<CuaAppState> => {
+    const execute = (phase: "observing" | "acting", action: string, operation: (signal: AbortSignal) => Promise<CuaAppState>, exclusive = false, input?: CuaAppAction): Promise<CuaAppState> => {
       const generation = control.id;
       const task = async (): Promise<CuaAppState> => {
         if (control.id !== generation) return { ok: false, error: "旧轮次的桌面操作已失效" };
@@ -124,6 +147,13 @@ export class ComputerUseController {
           }
           if (next.ok && this.options.capture) next = await Promise.race([this.options.capture(next, signal), interrupted]);
           if (signal.aborted || control.id !== generation || error()) return { ok: false, error: error() ?? "桌面操作已停止" };
+          const pointer = next.ok ? nextPointer(control.snapshot, next, input) : undefined;
+          if (control.state) {
+            const bounds = next.window?.bounds;
+            control.state.pointer = pointer && bounds ? { ...pointer, width: bounds.width, height: bounds.height } : undefined;
+            control.state.previewId = next.ok && next.path ? randomUUID() : undefined;
+          }
+          if (pointer) next.pointer = pointer;
           control.snapshot = next.ok ? next : null;
           if (next.app && control.state) control.state.app = next.app;
           if (!next.ok) this.lastError = next.error ?? "无法验证桌面操作结果";
@@ -132,6 +162,7 @@ export class ComputerUseController {
         } catch (cause) {
           if (control.id !== generation) return { ok: false, error: "旧轮次的桌面操作已失效" };
           control.snapshot = null;
+          if (control.state) { delete control.state.pointer; delete control.state.previewId; }
           if (control.abort.signal.aborted) return { ok: false, error: error() ?? "桌面操作已停止" };
           this.lastError = abort.signal.aborted ? "桌面操作超时，本轮控制已停止" : cause instanceof Error ? cause.message : "桌面操作失败";
           if (abort.signal.aborted && control.active) void this.stop(control.id);
@@ -204,7 +235,7 @@ export class ComputerUseController {
         if (!control.appId || !control.snapshot?.snapshotId) return { ok: false, error: "请先观察目标应用再操作" };
         if (action.snapshotId !== control.snapshot.snapshotId) return { ok: false, error: "界面快照已过期，请重新观察目标应用" };
         return this.options.backend.act(control.appId, action, signal);
-      }, true),
+      }, true, action),
       stop: () => this.stop(control.id, false),
       current: () => control.snapshot,
     };

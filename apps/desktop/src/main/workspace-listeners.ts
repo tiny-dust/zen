@@ -16,6 +16,8 @@ type Command = (name: string, args: readonly string[]) => Promise<{ stdout: stri
 interface ListenerOptions {
   platform?: NodeJS.Platform;
   exec?: Command;
+  /** A parent repository may launch a child app. Admit the exact cwd, never the whole checkout. */
+  repositoryRoots?: ReadonlySet<string>;
   linuxCwd?: (pid: number) => Promise<string>;
   linuxArgv?: (pid: number) => Promise<string[]>;
 }
@@ -89,7 +91,7 @@ function inProjects(path: string, projects: readonly string[], paths: typeof pos
   });
 }
 
-async function macListeners(listeners: Map<number, number[]>, projects: readonly string[], command: Command) {
+async function macListeners(listeners: Map<number, number[]>, includeCwd: (cwd: string) => boolean, command: Command) {
   // lsof reports cwd in one batch, including spaces. Only inspect argv of in-scope listeners.
   const { stdout } = await command("lsof", ["-a", "-p", [...listeners.keys()].join(","), "-d", "cwd", "-Fpcn"]);
   const dirs = new Map<number, string>();
@@ -98,7 +100,7 @@ async function macListeners(listeners: Map<number, number[]>, projects: readonly
   for (const line of stdout.split("\n")) {
     if (line.startsWith("p")) pid = Number(line.slice(1));
     if (line.startsWith("c") && line.length > 1) commands.set(pid, [line.slice(1)]);
-    if (line.startsWith("n") && listeners.has(pid) && inProjects(line.slice(1), projects, posix)) dirs.set(pid, line.slice(1));
+    if (line.startsWith("n") && listeners.has(pid) && includeCwd(line.slice(1))) dirs.set(pid, line.slice(1));
   }
   if (!dirs.size) return [];
   // If ps is restricted, keep only the executable name observed alongside the actual cwd.
@@ -181,12 +183,13 @@ export async function listWorkspaceListeners(projectPaths: readonly string[], op
     }
     for (const ports of listeners.values()) ports.sort((a, b) => a - b);
     if (!listeners.size) return [];
-    if (platform === "darwin") return await macListeners(listeners, projects, command);
+    const includeCwd = (cwd: string) => options.repositoryRoots?.has(cwd) || inProjects(cwd, projects, posix);
+    if (platform === "darwin") return await macListeners(listeners, includeCwd, command);
     const rows: WorkspaceListener[] = [];
     for (const [pid, ports] of listeners) {
       try {
         const cwd = await (options.linuxCwd?.(pid) ?? readlink(`/proc/${pid}/cwd`));
-        if (!inProjects(cwd, projects, posix)) continue;
+        if (!includeCwd(cwd)) continue;
         const argv = await (options.linuxArgv ?? linuxArgv)(pid);
         if (argv.length) rows.push({ pid, ports, cwd, argv });
       } catch { /* Individual /proc entries disappear or are private to another user. */ }

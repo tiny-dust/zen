@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { BrowserWindow, shell } from "electron";
 
 import type {
@@ -52,17 +53,30 @@ export interface BrowserDebugInfo {
  * 产品内浏览器对外门面：页面导航与生命周期编排。
  * 实现按子域分层继承：browser-view（WebContentsView/状态）→ browser-cdp（CDP）→ browser-content（内容与动作）
  * → browser-pip（画中画悬浮窗）→ browser-autofill（密码填充）。
- * 每个工作区（scope）一个实例，由 BrowserServiceRegistry 多路复用（见文件底部）。
+ * 每个标签一个实例，由 BrowserServiceRegistry 多路复用（见文件底部）。
  */
 export class BrowserService extends BrowserAutofillApi implements BrowserAgentBridge {
-  /** 本服务归属的工作区 scope（workspaceId；公共区为 "common"），与渲染层浏览器分桶 key 一致 */
-  readonly scope: string;
   /** 注册表当前活动工作区（诊断 activeScope 用）；单实例自用时回落自身 scope */
   private activeScopeProvider: (() => string) | null = null;
 
-  constructor(scope: string) {
-    super();
-    this.scope = scope;
+  readonly tabId = randomUUID();
+
+  constructor(
+    scope: string,
+    private readonly openInNewTab?: (url: string) => void,
+    private readonly isCurrentTab?: () => boolean,
+  ) {
+    super(scope);
+    // 工作区内共享登录态，工作区间隔离站点数据。分区名不包含原始目录或路径分隔符。
+    this.sessionPartition = `persist:vela-browser-${createHash("sha256").update(scope).digest("hex")}`;
+  }
+
+  protected override canUsePasswords(): boolean {
+    return this.isCurrentTab?.() ?? true;
+  }
+
+  tabSummary() {
+    return { id: this.tabId, title: this.state.title, url: this.state.url };
   }
 
   /** 由注册表注入：状态里的 activeScope 要报「注册表真正在用的工作区」，不是本服务自己的 */
@@ -168,7 +182,8 @@ export class BrowserService extends BrowserAutofillApi implements BrowserAgentBr
   }
 
   protected override openLinkInView(url: string): void {
-    void this.open(url);
+    if (this.openInNewTab) this.openInNewTab(url);
+    else void this.open(url);
   }
 
   protected override onViewUnavailable(wc: Electron.WebContents, error: Error): void {
@@ -339,7 +354,7 @@ function normalizeScope(key: unknown): string {
 
 /**
  * 浏览器服务按工作区（workspaceId）多路复用，修复多会话串台：
- * - 每个工作区独立的 WebContentsView 与页面状态；切走的工作区视图隐藏、页面后台保留，
+ * - 每个工作区有独立的标签组，每个标签独立持有 WebContentsView 与页面状态；切走的工作区视图隐藏、页面后台保留，
  *   切回由面板 bounds 推送重新点亮，不再互相覆盖；
  * - 仅当前（active）工作区的服务接收渲染层 bounds 推送；IPC 由 preload 附带 scope 路由；
  * - status / element-picked 事件只转发当前工作区的服务——其它工作区（后台 agent 等）
@@ -347,9 +362,14 @@ function normalizeScope(key: unknown): string {
  * - UA / 缩放 / 画中画几何是全局设置（~/.zen/config.json），对所有服务统一应用。
  */
 export class BrowserServiceRegistry {
-  private services = new Map<string, BrowserService>();
+  private workspaces = new Map<string, { active: BrowserService; tabs: BrowserService[] }>();
+
+  private *services() {
+    for (const workspace of this.workspaces.values()) yield* workspace.tabs;
+  }
   private activeKey = DEFAULT_BROWSER_SCOPE;
   private settings: BrowserSettings | null = null;
+  private resolveSettings = (_scope: string, settings: BrowserSettings) => settings;
   private statusSink: ((status: BrowserStatus) => void) | null = null;
   private pickSink: ((ref: BrowserElementRef) => void) | null = null;
   /** 元素源码解析器（ipc.ts 注入）：拾取后按 sourceHints 定位工作区源码文件 */
@@ -375,12 +395,13 @@ export class BrowserServiceRegistry {
 
   /**
    * 切换当前工作区：旧工作区视图立即隐藏（画中画悬浮除外），页面后台保留。
-   * 返回「切换前」的活动 scope，调用方可据此记录 scope 绑定（不采 token，只记 key）。
+   * 返回目标工作区上次使用的标签，未打开过的工作区从空白页开始。
    */
   bindScope(key: string): BrowserService {
     const next = normalizeScope(key);
     if (next !== this.activeKey) {
-      const prev = this.services.get(this.activeKey);
+      const prev = this.workspaces.get(this.activeKey)?.active;
+      prev?.cancelPendingPick();
       if (prev && !prev.isPipFloating()) {
         prev.setVisible(false);
       }
@@ -389,45 +410,87 @@ export class BrowserServiceRegistry {
     return this.forScope(next);
   }
 
-  /** 取指定工作区的服务（无则创建；key 缺省回落当前工作区） */
+  /** 取指定工作区的活动标签（无则创建；key 缺省回落公共区） */
   forScope(key?: unknown): BrowserService {
     const scope = normalizeScope(key);
-    let service = this.services.get(scope);
-    if (!service) {
-      service = new BrowserService(scope);
-      // 诊断字段 activeScope 跟着注册表走（恢复/切换后不会停在旧值）
-      service.setActiveScopeProvider(() => this.activeKey);
-      if (this.settings) {
-        service.applyBrowserSettings(this.settings);
-      }
-      // 事件门控：仅当前工作区的服务向渲染层转发，避免后台导航串台
-      service.onStatus((status) => {
-        if (scope === this.activeKey) {
-          this.statusSink?.(status);
-        }
-      });
-      service.onElementPicked((ref) => {
-        if (scope !== this.activeKey) {
-          return;
-        }
-        const resolver = this.elementSourceResolver;
-        if (!resolver || !ref.sourceHints?.length) {
-          this.pickSink?.(ref);
-          return;
-        }
-        // 源码解析不阻塞拾取事件太久：成功拿到非 null 结果再广播增强后的 ref，
-        // 失败/超时回退直接广播原 ref（route/domPath/sourceHints 仍保留）
-        void withTimeout(resolver(scope, ref), 4000, "元素源码解析")
-          .then((resolved) => {
-            this.pickSink?.(resolved ?? ref);
-          })
-          .catch(() => {
-            this.pickSink?.(ref);
-          });
-      });
-      this.services.set(scope, service);
+    return this.workspaces.get(scope)?.active ?? this.createTab(scope);
+  }
+
+  /** 原生拾取先广播，批注浮层走 IPC 返回。耗时的源码定位在两条路径中均异步回填。 */
+  resolvePick(scope: string, ref: BrowserElementRef, broadcast = false): BrowserElementRef {
+    const pickId = randomUUID();
+    const picked = { ...ref, pickId };
+    if (broadcast) this.pickSink?.(picked);
+    const resolver = this.elementSourceResolver;
+    if (resolver && ref.sourceHints?.length) {
+      void withTimeout(resolver(scope, ref), 4000, "元素源码解析")
+        .catch(() => null)
+        .then((resolved) => {
+          if (resolved?.sourceFiles?.length && scope === this.activeKey) {
+            this.pickSink?.({ ...resolved, pickId });
+          }
+        });
     }
+    return picked;
+  }
+
+  private createTab(scope: string): BrowserService {
+    const isActive = (): boolean => scope === this.activeKey && this.workspaces.get(scope)?.active === service;
+    const service = new BrowserService(scope, (url) => {
+      // 仅浏览器视图已验证的前台 HTTP(S) 链接。后台页面不能抢占当前工作区。
+      if (isActive()) void this.newTab(scope).open(url);
+    }, isActive);
+    service.setActiveScopeProvider(() => this.activeKey);
+    if (this.settings) service.applyBrowserSettings(this.resolveSettings(service.scope, this.settings));
+    service.onStatus(() => {
+      if (scope === this.activeKey && this.workspaces.get(scope)?.tabs.includes(service)) {
+        // 后台标签的标题也会更新，但地址栏、可见性和导航状态始终来自活动标签。
+        this.statusSink?.(this.statusFor(scope));
+      }
+    });
+    service.onElementPicked((ref) => {
+      if (!isActive()) return;
+      // 先展示标注，避免源码检索耗时数秒，或者在连续选择时打乱顺序。
+      this.resolvePick(scope, ref, true);
+    });
+    const workspace = this.workspaces.get(scope);
+    if (workspace) workspace.tabs.push(service);
+    else this.workspaces.set(scope, { active: service, tabs: [service] });
     return service;
+  }
+
+  newTab(key: string): BrowserService {
+    const scope = normalizeScope(key);
+    const tab = this.createTab(scope);
+    return this.selectTab(scope, tab.tabId);
+  }
+
+  selectTab(key: string, id: string): BrowserService {
+    const scope = normalizeScope(key);
+    const previous = this.forScope(scope);
+    const workspace = this.workspaces.get(scope)!;
+    const next = workspace.tabs.find((tab) => tab.tabId === id);
+    if (!next || next === previous) return previous;
+    previous.cancelPendingPick();
+    workspace.active = next;
+    if (!previous.isPipFloating()) previous.setVisible(false);
+    if (scope === this.activeKey) this.statusSink?.(this.statusFor(scope));
+    return next;
+  }
+
+  closeTab(key: string, id: string): BrowserService {
+    const scope = normalizeScope(key);
+    const current = this.forScope(scope);
+    const workspace = this.workspaces.get(scope)!;
+    const index = workspace.tabs.findIndex((tab) => tab.tabId === id);
+    if (index < 0) return current;
+    const closed = workspace.tabs.splice(index, 1)[0]!;
+    if (closed === current) {
+      workspace.active = workspace.tabs[index] ?? workspace.tabs[index - 1] ?? this.createTab(scope);
+    }
+    closed.dispose();
+    if (scope === this.activeKey) this.statusSink?.(this.statusFor(scope));
+    return workspace.active;
   }
 
   /** 当前工作区的服务（getBrowserService 的语义：用户正在看的浏览器） */
@@ -446,7 +509,12 @@ export class BrowserServiceRegistry {
    */
   statusFor(key?: unknown): BrowserStatus {
     const scope = normalizeScope(key);
-    const status = this.forScope(scope).getStatus();
+    const active = this.forScope(scope);
+    const status = {
+      ...active.getStatus(),
+      activeTabId: active.tabId,
+      tabs: this.workspaces.get(scope)!.tabs.map((tab) => tab.tabSummary()),
+    };
     if (scope !== this.activeKey && status.pageAlive) {
       return { ...status, attached: false, hiddenReason: "other-workspace" };
     }
@@ -454,10 +522,11 @@ export class BrowserServiceRegistry {
   }
 
   /** 全局浏览器设置应用到全部服务；新建服务时沿用缓存 */
-  applySettings(settings: BrowserSettings): void {
+  applySettings(settings: BrowserSettings, resolve = this.resolveSettings): void {
+    this.resolveSettings = resolve;
     this.settings = { ...settings };
-    for (const service of this.services.values()) {
-      service.applyBrowserSettings(this.settings);
+    for (const service of this.services()) {
+      service.applyBrowserSettings(this.resolveSettings(service.scope, this.settings));
     }
   }
 
@@ -466,7 +535,7 @@ export class BrowserServiceRegistry {
     if (!win) {
       return null;
     }
-    for (const service of this.services.values()) {
+    for (const service of this.services()) {
       if (service.ownsPipWindow(win)) {
         return service;
       }
@@ -474,27 +543,22 @@ export class BrowserServiceRegistry {
     return null;
   }
 
-  /** 丢弃并销毁指定工作区的服务（browser:stop）；key 缺省指当前工作区 */
+  /** 丢弃并销毁指定工作区全部标签（browser:stop）；key 缺省指公共区 */
   dropScope(key?: unknown): void {
     const scope = normalizeScope(key);
-    const service = this.services.get(scope);
-    if (service) {
-      service.dispose();
-      this.services.delete(scope);
-    }
+    const workspace = this.workspaces.get(scope);
+    this.workspaces.delete(scope);
+    for (const tab of workspace?.tabs ?? []) tab.dispose();
   }
 
   forEach(cb: (service: BrowserService) => void): void {
-    for (const service of this.services.values()) {
+    for (const service of this.services()) {
       cb(service);
     }
   }
 
   disposeAll(): void {
-    for (const service of this.services.values()) {
-      service.dispose();
-    }
-    this.services.clear();
+    for (const scope of this.workspaces.keys()) this.dropScope(scope);
     this.activeKey = DEFAULT_BROWSER_SCOPE;
   }
 
@@ -503,7 +567,7 @@ export class BrowserServiceRegistry {
    * 与 disposeAll 的区别：这里不销毁 WebContents，新界面 attach 回来后同一页面继续显示。
    */
   releaseUiBindings(): void {
-    for (const service of this.services.values()) {
+    for (const service of this.services()) {
       if (!service.isPipFloating()) {
         service.releaseUiBinding();
       }

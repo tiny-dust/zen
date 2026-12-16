@@ -138,11 +138,11 @@ async function saveSize(id: string) {
       <h3 class="settings-section-title">{{ t("settings.pet.source") }}</h3>
       <Card size="sm" class="settings-card">
         <CardContent class="flex flex-col gap-4 p-4">
-          <div class="flex flex-wrap items-center gap-4">
+          <div class="flex items-center gap-4">
             <div class="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-np-btn-bg)]">
               <img v-if="source" :src="source" :alt="t('settings.pet.source')" class="max-h-full max-w-full object-contain">
             </div>
-            <div class="flex min-w-0 flex-[1_1_200px] flex-col items-start gap-2">
+            <div class="flex flex-col items-start gap-2">
               <FileInput id="pet-image" ref="fileInput" class="hidden" accept="image/png,image/jpeg,image/webp" :disabled="busy" :aria-label="t('settings.pet.choose')" @change="onFileChange" />
               <Button variant="outline" :disabled="busy" @click="fileInput?.open()">{{ t("settings.pet.choose") }}</Button>
               <p class="m-0 text-xs text-[var(--color-mut)]">{{ t("settings.pet.imageHint") }}</p>

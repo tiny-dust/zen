@@ -24,3 +24,13 @@ it("saves explicit policy, dependency and health configuration", async () => {
   expect(wrapper.emitted("save")?.[0]?.[0]).toMatchObject({ repositoryPath: "/workspace/auth", dependencies: ["db"], sourcePolicy: "codegen", trusted: true, health: { type: "tcp", port: 3000, timeoutMs: 1000 } });
   wrapper.unmount();
 });
+
+it("keeps the cold-start default when saving a recipe without an explicit timeout", async () => {
+  const wrapper = mount(ServiceDefinitionForm, { props: {
+    workspaceId: "workspace", workspaceRoot: "/workspace", repositories: [], definitions: [], pending: false,
+    definition: { id: "api", workspaceId: "workspace", workspaceRoot: "/workspace", repositoryPath: "/workspace/api", name: "API", command: "mvn spring-boot:run", ports: [8080], dependencies: [], sourcePolicy: "runtime", trusted: true, health: { type: "tcp", port: 8080 } },
+  } });
+  await wrapper.get("form").trigger("submit");
+  expect(wrapper.emitted("save")?.[0]?.[0]).toMatchObject({ health: { timeoutMs: 60000 } });
+  wrapper.unmount();
+});

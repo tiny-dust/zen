@@ -21,7 +21,7 @@ export async function openAppLink(url: string): Promise<void> {
   }
   if (isOpenInAppBrowser(value)) {
     const browser = useBrowserStore();
-    await browser.openUrl(value.startsWith("//") ? `https:${value}` : value);
+    await browser.openLink(value.startsWith("//") ? `https:${value}` : value);
     return;
   }
   await window.vela?.app.openExternal(value);

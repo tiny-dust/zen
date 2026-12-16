@@ -292,12 +292,22 @@ export const useTerminalStore = defineStore("terminal", () => {
     }
   }
 
-  /** 创建串行锁：防止 ensure / Plus / split 并发各建一个终端 */
-  let startChain: Promise<void> = Promise.resolve();
+  /** 队列只串行化同一个工作区的创建。切走之后，旧请求不得在新目录执行。 */
+  function requestScope() {
+    const chat = useChatStore();
+    return JSON.stringify([workspaceBuckets.activeKey, chat.sessionId, executionScope(chat.sessionWorkspaceId).key]);
+  }
+  const starts = new Map<string, Promise<void>>();
 
   function start(cwd?: string, cols = 80, rows = 24): Promise<void> {
-    const run = startChain.then(() => doStart(cwd, cols, rows));
-    startChain = run.catch(() => undefined);
+    const origin = requestScope();
+    const previous = starts.get(origin) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => {
+      if (requestScope() === origin) return doStart(cwd, cols, rows);
+    }).finally(() => {
+      if (starts.get(origin) === run) starts.delete(origin);
+    });
+    starts.set(origin, run);
     return run;
   }
 
@@ -312,10 +322,11 @@ export const useTerminalStore = defineStore("terminal", () => {
     if (scope.blocked) { error.value = scope.error; return; }
     // Keep start safe even when its caller runs before the App scope watcher.
     if (typeof window.vela.session?.root === "function") workspaceBuckets.switchTo(scope.key);
+    const origin = requestScope();
     error.value = "";
     await loadShell();
     await loadFont();
-    if (executionScope(workspaceId).key !== scope.key || chat.sessionId !== scope.sessionId || chat.sessionWorkspaceId !== workspaceId) return;
+    if (requestScope() !== origin) return;
     const result = await window.vela.terminal.create({
       cwd: cwd || scope.root,
       cols,
@@ -323,10 +334,11 @@ export const useTerminalStore = defineStore("terminal", () => {
       ownerSessionId: scope.sessionId || undefined,
     });
     if (!result.ok || !result.session) {
+      if (requestScope() !== origin) return;
       error.value = result.error || i18n.global.t("app.terminal.startFailed");
       return;
     }
-    if (executionScope(workspaceId).key !== scope.key || chat.sessionId !== scope.sessionId || chat.sessionWorkspaceId !== workspaceId) {
+    if (requestScope() !== origin) {
       // A terminal created for a stale directory must never attach to the new scope.
       await window.vela.terminal.kill(result.session.id);
       return;
@@ -355,9 +367,11 @@ export const useTerminalStore = defineStore("terminal", () => {
     if (splitMode.value === direction && paneIds.value.length >= 2) {
       return;
     }
+    const origin = requestScope();
     let baseId = activeId.value || sessions.value[0]?.id;
     if (!baseId) {
       await start();
+      if (requestScope() !== origin) return;
       baseId = activeId.value;
       if (!baseId) {
         return;
@@ -365,7 +379,7 @@ export const useTerminalStore = defineStore("terminal", () => {
     }
     await start();
     const created = activeId.value;
-    if (!created) {
+    if (requestScope() !== origin || !created || created === baseId) {
       return;
     }
     splitMode.value = direction;
@@ -424,20 +438,20 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   async function restart(cwd?: string) {
+    const origin = requestScope();
     const id = activeId.value;
     if (id && window.vela?.terminal) {
       await window.vela.terminal.kill(id);
-      sessions.value = sessions.value.filter((item) => item.id !== id);
+      pruneTerminalFromBucket(liveState, id);
       buffers.delete(id);
-      removeFromPanes(id);
       // kill 不触发 onExit 事件：手动从其它工作区桶里摘除
       pruneTerminalEverywhere(id);
     }
-    await start(cwd);
+    if (origin === requestScope()) await start(cwd);
   }
 
   async function close(id: string) {
-    if (!window.vela?.terminal || !id) {
+    if (!window.vela?.terminal || !id || !sessions.value.some(item => item.id === id)) {
       return;
     }
     // 先移除界面再杀进程：主进程忙于跑 Agent 时，kill 的 IPC 可能迟迟不回，
@@ -463,24 +477,19 @@ export const useTerminalStore = defineStore("terminal", () => {
   }
 
   /** 展开底部面板时：保证至少有一个终端；并发去重，已有会话则不新建（避免新开冒出两个） */
-  let ensureInFlight: Promise<void> | null = null;
+  const ensureInFlight = new Map<string, Promise<void>>();
   function ensureForWorkspace(): Promise<void> {
-    // 标题栏/快捷键打开面板与 TerminalPanel 挂载会同时走到这里
-    if (ensureInFlight) {
-      return ensureInFlight;
-    }
-    ensureInFlight = doEnsureForWorkspace().finally(() => {
-      ensureInFlight = null;
-    });
-    return ensureInFlight;
+    const origin = requestScope();
+    const pending = ensureInFlight.get(origin);
+    if (pending) return pending;
+    const run = doEnsureForWorkspace(origin).finally(() => ensureInFlight.delete(origin));
+    ensureInFlight.set(origin, run);
+    return run;
   }
 
-  async function doEnsureForWorkspace() {
-    // 等进行中的 start 落地后再判断，避免与 Plus/ensure 并发双建
-    await startChain.catch(() => undefined);
-    if (sessions.value.length) {
-      return;
-    }
+  async function doEnsureForWorkspace(origin: string) {
+    await starts.get(origin)?.catch(() => undefined);
+    if (requestScope() !== origin || sessions.value.length) return;
     await start();
   }
 

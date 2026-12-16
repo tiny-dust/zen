@@ -1,10 +1,11 @@
 import { EventEmitter, once } from "node:events";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { WorkspaceCoordinator } from "./workspace-control";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm, writeFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { observeExistingManagedService, managedServicePortAvailable, probeManagedService, spawnManagedService, terminateManagedService, verifyManagedServicePortOwnership } from "./managed-services-process";
+import { observeExistingManagedService, managedServicePortAvailable, managedServiceRepositoryVersion, probeManagedService, spawnManagedService, terminateManagedService, verifyManagedServicePortOwnership } from "./managed-services-process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManagedServiceDefinition } from "@vela/shared";
 import { ManagedServicesManager, type ManagedServicesDependencies, type ManagedServiceProcess } from "./managed-services";
@@ -28,6 +29,81 @@ async function setup(overrides: Partial<ManagedServicesDependencies> = {}) {
   });
   return { manager, root, definition, starts: () => starts, stops: () => stops };
 }
+
+describe("interactive workspace launches", () => {
+  it("accepts input during a pending health check, credits time spent selecting and rejects stale generations", async () => {
+    const write = vi.fn();
+    const resize = vi.fn();
+    const output = new EventEmitter();
+    let answered = false;
+    const spawn = vi.fn(async () => Object.assign(new EventEmitter(), { pid: 71234, output, write, resize }));
+    const { manager, definition } = await setup({ spawn, async probe() { return answered; } });
+    await manager.save({ ...definition("menu"), ports: [8901], health: { type: "tcp", port: 8901, timeoutMs: 180, intervalMs: 15 } });
+    const owner = "workspace:workspace";
+    const start = manager.acquire({ definitionId: "menu", consumerId: owner }, "workspace");
+    await vi.waitFor(() => expect(output.listenerCount("data")).toBe(1), { interval: 5 });
+    expect(spawn).toHaveBeenCalledWith(expect.anything(), expect.any(String), true);
+    output.emit("data", "\x1b[?25l│\r\n◆  选择项目（空格选择，回车确认）\r\n");
+    await new Promise(resolve => setTimeout(resolve, 230));
+    const list = await manager.list({ workspaceId: "workspace" });
+    if (!list.ok) throw new Error(list.error);
+    const item = list.value[0]!;
+    expect(item).toMatchObject({ status: "starting", terminal: "waiting" });
+    const scope = { instanceId: item.id, workspaceId: "workspace" };
+    const key = { ...scope, type: "input" as const, data: " " };
+    expect(manager.terminal({ ...scope, type: "resize", cols: 0, rows: 20 }).ok).toBe(false);
+    expect(manager.terminal({ ...scope, type: "resize", cols: 80, rows: 20 }).ok).toBe(true);
+    expect(resize).toHaveBeenCalledExactlyOnceWith(80, 20);
+    expect(manager.terminal({ ...key, workspaceId: "foreign" }).ok).toBe(false);
+    for (const data of ["\x1b[B", " ", "\r"]) expect(manager.terminal({ ...key, data }).ok).toBe(true);
+    expect(write.mock.calls.flat()).toEqual(["\x1b[B", " ", "\r"]);
+    expect(manager.terminal({ ...key, data: "typed-only" }).ok).toBe(true);
+    output.emit("data", "\x1b[?25hStarting");
+    answered = true;
+    expect(await start).toMatchObject({ ok: true, value: { terminal: "available", status: "ready" } });
+    const afterInput = await manager.list({ workspaceId: "workspace" });
+    expect(afterInput.ok && afterInput.value[0]!.output).not.toContain("typed-only");
+    const replacement = await manager.restart({ instanceId: item.id, sessionId: owner });
+    expect(replacement.ok).toBe(true);
+    expect(manager.terminal(key).ok).toBe(false);
+    expect(manager.bridge("session")).not.toHaveProperty("terminal");
+  });
+
+  it("distinguishes a submitted BI selection and split compiler warnings from pending input", async () => {
+    const output = new EventEmitter();
+    const spawn = async () => Object.assign(new EventEmitter(), { pid: 71234, output, write: vi.fn() });
+    const { manager, definition } = await setup({ spawn });
+    await manager.save(definition("dynamic"));
+    const launch = await manager.acquire({ definitionId: "dynamic", consumerId: "workspace:workspace" }, "workspace");
+    if (!launch.ok) throw new Error(launch.error);
+    const expectTerminal = async (terminal: string) =>
+      expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ terminal }] });
+    output.emit("data", "◆  选择要启动的 BI 项目（空格选择，回车确认）\r\n");
+    await expectTerminal("waiting");
+    manager.terminal({ instanceId: launch.value.id, workspaceId: "workspace", type: "input", data: "\r" });
+    output.emit("data", "◇  选择要启动的 BI 项目（空格选择，回车确认）\r\n│  tars\r\n\x1b[?25h");
+    output.emit("data", "[tars web] public is not found, are you sure it's correct?\r\n");
+    await expectTerminal("available");
+    output.emit("data", "are you sure it's correct?");
+    output.emit("data", "\r\n[tars web] Local: http://localhost:5173/\r\n");
+    await expectTerminal("available");
+    output.emit("data", "是否继续？");
+    await expectTerminal("waiting");
+  });
+
+  it("never enables session-driven input even if the adapter offers it", async () => {
+    const write = vi.fn();
+    const spawn = vi.fn(async () => Object.assign(new EventEmitter(), { pid: 71234, output: new EventEmitter(), write }));
+    const { manager, definition } = await setup({ spawn });
+    await manager.save(definition("batch"));
+    const start = await manager.acquire({ definitionId: "batch", consumerId: "user-session" });
+    if (!start.ok) throw new Error(start.error);
+    expect(spawn).toHaveBeenCalledWith(expect.anything(), expect.any(String), false);
+    expect(start.value.terminal).toBeUndefined();
+    expect(manager.terminal({ workspaceId: "workspace", instanceId: start.value.id, type: "input", data: "input" }).ok).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  });
+});
 
 describe("managed service consumer lifecycle", () => {
   it("starts shared auth once and preserves it until its final consumer releases", async () => {
@@ -401,6 +477,93 @@ describe("managed service safety and persistence", () => {
 });
 
 describe("service process transitions", () => {
+  it("allows cold Spring Boot startup beyond the old ten-second deadline, including on restart", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    let checks = 0;
+    try {
+      const { manager, definition } = await setup({ async probe() {
+        clock.mockReturnValue(Date.now() + 12_000);
+        return ++checks % 3 === 0;
+      } });
+      await manager.save({ ...definition("api"), command: "mvn spring-boot:run", ports: [8894], health: { type: "tcp", port: 8894, intervalMs: 10 } });
+      const started = await manager.acquire({ definitionId: "api", consumerId: "A" });
+      if (!started.ok) throw new Error(started.error);
+      expect(await manager.restart({ instanceId: started.value.id, sessionId: "A" })).toMatchObject({ ok: true, value: { status: "ready" } });
+      expect(checks).toBe(6);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("exposes live scope snapshots and cancels just the starting generation without waiting for health timeout", async () => {
+    let notify!: () => void;
+    const probing = new Promise<void>(resolve => { notify = resolve; });
+    const { manager, definition, stops } = await setup({ async probe() { notify(); return false; } });
+    await manager.save({ ...definition("api"), health: { type: "tcp", port: 8894, timeoutMs: 1500, intervalMs: 1500 } });
+    const startup = manager.acquire({ definitionId: "api", consumerId: "A" });
+    await probing;
+    const start = Date.now();
+    expect(await manager.list({ workspaceId: "other" })).toMatchObject({ value: [] });
+    expect(await manager.definitions({ workspaceId: "workspace" })).toMatchObject({ value: [{ id: "api" }] });
+    const snapshot = await manager.list({ workspaceId: "workspace" });
+    if (!snapshot.ok) throw new Error(snapshot.error);
+    const entry = snapshot.value[0]!;
+    expect(entry.status).toBe("starting");
+    expect(await manager.stop({ instanceId: entry.id, sessionId: "B", cancelStartupOnly: true })).toMatchObject({ ok: false, code: "conflict" });
+    expect(await manager.stop({ instanceId: entry.id, sessionId: "A", cancelStartupOnly: true })).toMatchObject({ ok: true });
+    expect(await startup).toMatchObject({ ok: false, error: expect.stringContaining("取消") });
+    expect(Date.now() - start).toBeLessThan(700);
+    expect(stops()).toBe(1);
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "exited", pids: [], consumers: [] }] });
+  });
+
+  it("does not report missing Git metadata as a service failure outside repositories", async () => {
+    const { root } = await setup();
+    expect(await managedServiceRepositoryVersion(root)).toEqual({});
+  });
+
+  it("rejects a stale cancellation and allows only the restarting session to interrupt replacement", async () => {
+    let notify!: () => void;
+    const probing = new Promise<void>(resolve => { notify = resolve; });
+    let warm = true;
+    const { manager, definition, stops } = await setup({
+      async probe() { if (!warm) notify(); return warm; },
+    });
+    await manager.save({ ...definition("api"), health: { type: "tcp", port: 8894, timeoutMs: 2500, intervalMs: 2500 } });
+    const original = await manager.acquire({ definitionId: "api", consumerId: "A" });
+    if (!original.ok) throw new Error(original.error);
+    const instanceId = original.value.id;
+    expect(await manager.stop({ instanceId, sessionId: "A", cancelStartupOnly: true })).toMatchObject({ ok: false, code: "conflict" });
+    expect(stops()).toBe(0);
+    warm = false;
+    const restart = manager.restart({ instanceId, sessionId: "B" });
+    await probing;
+    const snapshot = await manager.list({ workspaceId: "workspace" });
+    if (!snapshot.ok) throw new Error(snapshot.error);
+    const replacement = snapshot.value.find(item => item.status === "starting")!;
+    expect(replacement.creatorSessionId).toBe("B");
+    const cancel = { instanceId: replacement.id, cancelStartupOnly: true };
+    expect(await manager.stop({ ...cancel, sessionId: "A" })).toMatchObject({ ok: false, code: "conflict" });
+    expect(await manager.stop({ ...cancel, sessionId: "B" })).toEqual({ ok: true, value: undefined });
+    expect(await restart).toMatchObject({ ok: false, error: expect.stringContaining("取消") });
+    expect(stops()).toBe(2);
+  });
+
+  it("surfaces unverified cancellation cleanup and never signals the same generation twice", async () => {
+    let notify!: (id: string) => void;
+    const ready = new Promise<string>(resolve => { notify = resolve; });
+    const terminate = vi.fn(async () => { throw new Error("still alive"); });
+    const { manager, definition } = await setup({
+      terminate, async probe() { return false; },
+      broadcast(list) { if (list[0]?.status === "starting" && list[0].processId) notify(list[0].id); },
+    });
+    await manager.save({ ...definition("api"), ports: [8894] });
+    const startup = manager.acquire({ definitionId: "api", consumerId: "A" });
+    const instanceId = await ready;
+    const stopped = manager.stop({ instanceId, sessionId: "A", cancelStartupOnly: true });
+    expect(await startup).toMatchObject({ ok: false, code: "cleanup-unconfirmed" });
+    expect(await stopped).toMatchObject({ ok: false, code: "cleanup-unconfirmed", error: "still alive" });
+    expect(terminate).toHaveBeenCalledTimes(1);
+  });
+
   it("does not publish ready if the process exits during listener verification", async () => {
     const child = Object.assign(new EventEmitter(), { pid: 90001, output: new EventEmitter() });
     const { manager, definition, stops } = await setup({
@@ -460,6 +623,61 @@ describe("service process transitions", () => {
 });
 
 describe("real isolated managed process integration", () => {
+  it("cancels a warming child and its wrapper, releases the port and restarts the same recipe", async () => {
+    const reserved = createServer();
+    await new Promise<void>(resolve => reserved.listen(0, "127.0.0.1", resolve));
+    const address = reserved.address();
+    if (!address || typeof address === "string") throw new Error("missing port");
+    await new Promise<void>(resolve => reserved.close(() => resolve()));
+    let notify!: (id: string) => void;
+    const warming = new Promise<string>(resolve => { notify = resolve; });
+    const { manager, root, definition } = await setup({
+      spawn: spawnManagedService, terminate: terminateManagedService, portAvailable: managedServicePortAvailable,
+      probe: probeManagedService, verifyPortOwnership: verifyManagedServicePortOwnership,
+      broadcast(list) { if (list[0]?.status === "starting" && list[0].output.includes("服务预热")) notify(list[0].id); },
+    });
+    await writeFile(join(root, "wrapper.cjs"), "require('node:child_process').spawn(process.execPath, ['worker.cjs'], {stdio:'inherit'});");
+    await writeFile(join(root, "worker.cjs"), `
+      const fs = require('node:fs');
+      const cold = !fs.existsSync("warm");
+      fs.writeFileSync("warm", "");
+      require('node:http').createServer((req,res) => { res.statusCode = cold ? 503 : 200; res.end(); })
+        .listen(${address.port}, "127.0.0.1", () => {
+          const bytes = Buffer.from("服务预热");
+          process.stdout.write(bytes.subarray(0, 2));
+          setTimeout(() => process.stdout.write(bytes.subarray(2)), 60);
+        });
+    `);
+    const node = process.platform === "win32" ? `"${process.execPath}"` : "'" + process.execPath.replaceAll("'", "'\\''") + "'";
+    const def = { ...definition("api"), command: `${node} wrapper.cjs`, ports: [address.port],
+      health: { type: "http" as const, url: `http://127.0.0.1:${address.port}/`, timeoutMs: 7000 } };
+    expect((await manager.save(def)).ok).toBe(true);
+    const launch = manager.acquire({ definitionId: "api", consumerId: "A" });
+    const instanceId = await Promise.race([warming, launch.then(result => { throw new Error(JSON.stringify(result)); })]);
+    expect(await manager.stop({ instanceId, sessionId: "workspace:other", cancelStartupOnly: true })).toMatchObject({ ok: false, code: "conflict" });
+    expect(await manager.stop({ instanceId, sessionId: "workspace:workspace", cancelStartupOnly: true })).toMatchObject({ ok: true });
+    expect(await launch).toMatchObject({ ok: false, error: expect.stringContaining("取消") });
+    expect(await managedServicePortAvailable(address.port)).toBe(true);
+    const owner = "workspace:workspace";
+    const start = () => manager.acquire({ definitionId: "api", consumerId: owner }, "workspace");
+    const [started, duplicate] = await Promise.all([start(), start()]);
+    if (!started.ok) throw new Error(started.error);
+    expect(duplicate).toMatchObject({ ok: true, value: { id: started.value.id } });
+    let current = started.value;
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const control = { instanceId: current.id, sessionId: owner };
+      const [restarted, stale] = await Promise.all([manager.restart(control), manager.restart(control)]);
+      if (!restarted.ok) throw new Error(restarted.error);
+      expect(stale).toMatchObject({ ok: false, code: "conflict" });
+      expect(restarted.value.id).not.toBe(current.id);
+      expect(await manager.stop(control)).toMatchObject({ ok: true });
+      expect(await probeManagedService(def, 500)).toBe(true);
+      current = restarted.value;
+    }
+    const stop = () => manager.stop({ instanceId: current.id, sessionId: owner });
+    expect(await Promise.all([stop(), stop()])).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(await managedServicePortAvailable(address.port)).toBe(true);
+  }, 25000);
   it("reports a startup crash immediately and keeps its diagnostic output available", async () => {
     const { manager, root, definition } = await setup({
       spawn: spawnManagedService, terminate: terminateManagedService, async probe() { return false; },
@@ -508,6 +726,19 @@ describe("real isolated managed process integration", () => {
 
 
 describe("service source trust contract", () => {
+  it("restarts a writer after source changes without retaining the old generation's claim", async () => {
+    const coordinator = new WorkspaceCoordinator();
+    const { manager, definition, root } = await setup({ coordinator });
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    await manager.save({ ...definition("bi"), sourcePolicy: "codegen" });
+    const first = await manager.acquire({ definitionId: "bi", consumerId: "A" });
+    if (!first.ok) throw new Error(first.error);
+    await writeFile(join(root, "generated.txt"), "keep me");
+    const result = await manager.restart({ instanceId: first.value.id });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.id).not.toEqual(first.value.id);
+    expect(coordinator.hasActiveOperations(`service:${result.value.id}`)).toBe(true);
+  });
   it("pins a runtime checkout without taking a source writer claim", async () => {
     const claims: unknown[] = []; const pins: string[] = [];
     const { manager, definition, root } = await setup({ coordinator: {
@@ -643,6 +874,21 @@ describe("bounded application shutdown", () => {
 });
 
 describe("listening process ownership", () => {
+  it("rechecks a transient socket inventory timeout without respawning or accepting a foreign owner", async () => {
+    let attempts = 0;
+    const { manager, definition, starts } = await setup({ async verifyPortOwnership() {
+      if (++attempts % 2) throw Object.assign(new Error("Command failed: lsof"), { killed: true });
+      return attempts === 2;
+    } });
+    await manager.save({ ...definition("auth"), ports: [45678] });
+    const first = await manager.acquire({ definitionId: "auth", consumerId: "A" });
+    if (!first.ok) throw new Error(first.error);
+    expect(starts()).toBe(1);
+    expect(attempts).toBe(2);
+    expect(await manager.restart({ instanceId: first.value.id, sessionId: "A" })).toMatchObject({ ok: false, code: "port-conflict" });
+    expect(attempts).toBe(4);
+    expect(starts()).toBe(2);
+  });
   it("rejects a foreign listener even when TCP health succeeds", async () => {
     const { manager, definition } = await setup({ async verifyPortOwnership() { return false; } });
     await manager.save({ ...definition("auth"), ports: [45678] });

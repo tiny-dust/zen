@@ -74,6 +74,7 @@ export function ensureWorkIntegrationTables(): void {
       confirm_reason TEXT,
       deleted_at INTEGER,
       upstream_status TEXT,
+      upstream_version TEXT,
       upstream_active INTEGER,
       first_seen_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL,
@@ -126,6 +127,7 @@ export function ensureWorkIntegrationTables(): void {
   // 上游（飞书项目工单）快照：状态名 + 是否仍在允许状态内。
   // 只用于展示与「停止自动推进」，不代表本地完成（完成仍由用户确认）。
   addItemColumn("upstream_status", "TEXT");
+  addItemColumn("upstream_version", "TEXT");
   addItemColumn("upstream_active", "INTEGER");
   ensured = true;
 }
@@ -164,6 +166,7 @@ interface ItemRow {
   deleted_at: number | null;
   change_note: string | null;
   upstream_status: string | null;
+  upstream_version: string | null;
   upstream_active: number | null;
   first_seen_at: number;
   last_seen_at: number;
@@ -207,7 +210,7 @@ function statusGroupClause(
   }
   if (group === "unhandled") {
     return {
-      sql: `status IN (${WORK_ITEM_UNHANDLED_STATUSES.map(() => "?").join(",")})`,
+      sql: `status IN (${WORK_ITEM_UNHANDLED_STATUSES.map(() => "?").join(",")}) AND (confirm_reason IS NULL OR confirm_reason != 'owner_unknown')`,
       params: WORK_ITEM_UNHANDLED_STATUSES,
     };
   }
@@ -407,88 +410,6 @@ function sameSourceCandidates(
  * - 同一次最多 8 条，按最近一次收集时间倒序（太旧的先让位）；
  * - 会话名与发送者必须同时对上，避免「同名的人在不同群里」串成一条。
  */
-export const WORK_RECALL_LIMIT = 8;
-
-export interface WorkItemRecallEntry {
-  id: string;
-  title: string;
-  goal: string;
-  status: WorkItemStatus;
-  sourceName: string | null;
-  excerpt: string | null;
-  lastSeenAt: number;
-}
-
-export function recallItemsForContext(input: {
-  ownerOpenId: string;
-  /** 本批消息的「来源名 + 发送者」组合（来源名已含「私聊·」前缀） */
-  chats: Array<{ chatName: string; senderName: string | null }>;
-  limit?: number;
-}): WorkItemRecallEntry[] {
-  ensureWorkIntegrationTables();
-  const limit = Math.min(
-    WORK_RECALL_LIMIT,
-    Math.max(1, Math.trunc(input.limit ?? WORK_RECALL_LIMIT)),
-  );
-  // 同一个人可能连发多条：组合去重，最多 20 组（再多也不会召回更多任务）
-  const pairs: Array<[string, string | null]> = [];
-  const seen = new Set<string>();
-  for (const chat of input.chats) {
-    const name = typeof chat.chatName === "string" ? chat.chatName.trim() : "";
-    if (!name) {
-      continue;
-    }
-    const sender = typeof chat.senderName === "string" ? chat.senderName.trim() || null : null;
-    const key = `${name}\u0000${sender ?? ""}`;
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    pairs.push([name, sender]);
-    if (pairs.length >= 20) {
-      break;
-    }
-  }
-  if (!pairs.length) {
-    return [];
-  }
-  const condition = pairs
-    .map(() => "(s.source_name = ? AND (s.author_name = ? OR s.author_name IS NULL))")
-    .join(" OR ");
-  const params: Array<string | number | null> = [input.ownerOpenId];
-  for (const [name, sender] of pairs) {
-    params.push(name, sender);
-  }
-  const rows = getDb()
-    .prepare(
-      `SELECT * FROM wi_items i
-       WHERE i.owner_open_id = ? AND i.deleted_at IS NULL AND i.status <> 'done'
-         AND EXISTS (
-           SELECT 1 FROM wi_sources s
-           WHERE s.item_id = i.id AND s.kind = 'chat' AND (${condition})
-         )
-       ORDER BY i.last_seen_at DESC, i.id ASC LIMIT ?`,
-    )
-    .all(...params, limit) as ItemRow[];
-  const sources = sourcesOf(rows.map((row) => row.id));
-  return rows.map((row) => {
-    const list = sources.get(row.id) ?? [];
-    const latest = list.reduce<WorkItemSource | null>(
-      (best, entry) => (!best || (entry.sentAt ?? 0) >= (best.sentAt ?? 0) ? entry : best),
-      null,
-    );
-    return {
-      id: row.id,
-      title: row.title,
-      goal: row.goal,
-      status: row.status as WorkItemStatus,
-      sourceName: latest?.sourceName ?? null,
-      excerpt: latest?.excerpt ?? null,
-      lastSeenAt: row.last_seen_at,
-    };
-  });
-}
-
 /**
  * 关联目标的校验：只认属于当前账号、未删除、未完成的任务。
  * 模型给的编号已由收集侧映射成真实 id，这里再按 owner 复核一次（不信任上游）；
@@ -521,6 +442,8 @@ function upstreamInactiveReasonOf(status: string | null): string {
 export interface UpstreamSnapshot {
   status: string | null;
   active: boolean;
+  /** 工单关联版本（计划/实际/影响版本等）；读不到时保持旧值 */
+  version?: string | null;
 }
 
 /**
@@ -554,6 +477,7 @@ function applyChangeFields(input: {
     `UPDATE wi_items SET title = ?, goal = ?, due_at = COALESCE(?, due_at),
        owner_name = COALESCE(?, owner_name), change_note = ?, last_seen_at = ?, updated_at = ?,
        upstream_status = COALESCE(?, upstream_status),
+       upstream_version = COALESCE(?, upstream_version),
        upstream_active = COALESCE(?, upstream_active),
        blocked_reason = CASE WHEN ? = 1 AND blocked_reason LIKE '${UPSTREAM_INACTIVE_PREFIX}%'
          THEN NULL ELSE blocked_reason
@@ -568,6 +492,7 @@ function applyChangeFields(input: {
     input.now,
     input.now,
     input.upstream ? input.upstream.status : null,
+    input.upstream?.version ?? null,
     input.upstream ? (input.upstream.active ? 1 : 0) : null,
     // 只有「上游确实回到允许状态」时才清掉我们写的「已停推」原因
     input.upstream && input.upstream.active ? 1 : 0,
@@ -581,8 +506,14 @@ function insertItemSources(
   now: number,
 ): void {
   const insertSource = getDb().prepare(
-    `INSERT OR IGNORE INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
-       sent_at, excerpt, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO wi_sources (id, item_id, kind, source_id, source_name, author_name,
+       sent_at, excerpt, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(item_id, kind, source_id) DO UPDATE SET
+       source_name = excluded.source_name,
+       author_name = excluded.author_name,
+       sent_at = COALESCE(excluded.sent_at, wi_sources.sent_at),
+       excerpt = excluded.excerpt,
+       url = COALESCE(excluded.url, wi_sources.url)`,
   );
   for (const source of sources) {
     insertSource.run(
@@ -613,17 +544,20 @@ function updateMergedFields(input: {
   confirmReason: WorkItemConfirmReason | null;
   now: number;
   upstream?: UpstreamSnapshot;
+  /** 项目来源：上游标题/目标变化时同步刷新，而不是只补空 */
+  refreshFields?: boolean;
 }): void {
   getDb()
     .prepare(
       `UPDATE wi_items SET
          title = ?, owner_name = COALESCE(?, owner_name),
-         goal = CASE WHEN goal = '' THEN ? ELSE goal END,
+         goal = CASE WHEN goal = '' OR ? = 1 THEN ? ELSE goal END,
          due_at = COALESCE(due_at, ?), project_hint = COALESCE(project_hint, ?),
          kind = COALESCE(kind, ?),
          confirm_reason = CASE WHEN status = 'pending_confirm'
            THEN COALESCE(confirm_reason, ?) ELSE confirm_reason END,
          upstream_status = COALESCE(?, upstream_status),
+         upstream_version = COALESCE(?, upstream_version),
          upstream_active = COALESCE(?, upstream_active),
          blocked_reason = CASE WHEN ? = 1 AND blocked_reason LIKE '${UPSTREAM_INACTIVE_PREFIX}%'
            THEN NULL ELSE blocked_reason
@@ -634,12 +568,14 @@ function updateMergedFields(input: {
     .run(
       input.draft.title,
       input.ownerName,
+      input.refreshFields ? 1 : 0,
       input.draft.goal,
       input.draft.dueAt,
       input.draft.projectHint,
       input.draft.kind,
       input.confirmReason,
       input.upstream ? input.upstream.status : null,
+      input.upstream?.version ?? null,
       input.upstream ? (input.upstream.active ? 1 : 0) : null,
       // 只有「上游确实回到允许状态」时才清掉我们写的「已停推」原因
       input.upstream && input.upstream.active ? 1 : 0,
@@ -701,17 +637,49 @@ function upsertProjectSourcedItem(input: {
     if (changed) {
       applyChangeFields(fields);
     } else {
-      updateMergedFields({ ...fields, confirmReason: input.confirmReason });
+      // 同一工单的更新只刷新原任务：项目来源始终刷新标题/目标/上游状态/版本
+      updateMergedFields({
+        ...fields,
+        confirmReason: input.confirmReason,
+        refreshFields: true,
+      });
     }
     insertItemSources(itemId, input.sources, input.now);
+  };
+
+  /** 同一工单命中已有任务时，是否有字段真的发生变化（用于统计 merged/changed） */
+  const detectsChange = (itemId: string): boolean => {
+    const row = getDb()
+      .prepare(
+        `SELECT title, goal, upstream_status, upstream_version FROM wi_items WHERE id = ?`,
+      )
+      .get(itemId) as
+      | {
+          title: string;
+          goal: string;
+          upstream_status: string | null;
+          upstream_version: string | null;
+        }
+      | undefined;
+    if (!row) {
+      return false;
+    }
+    return (
+      row.title !== input.draft.title ||
+      row.goal !== input.draft.goal ||
+      row.upstream_status !== input.upstream.status ||
+      (input.upstream.version ?? null) !== null &&
+        row.upstream_version !== input.upstream.version
+    );
   };
 
   if (existing) {
     if (existing.deleted_at !== null) {
       return { itemId: existing.id, created: false, skippedDeleted: true, changed: false };
     }
+    const didChange = changed || detectsChange(existing.id);
     applyTo(existing.id);
-    return { itemId: existing.id, created: false, skippedDeleted: false, changed };
+    return { itemId: existing.id, created: false, skippedDeleted: false, changed: didChange };
   }
 
   const dedupeKey = `${PROJECT_DEDUPE_PREFIX}${input.source.sourceId}`;
@@ -722,16 +690,17 @@ function upsertProjectSourcedItem(input: {
     if (byKey.deleted_at !== null) {
       return { itemId: byKey.id, created: false, skippedDeleted: true, changed: false };
     }
+    const didChange = changed || detectsChange(byKey.id);
     applyTo(byKey.id);
-    return { itemId: byKey.id, created: false, skippedDeleted: false, changed: false };
+    return { itemId: byKey.id, created: false, skippedDeleted: false, changed: didChange };
   }
 
   const itemId = randomUUID();
   db.prepare(
     `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
-       due_at, project_hint, kind, confirm_reason, upstream_status, upstream_active,
-       first_seen_at, last_seen_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       due_at, project_hint, kind, confirm_reason, upstream_status, upstream_version,
+       upstream_active, first_seen_at, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     itemId,
     input.ownerOpenId,
@@ -745,6 +714,7 @@ function upsertProjectSourcedItem(input: {
     input.draft.kind,
     input.confirmReason,
     input.upstream.status,
+    input.upstream.version ?? null,
     input.upstream.active ? 1 : 0,
     input.now,
     input.now,
@@ -901,6 +871,7 @@ interface MergeRow {
   kind: string | null;
   confirm_reason: string | null;
   upstream_status: string | null;
+  upstream_version: string | null;
   upstream_active: number | null;
   first_seen_at: number;
   last_seen_at: number;
@@ -953,6 +924,7 @@ function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
     (duplicate.workspace_path === workspacePath ? duplicate.session_id : null);
   // 上游快照优先保留已有值，缺失时用重复项的补上
   const upstreamStatus = survivor.upstream_status ?? duplicate.upstream_status;
+  const upstreamVersion = survivor.upstream_version ?? duplicate.upstream_version;
   const upstreamActive = survivor.upstream_active ?? duplicate.upstream_active;
   // 幂等键换成新格式；被别人占用时保留原键，避免唯一索引冲突
   const nextKey = dedupeKeyOf({ title, dueAt });
@@ -962,7 +934,7 @@ function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
   db.prepare(
     `UPDATE wi_items SET title = ?, goal = ?, owner_name = ?, due_at = ?, project_hint = ?,
        status = ?, kind = ?, confirm_reason = ?, workspace_path = ?, session_id = ?,
-       upstream_status = ?, upstream_active = ?,
+       upstream_status = ?, upstream_version = ?, upstream_active = ?,
        dedupe_key = ?, first_seen_at = ?, last_seen_at = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
@@ -977,6 +949,7 @@ function mergeItemRowInto(survivorId: string, duplicateId: string): boolean {
     workspacePath,
     sessionId,
     upstreamStatus,
+    upstreamVersion,
     upstreamActive,
     keyTaken ? survivor.dedupe_key : nextKey,
     Math.min(survivor.first_seen_at, duplicate.first_seen_at),
@@ -1102,7 +1075,7 @@ function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
     const list = map.get(row.item_id) ?? [];
     list.push({
       id: row.id,
-      // minutes / link / project 各自保留语义；其余历史数据一律按对话摘录读
+      // minutes / link / project 各自保留语义；其余历史数据按旧来源类别读取
       kind:
         row.kind === "minutes"
           ? "minutes"
@@ -1144,8 +1117,9 @@ function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
         ? row.confirm_reason
         : null,
     changeNote: row.change_note ?? null,
-    // 上游快照：null 表示还没核对过（对话/文档来源或首次同步前），不代表已完成
+    // 上游快照：null 表示还没核对过（非项目来源或首次同步前），不代表已完成
     upstreamStatus: row.upstream_status,
+    upstreamVersion: row.upstream_version ?? null,
     upstreamActive: row.upstream_active === null ? null : row.upstream_active === 1,
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
@@ -1169,6 +1143,9 @@ export function listItems(input: { ownerOpenId: string } & WorkItemFilter): Work
       clauses.push("status = ?");
       params.push(input.status);
     }
+  }
+  if (input.excludeOwnerUnknown) {
+    clauses.push("(confirm_reason IS NULL OR confirm_reason != 'owner_unknown')");
   }
   if (input.kind) {
     if (input.kind === "unclassified") {
@@ -1374,6 +1351,46 @@ export function listTrackedProjectItems(ownerOpenId: string, limit = 50): Tracke
   return items;
 }
 
+/** 按项目工单来源键找当前账号已有任务的 id（用于给同一工单挂会议佐证，不新建任务） */
+export function findItemIdByProjectSource(
+  ownerOpenId: string,
+  sourceId: string,
+): string | null {
+  ensureWorkIntegrationTables();
+  const row = getDb()
+    .prepare(
+      `SELECT i.id FROM wi_sources s JOIN wi_items i ON i.id = s.item_id
+       WHERE i.owner_open_id = ? AND i.deleted_at IS NULL
+         AND s.kind = 'project' AND s.source_id = ?
+       ORDER BY i.first_seen_at ASC, i.id ASC LIMIT 1`,
+    )
+    .get(ownerOpenId, sourceId) as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
+/**
+ * 给已有任务挂一条佐证来源（例如本人参加的会议纪要）。
+ * 必须校验任务归属；同一来源重复挂载按唯一索引幂等更新，不会新建任务。
+ */
+export function attachItemEvidence(input: {
+  ownerOpenId: string;
+  itemId: string;
+  source: Omit<WorkItemSource, "id">;
+  now?: number;
+}): boolean {
+  ensureWorkIntegrationTables();
+  const owned = getDb()
+    .prepare(
+      "SELECT 1 FROM wi_items WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL",
+    )
+    .get(input.itemId, input.ownerOpenId);
+  if (!owned) {
+    return false;
+  }
+  insertItemSources(input.itemId, [input.source], input.now ?? Date.now());
+  return true;
+}
+
 /**
  * 写上游快照（同一任务项，不新建）。
  *
@@ -1390,19 +1407,22 @@ export function updateProjectUpstream(input: {
   active: boolean;
   /** 上游标题；只在非空且确实变化时写入 */
   title?: string | null;
+  /** 上游版本；传 null 表示明确没有版本，undefined 表示本轮不更新 */
+  version?: string | null;
   now?: number;
 }): { changed: boolean } {
   ensureWorkIntegrationTables();
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT title, upstream_status, upstream_active, blocked_reason FROM wi_items
-       WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
+      `SELECT title, upstream_status, upstream_version, upstream_active, blocked_reason
+       FROM wi_items WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
     )
     .get(input.itemId, input.ownerOpenId) as
     | {
         title: string;
         upstream_status: string | null;
+        upstream_version: string | null;
         upstream_active: number | null;
         blocked_reason: string | null;
       }
@@ -1421,18 +1441,21 @@ export function updateProjectUpstream(input: {
   if (
     row.title === nextTitle &&
     row.upstream_status === input.status &&
+    (input.version == null || row.upstream_version === input.version) &&
     row.upstream_active === nextActive &&
     row.blocked_reason === nextBlocked
   ) {
     return { changed: false };
   }
   db.prepare(
-    `UPDATE wi_items SET title = ?, upstream_status = ?, upstream_active = ?, blocked_reason = ?,
+    `UPDATE wi_items SET title = ?, upstream_status = ?, upstream_version = COALESCE(?, upstream_version),
+       upstream_active = ?, blocked_reason = ?,
        updated_at = ?
      WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
   ).run(
     nextTitle,
     input.status,
+    input.version ?? null,
     nextActive,
     nextBlocked,
     input.now ?? Date.now(),
@@ -1473,8 +1496,8 @@ export function listAutoAdvanceCandidates(
          AND session_id IS NULL
          AND blocked_reason IS NULL
          AND (upstream_active IS NULL OR upstream_active <> 0)
-         -- 只自动推进「飞书项目需求」来的任务：群聊/私聊/纪要/文档来源的历史任务
-         -- 保留原状（可手动推进），但不再被自动接手。
+         -- 只自动推进「飞书项目工单」来的任务：历史来源任务保留原状
+         -- （可手动推进），但不再被自动接手。
          AND EXISTS (
            SELECT 1 FROM wi_sources s WHERE s.item_id = wi_items.id AND s.kind = 'project'
          )
@@ -1596,7 +1619,8 @@ export function countItems(ownerOpenId: string, now = Date.now()): {
   // 周一为一周起点
   const weekday = (startOfWeek.getDay() + 6) % 7;
   startOfWeek.setDate(startOfWeek.getDate() - weekday);
-  const base = "owner_open_id = ? AND status != 'done' AND deleted_at IS NULL";
+  // 用户要求：未确认负责人的任务不要统计，只统计跟我相关的任务、需求、缺陷等数据
+  const base = "owner_open_id = ? AND status != 'done' AND deleted_at IS NULL AND (confirm_reason IS NULL OR confirm_reason != 'owner_unknown')";
   const count = (extra: string, ...params: number[]) =>
     (
       getDb()
@@ -1609,23 +1633,24 @@ export function countItems(ownerOpenId: string, now = Date.now()): {
     pendingConfirm: (
       getDb()
         .prepare(
-          "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'pending_confirm' AND deleted_at IS NULL",
+          "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'pending_confirm' AND (confirm_reason IS NULL OR confirm_reason != 'owner_unknown') AND deleted_at IS NULL",
         )
         .get(ownerOpenId) as { n: number }
     ).n,
     todo: (
       getDb()
         .prepare(
-          "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'todo' AND deleted_at IS NULL",
+          "SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ? AND status = 'todo' AND (confirm_reason IS NULL OR confirm_reason != 'owner_unknown') AND deleted_at IS NULL",
         )
         .get(ownerOpenId) as { n: number }
     ).n,
-    // 未处理 Tab 的集合与 counts.unhandled 对齐：待确认 ∪ 待推进（含待分类的历史项）
+    // 未处理 Tab 的集合与 counts.unhandled 对齐：待确认 ∪ 待推进（排除未确认负责人的任务）
     unhandled: (
       getDb()
         .prepare(
           `SELECT COUNT(*) AS n FROM wi_items WHERE owner_open_id = ?
              AND status IN (${WORK_ITEM_UNHANDLED_STATUSES.map(() => "?").join(",")})
+             AND (confirm_reason IS NULL OR confirm_reason != 'owner_unknown')
              AND deleted_at IS NULL`,
         )
         .get(ownerOpenId, ...WORK_ITEM_UNHANDLED_STATUSES) as { n: number }

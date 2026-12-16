@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ELEMENT_PICK_SCRIPT, ELEMENT_PICK_TEARDOWN } from "@vela/tools-browser";
+import { annotationHitScript, ELEMENT_PICK_SCRIPT, ELEMENT_PICK_TEARDOWN } from "@vela/tools-browser";
 
 const target = () => document.querySelector<HTMLElement>("#pick-target")!;
 const tip = () => document.querySelector<HTMLElement>("#vela-pick-tip")!;
@@ -71,6 +71,37 @@ describe("ELEMENT_PICK_SCRIPT", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("生产拾取拒绝网页合成点击，Escape 通知客户端取消，恢复页面鼠标样式", () => {
+    window.eval(ELEMENT_PICK_TEARDOWN);
+    document.documentElement.style.cursor = "pointer";
+    const picked = vi.fn();
+    vi.stubGlobal("__velaTrustedPick", true);
+    vi.stubGlobal("velaElementPicked", picked);
+    window.eval(ELEMENT_PICK_SCRIPT);
+    target().click();
+    expect(picked).not.toHaveBeenCalled();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(picked).toHaveBeenCalledWith(null);
+    expect(document.documentElement.style.cursor).toBe("pointer");
+    document.documentElement.style.cursor = "";
+  });
+
+  it("不采集表单值或页面查询串，保持 data-test 的属性名", () => {
+    const picked = vi.fn();
+    vi.stubGlobal("velaElementPicked", picked);
+    const field = document.createElement("textarea");
+    field.setAttribute("data-test", "user-note");
+    field.textContent = "private";
+    document.body.appendChild(field);
+    history.replaceState(null, "", "?token=private");
+    field.click();
+    const result = JSON.parse(picked.mock.calls[0]![0] as string);
+    expect(result.selector).toBe('[data-test="user-note"]');
+    expect(result.text).toBe("");
+    expect(result.pageUrl).not.toContain("private");
+    history.replaceState(null, "", "/");
+  });
+
   it.each(["Escape", "teardown"])("%s 清理已显示的信息框和待执行的计时器", (exit) => {
     target().dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     vi.advanceTimersByTime(1000);
@@ -86,5 +117,37 @@ describe("ELEMENT_PICK_SCRIPT", () => {
     vi.advanceTimersByTime(1000);
     expect(vi.getTimerCount()).toBe(0);
     expect(window.eval(ELEMENT_PICK_SCRIPT)).toBe("started");
+  });
+});
+
+
+describe("annotationHitScript", () => {
+  it("预览只查边界，点击沿用脱敏规则，不触发页面操作", () => {
+    window.eval(ELEMENT_PICK_TEARDOWN);
+    vi.stubGlobal("__velaAnnotationFrame", {
+      url: location.href, scrollX, scrollY, viewportWidth: innerWidth, viewportHeight: innerHeight,
+    });
+    const el = target();
+    el.innerHTML = '<input value="private">Sensitive';
+    const click = vi.fn();
+    el.onclick = click;
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue(new DOMRect(innerWidth / 4, 0, innerWidth / 2, innerHeight));
+    const previous = document.elementFromPoint;
+    const fromPoint = vi.fn(() => el);
+    document.elementFromPoint = fromPoint;
+    try {
+      const rect = { x: 0.25, y: 0, width: 0.5, height: 1 };
+      expect(window.eval(annotationHitScript(0.5, 0.1, true))).toEqual({ rect });
+      expect(fromPoint).toHaveBeenCalledWith(0.5 * innerWidth, 0.1 * innerHeight);
+      expect(window.eval(annotationHitScript(0.5, 0.1, false))).toMatchObject({
+        rect, selector: "#pick-target", text: "",
+      });
+      expect(click).not.toHaveBeenCalled();
+      vi.stubGlobal("scrollY", 50);
+      expect(window.eval(annotationHitScript(0.5, 0.1, false))).toBeNull();
+      expect(fromPoint).toHaveBeenCalledTimes(2);
+    } finally {
+      document.elementFromPoint = previous;
+    }
   });
 });

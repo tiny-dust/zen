@@ -1,103 +1,197 @@
 <script setup lang="ts">
-import { IconGitBranch as GitBranch, IconExternalLink as ExternalLink } from "@tabler/icons-vue";
-import { computed } from "vue";
+import { IconChevronDown as ChevronDown, IconExternalLink as ExternalLink, IconGitBranch as GitBranch } from "@tabler/icons-vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-
-import { Button } from "@/components/ui/button";
+import BranchPicker from "@/components/session/BranchPicker.vue";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { openAppLink } from "@/lib/browser-element";
 import { useGitStore } from "@/stores/git";
 
-/**
- * Git 面板「当前分支」卡（Antumi 式面板头）：
- * 分支名 + 改动数 / 上游领先落后，第二行展示上游分支（origin/xxx），存在 PR 时再补一行链接。
- * 只取真实字段：后端仅在配置了 upstream 时给 ahead/behind（可能是 0），
- * 缺失时箭头与上游行都不渲染，不猜 remote 名。
- */
 const emit = defineEmits<{ showChanges: [] }>();
-
 const { t } = useI18n();
 const gitStore = useGitStore();
 
+const branchOpen = ref(false);
 const branch = computed(() => gitStore.status?.branch ?? "");
 const changes = computed(() => gitStore.files.length);
 const ahead = computed(() => gitStore.status?.ahead ?? 0);
 const behind = computed(() => gitStore.status?.behind ?? 0);
-/** 有上游 = 后端返回了 ahead/behind（无上游时为 undefined） */
 const hasUpstream = computed(
   () => gitStore.status?.ahead !== undefined || gitStore.status?.behind !== undefined,
 );
 
-/** 上游分支名（origin/xxx）：取已加载的远端跟踪分支，找不到就不显示 */
 const upstream = computed(() => {
-  if (!hasUpstream.value || !branch.value) {
-    return "";
-  }
+  if (!hasUpstream.value || !branch.value) return "";
+  const upstreamName = gitStore.branches.local.find((item) => item.name === branch.value)?.upstream;
+  if (upstreamName) return upstreamName;
   const match = gitStore.branches.remote.find(
     (item) => item.remote && item.name === `${item.remote}/${branch.value}`,
   );
   return match?.name ?? "";
 });
 
-/** 当前分支关联的 PR（后端查不到时为 null） */
 const pullRequest = computed(() => gitStore.pullRequest);
 </script>
 
 <template>
-  <section
-    class="flex flex-col gap-0.5 rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-raise)] px-2.5 py-1.5"
-    :aria-label="t('panels.branchesSection')"
-  >
-    <div class="flex min-w-0 items-center gap-1.5">
-      <GitBranch class="size-3.5 flex-none text-[var(--color-accent)]" aria-hidden="true" />
-      <span
-        class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--color-txt-strong)]"
-        :title="branch"
-      >
-        {{ branch || t("panels.unknownGitBranch") }}
+  <div class="repo-identity">
+    <div class="repo-title-group">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#a5b0ff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 12 14H4a1.5 1.5 0 0 1-1.5-1.5v-9Z"/>
+        <path d="M6 5.5h4M6 8h4M6 10.5h2.5"/>
+      </svg>
+      <span class="active-repo-name truncate">{{ gitStore.selectedRepositoryPath ? gitStore.selectedRepositoryPath.split('/').pop() : 'vela' }}</span>
+
+      <!-- 未选择工作区或单测无 cwd 时显示静态分支标签；有 cwd 时显示交互切换按钮 -->
+      <span v-if="!gitStore.cwd()" class="branch-switcher-btn disabled opacity-75">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#a5b0ff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="5" cy="4" r="1.75"/><circle cx="5" cy="12" r="1.75"/><circle cx="11.5" cy="6" r="1.75"/>
+          <path d="M5 5.75v4.5M11.5 7.75c0 2-6.5 1.25-6.5 3.25"/>
+        </svg>
+        <span class="mono">{{ branch || t('panels.unknownGitBranch') }}</span>
       </span>
-      <Button
-        variant="ghost"
-        size="xs"
-        class="h-6 flex-none gap-1 px-1 text-[10px] text-[var(--color-mut)]"
+
+      <Popover v-else v-model:open="branchOpen">
+        <PopoverTrigger as-child>
+          <button
+            type="button"
+            class="branch-switcher-btn"
+            :disabled="gitStore.mutationBusy"
+            :title="branch"
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#a5b0ff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="5" cy="4" r="1.75"/><circle cx="5" cy="12" r="1.75"/><circle cx="11.5" cy="6" r="1.75"/>
+              <path d="M5 5.75v4.5M11.5 7.75c0 2-6.5 1.25-6.5 3.25"/>
+            </svg>
+            <span class="mono">{{ branch || t('panels.unknownGitBranch') }}</span>
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="m4 6 4 4 4-4"/>
+            </svg>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" class="w-auto border-0 bg-transparent p-0 shadow-none ring-0">
+          <BranchPicker @close="branchOpen = false" />
+        </PopoverContent>
+      </Popover>
+
+      <button
+        type="button"
+        class="changes-trigger-btn"
         :disabled="!changes"
         :aria-label="t('panels.showChanges')"
         :title="t('panels.showChanges')"
         @click="emit('showChanges')"
       >
-        <span class="font-[family-name:var(--font-mono)]">
-          {{ t("panels.changesCount", { n: changes }) }}
-        </span>
-        <template v-if="hasUpstream">
-          <span aria-hidden="true">·</span>
-          <span v-if="ahead" class="font-[family-name:var(--font-mono)] text-[var(--color-add)]">
-            ↑{{ ahead }}
-          </span>
-          <span v-if="behind" class="font-[family-name:var(--font-mono)] text-[var(--color-err)]">
-            ↓{{ behind }}
-          </span>
-        </template>
-      </Button>
+        <span class="mono">{{ t("panels.changesCount", { n: changes }) }}</span>
+      </button>
     </div>
-    <p
-      v-if="upstream"
-      class="m-0 truncate pl-5 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-dim)]"
-      :title="upstream"
-    >
-      {{ upstream }}
-    </p>
+
+    <div v-if="upstream || hasUpstream" class="upstream-tag">
+      <span v-if="upstream" class="mono truncate max-w-[120px]">{{ upstream }}</span>
+      <span
+        v-if="ahead > 0 || behind > 0"
+        class="sync-chip tabular"
+      >
+        {{ `${ahead > 0 ? '↑' + ahead : ''} ${behind > 0 ? '↓' + behind : ''}`.trim() }}
+      </span>
+    </div>
+
     <a
       v-if="pullRequest"
-      class="m-0 flex min-w-0 items-center gap-1 pl-5 text-[10px] text-[var(--color-link)] hover:underline"
+      class="upstream-tag hover:underline"
       :href="pullRequest.url"
-      :title="pullRequest.title"
       target="_blank"
       rel="noreferrer"
       @click.prevent.stop="openAppLink(pullRequest.url)"
     >
-      <ExternalLink class="size-3 flex-none" aria-hidden="true" />
-      <span class="min-w-0 flex-1 truncate">
-        PR #{{ pullRequest.number }} · {{ pullRequest.title }}
-      </span>
+      <ExternalLink class="size-3" />
+      <span>PR #{{ pullRequest.number }}</span>
     </a>
-  </section>
+  </div>
 </template>
+
+<style scoped>
+.repo-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  position: relative;
+  font-family: var(--font-sans);
+}
+
+.repo-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.active-repo-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary, #eceff4);
+}
+
+.branch-switcher-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--bg-elevated, #1b1f27);
+  border: 1px solid var(--border-strong, #323947);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary, #eceff4);
+  transition: border-color 0.12s ease, background 0.12s ease;
+  cursor: pointer;
+}
+.branch-switcher-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #212630);
+  border-color: var(--accent, #5e6ad2);
+}
+.branch-switcher-btn:disabled,
+.branch-switcher-btn.disabled {
+  cursor: default;
+}
+
+.changes-trigger-btn {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg-elevated, #1b1f27);
+  border: 1px solid var(--border-hair, #242934);
+  font-size: 11px;
+  color: var(--text-secondary, #9aa3b2);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.changes-trigger-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #212630);
+  color: var(--text-primary, #eceff4);
+}
+.changes-trigger-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.upstream-tag {
+  font-size: 11.5px;
+  color: var(--text-muted, #687283);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sync-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft, rgba(94, 106, 210, 0.16));
+  color: var(--accent-text, #a5b0ff);
+}
+</style>

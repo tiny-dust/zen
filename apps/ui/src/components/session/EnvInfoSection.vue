@@ -10,12 +10,12 @@ import { useLayoutStore } from "@/stores/layout";
 import { useWorkbenchPageStore } from "@/stores/workbench-page";
 
 /**
- * 环境卡片底部操作，保留工作区管理与导出，不重复展示会话运行状态。
+ * 环境卡片底部操作（1:1 对齐 vela.html .rail-footer）：
+ * 30px 双列轻量按钮，surface 底 + hairline 描边 + hover 提亮。
  */
 const { t } = useI18n();
 const chatStore = useChatStore();
 
-// 导出会话：统一走 ExportSessionDialog（格式 + 是否含思考）
 const exportOpen = ref(false);
 function openWorkspaceManagement() {
   useWorkbenchPageStore().openWorkspace(chatStore.sessionWorkspaceId || "");
@@ -24,29 +24,26 @@ function openWorkspaceManagement() {
 </script>
 
 <template>
-  <section class="flex-none border-t border-[var(--color-line)] px-3 py-3" data-environment-section="actions">
-    <div class="environment-actions">
+  <section class="flex min-w-0 flex-col" data-environment-section="actions">
+    <div class="grid min-w-0 grid-cols-2 gap-2">
       <Button
-        variant="outline"
-        size="sm"
-        class="h-8 min-w-0 gap-2 rounded-[var(--radius-sm)] px-2 text-[12px]"
+        variant="ghost"
+        class="footer-action h-[30px] w-full justify-center gap-1.5 rounded-[6px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-2 text-[12px] font-medium leading-4 text-[var(--color-mut)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt-strong)] dark:hover:bg-[var(--color-side-hover)] dark:hover:text-[var(--color-txt-strong)]"
         data-testid="environment-workspace-management"
-        :title="t('workspaceManagement.title')"
         @click="openWorkspaceManagement"
       >
-        <FolderCog class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-        <span class="truncate">{{ t("workspaceManagement.title") }}</span>
+        <FolderCog class="size-[13px] flex-none" aria-hidden="true" />
+        <span class="min-w-0 truncate">{{ t("workspaceManagement.title") }}</span>
       </Button>
       <Button
-        variant="outline"
-        size="sm"
-        class="h-8 min-w-0 gap-2 rounded-[var(--radius-sm)] px-2 text-[12px]"
+        variant="ghost"
+        class="footer-action h-[30px] w-full justify-center gap-1.5 rounded-[6px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-2 text-[12px] font-medium leading-4 text-[var(--color-mut)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt-strong)] dark:hover:bg-[var(--color-side-hover)] dark:hover:text-[var(--color-txt-strong)]"
         :disabled="!chatStore.sessionId"
         :title="t('features.exportSessionTitle')"
         @click="exportOpen = true"
       >
-        <Download class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
-        <span class="truncate">{{ t("features.exportSession") }}</span>
+        <Download class="size-[13px] flex-none" aria-hidden="true" />
+        <span class="min-w-0 truncate">{{ t("features.exportSession") }}</span>
       </Button>
       <ExportSessionDialog
         v-model:open="exportOpen"
@@ -56,7 +53,3 @@ function openWorkspaceManagement() {
     </div>
   </section>
 </template>
-
-<style scoped>
-.environment-actions { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); }
-</style>

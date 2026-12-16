@@ -13,10 +13,8 @@ export default {
     kindAssistant: "回复",
     kindTools: "工具记录",
     locateMessage: "定位到消息：{label}",
-    startConversation: "这次想做什么？",
-    startConversationHint: "可以从一个问题、一段代码或工作区里的文件开始。",
-    lineBreak: "Shift + Enter 换行",
-    acceptSuggestion: "Tab 填入建议",
+    startConversation: "开始一段对话",
+    startConversationHint: "描述任务，或用 {'@'} 引用工作区文件。",
     scrollToBottom: "滚到底部",
     loadEarlierMessages: "查看更早消息（还有 {n} 条）",
     /* 群聊讨论摘要卡（时间线内；状态/结论小节复用 shell.discussion.*） */
@@ -35,8 +33,8 @@ export default {
       meeting: "圆桌会议", collaboration: "Agent 团队协同画板", memberCount: "{count} 人", hubMeta: "{members} 名成员围桌讨论 · {posts} 条意见", history: "历史讨论记录", historyHint: "点击卡片在右侧打开详情",
       roundProgress: "第 {done}/{total} 轮", roundLabel: "第 {round} 轮", roundFinished: "本轮讨论结束", awaitingRound: "等待本轮发言",
       posts: "{count} 条意见", pendingAsks: "{count} 个问题待回答", allDetails: "查看完整讨论", showAll: "返回完整讨论", trace: "查看运行轨迹",
-      openExpert: "查看{name}的讨论，状态：{status}", openRound: "查看第 {round} 轮结论",
-      state: { thinking: "思考中", done: "思考结束", exchanging: "交换意见", failed: "思考异常", waiting: "等待中" },
+      openExpert: "查看{name}的讨论，状态：{status}", openRound: "查看第 {round} 轮讨论",
+      state: { thinking: "思考中", done: "思考结束", exchanging: "交换意见", failed: "思考异常", waiting: "等待中", cancelled: "已取消" },
     },
 
     /* 输入框 */
@@ -126,7 +124,19 @@ export default {
     /* @ 建议菜单：分类、提示行与目录钻取 */
     trigger: {
       up: "上一级",
+      pick: "选取其他文件夹…",
+      disabled: "已引用应用。操作应用需开启桌面控制。",
+      permissions: "权限设置",
+      retry: "读取失败，请重新选择分类再试。",
+      loading: "正在读取…",
+      access: "无法读取标签页。请检查浏览器自动化或辅助功能权限，或直接粘贴网址。",
+      unsupported: "当前默认浏览器不支持列出标签页，可直接粘贴网址。",
+      noTabs: "没有可引用的网页，请先打开标签页。",
       category: {
+        app: "应用",
+        folder: "文件夹",
+        internal: "内置浏览器",
+        external: "默认浏览器",
         agent: "智能体",
         file: "文件",
         project: "项目",
@@ -154,6 +164,9 @@ export default {
     ask: {
       title: "Agent 提问",
       yourAnswer: "你的答复",
+      history: "问答记录",
+      goToAnswer: "前往回答",
+      editStaged: "已暂存，前往确认",
       deliveryFailed: "回答未送达，请重试",
       unanswered: "未答复",
       prevQuestion: "上一问",
@@ -185,6 +198,8 @@ export default {
 
     /* 工具调用展示 */
     tool: {
+      ran: "已运行",
+      doneAction: "已{action}",
       runTerminal: "执行终端",
       writeFile: "写入文件",
       editFile: "编辑文件",
@@ -207,6 +222,9 @@ export default {
       updateTasks: "更新任务清单",
       askUser: "询问用户",
       contextCompact: "上下文已压缩",
+      createTeam: "组建讨论团队",
+      listTeams: "查看讨论团队",
+      discuss: "进行圆桌讨论",
       spawnAgent: "派发子任务",
       listAgents: "查看子任务",
       waitForAgents: "等待子任务",
@@ -445,6 +463,9 @@ export default {
       thoughts: "思考过程",
       toolActivity: "工具记录",
       toolCount: "{n} 次调用",
+      actionCount: "{name} {count} 次",
+      actionSeparator: "、",
+      otherActions: "另有 {count} 种操作",
       elapsed: "用时 {time}",
       paused: "已暂停",
       pause: "暂停",
@@ -545,10 +566,8 @@ export default {
     kindAssistant: "Reply",
     kindTools: "Tools",
     locateMessage: "Go to message: {label}",
-    startConversation: "What would you like to work on?",
-    startConversationHint: "Start with a question, a code snippet or a file from your workspace.",
-    lineBreak: "Shift + Enter for a new line",
-    acceptSuggestion: "Tab to accept the suggestion",
+    startConversation: "Start a conversation",
+    startConversationHint: "Describe your task or use {'@'} to reference a workspace file.",
     scrollToBottom: "Scroll to bottom",
     loadEarlierMessages: "Show earlier messages ({n} remaining)",
     /* Discussion summary card in the timeline (status/conclusion labels reuse shell.discussion.*) */
@@ -567,8 +586,8 @@ export default {
       meeting: "Roundtable", collaboration: "Agent team collaboration", memberCount: "{count} members", hubMeta: "{members} members · {posts} contributions", history: "Discussion rounds", historyHint: "Open details in the side panel",
       roundProgress: "Round {done}/{total}", roundLabel: "Round {round}", roundFinished: "Round complete", awaitingRound: "Waiting for contributions",
       posts: "{count} contributions", pendingAsks: "{count} questions need answers", allDetails: "View full discussion", showAll: "Back to full discussion", trace: "View run trace",
-      openExpert: "View {name}, status: {status}", openRound: "View round {round} conclusion",
-      state: { thinking: "Thinking", done: "Done", exchanging: "Exchanging ideas", failed: "Failed", waiting: "Waiting" },
+      openExpert: "View {name}, status: {status}", openRound: "View round {round} discussion",
+      state: { thinking: "Thinking", done: "Done", exchanging: "Exchanging ideas", failed: "Failed", waiting: "Waiting", cancelled: "Cancelled" },
     },
 
     /* Composer */
@@ -658,7 +677,19 @@ export default {
     /* @ suggestion menu: categories, hint row and directory drilling */
     trigger: {
       up: "Parent folder",
+      pick: "Choose another folder…",
+      disabled: "App referenced. Enable Computer Use to control it.",
+      permissions: "Permission settings",
+      retry: "Could not load this item. Select the category to retry.",
+      loading: "Loading…",
+      access: "Check automation or accessibility permissions, or paste the URL.",
+      unsupported: "This browser does not expose tabs. Paste the URL instead.",
+      noTabs: "Open a web page to reference it here.",
       category: {
+        app: "Apps",
+        folder: "Folders",
+        internal: "Vela tabs",
+        external: "Default browser",
         agent: "Agents",
         file: "Files",
         project: "Projects",
@@ -686,6 +717,9 @@ export default {
     ask: {
       title: "Agent question",
       yourAnswer: "Your reply",
+      history: "Questions and answers",
+      goToAnswer: "Answer question",
+      editStaged: "Draft saved · Review",
       deliveryFailed: "Could not send your reply. Try again.",
       unanswered: "No reply",
       prevQuestion: "Previous question",
@@ -717,6 +751,8 @@ export default {
 
     /* Tool calls */
     tool: {
+      ran: "Ran",
+      doneAction: "Completed · {action}",
       runTerminal: "Run terminal",
       writeFile: "Write file",
       editFile: "Edit file",
@@ -739,6 +775,9 @@ export default {
       updateTasks: "Update task list",
       askUser: "Ask user",
       contextCompact: "Context compacted",
+      createTeam: "Create discussion team",
+      listTeams: "List discussion teams",
+      discuss: "Hold roundtable discussion",
       spawnAgent: "Dispatch subtask",
       listAgents: "View subtasks",
       waitForAgents: "Wait for subtasks",
@@ -980,6 +1019,9 @@ export default {
       thoughts: "Reasoning",
       toolActivity: "Tools",
       toolCount: "1 call | {n} calls",
+      actionCount: "{name} × {count}",
+      actionSeparator: ", ",
+      otherActions: "{count} more actions",
       elapsed: "Worked for {time}",
       paused: "Paused",
       pause: "Pause",

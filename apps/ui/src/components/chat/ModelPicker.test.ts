@@ -111,39 +111,6 @@ describe("ModelPicker 自动选择文案", () => {
 });
 
 describe("ModelPicker 小屏头像组", () => {
-  it("四栏布局中按会话列宽度展示模型，拖宽后重排，Esc 焦点返回触发器", async () => {
-    const pane = document.createElement("div");
-    pane.className = "conversation-pane";
-    document.body.appendChild(pane);
-    const rect = vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(288, 80, 420, 540));
-    const wrapper = mount(ModelPicker, { attachTo: pane });
-    try {
-      vi.spyOn(wrapper.element, "getBoundingClientRect").mockReturnValue(new DOMRect(548, 490, 108, 28));
-      const trigger = wrapper.get("button");
-      await trigger.trigger("click");
-      await flushPromises();
-      const menu = wrapper.get('[role="listbox"]');
-      const panel = menu.element as HTMLElement;
-      expect(panel.style.width).toBe("388px");
-      expect(panel.style.left).toBe("-244px");
-      expect(panel.style.maxHeight).toBe("394px");
-      expect(menu.get(".grid").classes()).toContain("grid-cols-1");
-      expect(trigger.attributes("aria-expanded")).toBe("true");
-      rect.mockReturnValue(new DOMRect(288, 80, 632, 540));
-      window.dispatchEvent(new Event("resize"));
-      await wrapper.vm.$nextTick();
-      expect(panel.style.width).toBe("520px");
-      expect(panel.style.left).toBe("-164px");
-      expect(menu.get(".grid").classes()).not.toContain("grid-cols-1");
-      await menu.get("input").trigger("keydown", { key: "Escape" });
-      expect(trigger.attributes("aria-expanded")).toBe("false");
-      expect(document.activeElement).toBe(trigger.element);
-    } finally {
-      wrapper.unmount();
-      pane.remove();
-    }
-  });
-
   it("触发器靠近右边缘时，菜单向左收回窗口内", async () => {
     const wrapper = mount(ModelPicker);
     vi.spyOn(wrapper.element, "getBoundingClientRect").mockReturnValue(

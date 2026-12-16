@@ -1,19 +1,34 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { EventEmitter } from "node:events";
-import type { ManagedServiceAcknowledgeRequest, ManagedServiceAcquireRequest, ManagedServiceDefinition, ManagedServiceErrorCode, ManagedServiceInstance, ManagedServiceProtectRequest, ManagedServiceReleaseRequest, ManagedServiceResult, ManagedServiceScope, ManagedServiceStopRequest, ManagedServiceValidation, ManagedServiceValidationRequest } from "@vela/shared";
+import { DEFAULT_SERVICE_STARTUP_TIMEOUT_MS } from "@vela/shared";
+import type { ManagedServiceAcknowledgeRequest, ManagedServiceAcquireRequest, ManagedServiceDefinition, ManagedServiceErrorCode, ManagedServiceInstance, ManagedServiceProtectRequest, ManagedServiceReleaseRequest, ManagedServiceResult, ManagedServiceScope, ManagedServiceStopRequest, ManagedServiceTerminalRequest, ManagedServiceValidation, ManagedServiceValidationRequest } from "@vela/shared";
 import { ManagedServiceValidationLeases } from "./managed-service-validation";
+import { serviceSnapshot } from "./agent-service-processes";
+import { listWorkspaceListeners } from "./workspace-listeners";
+import { launcherListeners } from "./workspace-local-services";
+import { appendServiceOutput } from "./workspace-service-logs";
+import { inspectManagedProcesses, ManagedStopTimeout, type ManagedProcessIdentity, type StopOptions } from "./managed-services-control";
 
-export interface ManagedServiceProcess extends EventEmitter { pid: number; output: EventEmitter }
+export interface ManagedServiceProcess extends EventEmitter {
+  identity?: ManagedProcessIdentity;
+  pid: number;
+  output: EventEmitter;
+  write?(data: string): void;
+  resize?(cols: number, rows: number): void;
+}
 export interface ManagedServiceCoordinator {
+  releaseServiceClaims?(instanceIds: readonly string[]): Promise<void>;
   begin(request: { ownerId: string; workspaceRoot: string; paths?: string[]; kind: "service" | "command" }): Promise<string>;
   finish(token: string, success: boolean): Promise<void>;
   pinCheckout(path: string, id: string): Promise<void>;
   unpinCheckout(path: string, id: string): void;
 }
 export interface ManagedServiceRecord {
+  identity?: ManagedProcessIdentity;
   instance: ManagedServiceInstance;
   /** consumer -> root instance generations; releasing one application cannot release a sibling's dependency. */
   leases: Record<string, string[]>;
@@ -23,33 +38,59 @@ export interface ManagedServicesStore { load(): ManagedServicesSnapshot; save(sn
 export interface ManagedServiceObservation { pids: number[]; identity: string; version?: ManagedServiceInstance["version"] }
 export interface ManagedServicesDependencies {
   coordinator: ManagedServiceCoordinator;
-  spawn(definition: ManagedServiceDefinition, cwd: string): Promise<ManagedServiceProcess>;
-  terminate(pids: readonly number[]): Promise<void>;
+  spawn(definition: ManagedServiceDefinition, cwd: string, interactive?: boolean): Promise<ManagedServiceProcess>;
+  terminate(pids: readonly number[], options?: StopOptions): Promise<void>;
+  inspectRecovered?(instance: ManagedServiceInstance): Promise<number[]>;
   portAvailable(port: number): Promise<boolean>;
   probe(definition: ManagedServiceDefinition, timeoutMs: number): Promise<boolean>;
   verifyPortOwnership?(definition: ManagedServiceDefinition, pid: number, known: Set<number>): Promise<boolean>;
   observeExisting?(definition: ManagedServiceDefinition): Promise<ManagedServiceObservation | null>;
   /** Explicit user controls only; implementation revalidates source and process birth before signaling. */
-  terminateObserved?(definition: ManagedServiceDefinition, observation: ManagedServiceObservation): Promise<void>;
+  terminateObserved?(definition: ManagedServiceDefinition, observation: ManagedServiceObservation, options?: { force?: boolean }): Promise<void>;
   repositoryVersion?(path: string): Promise<NonNullable<ManagedServiceInstance["version"]>>;
   store?: ManagedServicesStore;
   broadcast?: (instances: ManagedServiceInstance[]) => void;
 }
-interface Entry extends ManagedServiceRecord { observation?: ManagedServiceObservation; knownPids?: Set<number>; process?: ManagedServiceProcess; token?: string; pinned?: boolean; retryHealth?: boolean }
+// Detection only opens the terminal. A script can always be operated manually from its logs.
+const menuHint = /(?:[↑↓].{0,30}(?:navigate|选择)|space.{0,12}select|enter.{0,12}(?:confirm|submit)|空格.{0,10}选择|回车.{0,10}确认|use arrow keys|❯ .+|◆  .+)/i;
+const lineHint = /(?:\[y\/n\]|\(y\/n\)|[?？]|(?:请输入|请选择|输入|enter|select|choose|press|password|username|confirm).{0,80}[:：])\s*$/i;
+const maxPromptWait = 5 * 60_000;
+// Let the manager report a timeout (and finish rollback) before the host retires the worker.
+export const serviceBridgeTimeout = DEFAULT_SERVICE_STARTUP_TIMEOUT_MS + maxPromptWait + 60_000;
+
+interface Entry extends ManagedServiceRecord {
+  interactive?: boolean;
+  listeners?: ManagedServiceInstance["listeners"];
+  confirmation?: { expires: number; observation?: string };
+  promptSince?: number;
+  promptKind?: "menu" | "line";
+  promptTime?: number;
+  promptTail?: string;
+  observation?: ManagedServiceObservation;
+  knownPids?: Set<number>;
+  process?: ManagedServiceProcess;
+  token?: string;
+  pinned?: boolean;
+  retryHealth?: boolean;
+}
 const activeStatuses = new Set(["reserved", "starting", "ready", "unhealthy", "stopping", "cleanup-unconfirmed", "unknown"]);
 class ServiceFailure extends Error {
   constructor(public code: ManagedServiceErrorCode, message: string, public instanceId?: string, public validation?: ManagedServiceValidation) { super(message); }
 }
 const clone = <T>(value: T): T => structuredClone(value);
+export const workspaceServiceOwner = (workspaceId: string) => `workspace:${workspaceId}`;
 
 /** Host-owned serialization covers reservations, startup and rollback across all callers. */
 export class ManagedServicesManager {
   private definitionsMap = new Map<string, ManagedServiceDefinition>();
   private entries = new Map<string, Entry>();
   private pending: Promise<unknown> = Promise.resolve();
+  // Mutations are serialized, so only one generation can be awaiting startup.
+  private startup?: { entry: Entry; cancel: AbortController };
   private closing = false;
   private closeController = new AbortController();
   private recoveryError?: string;
+  private terminalTimer?: ReturnType<typeof setTimeout>;
   private logTimer?: ReturnType<typeof setTimeout>;
   private healthTimer?: ReturnType<typeof setTimeout>;
   private validationTimer?: ReturnType<typeof setTimeout>;
@@ -59,7 +100,7 @@ export class ManagedServicesManager {
     for (const def of saved?.definitions ?? []) this.definitionsMap.set(def.id, def);
     for (const record of saved?.records ?? []) {
       // Guard ownership cannot survive app/process restart, even if supplied by an old snapshot.
-      delete record.instance.validation; delete record.instance.controllable;
+      delete record.instance.validation; delete record.instance.controllable; delete record.instance.terminal;
       if (activeStatuses.has(record.instance.status)) {
         record.instance.status = "unknown";
         record.instance.error = "Application restarted; process identity and cleanup require manual verification. Old PIDs will not be terminated.";
@@ -71,9 +112,26 @@ export class ManagedServicesManager {
   setBroadcast(broadcast: (instances: ManagedServiceInstance[]) => void): void { this.deps.broadcast = broadcast; }
   private async restoreRecoveredPins(): Promise<void> {
     try {
+      const completed = [...this.entries.values()].filter(({ instance }) => instance.ownership !== "external"
+        && ["exited", "failed"].includes(instance.status) && instance.stoppedAt && !instance.pids.length);
+      if (completed.length) await this.deps.coordinator.releaseServiceClaims?.(completed.map(entry => entry.instance.id));
       for (const entry of this.entries.values()) {
         if (entry.instance.status !== "unknown") continue;
         await this.deps.coordinator.pinCheckout(entry.instance.repositoryPath, entry.instance.id); entry.pinned = true;
+        if (entry.instance.ownership !== "external" && entry.identity) {
+          try {
+            entry.instance.pids = await inspectManagedProcesses([entry.identity]);
+            if (!entry.instance.pids.length) {
+              await this.assertRecoveredIdle(entry);
+              await this.finishRecovered(entry);
+            } else {
+              entry.instance.processId = entry.identity.pgid;
+              entry.instance.error = "已重新核实受管进程，可停止或重启该实例。";
+            }
+          } catch (error) {
+            entry.instance.error = error instanceof Error ? error.message : String(error);
+          }
+        }
         if (entry.instance.ownership === "external") {
           this.startHealthMonitor();
           try {
@@ -117,11 +175,83 @@ export class ManagedServicesManager {
     return next;
   }
   definitions(scope: ManagedServiceScope): Promise<ManagedServiceResult<ManagedServiceDefinition[]>> {
-    return this.transaction(async () => clone([...this.definitionsMap.values()].filter(def => def.workspaceId === scope.workspaceId)));
+    const read = () => clone([...this.definitionsMap.values()].filter(def => def.workspaceId === scope.workspaceId));
+    if (this.startup) return Promise.resolve({ ok: true, value: read() });
+    return this.transaction(async () => read());
   }
   list(scope: ManagedServiceScope): Promise<ManagedServiceResult<ManagedServiceInstance[]>> {
-    return this.transaction(async () => this.infos().filter(i => i.workspaceId === scope.workspaceId && (!scope.sessionId || i.creatorSessionId === scope.sessionId || i.consumers.includes(scope.sessionId))));
+    // The IPC stop gate must be able to check workspace membership while health is pending.
+    const read = () => this.infos().filter(i => i.workspaceId === scope.workspaceId && (!scope.sessionId || i.creatorSessionId === scope.sessionId || i.consumers.includes(scope.sessionId)));
+    if (this.startup) return Promise.resolve({ ok: true, value: read() });
+    return this.transaction(async () => read());
   }
+  // Input cannot wait behind acquire/restart: the startup probe may itself need the answer.
+  terminal(request: ManagedServiceTerminalRequest): ManagedServiceResult<void> {
+    const entry = this.entries.get(request.instanceId);
+    const child = entry?.process;
+    if (this.closing || !entry || !child?.write || entry.instance.workspaceId !== request.workspaceId
+      || !entry.interactive
+      || entry.instance.ownership === "external" || !["starting", "ready", "unhealthy"].includes(entry.instance.status)) {
+      return { ok: false, code: "not-found", error: "Service terminal unavailable." };
+    }
+    const invalid = { ok: false, code: "invalid-definition", error: "Invalid terminal request." } as const;
+    try {
+      if (request.type === "resize") {
+        const { cols, rows } = request;
+        if (!child.resize || !Number.isInteger(cols) || !Number.isInteger(rows)
+          || cols < 10 || cols > 500 || rows < 2 || rows > 200) return invalid;
+        child.resize(cols, rows);
+      } else if (request.type === "input") {
+        const { data } = request;
+        if (typeof data !== "string" || !data || data.length > 4096 || data.includes("\0")) return invalid;
+        const validation = this.validations.forInstance(entry.instance.id);
+        if (validation) return { ok: false, code: "validation-protected", error: "Service is protected.", validation };
+        child.write(data);
+        if (/[\r\n\x03\x04]/.test(data)) {
+          entry.promptTail = "";
+          this.setWaiting(entry, false);
+        }
+      } else return invalid;
+      return { ok: true, value: undefined };
+    } catch {
+      return { ok: false, code: "internal", error: "Service terminal closed." };
+    }
+  }
+
+  private setWaiting(entry: Entry, waiting: boolean) {
+    if (waiting === (entry.promptSince !== undefined)) return;
+    if (waiting) entry.promptSince = Date.now();
+    else {
+      entry.promptTime = (entry.promptTime ?? 0) + Date.now() - entry.promptSince!;
+      delete entry.promptSince;
+      delete entry.promptKind;
+    }
+    this.emit();
+  }
+
+  private observePrompt(entry: Entry, data: string) {
+    // TUI menus repaint only the changed lines. Keep the initial question until submit / cursor restore.
+    const tail = ((entry.promptTail ?? "") + data).slice(-1600);
+    const restored = Math.max(tail.lastIndexOf("\x1b[?25h"), tail.lastIndexOf("^[[?25h"));
+    entry.promptTail = restored < 0 ? tail : tail.slice(restored + (tail[restored] === "^" ? 7 : 6));
+    if (restored >= 0) this.setWaiting(entry, false);
+    const text = stripVTControlCharacters(entry.promptTail);
+    // A compiler warning ending in '?' is a completed log line. A real readline
+    // question stays on the open line. Handle a CR/LF arriving in the next chunk.
+    const openLine = text.slice(Math.max(text.lastIndexOf("\r"), text.lastIndexOf("\n")) + 1);
+    if (menuHint.test(text)) {
+      entry.promptKind = "menu";
+      this.setWaiting(entry, true);
+    } else if (entry.promptKind !== "menu") {
+      if (lineHint.test(openLine)) {
+        entry.promptKind = "line";
+        this.setWaiting(entry, true);
+      } else if (entry.promptKind === "line" && /[\r\n]/.test(data)) {
+        this.setWaiting(entry, false);
+      }
+    }
+  }
+
   protect(request: ManagedServiceProtectRequest): Promise<ManagedServiceResult<ManagedServiceValidation>> {
     return this.transaction(async () => {
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
@@ -212,18 +342,37 @@ export class ManagedServicesManager {
   acquire(request: ManagedServiceAcquireRequest, workspaceId?: string): Promise<ManagedServiceResult<ManagedServiceInstance>> {
     return this.transaction(() => this.acquireRequest(request, workspaceId));
   }
-  /** A command becomes shared only through an exact, trusted recipe in this workspace. */
+  /** Only host-scanned or saved recipes qualify. Untrusted scripts keep their write reservation. */
   async tryAcquireCommand(request: {
     command: string; cwd: string; workspaceId: string; consumerId: string; sessionId?: string;
     autoDefinition?: ManagedServiceDefinition | null;
+    catalogDefinition?: ManagedServiceDefinition;
+    requestedCommand?: string;
+    interactiveProject?: boolean;
+    canLaunch?: () => boolean;
     projectFingerprint?: (workspaceRoot: string) => Promise<string | undefined>;
   }): Promise<ManagedServiceResult<ManagedServiceInstance> | null> {
+    const matchesCommand = (definition: ManagedServiceDefinition) => definition.workspaceId === request.workspaceId
+      && (definition.command === request.command || definition.command === request.requestedCommand);
+    // An unrelated command should not wait behind a service's interactive startup.
+    if (this.startup && !request.catalogDefinition && !request.autoDefinition && ![...this.definitionsMap.values()].some(matchesCommand)) return null;
     const result = await this.transaction(async () => {
+      if (request.canLaunch?.() === false) throw new ServiceFailure("cancelled", "The original session run ended before startup.");
       let cwd: string;
       try { cwd = await realpath(request.cwd); } catch { return null; }
       const matches: ManagedServiceDefinition[] = [];
       for (const definition of this.definitionsMap.values()) {
-        if (definition.workspaceId !== request.workspaceId || !definition.trusted || definition.sourcePolicy === "unknown" || definition.command !== request.command) continue;
+        if (!matchesCommand(definition)) continue;
+        // A panel port override creates a separate recipe without changing the command.
+        // Only an explicit catalog launch selects the current default instead of stale
+        // variants. Keep manual recipes and live instances in conflict resolution.
+        const catalog = request.catalogDefinition;
+        if (request.interactiveProject && catalog?.configurationVersion
+          && definition.id.startsWith("project-service:") && definition.id !== catalog.id
+          && definition.configurationVersion && definition.ports.join(",") !== catalog.ports.join(",")
+          && ![...this.entries.values()].some(e => e.instance.definitionId === definition.id && activeStatuses.has(e.instance.status))) continue;
+        if ((!definition.trusted || definition.sourcePolicy === "unknown")
+          && (definition.id !== request.catalogDefinition?.id || !definition.configurationVersion)) continue;
         const current = await this.validate(definition);
         if (current.cwd !== cwd) continue;
         // The catalog fingerprints the project and config files, while a terminal
@@ -237,9 +386,13 @@ export class ManagedServicesManager {
         }
         matches.push(current);
       }
-      if (!matches.length && request.autoDefinition) {
-        const definition = await this.validate(request.autoDefinition);
-        if (definition.workspaceId !== request.workspaceId || definition.cwd !== cwd || definition.command !== request.command || !definition.trusted || definition.sourcePolicy !== "runtime") {
+      const detected = request.catalogDefinition ?? request.autoDefinition;
+      if (!matches.length && detected) {
+        const definition = await this.validate(detected);
+        const reserved = request.catalogDefinition && definition.id.startsWith("project-service:")
+          && !!definition.configurationVersion && !definition.trusted && definition.sourcePolicy === "unknown";
+        if (definition.workspaceId !== request.workspaceId || definition.cwd !== cwd || definition.command !== request.command
+          || !(reserved || (definition.trusted && definition.sourcePolicy === "runtime"))) {
           throw new ServiceFailure("invalid-definition", "Detected service does not match the requested command scope.");
         }
         if (this.definitionsMap.has(definition.id)) throw new ServiceFailure("conflict", "Detected service identity is already reserved.");
@@ -248,12 +401,14 @@ export class ManagedServicesManager {
       }
       if (!matches.length) return null;
       if (matches.length > 1) throw new ServiceFailure("conflict", "Multiple saved services match this command and directory; choose a service explicitly.");
-      return this.acquireRequest({ definitionId: matches[0]!.id, consumerId: request.consumerId, sessionId: request.sessionId }, request.workspaceId, true);
+      const definitionId = matches[0]!.id;
+      return this.acquireRequest({ definitionId, consumerId: request.consumerId, sessionId: request.sessionId }, request.workspaceId,
+        { retain: true, interactive: request.interactiveProject && request.catalogDefinition?.id === definitionId });
     });
     if (!result.ok) return result;
     return result.value === null ? null : { ok: true, value: result.value };
   }
-  private async acquireRequest(request: ManagedServiceAcquireRequest, workspaceId?: string, retain = false): Promise<ManagedServiceInstance> {
+  private async acquireRequest(request: ManagedServiceAcquireRequest, workspaceId?: string, options: { retain?: boolean; interactive?: boolean } = {}): Promise<ManagedServiceInstance> {
     if (workspaceId && this.definitionsMap.get(request.definitionId)?.workspaceId !== workspaceId) throw new ServiceFailure("not-found", "Service definition is not available in this session workspace.");
     if (this.recoveryError) throw new ServiceFailure("conflict", `Service recovery requires attention: ${this.recoveryError}`);
     if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
@@ -263,7 +418,7 @@ export class ManagedServicesManager {
     try {
       let target: Entry | undefined;
       for (const def of this.order(request.definitionId)) {
-        const entry = await this.ensure(def, request.sessionId ?? request.consumerId, request.consumerId);
+        const entry = await this.ensure(def, request.sessionId ?? request.consumerId, request.consumerId, !!options.interactive && def.id === request.definitionId);
         const roots = entry.leases[request.consumerId] ?? [];
         if (!roots.includes(lease)) { entry.leases[request.consumerId] = [...roots, lease]; added.push(entry); }
         this.syncConsumers(entry); target = entry;
@@ -273,7 +428,7 @@ export class ManagedServicesManager {
         entry.leases[request.consumerId] = [...new Set([...(entry.leases[request.consumerId] ?? []), target!.instance.id])];
         this.syncConsumers(entry);
       }
-      this.retainKeepAliveGraph(added, retain);
+      this.retainKeepAliveGraph(added, !!options.retain);
       this.persist(); this.emit(); return this.info(target!);
     } catch (error) {
       const rollbackErrors: string[] = [];
@@ -297,28 +452,78 @@ export class ManagedServicesManager {
       await this.releaseRoot(request.consumerId, target.instance.id);
     });
   }
+  private async assertRecoveredIdle(entry: Entry): Promise<void> {
+    const instance = entry.instance;
+    for (const port of instance.ports) {
+      if (!await this.deps.portAvailable(port)) {
+        const current = await this.recoveredDefinition(entry);
+        const observed = current && await this.deps.observeExisting?.(current);
+        if (observed) instance.pids = observed.pids;
+        throw new ServiceFailure("port-conflict", `端口 ${port} 仍被占用，无法确认原服务已退出，未发送信号。`, instance.id);
+      }
+    }
+    if (instance.ownership === "external") return;
+    const remaining = entry.identity ? await inspectManagedProcesses([entry.identity]) : await this.deps.inspectRecovered?.(instance);
+    if (remaining?.length) throw new ServiceFailure("conflict", "仍有可能属于该服务的进程，无法清除记录。", instance.id);
+  }
+  private async finishRecovered(entry: Entry): Promise<void> {
+    if (entry.instance.ownership !== "external") await this.deps.coordinator.releaseServiceClaims?.([entry.instance.id]);
+    if (entry.pinned) this.deps.coordinator.unpinCheckout(entry.instance.repositoryPath, entry.instance.id);
+    entry.pinned = false; entry.leases = {}; entry.instance.consumers = []; entry.instance.pids = [];
+    entry.instance.status = "exited"; entry.instance.stoppedAt = Date.now(); delete entry.identity;
+    delete entry.instance.error;
+  }
+  private rememberTimeout(entry: Entry, error: ManagedStopTimeout): never {
+    entry.confirmation = { expires: Date.now() + 60_000, observation: entry.observation?.identity };
+    entry.instance.error = error.message;
+    this.persist(); this.emit();
+    throw new ServiceFailure("stop-timeout", error.message, entry.instance.id);
+  }
+
   acknowledge(request: ManagedServiceAcknowledgeRequest): Promise<ManagedServiceResult<void>> {
     return this.transaction(async () => {
       const entry = this.entries.get(request.instanceId);
       if (!entry) throw new ServiceFailure("not-found", "Service instance not found.");
-      if (entry.instance.status !== "unknown" || entry.process) throw new ServiceFailure("conflict", "Only recovered, unowned instances can be acknowledged.", entry.instance.id);
-      for (const port of entry.instance.ports) {
-        if (!await this.deps.portAvailable(port)) throw new ServiceFailure("port-conflict", `Port ${port} is still occupied; manually stop the old service before acknowledging recovery.`, entry.instance.id);
-      }
-      // This is explicit human acknowledgement, never permission to signal a recycled PID.
-      if (entry.pinned) this.deps.coordinator.unpinCheckout(entry.instance.repositoryPath, entry.instance.id);
-      entry.pinned = false; entry.leases = {}; entry.instance.consumers = []; entry.instance.pids = [];
-      entry.instance.status = "exited"; entry.instance.stoppedAt = Date.now();
-      entry.instance.error = "Recovery explicitly acknowledged after declared ports were checked; no old PID was signaled.";
+      if (request.workspaceId !== undefined && request.workspaceId !== entry.instance.workspaceId) throw new ServiceFailure("not-found", "Service instance not found.");
+      if (entry.process || entry.token || this.validations.forInstance(entry.instance.id)) throw new ServiceFailure("conflict", "仍有活动实例，不能移除记录。", entry.instance.id);
+      if (entry.instance.status === "unknown") {
+        await this.assertRecoveredIdle(entry);
+        await this.finishRecovered(entry);
+      } else if (["failed", "exited"].includes(entry.instance.status) && !entry.pinned) {
+        if (entry.instance.ownership !== "external") await this.deps.coordinator.releaseServiceClaims?.([entry.instance.id]);
+        this.entries.delete(entry.instance.id);
+      } else throw new ServiceFailure("conflict", "只能移除已结束的服务记录。", entry.instance.id);
       this.persist(); this.emit();
     });
   }
   stop(request: ManagedServiceStopRequest): Promise<ManagedServiceResult<void>> {
+    if (request.cancelStartupOnly) {
+      const startup = this.startup;
+      if (!startup || startup.entry.instance.id !== request.instanceId || startup.entry.instance.status !== "starting")
+        return Promise.resolve({ ok: false, code: "conflict", error: "启动状态已变化，请刷新后再操作。" });
+      // An explicit panel action may cancel an old session's startup. A different
+      // session still cannot cancel it and validation remains enforced below.
+      const panel = request.sessionId === workspaceServiceOwner(startup.entry.instance.workspaceId);
+      if (!panel && (!request.sessionId || request.sessionId !== startup.entry.instance.creatorSessionId))
+        return Promise.resolve({ ok: false, code: "conflict", error: "请从工作区管理或发起启动的会话取消。" });
+      // Wake the acquisition. Only its rollback may release pins/leases or signal this group.
+      const graph = this.validationGraph(startup.entry);
+      const guard = this.validations.conflict(graph.map(entry => entry.instance.id), request.sessionId);
+      if (guard) return Promise.resolve({ ok: false, code: "validation-protected", instanceId: guard.instanceId,
+        error: "Another session is validating this service; retry when its protection ends.", validation: guard });
+      startup.cancel.abort(new ServiceFailure("cancelled", "已取消启动。", request.instanceId));
+      return this.transaction(async () => {
+        const { instance } = startup.entry;
+        if (instance.status !== "exited")
+          throw new ServiceFailure(startup.entry.confirmation ? "stop-timeout" : "cleanup-unconfirmed", instance.error ?? "无法确认服务已停止。", instance.id);
+      });
+    }
     return this.transaction(async () => {
       const entry = this.entries.get(request.instanceId);
       if (!entry) throw new ServiceFailure("not-found", "Service instance not found.");
+      if (!activeStatuses.has(entry.instance.status)) return;
       this.assertValidationControl(this.validationGraph(entry), request.sessionId);
-      await this.stopExplicit(entry);
+      await this.stopExplicit(entry, false, request.force);
       for (const other of this.entries.values()) {
         if (other.instance.status !== "ready" && !(other.instance.status === "unhealthy" && other.retryHealth)) continue;
         const dependencies = this.order(other.instance.definitionId).slice(0, -1);
@@ -353,9 +558,9 @@ export class ManagedServicesManager {
         entry.leases[temporary] = [temporary]; this.syncConsumers(entry);
       }
       try {
-        await this.stopExplicit(previous, true);
+        await this.stopExplicit(previous, true, request.force);
         const replacements: Entry[] = [];
-        for (const definition of definitions) replacements.push(await this.ensure(definition, previous.instance.creatorSessionId, temporary));
+        for (const definition of definitions) replacements.push(await this.ensure(definition, request.sessionId ?? previous.instance.creatorSessionId, temporary));
         const replacement = replacements[replacements.length - 1]!;
         this.validations.replaceInstance(previous.instance.id, replacement.instance.id);
         for (const entry of replacements) {
@@ -370,6 +575,11 @@ export class ManagedServicesManager {
         }
         // Dependencies recreated after an earlier stop have no snapshot of root leases.
         for (const entry of replacements) {
+          if (request.sessionId === workspaceServiceOwner(replacement.instance.workspaceId)) {
+            // A panel restart takes a workspace lease even for older, session-only
+            // recipes. Archiving that original session must not shut down the replacement.
+            entry.leases[request.sessionId] = [...new Set([...(entry.leases[request.sessionId] ?? []), replacement.instance.id])];
+          }
           for (const [consumer, roots] of Object.entries(replacement.leases)) {
             entry.leases[consumer] = [...new Set([...(entry.leases[consumer] ?? []), ...roots])];
           }
@@ -400,7 +610,7 @@ export class ManagedServicesManager {
         if (!replacement.instance.consumers.length) this.retainKeepAliveGraph(replacements, true);
         this.persist(); this.emit(); completed = true; return this.info(replacement);
       } finally {
-        if (!["ready", "unhealthy"].includes(previous.instance.status)) this.validations.releaseInstance(previous.instance.id);
+        if (!activeStatuses.has(previous.instance.status)) this.validations.releaseInstance(previous.instance.id);
         const affected = [...this.entries.values()].filter(entry => graphIds.has(entry.instance.definitionId));
         for (const entry of affected) this.dropLease(entry, temporary, temporary);
         if (!completed) await this.cleanupUnconsumed(affected);
@@ -424,7 +634,7 @@ export class ManagedServicesManager {
   async shutdown(): Promise<ManagedServiceResult<void>> {
     this.closing = true;
     this.closeController.abort();
-    clearTimeout(this.logTimer); clearTimeout(this.healthTimer); clearTimeout(this.validationTimer);
+    clearTimeout(this.terminalTimer); clearTimeout(this.logTimer); clearTimeout(this.healthTimer); clearTimeout(this.validationTimer);
     this.validations.clear();
     return this.transaction(async () => {
       for (const entry of this.entries.values()) {
@@ -437,7 +647,7 @@ export class ManagedServicesManager {
       try {
         // One verification budget covers every manager-owned group, regardless of service count.
         // Recovered unknown instances have no process handle and never enter this batch.
-        await this.deps.terminate([...new Set(owned.map(entry => entry.process!.pid))]);
+        await this.terminateOwned(owned);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         for (const entry of owned) { entry.instance.status = "cleanup-unconfirmed"; entry.instance.error = detail; }
@@ -450,6 +660,7 @@ export class ManagedServicesManager {
         entry.process = undefined; entry.instance.pids = [];
         try {
           if (entry.token) { await this.deps.coordinator.finish(entry.token, false); entry.token = undefined; }
+          await this.deps.coordinator.releaseServiceClaims?.([entry.instance.id]); delete entry.identity;
           if (entry.pinned) { this.deps.coordinator.unpinCheckout(entry.instance.repositoryPath, entry.instance.id); entry.pinned = false; }
           entry.leases = {}; this.syncConsumers(entry); entry.instance.status = "exited"; entry.instance.stoppedAt = Date.now();
         } catch (error) {
@@ -504,14 +715,15 @@ export class ManagedServicesManager {
     };
     visit(id); return ordered;
   }
-  private async ensure(def: ManagedServiceDefinition, sessionId: string, consumerId: string): Promise<Entry> {
+  private async ensure(def: ManagedServiceDefinition, sessionId: string, consumerId: string, interactiveProject = false): Promise<Entry> {
     // Re-resolve every launch; a changed symlink cannot escape a previously saved path.
     const current = await this.validate(def);
+    const panel = sessionId === workspaceServiceOwner(def.workspaceId);
     const key = JSON.stringify(current);
     const existing = [...this.entries.values()].find(entry => entry.instance.configurationKey === key && activeStatuses.has(entry.instance.status));
     if (existing) {
       if (existing.instance.status !== "ready" && !(existing.instance.ownership === "external" && ["unhealthy", "unknown"].includes(existing.instance.status))) throw new ServiceFailure("conflict", `Existing instance is ${existing.instance.status}; inspect it before replacement.`, existing.instance.id);
-      if ((!def.trusted || def.sourcePolicy === "unknown") && !existing.leases[consumerId]) throw new ServiceFailure("conflict", "Untrusted services cannot be shared across consumers.", existing.instance.id);
+      if (!panel && (!def.trusted || def.sourcePolicy === "unknown") && !existing.leases[consumerId]) throw new ServiceFailure("conflict", "Untrusted services cannot be shared across consumers.", existing.instance.id);
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
       if (!await this.deps.probe(current, 750)) {
         existing.instance.status = "unhealthy"; existing.instance.error = "Existing instance is not healthy.";
@@ -552,17 +764,35 @@ export class ManagedServicesManager {
         entry.instance.status = "ready"; this.startHealthMonitor(); this.persist(); this.emit(); return entry;
       }
       if (!def.trusted || def.sourcePolicy !== "runtime") {
+        // A scanned project explicitly started in the panel retains a write
+        // reservation on its repository, not on every sibling in the workspace.
+        const scoped = (def.trusted && def.sourcePolicy === "codegen") || (panel && def.id.startsWith("project-service:"));
         entry.token = await this.deps.coordinator.begin({ ownerId: `service:${id}`, workspaceRoot: current.workspaceRoot,
-          ...(def.trusted && def.sourcePolicy === "codegen" ? { paths: [current.repositoryPath] } : {}), kind: def.trusted && def.sourcePolicy === "codegen" ? "service" : "command" });
+          ...(scoped ? { paths: [current.repositoryPath] } : {}), kind: scoped ? "service" : "command" });
       }
       await this.deps.coordinator.pinCheckout(current.repositoryPath, id); entry.pinned = true;
       entry.instance.version = await this.deps.repositoryVersion?.(current.repositoryPath);
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
+      const cancel = new AbortController();
+      this.startup = { entry, cancel };
       entry.instance.status = "starting"; this.persist(); this.emit();
-      const child = await this.deps.spawn(current, current.cwd!); entry.process = child;
+      cancel.signal.throwIfAborted();
+      // Session launch grants a terminal to the workspace UI only. The agent bridge
+      // never exposes write/resize, and session ownership and trust are unchanged.
+      entry.interactive = panel || interactiveProject;
+      const child = await this.deps.spawn(current, current.cwd!, entry.interactive); entry.process = child;
       entry.instance.processId = child.pid; entry.instance.pids = [child.pid];
+      entry.identity = child.identity;
       child.output.on("data", (data: unknown) => {
-        entry.instance.output = (entry.instance.output + String(data)).slice(-16000);
+        if (entry.process !== child) return;
+        entry.instance.output = appendServiceOutput(entry.instance.output, String(data));
+        if (entry.interactive && child.write) {
+          this.observePrompt(entry, String(data));
+          // Repaint selections promptly without persisting a new DB snapshot per keystroke.
+          if (entry.promptSince !== undefined && !this.terminalTimer && !this.closing) {
+            this.terminalTimer = setTimeout(() => { this.terminalTimer = undefined; if (!this.closing) this.emit(); }, 35);
+          }
+        }
         if (!this.logTimer && !this.closing) this.logTimer = setTimeout(() => { this.logTimer = undefined; this.persist(); this.emit(); }, 250);
       });
       const startup = new AbortController();
@@ -592,31 +822,66 @@ export class ManagedServicesManager {
         entry.instance.status = "unhealthy"; entry.instance.error = error.message; this.persist(); this.emit();
       });
       this.persist(); this.emit();
-      const timeout = Math.min(60000, Math.max(50, def.health?.timeoutMs ?? 10000));
-      const deadline = Date.now() + timeout;
-      const signal = AbortSignal.any([this.closeController.signal, startup.signal]);
+      if (entry.identity) {
+        entry.instance.pids = await inspectManagedProcesses([entry.identity]);
+        this.persist();
+      }
+      // Cold builds, JVM initialization and migrations can easily exceed ten seconds.
+      // Exits and cancellation wake the health poll immediately.
+      const timeout = Math.min(DEFAULT_SERVICE_STARTUP_TIMEOUT_MS, Math.max(50, def.health?.timeoutMs ?? DEFAULT_SERVICE_STARTUP_TIMEOUT_MS));
+      // Human selection should not consume the port health budget. Bound the grace
+      // period so an unattended prompt cannot hold the acquisition queue forever.
+      const started = Date.now();
+      const deadline = () => started + timeout + Math.min(maxPromptWait,
+        (entry.promptTime ?? 0) + (entry.promptSince === undefined ? 0 : Date.now() - entry.promptSince));
+      const signal = AbortSignal.any([this.closeController.signal, startup.signal, cancel.signal]);
       let healthy = false;
       do {
+        cancel.signal.throwIfAborted();
         if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
-        healthy = await this.deps.probe(current, Math.max(1, Math.min(750, deadline - Date.now())));
+        healthy = await this.deps.probe(current, Math.max(1, Math.min(750, deadline() - Date.now())));
+        cancel.signal.throwIfAborted();
         if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
         if (healthy || entry.instance.status !== "starting") break;
-        await sleep(Math.min(Math.max(10, def.health?.intervalMs ?? 100), Math.max(0, deadline - Date.now())), undefined, { signal })
+        await sleep(Math.min(Math.max(10, def.health?.intervalMs ?? 100), Math.max(0, deadline() - Date.now())), undefined, { signal })
           .catch(error => { if (!startup.signal.aborted) throw error; });
         if (startup.signal.aborted) break;
-      } while (Date.now() < deadline);
+      } while (Date.now() < deadline());
       if (entry.instance.status !== "starting") throw new ServiceFailure("startup-failed", entry.instance.error ?? "Service exited during startup.", id);
       if (!healthy) throw new ServiceFailure("health-timeout", `服务在 ${timeout / 1000} 秒内未就绪，请核对监听地址、端口和服务日志。`, id);
-      await this.verifyOwnership(entry, current);
+      try {
+        await this.verifyOwnership(entry, current);
+      } catch (cause) {
+        // A busy host can time out during the OS socket snapshot even after TCP is ready.
+        // Re-sample once. A proven foreign owner or denied inspection is never retried.
+        const failure = cause as { killed?: boolean; code?: number | string; cmd?: string; stderr?: string; message?: string };
+        const transient = failure.killed || failure.code === "ETIMEDOUT"
+          || failure.message === "Listening PID verification timed out."
+          || (failure.code === 1 && /^lsof /.test(failure.cmd ?? "") && !failure.stderr?.trim());
+        if (!transient || cause instanceof ServiceFailure || signal.aborted || Date.now() + 150 >= deadline()) throw cause;
+        await sleep(150, undefined, { signal });
+        if (entry.instance.status !== "starting" || !await this.deps.probe(current, Math.min(750, Math.max(1, deadline() - Date.now())))) throw cause;
+        signal.throwIfAborted();
+        await this.verifyOwnership(entry, current);
+      }
+      cancel.signal.throwIfAborted();
       if (entry.instance.status !== "starting") throw new ServiceFailure("startup-failed", entry.instance.error ?? "Service exited during startup.", id);
       if (this.closing) throw new ServiceFailure("conflict", "Service manager is shutting down.");
       entry.instance.status = "ready"; this.startHealthMonitor(); this.persist(); this.emit(); return entry;
     } catch (error) {
-      entry.instance.error = error instanceof Error ? error.message : String(error);
-      try { await this.stopEntry(entry, true); }
-      catch (cleanup) { throw new ServiceFailure("cleanup-unconfirmed", `${entry.instance.error}; ${String(cleanup)}`, id); }
+      const cancelled = this.startup?.entry === entry && this.startup.cancel.signal.aborted;
+      if (cancelled) delete entry.instance.error;
+      else entry.instance.error = error instanceof Error ? error.message : String(error);
+      try { await this.stopEntry(entry, !cancelled); }
+      catch (cleanup) {
+        if (cleanup instanceof ServiceFailure && cleanup.code === "stop-timeout") throw cleanup;
+        throw new ServiceFailure("cleanup-unconfirmed", `${entry.instance.error ?? "启动回滚未完成"} · ${String(cleanup)}`, id);
+      }
+      if (cancelled) throw this.startup!.cancel.signal.reason;
       if (error instanceof ServiceFailure) throw error;
       throw new ServiceFailure("startup-failed", entry.instance.error ?? "Service startup failed.", id);
+    } finally {
+      if (this.startup?.entry === entry) this.startup = undefined;
     }
   }
   private async verifyOwnership(entry: Entry, definition: ManagedServiceDefinition): Promise<void> {
@@ -642,12 +907,24 @@ export class ManagedServicesManager {
       this.persist(); this.emit();
       throw new ServiceFailure("port-conflict", entry.instance.error, entry.instance.id);
     }
+    if (entry.identity) entry.instance.pids = await inspectManagedProcesses([entry.identity]);
   }
   private canControlExternal(entry: Entry): boolean {
     return !!this.deps.terminateObserved && !!entry.observation?.identity && !!entry.observation.pids.length
       && ["ready", "unhealthy"].includes(entry.instance.status);
   }
-  private async stopExplicit(entry: Entry, preserveValidation = false): Promise<void> {
+  private async terminateOwned(entries: Entry[], force = false): Promise<void> {
+    const roots = entries.map(entry => entry.identity?.pgid ?? entry.process?.pid);
+    if (roots.some(pid => !pid || !Number.isSafeInteger(pid) || pid <= 1)) throw new Error("缺少有效的服务进程身份");
+    await this.deps.terminate(roots as number[], { force, identities: entries.flatMap(entry => entry.identity ?? []) });
+  }
+  private async stopExplicit(entry: Entry, preserveValidation = false, force = false): Promise<void> {
+    const confirmation = entry.confirmation;
+    delete entry.confirmation;
+    if (force && (!confirmation || confirmation.expires < Date.now() || confirmation.observation !== entry.observation?.identity)) {
+      throw new ServiceFailure("conflict", "请先正常停止当前实例，超时后再确认强制停止。", entry.instance.id);
+    }
+    if (!activeStatuses.has(entry.instance.status)) return;
     if (entry.instance.ownership === "external") {
       const terminateObserved = this.deps.terminateObserved;
       if (!this.canControlExternal(entry) || !entry.observation || !terminateObserved) throw new ServiceFailure("conflict", "This external service has no verified control path; stop it manually in its original terminal.", entry.instance.id);
@@ -655,12 +932,21 @@ export class ManagedServicesManager {
       if (!definition) throw new ServiceFailure("not-found", "Service definition not found.");
       const current = await this.validate(definition);
       if (!current.trusted || current.sourcePolicy !== "runtime" || JSON.stringify(current) !== entry.instance.configurationKey) throw new ServiceFailure("conflict", "External service source must be revalidated before control.", entry.instance.id);
-      try { await terminateObserved(current, clone(entry.observation)); }
-      catch (error) { throw new ServiceFailure("cleanup-unconfirmed", error instanceof Error ? error.message : String(error), entry.instance.id); }
+      try { await terminateObserved(current, clone(entry.observation), { force }); }
+      catch (error) {
+        if (error instanceof ManagedStopTimeout) this.rememberTimeout(entry, error);
+        throw new ServiceFailure("cleanup-unconfirmed", error instanceof Error ? error.message : String(error), entry.instance.id);
+      }
+    } else if (!entry.process && entry.instance.status === "unknown" && !entry.identity) {
+      // Legacy records have no birth witness. Inspect the recipe/listeners and old group, never signal a guessed PID.
+      if (!this.deps.inspectRecovered) throw new ServiceFailure("conflict", "缺少服务启动凭据，未发送停止信号。", entry.instance.id);
+      await this.assertRecoveredIdle(entry);
+      await this.finishRecovered(entry);
+      this.persist(); this.emit(); return;
     }
-    await this.stopEntry(entry, false, preserveValidation);
+    await this.stopEntry(entry, false, preserveValidation, force);
   }
-  private async stopEntry(entry: Entry, failed = false, preserveValidation = false): Promise<void> {
+  private async stopEntry(entry: Entry, failed = false, preserveValidation = false, force = false): Promise<void> {
     entry.retryHealth = false;
     const directConsumers = Object.entries(entry.leases).filter(([, roots]) => roots.includes(entry.instance.id)).map(([consumer]) => consumer);
     if (entry.instance.ownership === "external") {
@@ -675,12 +961,15 @@ export class ManagedServicesManager {
       }
       this.persist(); this.emit(); return;
     }
-    if (entry.instance.status === "unknown") throw new ServiceFailure("conflict", "Recovered process identity is unverified; refusing to signal an old PID.", entry.instance.id);
+    if (entry.instance.status === "unknown" && !entry.identity) throw new ServiceFailure("conflict", "Recovered process identity is unverified; refusing to signal an old PID.", entry.instance.id);
     if (!activeStatuses.has(entry.instance.status)) return;
     entry.instance.status = "stopping"; this.persist(); this.emit();
     try {
-      if (entry.process) await this.deps.terminate([entry.process.pid]);
+      if (entry.process || entry.identity) await this.terminateOwned([entry], force);
+      if (!entry.process && entry.identity) await this.assertRecoveredIdle(entry);
       if (entry.token) { await this.deps.coordinator.finish(entry.token, !failed); entry.token = undefined; }
+      await this.deps.coordinator.releaseServiceClaims?.([entry.instance.id]);
+      delete entry.identity; delete entry.confirmation;
       if (entry.pinned) { this.deps.coordinator.unpinCheckout(entry.instance.repositoryPath, entry.instance.id); entry.pinned = false; }
       entry.process = undefined; entry.instance.pids = []; entry.instance.stoppedAt = Date.now(); entry.instance.status = failed ? "failed" : "exited";
       if (!preserveValidation) this.validations.releaseInstance(entry.instance.id);
@@ -688,7 +977,9 @@ export class ManagedServicesManager {
       for (const consumer of directConsumers) await this.releaseRoot(consumer, entry.instance.id);
       this.persist(); this.emit();
     } catch (error) {
-      entry.instance.status = "cleanup-unconfirmed"; entry.instance.error = error instanceof Error ? error.message : String(error); this.persist(); this.emit();
+      entry.instance.status = "cleanup-unconfirmed";
+      if (error instanceof ManagedStopTimeout) this.rememberTimeout(entry, error);
+      entry.instance.error = error instanceof Error ? error.message : String(error); this.persist(); this.emit();
       throw new ServiceFailure("cleanup-unconfirmed", entry.instance.error, entry.instance.id);
     }
   }
@@ -724,14 +1015,46 @@ export class ManagedServicesManager {
   private syncConsumers(entry: Entry): void { entry.instance.consumers = Object.keys(entry.leases); }
   private info(entry: Entry): ManagedServiceInstance {
     const instance = clone(entry.instance);
+    if (entry.listeners && entry.process && instance.status === "ready" && entry.promptSince === undefined)
+      instance.listeners = entry.listeners;
+    if (entry.process?.write && entry.interactive
+      && ["starting", "ready", "unhealthy"].includes(instance.status)) {
+      instance.terminal = entry.promptSince === undefined ? "available" : "waiting";
+    }
     instance.controllable = entry.instance.ownership !== "external" || this.canControlExternal(entry);
     const validation = this.validations.forInstance(entry.instance.id);
     if (validation) instance.validation = validation;
     return instance;
   }
   private infos(): ManagedServiceInstance[] { return [...this.entries.values()].map(entry => this.info(entry)); }
-  private persist(): void { this.deps.store?.save({ definitions: [...this.definitionsMap.values()], records: [...this.entries.values()].map(e => ({ instance: e.instance, leases: e.leases })) }); }
+  private persist(): void { this.deps.store?.save({ definitions: [...this.definitionsMap.values()], records: [...this.entries.values()].map(e => ({ instance: e.instance, leases: e.leases, identity: e.identity })) }); }
   private emit(): void { this.deps.broadcast?.(this.infos()); }
+  private async refreshLauncherListeners() {
+    const roots = [...this.entries.values()].flatMap(entry => {
+      const identity = entry.identity;
+      const instance = entry.instance;
+      if (!entry.process || !identity || instance.ports.length || instance.status !== "ready"
+          || entry.promptSince !== undefined || instance.ownership === "external") return [];
+      const birth = identity.members.find(([pid]) => pid === identity.pgid)?.[1];
+      return birth === undefined ? [] : [{ id: instance.id, pid: identity.pgid, birth, cwd: instance.cwd, entry }];
+    });
+    if (!roots.length) return;
+    let found: ReturnType<typeof launcherListeners> | undefined;
+    try {
+      const listeners = await listWorkspaceListeners(roots.map(root => root.cwd));
+      if (!this.closing && listeners.length) found = launcherListeners(roots, await serviceSnapshot("ancestry"), listeners);
+    } catch { /* Visibility is optional. Clear stale evidence on a failed sample. */ }
+    if (this.closing) return;
+    let changed = false;
+    for (const { entry, id } of roots) {
+      if (this.entries.get(id) !== entry || !entry.process || entry.instance.status !== "ready") continue;
+      const next = found?.get(id);
+      if (next?.ports.join() === entry.listeners?.ports.join() && next?.pids.join() === entry.listeners?.pids.join()) continue;
+      entry.listeners = next;
+      changed = true;
+    }
+    if (changed) this.emit();
+  }
   private startHealthMonitor(): void {
     if (this.healthTimer || this.closing) return;
     // Schedule after the previous check settles. A slow startup, listener inventory
@@ -772,6 +1095,8 @@ export class ManagedServicesManager {
         }
         if (changed) { this.persist(); this.emit(); }
       });
+      // Sample outside the mutation queue so stop and restart remain responsive.
+      if (!this.closing) await this.refreshLauncherListeners();
       this.healthTimer = undefined;
       if ([...this.entries.values()].some(entry => activeStatuses.has(entry.instance.status))) this.startHealthMonitor();
     }, 5000);

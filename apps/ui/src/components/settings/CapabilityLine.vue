@@ -63,7 +63,7 @@ const limits = computed(() => {
 <template>
   <span class="inline-flex min-w-0 flex-wrap items-center gap-1">
     <CapabilityBadge v-for="item in badges" :key="item" :label="t(item)" />
-    <span v-if="showLimits && limits" class="text-[12px] whitespace-normal text-[var(--color-dim)]">
+    <span v-if="showLimits && limits" class="text-[11px] whitespace-nowrap text-[var(--color-dim)]">
       {{ limits }}
     </span>
   </span>

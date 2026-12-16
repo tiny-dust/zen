@@ -120,18 +120,23 @@ export const useSideChatStore = defineStore("sideChat", () => {
     }
   }
 
+  let loadVersion = 0;
+
   /** 按主会话加载侧聊列表（会话切换时调用；已有记录快照保留，同 id 以主进程为准） */
   async function load(id: string): Promise<void> {
+    const version = ++loadVersion;
     sessionId.value = id ?? "";
+    loading.value = false;
+    error.value = "";
     const api = bridge();
     if (!api || !sessionId.value) {
       return;
     }
     loading.value = true;
-    error.value = "";
     try {
-      const result = await api.list(sessionId.value);
       const target = sessionId.value;
+      const result = await api.list(target);
+      if (version !== loadVersion) return;
       const next = new Map<string, SideChatRecord>();
       // 其它会话的已加载记录不动（标签可能还挂着），本会话以主进程结果为准
       for (const [recordId, record] of records.value) {
@@ -147,9 +152,9 @@ export const useSideChatStore = defineStore("sideChat", () => {
       }
       records.value = next;
     } catch (err) {
-      setError(err);
+      if (version === loadVersion) setError(err);
     } finally {
-      loading.value = false;
+      if (version === loadVersion) loading.value = false;
     }
   }
 
@@ -158,17 +163,18 @@ export const useSideChatStore = defineStore("sideChat", () => {
     if (!api || !chatSessionId) {
       return null;
     }
+    const version = loadVersion;
     try {
       const record = await api.create(chatSessionId);
       // 没走 load 时（启动后直接新建）也把当前会话对齐，列表 / 历史才有内容
-      if (!sessionId.value) {
+      if (version === loadVersion && !sessionId.value) {
         sessionId.value = chatSessionId;
       }
       records.value.set(record.id, record);
       drafts.value.set(record.id, record.draft ?? "");
       return record;
     } catch (err) {
-      setError(err);
+      if (version === loadVersion) setError(err);
       return null;
     }
   }

@@ -1,8 +1,9 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
 
 import type { AgentServiceInfo, ProcessStat } from "@vela/shared";
 
+import { createPanelState } from "@/stores/panel-state";
 import { i18n } from "@/locales";
 import { useAgentProcessesStore } from "@/stores/agent-processes";
 import { useTerminalStore } from "@/stores/terminal";
@@ -13,10 +14,11 @@ import { useTerminalStore } from "@/stores/terminal";
  */
 export const useAgentServicesStore = defineStore("agentServices", () => {
   const items = ref<AgentServiceInfo[]>([]);
-  const error = ref("");
+  const panel = createPanelState(() => ({ expandedId: "", error: "" }));
+  const error = panel.field("error");
   const killingIds = ref<Record<string, boolean>>({});
   /** 详情展开：同一时间只展开一个（同「终端服务」节交互） */
-  const expandedId = ref("");
+  const expandedId = panel.field("expandedId");
   /** 时钟：驱动「已运行 xx」的相对时间刷新 */
   const now = ref(Date.now());
   /** 真实进程指标（按 pid）；采样不到的 pid 不在表里 → UI 显示不可用 */
@@ -137,8 +139,8 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
   function apply(list: AgentServiceInfo[]) {
     items.value = list;
     // 服务自行退出（主进程清扫移除）时收起其详情
-    if (expandedId.value && !list.some((item) => item.id === expandedId.value)) {
-      expandedId.value = "";
+    for (const state of panel.states.values()) {
+      if (state.expandedId && !list.some((item) => item.id === state.expandedId)) state.expandedId = "";
     }
     if (list.length) {
       startTicker();
@@ -148,50 +150,61 @@ export const useAgentServicesStore = defineStore("agentServices", () => {
     stopStatsTickerIfEmpty();
   }
 
+  let revision = 0;
   function bindEvents() {
-    if (unbind || !window.vela?.services) {
-      return () => undefined;
-    }
-    unbind = window.vela.services.onChange((list) => apply(list));
+    if (unbind || !window.vela?.services) return () => undefined;
+    unbind = window.vela.services.onChange((list) => {
+      revision++;
+      apply(list);
+    });
     void refresh();
     return () => undefined;
   }
 
-  async function refresh() {
-    if (!window.vela?.services) {
-      return;
-    }
+  onScopeDispose(() => {
+    revision++;
+    unbind?.();
+    if (ticker) clearInterval(ticker);
+    if (statsTicker) clearInterval(statsTicker);
+  });
+
+  async function refresh(origin = panel.current.value) {
+    if (!window.vela?.services) return;
+    const request = ++revision;
+    origin.error = "";
     try {
-      apply(await window.vela.services.list());
-      error.value = "";
-    } catch {
-      // 面板打开瞬间 IPC 失败：保留旧数据，等下次推送
+      const list = await window.vela.services.list();
+      if (request === revision) apply(list);
+    } catch (cause) {
+      if (request === revision) origin.error = cause instanceof Error ? cause.message : String(cause);
     }
   }
 
-  async function kill(id: string) {
-    if (!window.vela?.services) {
-      return { ok: false, error: i18n.global.t("app.services.ipcUnavailable") };
+  async function kill(id: string, force = false): Promise<{ ok: boolean; error?: string }> {
+    const origin = panel.current.value;
+    const api = window.vela?.services;
+    if (!api) {
+      origin.error = i18n.global.t("app.services.ipcUnavailable");
+      return { ok: false, error: origin.error };
     }
-    killingIds.value = { ...killingIds.value, [id]: true };
+    if (killingIds.value[id]) return { ok: false };
+    killingIds.value[id] = true;
+    origin.error = "";
     try {
-      const result = await window.vela.services.kill(id);
-      if (result.ok) {
-        items.value = items.value.filter((item) => item.id !== id);
-        if (expandedId.value === id) {
-          expandedId.value = "";
-        }
-        stopTickerIfEmpty();
-        stopStatsTickerIfEmpty();
-        void refreshStats();
-      } else {
-        error.value = result.error || i18n.global.t("app.services.killFailed");
+      let result;
+      try {
+        result = force ? await api.kill(id, true) : await api.kill(id);
+      } catch (cause) {
+        result = { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      }
+      // 主进程可能已经回收了进程组；无论请求结果如何，均以最新列表或推送为准。
+      await refresh(origin);
+      if (!result.ok && (force || !result.error?.includes("[stop-timeout]"))) {
+        origin.error = result.error?.replace("[stop-timeout]", "").trim() || i18n.global.t("app.services.killFailed");
       }
       return result;
     } finally {
-      const next = { ...killingIds.value };
-      delete next[id];
-      killingIds.value = next;
+      delete killingIds.value[id];
     }
   }
 

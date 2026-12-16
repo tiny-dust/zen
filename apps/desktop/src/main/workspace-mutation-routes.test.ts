@@ -63,16 +63,60 @@ describe("host mutation routes", () => {
   });
   it("validates a worktree removal target before consulting checkout authority", async () => {
     registerGitWriteIpc(); state.denied = true;
-    expect(await state.handlers.get("git:worktree-remove")!(null, "/repo", "relative")).toMatchObject({ ok: false, error: "仓库路径与工作树路径必须是绝对路径" });
-    expect(await state.handlers.get("git:worktree-remove")!(null, "/repo", 123)).toMatchObject({ ok: false, error: "仓库路径与工作树路径不能为空" });
+    const repo = join(tmpdir(), "repo");
+    expect(await state.handlers.get("git:worktree-remove")!(null, repo, "relative")).toMatchObject({ ok: false, error: "仓库路径与工作树路径必须是绝对路径" });
+    expect(await state.handlers.get("git:worktree-remove")!(null, repo, 123)).toMatchObject({ ok: false, error: "仓库路径与工作树路径不能为空" });
     expect(state.git).not.toHaveBeenCalled();
   });
 
-  it("refuses old checkout and discard IPC before invoking Git", async () => {
+  it("does not redirect removal through a symlink to another tree", async () => {
+    registerGitWriteIpc();
+    const { realpath, mkdir, symlink } = await import("node:fs/promises");
+    const { removeWorktree } = await import("./git-worktrees");
+    const root = await realpath(await mkdtemp(join(tmpdir(), "vela-worktree-link-")));
+    roots.push(root);
+    const other = join(root, "other"), alias = join(root, "alias");
+    await mkdir(other);
+    await symlink(other, alias, process.platform === "win32" ? "junction" : "dir");
+    await expect(state.handlers.get("git:worktree-remove")!(null, root, alias)).resolves.toMatchObject({
+      ok: false, error: expect.stringContaining("重定向"),
+    });
+    expect(removeWorktree).not.toHaveBeenCalled();
+  });
+
+  it("returns structured checkout and discard conflicts before invoking Git", async () => {
     registerGitWriteIpc(); registerGitRemoteIpc(); state.denied = true;
     for (const channel of ["git:checkout", "git:discard"]) {
-      await expect(state.handlers.get(channel)!(null, "/repo", "next")).rejects.toThrow("repository occupied");
+      await expect(state.handlers.get(channel)!(null, join(tmpdir(), "repo"), "next")).resolves.toEqual({ ok: false, error: "repository occupied" });
     }
     expect(state.git).not.toHaveBeenCalled();
+  });
+
+  it("rejects absent or relative repository paths before any Git mutation", async () => {
+    registerGitWriteIpc(); registerGitRemoteIpc(); state.denied = true;
+    for (const channel of ["stage", "unstage", "commit", "commit-batched", "checkout", "create-branch", "push",
+      "fetch", "pull", "merge", "merge-abort", "discard", "cleanup-branches", "stash-push", "stash-apply", "stash-drop",
+      "worktree-create", "worktree-remove"]) {
+      for (const path of [undefined, null, 12, "", "  ", ".", "../repo"]) {
+        const result = await state.handlers.get(`git:${channel}`)!(null, path, join(tmpdir(), "other"));
+        expect(result, channel).toMatchObject({ ok: false, error: expect.stringMatching(/路径/) });
+        if (channel === "commit-batched") expect(result).toMatchObject({ batches: [] });
+        if (channel === "cleanup-branches") expect(result).toMatchObject({ deleted: [], skipped: [] });
+      }
+    }
+    expect(state.git).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit path for AI messages and forwards the draft separately from scoped files", async () => {
+    registerGitWriteIpc();
+    const { generateAiMessage } = await import("./git-commit-ai");
+    const handler = state.handlers.get("git:ai-message")!;
+    await expect(handler(null)).rejects.toThrow(/路径/);
+    await expect(handler(null, "relative")).rejects.toThrow(/路径/);
+    expect(generateAiMessage).not.toHaveBeenCalled();
+    const model = { modelId: "model" };
+    const repo = join(tmpdir(), "repo");
+    await handler(null, repo, model, "draft");
+    expect(generateAiMessage).toHaveBeenCalledWith(repo, model, undefined, "draft");
   });
 });

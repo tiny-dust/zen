@@ -13,10 +13,7 @@ import TerminalPanel from "@/components/bottom/TerminalPanel.vue";
 import ChannelActivity from "@/components/channel/ChannelActivity.vue";
 import InfoPopup from "@/components/layout/InfoPopup.vue";
 import RightPanel from "@/components/right/RightPanel.vue";
-import RightPanelTabs from "@/components/topbar/RightPanelTabs.vue";
-import SessionSwitcher from "@/components/topbar/SessionSwitcher.vue";
-import { IconLayoutSidebarRight as Dock } from "@tabler/icons-vue";
-import { Button } from "@/components/ui/button";
+import SessionInfoPanel from "@/components/session/SessionInfoPanel.vue";
 import AppRail from "@/components/sidebar/AppRail.vue";
 import AppSidebar from "@/components/sidebar/AppSidebar.vue";
 import AppTitlebar from "@/components/topbar/AppTitlebar.vue";
@@ -24,12 +21,13 @@ import ResizeHandle from "@/components/layout/ResizeHandle.vue";
 import { Toaster } from "@/components/ui/toast";
 import { useBrowserOverlayAutoGuard } from "@/composables/useBrowserOverlayAutoGuard";
 import { useGlobalShortcuts } from "@/composables/useGlobalShortcuts";
+import { useMediaQuery } from "@/composables/useMediaQuery";
 import { openSessionById } from "@/lib/open-session";
 import { buildPetActivity } from "@/lib/pet-activity";
 import { useAgentStore } from "@/stores/agent";
 import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
-import { NAV_RAIL_W, useLayoutStore } from "@/stores/layout";
+import { NAV_RAIL_W, WIDE_BREAKPOINT, useLayoutStore } from "@/stores/layout";
 import { useModelsStore } from "@/stores/models";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useSchedulerStore } from "@/stores/scheduler";
@@ -53,13 +51,16 @@ const terminalStore = useTerminalStore();
 const pageStore = useWorkbenchPageStore();
 
 watch(
-  () => chatStore.sessionId,
-  async (id) => {
+  [() => chatStore.persistedSessionId, () => chatStore.sessionWorkspaceId, () => workspaceStore.pathOf(chatStore.sessionWorkspaceId)],
+  async ([id, workspaceId], [previousId]) => {
     if (!id) return;
+    // 加载会话时已核实执行根；同一会话移动或目录重新关联时必须重新解析。
+    const state = worktreeStore.rootStateBySession[id];
+    if (state === "loading" || (state === "ready" && previousId !== id)) return;
     try {
       await worktreeStore.load(id);
-      if (chatStore.sessionId === id) {
-        terminalStore.bindWorkspaceScope(chatStore.sessionWorkspaceId);
+      if (chatStore.sessionId === id && chatStore.sessionWorkspaceId === workspaceId) {
+        terminalStore.bindWorkspaceScope(workspaceId);
         await gitStore.refreshStatus();
       }
     } catch (error) {
@@ -72,7 +73,7 @@ watch(
 watch(
   () => [chatStore.sessionId, chatStore.sessionWorkspaceId, worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)), worktreeStore.rootStateBySession[chatStore.sessionId]],
   () => terminalStore.bindWorkspaceScope(chatStore.sessionWorkspaceId),
-  { immediate: true, flush: "sync" },
+  { immediate: true },
 );
 const layoutStore = useLayoutStore();
 const userStore = useUserStore();
@@ -82,14 +83,23 @@ const {
   leftCollapsed, panelWidth, leftBounds,
   rightWidth, rightCollapsed, rightBounds,
   bottomHeight, bottomCollapsed, bottomBounds,
+  sessionOpen,
 } = storeToRefs(layoutStore);
 
+// 与 layout store 的预算判断共用同一个断点：两边各写一个数时，信息列会吃掉聊天区
+const isWide = useMediaQuery(`(min-width: ${WIDE_BREAKPOINT}px)`);
+/** 整页（任务/看板/技能…）打开时，右栏、信息列与终端让位给整页 */
 const chatMode = computed(() => pageStore.isChat);
-const showSidebar = computed(() => chatMode.value && !leftCollapsed.value);
-const environmentVisible = computed(() => !rightCollapsed.value && rightPanelStore.activeTab?.kind === "environment");
-watch([chatMode, environmentVisible], ([chat, docked]) => {
-  if (!chat || docked) layoutStore.infoOpen = false;
-});
+// 设置导航占用原会话列。只暂存折叠状态，避免打开设置时触发布局预算对右栏的调整。
+const settingsMode = computed(() => pageStore.page === "settings");
+watch(settingsMode, (active, _, onCleanup) => {
+  if (!active) return;
+  const previous = leftCollapsed.value;
+  leftCollapsed.value = false;
+  onCleanup(() => { leftCollapsed.value = previous; });
+}, { immediate: true, flush: "sync" });
+
+const showSessionColumn = computed(() => chatMode.value && isWide.value && sessionOpen.value);
 
 /**
  * 空会话：没有任何消息、没有待审批/提问时，让「欢迎区 + 输入框」整体居中。
@@ -98,6 +108,10 @@ watch([chatMode, environmentVisible], ([chat, docked]) => {
 const chatEmpty = computed(
   () => chatStore.messages.length === 0 && !chatStore.pendingApproval && !chatStore.pendingAsk,
 );
+
+const centerStyle = computed(() => ({
+  gridTemplateColumns: showSessionColumn.value ? "minmax(0, 1fr) 350px" : "minmax(0, 1fr)",
+}));
 
 let disposeChat: (() => void) | undefined;
 let disposeUser: (() => void) | undefined;
@@ -131,19 +145,15 @@ async function runWorkbenchCommand(command: string): Promise<void> {
       settingsStore.openSettings();
       break;
     case "workbench.action.toggleSidebarVisibility":
-      pageStore.close();
       layoutStore.toggleLeft();
       break;
     case "workbench.action.toggleInfoPanel":
-      pageStore.close();
-      rightPanelStore.toggleEnvironment();
+      layoutStore.toggleSession();
       break;
     case "workbench.action.toggleRightPanel":
-      pageStore.close();
       layoutStore.toggleRight();
       break;
     case "workbench.action.terminal.toggleTerminal": {
-      pageStore.close();
       const opening = layoutStore.bottomCollapsed;
       layoutStore.toggleBottom();
       if (opening) {
@@ -216,32 +226,26 @@ watch(bottomCollapsed, (collapsed) => {
 
 <template>
   <div class="relative flex h-full min-w-0 flex-col bg-[var(--color-side)] text-[var(--color-txt)]">
-    <AppTitlebar />
+    <AppTitlebar :is-wide="isWide" />
     <div class="flex min-h-0 min-w-0 flex-1">
       <AppRail />
       <!-- One source of pixel sizes: no percentage conversion or delayed resize feedback. -->
-      <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--color-panel)]">
-        <aside v-if="showSidebar" data-layout-panel="sidebar" class="bg-[var(--color-side)] h-full min-w-0 shrink-0 overflow-hidden" :style="{ width: `${panelWidth}px` }">
+      <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[var(--radius-shell)] bg-[var(--color-panel)] shadow-[var(--shadow-edge-top)]">
+        <aside v-if="!settingsMode && !leftCollapsed" data-layout-panel="sidebar" class="h-full min-w-0 shrink-0 overflow-hidden" :style="{ width: `${panelWidth}px` }">
           <AppSidebar />
         </aside>
-        <ResizeHandle v-if="showSidebar" class="split-left" axis="x" :value="panelWidth" :min="layoutStore.panelMin" :max="leftBounds.max - NAV_RAIL_W" :label="t('sidebar.sessions')" @resize="layoutStore.setLeftWidth(layoutStore.leftWidth + $event)" />
+        <ResizeHandle v-if="!settingsMode && !leftCollapsed" axis="x" :value="panelWidth" :min="layoutStore.panelMin" :max="leftBounds.max - NAV_RAIL_W" :label="t('sidebar.sessions')" @resize="layoutStore.setLeftWidth(layoutStore.leftWidth + $event)" />
         <main data-layout-panel="conversation" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <WorkbenchPages v-if="!chatMode" />
           <!-- Keep the chat/editor mounted while another workbench page is visible. -->
           <div class="flex min-h-0 min-w-0 flex-col" :class="chatMode ? 'flex-1' : 'pointer-events-none invisible absolute inset-0'">
-            <div class="workbench-heading flex flex-none items-center justify-between gap-2 border-b border-[var(--color-line-soft)] px-3">
-              <SessionSwitcher />
-              <Button variant="ghost" size="icon-sm" class="shrink-0 text-[var(--color-mut)]"
-                :aria-label="t('shell.envInfo')" :title="t('shell.envInfo')" :aria-pressed="environmentVisible"
-                :class="environmentVisible && 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'"
-                @click="rightPanelStore.toggleEnvironment()">
-                <Dock aria-hidden="true" />
-              </Button>
-            </div>
-            <div class="conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col" :class="chatEmpty ? 'justify-center' : ''">
-              <ChatBackground />
-              <ChatTimeline :empty="chatEmpty" />
-              <ChatComposer @open-workflow="rightPanelStore.ensureTab('workflow')" />
+            <div class="grid min-h-0 min-w-0 flex-1" :style="centerStyle">
+              <div class="conversation-pane relative flex min-h-0 min-w-0 flex-col" :class="chatEmpty ? 'justify-center' : ''">
+                <ChatBackground />
+                <ChatTimeline :empty="chatEmpty" />
+                <ChatComposer @open-workflow="rightPanelStore.ensureTab('workflow')" />
+              </div>
+              <SessionInfoPanel v-if="showSessionColumn" />
             </div>
             <ResizeHandle v-if="!bottomCollapsed" axis="y" reverse :value="bottomHeight" :min="bottomBounds.min" :max="bottomBounds.max" :label="t('shell.terminal')" @resize="layoutStore.setBottomHeight(bottomHeight + $event)" />
             <!-- First open mounts the PTY view; folding only changes its height. -->
@@ -251,10 +255,9 @@ watch(bottomCollapsed, (collapsed) => {
           </div>
         </main>
         <template v-if="chatMode && !rightCollapsed">
-          <ResizeHandle class="split-right" axis="x" reverse :value="rightWidth" :min="rightBounds.min" :max="rightBounds.max" :label="t('shell.rightPanel')" @resize="layoutStore.setRightWidth(rightWidth + $event)" />
-          <div data-layout-panel="tools" class="flex flex-col bg-[var(--color-inspector)] h-full min-w-0 shrink-0 overflow-hidden" :style="{ width: `${rightWidth}px` }">
-            <RightPanelTabs class="workbench-heading shrink-0 border-b border-[var(--color-line)]" />
-            <RightPanel class="min-h-0 flex-1" />
+          <ResizeHandle axis="x" reverse :value="rightWidth" :min="rightBounds.min" :max="rightBounds.max" :label="t('shell.rightPanel')" @resize="layoutStore.setRightWidth(rightWidth + $event)" />
+          <div data-layout-panel="tools" class="h-full min-w-0 shrink-0 overflow-hidden" :style="{ width: `${rightWidth}px` }">
+            <RightPanel />
           </div>
         </template>
       </div>
@@ -266,9 +269,6 @@ watch(bottomCollapsed, (collapsed) => {
 </template>
 
 <style scoped>
-.workbench-heading { height: 44px; }
-.split-left { background: linear-gradient(to right, var(--color-side) 50%, var(--color-main-bg) 50%); }
-.split-right { background: linear-gradient(to right, var(--color-main-bg) 50%, var(--color-inspector) 50%); }
 .conversation-pane { container: conversation / size; }
 /* 以工具栏、侧栏、终端都展开后的可用空间为准。输入框和消息共用同一条对齐线。 */
 @container conversation (max-width: 560px) {

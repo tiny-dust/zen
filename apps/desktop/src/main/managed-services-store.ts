@@ -21,8 +21,9 @@ export class SqliteManagedServicesStore implements ManagedServicesStore {
     return {
       definitions: definitions.map(row => JSON.parse(row.definition_json) as ManagedServiceDefinition),
       records: instances.map(row => {
-        const instance = JSON.parse(row.instance_json) as ManagedServiceRecord["instance"];
-        return { instance, leases: Object.fromEntries(consumers.filter(c => c.instance_id === instance.id).map(c => [c.consumer_id, JSON.parse(c.roots_json) as string[]])) };
+        const { identity, ...instance } = JSON.parse(row.instance_json) as ManagedServiceRecord["instance"] & Pick<ManagedServiceRecord, "identity">;
+        return { instance, identity, leases: Object.fromEntries(consumers.filter(c => c.instance_id === instance.id).map(c => [c.consumer_id, JSON.parse(c.roots_json) as string[]])) };
+
       }),
     };
   }
@@ -34,7 +35,7 @@ export class SqliteManagedServicesStore implements ManagedServicesStore {
       const consumer = this.db.prepare("INSERT INTO workspace_service_consumers (instance_id, consumer_id, roots_json) VALUES (?, ?, ?)");
       for (const def of snapshot.definitions) definition.run(def.id, JSON.stringify(def));
       for (const record of snapshot.records) {
-        instance.run(record.instance.id, JSON.stringify(record.instance));
+        instance.run(record.instance.id, JSON.stringify({ ...record.instance, identity: record.identity }));
         for (const [id, roots] of Object.entries(record.leases)) consumer.run(record.instance.id, id, JSON.stringify(roots));
       }
     })();

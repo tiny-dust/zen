@@ -12,6 +12,7 @@ export type WorkbenchPage =
   | "chat"
   | "fleet"
   | "scheduler"
+  | "plugins"
   | "skills"
   | "mcp"
   | "features"

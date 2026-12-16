@@ -57,6 +57,8 @@ vi.mock("./native-passwords", () => ({
   importNativePasswords: vi.fn(async () => ({ ok: false, skipped: 0 })),
 }));
 vi.mock("./passwords", () => ({
+  autofillPreference: vi.fn((_scope: string, fallback: boolean) => fallback),
+  setAutofillPreference: vi.fn(),
   clearPasswords: vi.fn(() => true),
   listStoredPasswords: vi.fn(() => []),
   removePassword: vi.fn(() => true),
@@ -64,6 +66,8 @@ vi.mock("./passwords", () => ({
   upsertPasswords: vi.fn(async () => ({ imported: 0, skipped: 0 })),
 }));
 
+import { BrowserWindow } from "electron";
+import { setBrowserHostWindowProvider } from "./host-window";
 import { registerBrowserIpc } from "./ipc";
 import {
   BrowserServiceRegistry,
@@ -109,6 +113,74 @@ beforeEach(() => {
 });
 
 describe("浏览器 IPC 与注册表生命周期", () => {
+  it("批注帧仅交给主窗口顶层与当前工作区，切标签后丢弃迟到的内容", async () => {
+    await status("browser:bind-scope", "ws-a");
+    const sender = { mainFrame: {} };
+    const win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+    const fromSender = vi.spyOn(BrowserWindow, "fromWebContents").mockReturnValue(win);
+    setBrowserHostWindowProvider(() => win);
+    const read = handlers.get("browser:annotation-frame")!;
+    const event = { sender, senderFrame: sender.mainFrame };
+    const frame = { pageId: "1", url: "https://example.test", image: "data:image/png;base64,aW1hZ2U=", scrollY: 0, viewportWidth: 800, viewportHeight: 600 };
+    const tab = getBrowserRegistry().forScope("ws-a");
+    const capture = vi.spyOn(tab, "annotationFrame").mockResolvedValue(frame);
+    try {
+      await expect(read({ sender, senderFrame: {} }, undefined, "ws-a")).rejects.toThrow("工作区已切换");
+      await expect(read(event, undefined, "ws-b")).rejects.toThrow("工作区已切换");
+      expect(capture).not.toHaveBeenCalled();
+      await expect(read(event, undefined, "ws-a")).resolves.toEqual(frame);
+      const stale = read(event, undefined, "ws-a");
+      getBrowserRegistry().newTab("ws-a");
+      await expect(stale).rejects.toThrow("标签页已切换");
+    } finally {
+      setBrowserHostWindowProvider(null);
+      fromSender.mockRestore();
+      capture.mockRestore();
+    }
+  });
+
+  it("拒绝过期的密码 IPC，并丢弃切区后才完成的解密和导入", async () => {
+    const vault = await import("./passwords");
+    const importer = await import("./native-passwords");
+    await status("browser:bind-scope", "ws-a");
+    vi.mocked(vault.revealPassword).mockResolvedValueOnce("dummy");
+    vi.mocked(importer.importNativePasswords).mockResolvedValueOnce({ ok: true, rows: [], skipped: 0 });
+    const reveal = invoke("browser:passwords-reveal", "p1", "ws-a");
+    const importing = invoke("browser:import-passwords-source", "chrome", "ws-a");
+    invoke("browser:bind-scope", "ws-b");
+    expect(await reveal).toBeNull();
+    expect(await importing).toMatchObject({ canceled: true });
+    expect(vault.upsertPasswords).not.toHaveBeenCalled();
+    expect(invoke("browser:passwords-clear", "ws-a")).toBe(false);
+    expect(invoke("browser:passwords-remove", "p1", "ws-a")).toBe(false);
+    expect(invoke("browser:passwords-fill", "p1", "ws-a")).toMatchObject({ ok: false });
+    expect(vault.clearPasswords).not.toHaveBeenCalled();
+    expect(vault.removePassword).not.toHaveBeenCalled();
+    invoke("browser:passwords-list", "ws-b");
+    expect(vault.listStoredPasswords).toHaveBeenLastCalledWith("ws-b");
+    await invoke("browser:set-settings", { autoFillPasswords: false }, "ws-b");
+    expect(vault.setAutofillPreference).toHaveBeenCalledWith("ws-b", false);
+  });
+
+  it("标签操作按工作区路由，关闭活动标签时选中相邻页，关闭最后一页后生成空页", async () => {
+    const first = await status("browser:bind-scope", "ws-a");
+    const second = await status("browser:new-tab", "ws-a");
+    const third = await status("browser:new-tab", "ws-a");
+    expect(third.tabs?.map((tab) => tab.id)).toEqual([first.activeTabId, second.activeTabId, third.activeTabId]);
+    expect(invoke("browser:select-tab", second.activeTabId, "ws-a")).toMatchObject({ activeTabId: second.activeTabId });
+    expect(invoke("browser:close-tab", second.activeTabId, "ws-a")).toMatchObject({ activeTabId: third.activeTabId });
+    const other = await status("browser:bind-scope", "ws-b");
+    await invoke("browser:set-bounds", { x: 0, y: 0, width: 400, height: 500 }, true, "ws-a");
+    expect(getBrowserRegistry().forScope("ws-a").debugInfo().wantVisible).toBe(false);
+    invoke("browser:close-tab", first.activeTabId, "ws-a");
+    expect(await status("browser:status", "ws-b")).toMatchObject({ activeTabId: other.activeTabId });
+    expect((await status("browser:bind-scope", "ws-a")).tabs).toHaveLength(2);
+    invoke("browser:close-tab", third.activeTabId, "ws-a");
+    const blank = invoke("browser:close-tab", first.activeTabId, "ws-a") as BrowserStatus;
+    expect(blank.activeTabId).not.toBe(first.activeTabId);
+    expect(blank.tabs).toEqual([{ id: blank.activeTabId, title: "", url: "" }]);
+  });
+
   it("shutdownBrowserService 之后 IPC 操作的是新注册表（旧实例不再被查询）", () => {
     const first = getBrowserRegistry() as SpyRegistry;
     invoke("browser:status", "ws-a");

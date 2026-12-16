@@ -21,6 +21,10 @@ export interface AgentProcess {
   error?: string;
 }
 
+export function canRemoveProcess(item: AgentProcess) {
+  return ["ok", "error", "denied", "cancelled", "interrupted"].includes(item.status);
+}
+
 export const PROCESS_STATUS_META: Record<
   AgentProcessStatus,
   { label: string; cls: string }
@@ -266,15 +270,13 @@ export const useAgentProcessesStore = defineStore("agentProcesses", () => {
     expandedId.value = expandedId.value === id ? "" : id;
   }
 
-  /**
-   * 从列表移除一条记录（仅影响本节展示；进程本身由「服务」节按进程组管理）。
-   * 运行中的条目移除后，后续 progress/end 事件按 id 找不到条目会直接跳过。
-   */
-  function remove(id: string) {
-    items.value = items.value.filter((item) => item.id !== id);
-    if (expandedId.value === id) {
-      expandedId.value = "";
-    }
+  /** 只移除已结束的工具调用记录。工具调用 ID 不是主进程登记的服务 ID。 */
+  function remove(id: string, sessionId = buckets.activeKey, startedAt?: number) {
+    const item = items.value.find(entry => entry.id === id && entry.sessionId === sessionId);
+    if (!item || (startedAt !== undefined && item.startedAt !== startedAt) || !canRemoveProcess(item)) return false;
+    items.value = items.value.filter(entry => entry !== item);
+    if (expandedId.value === id) expandedId.value = "";
+    return true;
   }
 
   function clear() {

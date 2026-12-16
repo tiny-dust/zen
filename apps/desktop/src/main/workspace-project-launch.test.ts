@@ -37,12 +37,37 @@ beforeEach(async () => {
   vi.mocked(getAutomaticWorkspaceStates).mockReturnValue([]);
   vi.mocked(resolveAggregateWorkcopyRoot).mockResolvedValue(null);
   vi.mocked(managedServicePortAvailable).mockResolvedValue(true);
-  vi.mocked(discoverManagedServiceCommand).mockImplementation(async request => ({ id: "auto", workspaceId: "w", workspaceRoot: root, repositoryPath: request.cwd, cwd: request.cwd, name: "web", command: request.command, ports: [5173], dependencies: [], sourcePolicy: "runtime", trusted: true } as never));
+  vi.mocked(discoverManagedServiceCommand).mockImplementation(async (request, _id, roots) => ({ id: "auto", workspaceId: "w", workspaceRoot: roots[0], repositoryPath: request.cwd, cwd: request.cwd, name: "web", command: request.command, ports: [5173], dependencies: [], sourcePolicy: "runtime", trusted: true } as never));
   vi.mocked(getManagedServicesManager).mockReturnValue({ list: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "old", definitionId: "d", cwd: root, command: "npm run dev", status: "ready", consumers: ["a"], version: { branch: "main" }, ports: [5173] }] }), definitions: vi.fn().mockResolvedValue({ ok: true, value: [{ id: "d", trusted: true, sourcePolicy: "runtime" }] }) } as never);
 });
 afterEach(async () => { vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
 
 describe("shared project service branch guard", () => {
+  it.each(["single", "aggregate"])("launches a first service in the %s checkout and refuses an unexpected script there", async mode => {
+    root = await realpath(root);
+    const bound = join(root, "copy");
+    await mkdir(bound);
+    if (mode === "aggregate") {
+      vi.mocked(getSessionWorktree).mockReturnValue(null);
+      vi.mocked(resolveAggregateWorkcopyRoot).mockResolvedValue(bound);
+    } else {
+      vi.mocked(getSessionWorktree).mockReturnValue({ repoPath: root, projectPath: await realpath(root), worktreePath: bound, branch: "feature" } as never);
+    }
+    let script = "vite";
+    vi.mocked(scanWorkspaceProjects).mockImplementation(async (_root, path) => [{
+      path: path!, repositoryPath: path!, name: "web", relativePath: ".", pluginId: "vite", language: "TypeScript", framework: "Vite", icon: "node",
+      commands: [{ name: "dev", command: "npm run dev", script: path === root ? "vite" : script, port: 5173 }],
+    }]);
+    const manager = { list: vi.fn().mockResolvedValue({ ok: true, value: [] }), definitions: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+      save: vi.fn().mockResolvedValue({ ok: true }), acquire: vi.fn().mockResolvedValue({ ok: true, value: { id: "bound", ports: [5173] } }) };
+    vi.mocked(getManagedServicesManager).mockReturnValue(manager as never);
+    const request = { workspaceId: "w", sessionId: "a", projectPath: root, command: "npm run dev" };
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: true, instanceId: "bound" });
+    expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({ cwd: bound, workspaceRoot: bound }));
+    script = "different";
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: false, code: "conflict" });
+    expect(manager.acquire).toHaveBeenCalledTimes(1);
+  });
   it("asks for an explicit choice while another session consumes the service", async () => {
     const result = await launchWorkspaceProjectCommand({ workspaceId: "w", sessionId: "b", projectPath: root, command: "npm run dev" });
     expect(result).toMatchObject({ ok: false, code: "choice-required", consumers: ["a"], ports: [5173] });
@@ -117,6 +142,42 @@ describe("shared project service branch guard", () => {
 });
 
 describe("cross-session runtime sharing", () => {
+  it("starts panel scripts without a session or read-only declaration and reuses the workspace lease", async () => {
+    const manager = managerFor("npm run dev", 5173);
+    vi.mocked(discoverManagedServiceCommand).mockResolvedValue(null);
+    const request = { workspaceId: "w", projectPath: root, command: "npm run dev" };
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: true, reused: false });
+    expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({ trusted: false, sourcePolicy: "unknown" }));
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: true, reused: true });
+    expect(manager.acquire).toHaveBeenCalledWith(expect.objectContaining({ consumerId: "workspace:w" }), "w");
+    expect(getSessionRecord).not.toHaveBeenCalled();
+    expect(getSessionWorktree).not.toHaveBeenCalled();
+    expect(readWorkspaceOverview).not.toHaveBeenCalled();
+  });
+  it("starts the exact registered sibling checkout on a free port and refuses a forged location", async () => {
+    root = await realpath(root);
+    const source = join(root, "source");
+    const checkout = join(root, "feature");
+    await mkdir(source);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: source });
+    git("init", "-q", "-b", "main");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "fixture");
+    git("worktree", "add", "-q", "-b", "feature", checkout);
+    vi.mocked(getWorkspace).mockReturnValue({ id: "w", path: source } as never);
+    vi.mocked(scanWorkspaceProjects).mockImplementation(async (_root, path) => [{
+      path: path!, repositoryPath: path!, name: "web", relativePath: ".", pluginId: "vue-vite", language: "TypeScript", framework: "Vite", icon: "vue",
+      commands: [{ name: "dev", command: "npm run dev", script: "vp dev", port: 5173 }],
+    }]);
+    const manager = managerFor("npm run dev -- --port 5175", 5175);
+    vi.mocked(managedServicePortAvailable).mockResolvedValueOnce(false);
+    const request = { workspaceId: "w", projectPath: source, checkoutPath: checkout, command: "npm run dev", choice: "new-port" as const };
+    expect(await launchWorkspaceProjectCommand({ ...request, checkoutPath: root })).toMatchObject({ ok: false, code: "invalid" });
+    expect(manager.save).not.toHaveBeenCalled();
+    expect(await launchWorkspaceProjectCommand(request)).toMatchObject({ ok: true, ports: [5175] });
+    expect(manager.save).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: checkout, workspaceRoot: checkout, command: "npm run dev -- --port 5175", ports: [5175],
+    }));
+  });
   function managerFor(command: string, port: number) {
     let saved: Record<string, unknown> | undefined;
     let started = false;

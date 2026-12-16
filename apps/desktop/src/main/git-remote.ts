@@ -104,31 +104,30 @@ export async function abortMerge(workdir: string): Promise<GitSyncResult> {
 
 /** 撤回工作区改动（不可恢复，UI 侧已二次确认）：
  *  - 指定文件：已跟踪（含已暂存）用 checkout HEAD -- 恢复；未跟踪（??）用 clean -f -- 删除
- *  - 全部（files 为空）：reset --hard HEAD 恢复所有已跟踪文件 + clean -fd 删除未跟踪
+ *  - 全部（仅限未传 files）：reset --hard HEAD 恢复所有已跟踪文件 + clean -fd 删除未跟踪
  *    （clean 不带 -x：忽略文件/目录不动，避免误删 node_modules 等） */
 export async function discardChanges(
   workdir: string,
   files?: string[],
 ): Promise<GitSyncResult> {
   try {
-    const paths = (files ?? []).map((file) => file.trim()).filter(Boolean);
-    if (paths.length) {
+    if (files !== undefined) {
+      if (!Array.isArray(files) || !files.length || files.some(file => typeof file !== "string" || !file.trim())) {
+        return { ok: false, error: "请选择要撤回的文件" };
+      }
+      const paths = new Set(files);
       // 按 porcelain 状态分类：?? 开头为未跟踪，其余（含冲突 U*）按已跟踪恢复
       const statusOut = await git(workdir, [
-        "-c",
-        "core.quotepath=false",
-        "status",
-        "--porcelain",
-        "--",
-        ...paths,
+        "--literal-pathspecs", "status", "--porcelain", "--no-renames", "-uall", "-z", "--", ...paths,
       ]);
       const untracked: string[] = [];
       const tracked: string[] = [];
-      for (const line of statusOut.split("\n")) {
+      for (const line of statusOut.split("\0")) {
         if (!line.trim()) {
           continue;
         }
         const path = line.slice(3);
+        if (!paths.has(path)) return { ok: false, error: "撤回范围已变化，请刷新后重试" };
         if (line.startsWith("??")) {
           untracked.push(path);
         } else {
@@ -137,10 +136,10 @@ export async function discardChanges(
       }
       // 请求的路径不在 status 输出（已无改动）：checkout 幂等，跳过即可
       if (tracked.length) {
-        await git(workdir, ["checkout", "HEAD", "--", ...tracked]);
+        await git(workdir, ["--literal-pathspecs", "checkout", "HEAD", "--", ...tracked]);
       }
       if (untracked.length) {
-        await git(workdir, ["clean", "-f", "--", ...untracked]);
+        await git(workdir, ["--literal-pathspecs", "clean", "-f", "--", ...untracked]);
       }
       return { ok: true };
     }

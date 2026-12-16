@@ -1,5 +1,5 @@
 // 浏览器面板按工作区分桶：URL / 新标签页 / 提示 / 历史随工作区恢复，
-// 历史按工作区持久化（localStorage 分 key），旧版全局历史作为迁移种子。
+// 历史按工作区持久化（localStorage 分 key），旧版全局历史仅迁到公共区。
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,7 +52,7 @@ describe("browser bindWorkspaceScope 按工作区分桶", () => {
     expect(store.panelNote).toBe("已打开");
   });
 
-  it("历史按工作区恢复：工作区自己的 key 优先，无数据回落旧版全局历史", () => {
+  it("历史按工作区恢复：无数据的工作区不会看到公共区的旧版全局历史", () => {
     localStorage.setItem(
       "zen.browser.history:s1",
       JSON.stringify([{ url: "https://own.com", title: "自己的", visitedAt: 2 }]),
@@ -66,8 +66,9 @@ describe("browser bindWorkspaceScope 按工作区分桶", () => {
     store.bindWorkspaceScope("s1");
     expect(store.history.map((item) => item.url)).toEqual(["https://own.com"]);
 
-    // 无自己历史的工作区：回落旧版全局历史（迁移种子）
     store.bindWorkspaceScope("s2");
+    expect(store.history).toEqual([]);
+    store.bindWorkspaceScope("common");
     expect(store.history.map((item) => item.url)).toEqual(["https://legacy.com"]);
   });
 
@@ -111,6 +112,128 @@ function navigationMock() {
   });
   return { open, status, debug, emit: (next: Partial<BrowserStatus>) => listener?.({ ...running, ...next }) };
 }
+
+describe("内置标签按工作区恢复", () => {
+  it("切区立即清除密码元数据，丢弃原页面迟到的列表和明文", async () => {
+    const reveal = deferred<string>();
+    const item = { id: "one", title: "Example", origin: "https://example.test", username: "test", createdAt: 1 };
+    const entries = deferred<Array<typeof item>>();
+    vi.stubGlobal("vela", {
+      browser: {
+        listPasswords: () => entries.promise,
+        revealPassword: () => reveal.promise,
+      },
+    });
+    const store = useBrowserStore();
+    store.bindWorkspaceScope("ws-a");
+    store.passwords = [item];
+    const loading = store.loadPasswords();
+    const copying = store.revealPassword(item.id);
+    store.bindWorkspaceScope("ws-b");
+    expect(store.passwords).toEqual([]);
+    entries.resolve([item]);
+    reveal.resolve("dummy");
+    await loading;
+    expect(await copying).toBeNull();
+    expect(store.passwords).toEqual([]);
+    store.bindWorkspaceScope("ws-a");
+    expect(store.passwords).toEqual([]);
+  });
+
+  it("应用内打开链接复用同网址，否则新建标签保留当前页面", async () => {
+    const one = { id: "1", title: "A", url: "https://a.test/" };
+    const two = { id: "2", title: "B", url: "https://b.test/" };
+    const blank = { id: "3", title: "", url: "" };
+    const base = { ...emptyStatus(), state: "running", tabs: [one, two] };
+    const selectTab = vi.fn(async () => ({ ...base, ...two, activeTabId: two.id }));
+    const newTab = vi.fn(async () => ({ ...emptyStatus(), activeTabId: blank.id, tabs: [one, two, blank] }));
+    const open = vi.fn(async (url: string) => ({ ok: true, url, title: "C" }));
+    vi.stubGlobal("vela", {
+      browser: {
+        status: async () => ({ ...base, ...one, activeTabId: one.id }),
+        newTab,
+        open,
+        selectTab,
+      },
+    });
+    const store = useBrowserStore();
+    await store.openLink("https://b.test");
+    expect(selectTab).toHaveBeenCalledWith(two.id);
+    expect(newTab).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    await store.openLink("https://c.test/");
+    expect(newTab).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledWith("https://c.test/");
+    expect(store.activeTabId).toBe(blank.id);
+  });
+
+  it("切换时保留草稿和页面信息，迟到的截图、导航和旧工作区广播不能污染当前标签", async () => {
+    const one = { id: "a", title: "A", url: "https://a.test/" };
+    const two = { id: "b", title: "B", url: "https://b.test/" };
+    const other = { id: "c", title: "C", url: "https://c.test/" };
+    const state = (tab: typeof one): BrowserStatus => ({
+      ...emptyStatus(),
+      state: "running",
+      activeScope: tab === other ? "ws-b" : "ws-a",
+      activeTabId: tab.id,
+      tabs: tab === other ? [other] : [one, two],
+      title: tab.title,
+      url: tab.url,
+    });
+    let active = one;
+    const opened = deferred<BrowserOpenResult>();
+    const screenshot = deferred<{ ok: boolean; path: string }>();
+    let emit!: (status: BrowserStatus) => void;
+    vi.stubGlobal("vela", {
+      browser: {
+        status: async () => state(active),
+        newTab: vi.fn(),
+        onStatus: (fn: typeof emit) => { emit = fn; },
+        onElementPicked: vi.fn(),
+        open: () => opened.promise,
+        screenshot: () => screenshot.promise,
+        selectTab: async (id: string) => {
+          active = id === one.id ? one : two;
+          emit(state(active));
+          return state(active);
+        },
+      },
+    });
+    const store = useBrowserStore();
+    store.bindEvents();
+    store.bindWorkspaceScope("ws-a");
+    await store.reconcileView();
+    expect(store.activeTabId).toBe(one.id);
+    store.lastScreenshotPath = "saved-a";
+    const capture = store.takeScreenshot();
+    const opening = store.openUrl("https://loading.test/");
+    store.urlInput = "draft A";
+    expect(await store.selectTab(two.id)).toBe(true);
+    expect(store.urlInput).toBe(two.url);
+    expect(store.lastScreenshotPath).toBe("");
+    opened.resolve({ ok: true, url: "https://loading.test/", title: "late" });
+    screenshot.resolve({ ok: true, path: "late-a" });
+    await Promise.all([opening, capture]);
+    expect(store.urlInput).toBe(two.url);
+    expect(store.lastScreenshotPath).toBe("");
+    expect(store.busy).toBe(false);
+    expect(store.history).toEqual([]);
+    active = other;
+    store.bindWorkspaceScope("ws-b");
+    await store.reconcileView();
+    emit(state(two));
+    expect(store.tabs).toEqual([other]);
+    expect(store.urlInput).toBe(other.url);
+    active = two;
+    store.bindWorkspaceScope("ws-a");
+    await store.reconcileView();
+    expect(store.tabs).toEqual([one, two]);
+    expect(store.activeTabId).toBe(two.id);
+    await store.selectTab(one.id);
+    expect(store.urlInput).toBe("draft A");
+    expect(store.lastScreenshotPath).toBe("saved-a");
+  });
+});
 
 describe("browser navigation", () => {
   beforeEach(() => vi.useFakeTimers());

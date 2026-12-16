@@ -16,3 +16,20 @@ describe("Vela 默认预设", () => {
     expect(resolvePromptText({ prompt: { presetId: "custom", customText } })).toBe(customText);
   });
 });
+
+describe("本机提示词版本", () => {
+  it("只在当前预设和当前语言使用本机修改", () => {
+    const promptOverrides = { "zen-default:zh": "中文修改", "codex-style:zh": "另一预设" };
+    const prompt = { presetId: "zen-default", customText: "自定义", version: "zh" as const };
+    expect(resolvePromptText({ prompt, promptOverrides })).toBe("中文修改");
+    expect(resolvePromptText({ prompt: { ...prompt, presetId: "codex-style" }, promptOverrides })).toBe("另一预设");
+    expect(resolvePromptText({ prompt: { ...prompt, presetId: "custom" }, promptOverrides })).toBe("自定义");
+    expect(resolvePromptText({ prompt: { ...prompt, version: "en" }, promptOverrides })).toContain("GFM");
+    expect(resolvePromptText({ prompt, promptOverrides: {} })).toContain("GFM");
+  });
+
+  it("不提供提炼版时预览与注入使用同一个默认版本", () => {
+    const prompt = { presetId: "mimo-desktop", customText: "", version: "distilled" as const };
+    expect(resolvePromptText({ prompt, promptOverrides: { "mimo-desktop:en": "English", "mimo-desktop:distilled": "missing" } })).toBe("English");
+  });
+});

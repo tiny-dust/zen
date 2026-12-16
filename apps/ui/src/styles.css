@@ -1,4 +1,4 @@
-/* Vela · 颜色、排版与控件尺度。见 DESIGN.md */
+/* Zen design tokens — aligned with Xiaomi MiMo Desktop */
 @import "tailwindcss" source(none);
 @import "tw-animate-css";
 @import "shadcn-vue/tailwind.css";
@@ -38,6 +38,11 @@
 }
 
 :root {
+  --orb-shade: #000;
+  --orb-highlight: #fff;
+  --brand-lark: #3370ff;
+  --theme-preview-light: #fffefd;
+  --theme-preview-dark: #141414;
   --motion-fast: 0.12s;
   --motion-base: 0.18s;
   --motion-slow: 0.2s;
@@ -54,34 +59,7 @@
     "Noto Sans Mono", "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC",
     monospace;
 
-  /* 控件高度阶梯（4 的倍数） */
-  --control-h-2xs: 20px;
-  --control-h-xs: 24px;
-  --control-h-sm: 28px;
-  --control-h-ms: 32px;
-  --control-h-md: 36px;
-  --control-h-lg: 40px;
-
-  /* 间距网格 4px */
-  --space-0-5: 2px;
-  --space-1: 4px;
-  --space-1-5: 6px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-
-  /* 字号阶梯 12 / 13 / 14 / 16 / 18 / 22 */
-  --font-size-xs: 12px;
-  --font-size-sm: 13px;
-  --font-size-md: 14px;
-  --font-size-lg: 16px;
-  --font-size-xl: 18px;
-  --font-size-2xl: 22px;
-
-  /* 圆角刻度：徽章 6 / 控件 8–10 / 卡片 14 / 壳体 20；只在这里定义一次 */
+  /* 圆角刻度（nomi）：徽章 6 / 控件 8–10 / 卡片 14 / 壳体 20；只在这里定义一次 */
   --radius: 10px;
   --radius-xs: 6px;
   --radius-sm: 8px;
@@ -90,7 +68,7 @@
   --radius-shell: 20px;
 
   /* 壳体尺寸：标题栏与各栏头行同高，窗口按钮与图标按钮垂直居中 */
-  --titlebar-h: 40px;
+  --titlebar-h: 44px;
   --titlebar-pad: 5px;
   --titlebar-lead: 72px;
   /* macOS 交通灯（12px 起，3×12px + 2×8px 间隔）预留区 */
@@ -98,13 +76,13 @@
      首帧给 0 兜底（macOS 红绿灯在左侧，恒为 0） */
   --titlebar-trail: 0px;
   /* 消息、附件、审批卡与输入框共用阅读列；宽屏控制行长，窄栏随可用空间收缩。 */
-  --chat-content-w: 800px;
-  --chat-bubble-radius: 12px;
-  --chat-composer-radius: 16px;
+  --chat-content-w: 768px;
+  --chat-bubble-radius: 16px;
+  --chat-composer-radius: 28px;
   --panel-head-h: 38px;
-  --control-h: var(--control-h-ms);
+  --control-h: 28px;
   /* 图标线宽：lucide 默认 2 偏粗，全局收到 1.5（CSS 覆盖 SVG 呈现属性） */
-  --icon-stroke: 1.75;
+  --icon-stroke: 1.75; /* 与 nomi 的 Tabler 图标一致 */
 
   --color-file-red: #e05c5c;
   --color-file-orange: #e0a06c;
@@ -140,41 +118,41 @@
   --z-modal: 70;
   --z-toast: 90;
 
-  /* Vela — light */
-  --color-bg: #f7f8fb;
-  --color-panel: #ffffff;
-  --color-main-bg: #ffffff;
-  --color-side: #f5f6f9;
-  --color-side-glass: #f0f2f6;
-  --color-side-hover: #e9ebf2;
-  --color-side-active: #ffffff;
-  --color-side-sel: #e7e9fa;
-  --color-side-item: var(--color-txt);
+  /* MiMo Desktop — light */
+  --color-bg: #fffefd;
+  --color-panel: #fff;
+  --color-main-bg: #fff;
+  --color-side: #fff;
+  --color-side-glass: #f8f7f5;
+  --color-side-hover: #f1f0ec;
+  --color-side-active: #f1f0ec;
+  --color-side-sel: #eeedec;
+  --color-side-item: #4a4a4a;
   /* 会话行行尾悬浮操作簇底色：不透明（盖住跑马灯滚过的标题文字），随行状态变化 */
-  --color-side-chip: var(--color-side-hover);
-  --color-side-chip-active: var(--color-side-active);
-  --color-raise: #ffffff; /* 悬浮信息卡（会话信息卡） */
-  --color-sunken: #f4f5f9;
-  --color-set-card: #ffffff;
-  --color-settings-nav: var(--color-side);
+  --color-side-chip: #f1f0ec;
+  --color-side-chip-active: #eeedec;
+  --color-raise: var(--color-panel); /* 悬浮信息卡（会话信息卡） */
+  --color-sunken: var(--color-side-glass);
+  --color-set-card: #fff;
+  --color-settings-nav: #f8f7f5;
   --color-settings-content: var(--color-panel);
   --color-settings-card: var(--color-set-card);
-  --color-settings-line: var(--color-line);
-  --color-popover: #ffffff;
+  --color-settings-line: color-mix(in srgb, #f1f1f1 78%, transparent);
+  --color-popover: #fff;
 
-  --color-line: #e1e4ed;
-  --color-line-soft: color-mix(in srgb, var(--color-line) 65%, transparent);
-  --color-line-warm: var(--color-line);
-  --color-line-strong: #a0a8ba;
+  --color-line: #f1f1f1;
+  --color-line-soft: #0000000d;
+  --color-line-warm: #f0ebe5;
+  --color-line-strong: #dcdcd8;
 
-  --color-input-bg: #ffffff;
-  --color-input-border: #d5d9e5;
-  --color-btn-border: var(--color-input-border);
-  /* 次级按钮底色 */
+  --color-input-bg: #fff;
+  --color-input-border: #151c130f;
+  --color-btn-border: #e3e3e0;
+  /* 次级按钮底色：对齐 MiMo .np-btn */
   --color-np-btn-bg: var(--color-bg);
-  --color-composer-surface: var(--color-raise);
-  --color-composer-fg: var(--color-txt-strong);
-  --color-composer-placeholder: var(--color-dim);
+  --color-composer-surface: #fff;
+  --color-composer-fg: #151c13;
+  --color-composer-placeholder: #151c1399;
   --color-composer-tray-bg: var(--color-sunken);
 
   /* 会话模式三档功能色（低饱和：互动=蓝 / 计划=琥珀 / 自动=绿，亮色同色相稍深） */
@@ -182,29 +160,29 @@
   --mode-plan: #9c6d1f;
   --mode-autopilot: #2f7d4f;
 
-  --color-txt: #252936;
-  --color-txt-strong: #161a29;
+  --color-txt: #151c13cc;
+  --color-txt-strong: #151c13;
   /* mut/dim 保持 dim < mut < txt 的层级，同时全部满足 WCAG AA（≥4.5:1） */
-  --color-mut: #545d72;
-  --color-dim: #60697d;
-  --color-icon: var(--color-mut);
-  --color-topbar-icon: var(--color-mut);
+  --color-mut: #151c13b3;
+  --color-dim: #151c13a6;
+  --color-icon: #5c5c57;
+  --color-topbar-icon: #151c1399;
 
-  --color-send: var(--color-accent);
-  --color-send-fg: var(--color-accent-fg);
-  --color-send-empty: #bcc1d3;
-  --accent-preview-nomi: #4338ca;
+  --color-send: #151c13;
+  --color-send-fg: #fff;
+  --color-send-empty: #bbbbb6;
+  --accent-preview-nomi: #9d3f29;
   --accent-preview-orange: #b64b16;
   --accent-preview-blue: #2556bd;
   --accent-preview-purple: #7034b4;
   --accent-preview-red: #b73549;
   --accent-preview-green: #147a57;
   --accent-preview-cyan: #087b8e;
-  --color-accent: #4338ca;
-  --color-accent-fg: #ffffff;
-  --color-accent-2: #6865da;
-  --color-link: #3646ae;
-  --color-blue: #2454a4;
+  --color-accent: #ff6a2b;
+  --color-accent-fg: #fff;
+  --color-accent-2: #ffb02e;
+  --color-link: #3295fb;
+  --color-blue: #2f6fed;
 
   /* 图谱泳道色板（GitGraph 按序循环） */
   --color-graph-1: var(--color-accent);
@@ -215,18 +193,18 @@
   --color-graph-6: #57606a;
 
   /* ---- Agent / Diff / 终端语义（独立于用户可选强调色 --color-accent） ---- */
-  --agent-thinking: #4338ca;
-  --agent-approval: #85500d;
-  --agent-success: #08755b;
-  --agent-danger: #ae313d;
+  --agent-thinking: #4f46e5;
+  --agent-approval: #b45309;
+  --agent-success: #1a7f37;
+  --agent-danger: #d23f3f;
   --diff-add-bg: color-mix(in srgb, var(--agent-success) 12%, transparent);
   --diff-del-bg: color-mix(in srgb, var(--agent-danger) 12%, transparent);
 
   /* 终端引擎取色（xterm 只认具体色值，color-mix/var 无法解析，这里只放普通色值） */
-  --term-bg: var(--color-sunken);
-  --term-fg: var(--color-txt);
-  --term-cursor: var(--color-accent);
-  --term-selection: var(--color-selection);
+  --term-bg: #ffffff;
+  --term-fg: #3a3a38;
+  --term-cursor: #ff6a2b;
+  --term-selection: #b3d7ff;
 
   --color-ok: var(--agent-success);
   --color-err: var(--agent-danger);
@@ -235,24 +213,24 @@
   --color-danger-bg: #fdecea;
   --color-danger-fg: #d93025;
 
-  --color-code-bg: #f3f5f9;
-  --color-code-fg: #30374b;
-  --color-menu-hover: var(--color-side-hover);
-  --color-menu-active: var(--color-side-sel);
+  --color-code-bg: #f0f0f2;
+  --color-code-fg: #3a3a38;
+  --color-menu-hover: #f1f0ec;
+  --color-menu-active: #f1f0ec;
   --color-chip-bg: #0000000d;
   --color-chip-text: #137a3f;
   --color-scrollbar-thumb: #0000002e;
   --color-scrollbar-thumb-hover: #0000004d;
-  --color-selection: #dbe0ff;
+  --color-selection: #b3d7ff;
   --color-scrim: #00000061;
   --color-notice-bg: #fff;
   --color-notice-border: #ececec;
   --color-notice-danger-bg: #ffd9d9;
   --color-notice-danger-border: #ffbdbd;
 
-  --shadow-composer: 0 2px 4px rgb(27 35 61 / 4%), 0 8px 22px rgb(27 35 61 / 5%);
-  --shadow-menu: 0 1px 4px rgb(27 35 61 / 5%), 0 10px 32px rgb(27 35 61 / 10%);
-  --shadow-pop: 0 4px 12px rgb(27 35 61 / 6%), 0 24px 56px -12px rgb(27 35 61 / 15%);
+  --shadow-composer: 0 1px 2px #0000000d, 0 6px 18px #0000001b;
+  --shadow-menu: 0 8px 30px #0000002e, 0 1px 3px #0000001a;
+  --shadow-pop: 0 12px 40px #00000024;
   --shadow-tip: 0 2px 8px #0000000d, 0 1px 2px #0000000a;
   --shadow-edge-top: 0 -1px 2px #0000000a, 0 -6px 16px #00000007;
   --shadow-edge-bottom: 0 1px 2px #0000000a, 0 6px 16px #00000007;
@@ -260,7 +238,7 @@
   --shadow-edge-right: 1px 0 2px #0000000a, 6px 0 16px #00000007;
   --shadow-raised: 0 1px 2px #0000000a, 0 3px 10px #0000000f;
 
-  /* shadcn — light
+  /* shadcn — light (mapped from MiMo)
      表面语义：background=窗口底 · sidebar=左栏 · card=编辑器画布 · muted=Agent/终端面板 · popover=浮层 */
   --background: var(--color-bg);
   --foreground: var(--color-txt);
@@ -270,8 +248,8 @@
   --popover-foreground: var(--color-txt);
   --primary: var(--color-send);
   --primary-foreground: var(--color-send-fg);
-  --secondary: var(--color-side-hover);
-  --secondary-foreground: var(--color-txt-strong);
+  --secondary: #f1f1f1;
+  --secondary-foreground: #151c13;
   --muted: var(--color-side);
   --muted-foreground: var(--color-mut);
   --accent: var(--color-side-sel);
@@ -280,7 +258,7 @@
   --destructive-foreground: #fff;
   --border: var(--color-line);
   --input: var(--color-btn-border);
-  --ring: var(--color-accent);
+  --ring: #8a8a85;
   --chart-1: #dcdcd8;
   --chart-2: #8a8a82;
   --chart-3: #5c5c57;
@@ -293,52 +271,49 @@
   --sidebar-accent: var(--color-side-sel);
   --sidebar-accent-foreground: var(--color-txt-strong);
   --sidebar-border: var(--color-line);
-  --sidebar-ring: var(--ring);
+  --sidebar-ring: #8a8a85;
 
   color-scheme: light;
-  --color-rail: color-mix(in srgb, var(--color-side) 95%, var(--color-txt));
-  --color-inspector: color-mix(in srgb, var(--color-side) 56%, var(--color-panel));
-  --color-accent-soft: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel));
 }
 
-/* Vela — dark (project default) */
+/* MiMo Desktop — dark (project default) */
 .dark,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --color-bg: #131620;
-  --color-panel: #191d28;
-  --color-main-bg: #191d28;
-  --color-side: #141824;
-  --color-side-glass: #181c28;
-  --color-side-hover: #272d3c;
-  --color-side-active: #2a3145;
-  --color-side-sel: #2f3651;
-  --color-side-item: var(--color-txt);
-  /* 会话操作簇与行背景保持一致 */
-  --color-side-chip: var(--color-side-hover);
-  --color-side-chip-active: var(--color-side-active);
-  --color-raise: #232938; /* 悬浮信息卡（会话信息卡） */
-  --color-sunken: #151925;
-  --color-set-card: #222836;
+  --color-bg: #181818;
+  --color-panel: #181818;
+  --color-main-bg: #181818;
+  --color-side: #141414;
+  --color-side-glass: var(--color-side);
+  --color-side-hover: #ffffff14;
+  --color-side-active: #ffffff1f;
+  --color-side-sel: #ffffff1f;
+  --color-side-item: #e0e0e0;
+  /* 会话行行尾悬浮操作簇底色：white 8% / 12% 叠在 --color-side 上的不透明等价值 */
+  --color-side-chip: #262626;
+  --color-side-chip-active: #313131;
+  --color-raise: #191919; /* 悬浮信息卡（会话信息卡） */
+  --color-sunken: #2e2e2e;
+  --color-set-card: #1a1a1a;
   --color-settings-nav: var(--color-side);
-  --color-settings-content: var(--color-panel);
-  --color-settings-card: var(--color-set-card);
-  --color-settings-line: var(--color-line);
-  --color-popover: #232938;
+  --color-settings-content: #1f1f1f;
+  --color-settings-card: #282828;
+  --color-settings-line: #3d3d3d;
+  --color-popover: #1a1a1a;
 
-  --color-line: #303748;
-  --color-line-soft: color-mix(in srgb, var(--color-line) 65%, transparent);
-  --color-line-warm: var(--color-line);
-  --color-line-strong: #586176;
+  --color-line: #2e2e2e;
+  --color-line-soft: #ffffff12;
+  --color-line-warm: #2e2e2e;
+  --color-line-strong: var(--color-line);
 
-  --color-input-bg: #202635;
-  --color-input-border: #404a60;
-  --color-btn-border: var(--color-input-border);
+  --color-input-bg: #181818;
+  --color-input-border: #2e2e2e;
+  --color-btn-border: #3a3a3a;
   --color-np-btn-bg: #1a1a1a;
-  --color-composer-surface: var(--color-raise);
-  --color-composer-fg: var(--color-txt-strong);
-  --color-composer-placeholder: var(--color-dim);
+  --color-composer-surface: #202020;
+  --color-composer-fg: #a0a0a0;
+  --color-composer-placeholder: #a0a0a099;
   --color-composer-tray-bg: #151515;
 
   /* 会话模式三档功能色（暗色提亮一档保持对比） */
@@ -346,21 +321,21 @@
   --mode-plan: #d4a35a;
   --mode-autopilot: #55b384;
 
-  --color-txt: #e7eaf2;
-  --color-txt-strong: #f7f9fc;
-  --color-mut: #bbc2d2;
+  --color-txt: #f4f4f5;
+  --color-txt-strong: #fff;
+  --color-mut: #b8b8b8;
   /* 8a8a8a 在 #181818 上 ≈5.1:1，满足 AA；仍明显弱于 mut */
-  --color-dim: #9da7bd;
-  --color-icon: var(--color-mut);
-  --color-topbar-icon: var(--color-mut);
+  --color-dim: #8a8a8a;
+  --color-icon: #d0d0d0;
+  --color-topbar-icon: #f4f4f5;
 
-  --color-send: var(--color-accent);
-  --color-send-fg: var(--color-accent-fg);
+  --color-send: #ececec;
+  --color-send-fg: #151c13;
   /* 置灰发送图标属非文本元素，≥3:1 即可 */
-  --color-send-empty: #49546c;
-  --color-link: #b4c4ff;
-  --color-blue: #96a1ff;
-  --accent-preview-nomi: #a5b4fc;
+  --color-send-empty: #6e6e6e;
+  --color-link: #3295fb;
+  --color-blue: #5a9cff;
+  --accent-preview-nomi: #7887f5;
   --accent-preview-orange: #ff8c55;
   --accent-preview-blue: #80aaff;
   --accent-preview-purple: #bf8dff;
@@ -377,18 +352,18 @@
   --color-graph-6: #9ea7b3;
 
   /* ---- Agent / Diff / 终端语义（暗色提亮一档，保持 AA 对比） ---- */
-  --agent-thinking: #a5b4fc;
-  --agent-approval: #f6bf78;
-  --agent-success: #6ed7b1;
-  --agent-danger: #ff9fa7;
+  --agent-thinking: #8b9dff;
+  --agent-approval: #e0a03a;
+  --agent-success: #3fb950;
+  --agent-danger: #ff7b72;
   --diff-add-bg: color-mix(in srgb, var(--agent-success) 16%, transparent);
   --diff-del-bg: color-mix(in srgb, var(--agent-danger) 16%, transparent);
 
   /* 终端引擎取色（xterm 只认具体色值） */
-  --term-bg: var(--color-sunken);
-  --term-fg: var(--color-txt);
-  --term-cursor: var(--color-accent);
-  --term-selection: var(--color-selection);
+  --term-bg: #141414;
+  --term-fg: #d8d8d4;
+  --term-cursor: #ff6a2b;
+  --term-selection: #3a3a3a;
 
   --color-ok: var(--agent-success);
   --color-err: var(--agent-danger);
@@ -397,15 +372,15 @@
   --color-danger-bg: #3a2320;
   --color-danger-fg: #ff9b7f;
 
-  --color-code-bg: #242a39;
-  --color-code-fg: #e6e9f2;
-  --color-menu-hover: var(--color-side-hover);
-  --color-menu-active: var(--color-side-sel);
+  --color-code-bg: #2e2e2e;
+  --color-code-fg: #e6e6e6;
+  --color-menu-hover: #ffffff0f;
+  --color-menu-active: #ffffff1a;
   --color-chip-bg: #ffffff14;
   --color-chip-text: #4ade80;
   --color-scrollbar-thumb: #ffffff2e;
   --color-scrollbar-thumb-hover: #ffffff4d;
-  --color-selection: #424e73;
+  --color-selection: #33518a;
   --color-scrim: #00000099;
   --color-notice-bg: #2e2e2e;
   --color-notice-border: #3a3a3a;
@@ -431,7 +406,7 @@
   --popover-foreground: var(--color-txt);
   --primary: var(--color-send);
   --primary-foreground: var(--color-send-fg);
-  --secondary: var(--color-side-hover);
+  --secondary: #2e2e2e;
   --secondary-foreground: var(--color-txt-strong);
   --muted: var(--color-sunken);
   --muted-foreground: var(--color-mut);
@@ -441,7 +416,7 @@
   --destructive-foreground: #fff;
   --border: var(--color-line);
   --input: var(--color-btn-border);
-  --ring: var(--color-accent);
+  --ring: #6a6a6a;
   --chart-1: #3a3a3a;
   --chart-2: #5a5a5a;
   --chart-3: #777;
@@ -454,13 +429,7 @@
   --sidebar-accent: var(--color-side-sel);
   --sidebar-accent-foreground: var(--color-txt-strong);
   --sidebar-border: var(--color-line);
-  --sidebar-ring: var(--ring);
-  --color-rail: color-mix(in srgb, var(--color-side) 80%, black);
-  --color-inspector: color-mix(in srgb, var(--color-side) 56%, var(--color-panel));
-  --color-accent-soft: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel));
-  --color-accent: #a5b4fc;
-  --color-accent-fg: #101321;
-  --color-accent-2: #c7d2fe;
+  --sidebar-ring: #6a6a6a;
 }
 
 /* 仅替换装饰强调色；danger/success、功能模式与中性背景保持独立。 */
@@ -517,7 +486,7 @@
   --color-agent-danger: var(--agent-danger);
   --color-diff-add: var(--diff-add-bg);
   --color-diff-del: var(--diff-del-bg);
-  /* Tailwind 半径工具与 :root 同一刻度：6 / 8 / 10 / 14 / 20 */
+  /* Tailwind 半径工具与 :root 同一刻度（nomi）：6 / 8 / 10 / 14 / 20 */
   --radius-xs: 6px;
   --radius-xl: 20px;
   --radius-2xl: 20px;
@@ -540,7 +509,7 @@
   }
 
   /* reka 浮层把 z-index 写在行内（50），此处用 !important 让它回到 --z-popup 刻度上，
-     避免任何新遮罩又把下拉/菜单盖住。 */
+     避免任何新遮罩又把下拉/菜单盖住（详见 docs/design/UI_STYLE.md 第 4 节）。 */
   [data-reka-popper-content-wrapper] {
     z-index: var(--z-popup) !important;
   }
@@ -564,9 +533,9 @@
     background: var(--color-bg);
     color: var(--color-txt);
     font-family: var(--font-sans);
-    /* 类型阶梯：14px 正文 / 13px 次要 / 12px 标签 */
+    /* nomi 类型阶梯：14px 正文 / 13px 次要 / 12px 标签 */
     font-size: var(--font-size-md);
-    line-height: 1.6;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     user-select: none;
@@ -1216,20 +1185,182 @@
   }
 }
 
-/* 兼容历史默认强调色 ID，保留已选择的其他配色 */
+/* ============================================================================
+ * nomi-ai 复刻层（Phase 1：token 覆盖）
+ * 依据 Cookieboty/nomi-ai（MIT）packages/ui/src/tokens.css 的 graphite（深色）与 light，
+ * 以及 radius / space / control-h / 字号阶梯。只改数值，不改变量名与组件契约。
+ * 橙色仍作为可选强调色：:root[data-accent-color="orange"] 保持原 #ff6a2b。
+ * shortcut: 覆盖块与上方原始声明并存（同一文件内后者胜出），等全站迁移完再折叠进各主题块。
+ * ========================================================================== */
+
+:root {
+  /* 控件高度阶梯（nomi control-h，4 的倍数） */
+  --control-h-2xs: 20px;
+  --control-h-xs: 24px;
+  --control-h-sm: 28px;
+  --control-h-ms: 32px;
+  --control-h-md: 36px;
+  --control-h-lg: 40px;
+  --control-h: var(--control-h-ms);
+
+  /* 间距网格 4px */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* 字号阶梯 12 / 13 / 14 / 16 / 18 / 22 */
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-md: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 18px;
+  --font-size-2xl: 22px;
+
+  /* 浅色（nomi light）：暖白画布 + 陶土红强调 */
+  --color-bg: #faf9f6;
+  --color-panel: #faf9f6;
+  --color-main-bg: #faf9f6;
+  --color-side: #f2f0eb;
+  --color-side-glass: #f7f5f1;
+  --color-side-hover: #f2eee6;
+  --color-side-active: #e8e2d6;
+  --color-side-sel: #f2dcd1;
+  --color-side-item: #211d19;
+  --color-side-chip: #f2f0eb;
+  --color-side-chip-active: #e8e2d6;
+  --color-raise: #ffffff;
+  --color-sunken: #f7f5f1;
+  --color-set-card: #ffffff;
+  --color-settings-nav: #f2f0eb;
+  --color-settings-content: #faf9f6;
+  --color-popover: #ffffff;
+  --color-composer-surface: #ffffff;
+
+  --color-line: #e5e0d7;
+  --color-line-soft: #efebe4;
+  --color-line-warm: #e5e0d7;
+  --color-line-strong: #93867a;
+
+  --color-input-bg: #ffffff;
+  --color-input-border: #e5e0d7;
+  --color-btn-border: #e5e0d7;
+
+  --color-txt: #211d19;
+  --color-txt-strong: #211d19;
+  --color-mut: #625951;
+  --color-dim: #685e55;
+  --color-icon: #625951;
+  --color-topbar-icon: #625951;
+
+  --color-send: #211d19;
+  --color-send-fg: #ffffff;
+  --color-send-empty: #bbb5ab;
+
+  --color-accent: #9d3f29;
+  --color-accent-fg: #ffffff;
+  --color-accent-2: #c97d62;
+  --color-link: #2d5893;
+  --color-blue: #2454a4;
+
+  --agent-thinking: #2d5893;
+  --agent-approval: #7c4a00;
+  --agent-success: #24684c;
+  --agent-danger: #a33130;
+
+  --term-bg: #f7f5f1;
+  --term-fg: #211d19;
+  --term-cursor: #9d3f29;
+  --term-selection: #e5e0d7;
+
+  --color-scrim: rgba(0, 0, 0, 0.3);
+  --shadow-composer: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.02);
+  --shadow-menu: 0 2px 6px rgba(0, 0, 0, 0.04), 0 12px 28px -4px rgba(0, 0, 0, 0.08);
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.05), 0 24px 56px -12px rgba(0, 0, 0, 0.14);
+}
+
+.dark {
+  /* 深色（nomi graphite）：冷灰底 + 靛蓝强调 */
+  --color-bg: #13161b;
+  --color-panel: #13161b;
+  --color-main-bg: #13161b;
+  --color-side: #191d23;
+  --color-side-glass: #191d23;
+  --color-side-hover: #303845;
+  --color-side-active: #292d49;
+  --color-side-sel: #292d49;
+  --color-side-item: #f0f2f6;
+  --color-side-chip: #282e38;
+  --color-side-chip-active: #303845;
+  --color-raise: #282e38;
+  --color-sunken: #191d23;
+  --color-set-card: #282e38;
+  --color-settings-nav: #191d23;
+  --color-settings-content: #13161b;
+  --color-popover: #282e38;
+  --color-composer-surface: #20252d;
+
+  --color-line: #343b46;
+  --color-line-soft: #282e37;
+  --color-line-warm: #343b46;
+  --color-line-strong: #414b5a;
+
+  --color-input-bg: #282e38;
+  --color-input-border: #414b5a;
+  --color-btn-border: #414b5a;
+
+  --color-txt: #f0f2f6;
+  --color-txt-strong: #f7f9fc;
+  --color-mut: #c9cfd9;
+  --color-dim: #969fad;
+  --color-icon: #c9cfd9;
+  --color-topbar-icon: #c9cfd9;
+
+  --color-send: #f0f2f6;
+  --color-send-fg: #13161b;
+  --color-send-empty: #6e7887;
+
+  --color-accent: #7887f5;
+  --color-accent-fg: #101321;
+  --color-accent-2: #96a1ff;
+  --color-link: #94bfd3;
+  --color-blue: #96a1ff;
+
+  --agent-thinking: #94bfd3;
+  --agent-approval: #e5b567;
+  --agent-success: #6cc59a;
+  --agent-danger: #f29a8e;
+
+  --term-bg: #13161b;
+  --term-fg: #f0f2f6;
+  --term-cursor: #7887f5;
+  --term-selection: #303845;
+
+  --color-scrim: rgba(0, 0, 0, 0.56);
+  --shadow-composer: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(0, 0, 0, 0.25);
+  --shadow-menu: 0 2px 6px rgba(0, 0, 0, 0.35), 0 12px 28px -4px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.4), 0 24px 56px -12px rgba(0, 0, 0, 0.55);
+}
+
+/* nomi 强调色：浅色陶土红 / 深色靛蓝随主题切换；橙色等旧选项不受影响 */
 :root[data-accent-color="nomi"] {
-  --color-accent: #4338ca;
-  --color-accent-2: #6865da;
+  --color-accent: #9d3f29;
+  --color-accent-2: #c97d62;
   --color-accent-fg: #ffffff;
 }
 
 :root.dark[data-accent-color="nomi"] {
-  --color-accent: #a5b4fc;
-  --color-accent-2: #c7d2fe;
+  --color-accent: #7887f5;
+  --color-accent-2: #96a1ff;
   --color-accent-fg: #101321;
 }
 
-/* ---- 主题预设----
+/* ---- 主题预设（对照 nomi 的七套配色）----
    只覆盖底色与文字层级；强调色仍由 data-accent-color 决定。
    放在文件末尾：与 .dark 选择器同权重时靠顺序覆盖；深色预设同时带 .dark 类，
    Tailwind 的 dark: 变体与既有深色 token 仍然生效。 */
@@ -1429,4 +1560,102 @@
   --term-bg: #1d1310;
   --term-fg: #ecd9ca;
   --color-code-bg: #2a1c16;
+}
+
+/* MCP 与技能共用管理页。列表和工具栏始终对齐，操作组随可用宽度换行。 */
+.resource-page {
+  container: resources / inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.resource-heading, .resource-scroll, .resource-switch {
+  width: 100%;
+  padding-inline: max(24px, (100% - 1000px) / 2);
+}
+.resource-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 20px 16px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+.resource-heading > :first-child { flex: 1 1 280px; }
+.resource-switch { padding-top: 14px; }
+.resource-scroll { padding-block: 16px 28px; }
+.resource-list {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-set-card);
+}
+.resource-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.resource-row + .resource-row { border-top: 1px solid var(--color-line-soft); }
+.resource-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 9%, transparent);
+  border-radius: var(--radius-md);
+}
+@container resources (max-width: 540px) {
+  .resource-heading, .resource-scroll, .resource-switch { padding-inline: 14px; }
+  .resource-row { padding: 12px; gap: 8px; }
+  .resource-icon { display: none; }
+}
+
+/* 右栏可独立拖动，按实际面板宽度安排检视区和操作。 */
+.inspector {
+  container: inspector / inline-size;
+  background: var(--color-panel);
+}
+.inspector-content {
+  padding: 8px clamp(8px, 3cqi, 16px) 12px;
+  font-size: var(--font-size-sm);
+}
+.inspector-content:is([data-tool="workspace"], [data-tool="discussion"]) { padding: 0; }
+.inspector-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 36px;
+  gap: 6px;
+  padding: 2px 2px 8px;
+  border-bottom: 1px solid var(--color-line-soft);
+  color: var(--color-txt-strong);
+  font-size: var(--font-size-sm);
+}
+.inspector-toolbar :is(h2, span.truncate) { font-size: var(--font-size-sm); }
+.inspector-content :is(button, [role="tab"], summary):focus-visible,
+.resource-page button:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+@container inspector (max-width: 440px) {
+  .browser-controls { justify-content: space-between; }
+  .browser-controls .address-field { order: 1; flex-basis: 100%; }
+}
+@container inspector (max-width: 340px) {
+  .git-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .git-actions > :last-child { grid-column: span 2; }
+}
+
+/* 网页亮度不可控，批注浮层在两套主题下保持同一对比度。 */
+:root {
+  --annotation-surface: #343841;
+  --annotation-ink: #b9c0cd;
+  --annotation-action: #476fc5;
+  --annotation-pin: #339bff;
+  --annotation-on-action: #fff;
 }

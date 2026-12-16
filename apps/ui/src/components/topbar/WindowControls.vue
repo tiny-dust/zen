@@ -33,7 +33,6 @@ function overlayApi(): WindowControlsOverlayLike | null {
 /** 头行右侧预留原生三键宽度（--titlebar-trail，与 macOS 交通灯的 --titlebar-lead 对称） */
 function syncTrail() {
   const root = document.documentElement;
-  root.style.setProperty("--titlebar-lead", platform === "darwin" ? "72px" : "6px");
   if (platform === "darwin" || !api) {
     root.style.setProperty("--titlebar-trail", "0px");
     return;
@@ -81,7 +80,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("dblclick", onTitlebarDoubleClick);
   overlayApi()?.removeEventListener?.("geometrychange", syncTrail);
   window.removeEventListener("resize", syncTrail);
-  document.documentElement.style.removeProperty("--titlebar-lead");
   document.documentElement.style.setProperty("--titlebar-trail", "0px");
 });
 </script>

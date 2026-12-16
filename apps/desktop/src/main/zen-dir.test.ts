@@ -13,7 +13,7 @@ vi.mock("electron", () => ({ app: {} }));
 import { acquireLarkBridgeLock, releaseLarkBridgeLock } from "./lark/bridge-lock";
 import { defaultSwiftCacheRoot } from "./abilities/swift-tools";
 import {
-  initZenDir, loadAgentSettings, loadBrowserSettings, saveAgentSettings, saveBrowserSettings,
+  ensureSessionCacheDir, initZenDir, loadAgentSettings, loadBrowserSettings, saveAgentSettings, saveBrowserSettings,
   zenConfigFile, zenSkillsRoot, zenWorktreesRoot,
 } from "./zen-dir";
 
@@ -26,6 +26,16 @@ afterEach(async () => {
 });
 
 describe("Vela 用户目录", () => {
+  it("公共区会话并发加载时返回已建好的独立目录，拒绝路径型标识", async () => {
+    const [a, b] = await Promise.all([ensureSessionCacheDir("s1"), ensureSessionCacheDir("s1")]);
+    expect(a).toBe(join(user.home, ".vela", "cache", "sessions", "s1"));
+    expect(b).toBe(a);
+    expect((await stat(a)).isDirectory()).toBe(true);
+    for (const id of ["", ".", "..", "../other", "..\\other", "C:other"]) {
+      await expect(ensureSessionCacheDir(id)).rejects.toThrow("无效的会话标识");
+    }
+  });
+
   it("工具缓存、隔离工作树、技能和桥接锁使用同一个根", async () => {
     const dir = join(user.home, ".vela");
     expect(zenSkillsRoot()).toBe(join(dir, "skills"));
@@ -76,4 +86,19 @@ describe("Vela 用户目录", () => {
     expect(await loadBrowserSettings()).toMatchObject({ zoomPercent: 120, autoFillPasswords: false });
     expect(JSON.parse(await readFile(zenConfigFile(), "utf8"))).toHaveProperty("future", true);
   });
+});
+
+it("提示词按版本合并保存和恢复，自定义提示词与其他预设保持独立", async () => {
+  await saveAgentSettings({ prompt: { presetId: "custom", customText: "我的自定义" } });
+  await Promise.all([
+    saveAgentSettings({ promptOverrides: { "zen-default:zh": "新版", "zen-default:en": "English" } }),
+    saveAgentSettings({ promptOverrides: { "codex-style:zh": "另一个版本", invalid: "无效键" } }),
+  ]);
+  expect((await loadAgentSettings()).promptOverrides).toEqual({
+    "zen-default:zh": "新版", "zen-default:en": "English", "codex-style:zh": "另一个版本",
+  });
+  await saveAgentSettings({ promptOverrides: { "zen-default:zh": "" } });
+  const reloaded = await loadAgentSettings();
+  expect(reloaded.promptOverrides).toEqual({ "zen-default:en": "English", "codex-style:zh": "另一个版本" });
+  expect(reloaded.prompt.customText).toBe("我的自定义");
 });

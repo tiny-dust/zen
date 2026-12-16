@@ -1376,7 +1376,7 @@ onBeforeUnmount(() => {
               class="flex flex-wrap items-center gap-x-2"
               :data-source="source.id"
             >
-              <!-- 已停用来源（群聊 / 私聊 / 纪要）后端固定回 skipped + source_disabled -->
+              <!-- 历史记录里可能出现旧的已停用来源（skipped + source_disabled） -->
               <span class="text-[var(--color-mut)]">
                 {{ source.label || t(`workIntegration.runs.sources.${source.id}`) }}
               </span>

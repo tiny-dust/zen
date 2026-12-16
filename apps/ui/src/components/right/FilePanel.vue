@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { IconRefresh as RefreshCw, IconDeviceFloppy as Save, IconSearch, IconX } from "@tabler/icons-vue";
+import { IconRefresh as RefreshCw, IconDeviceFloppy as Save } from "@tabler/icons-vue";
+import { useElementSize } from "@vueuse/core";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -17,7 +18,6 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import FileRenameDialog from "@/components/right/FileRenameDialog.vue";
 import FileTreeNode from "@/components/right/FileTreeNode.vue";
 import FileViewer from "@/components/right/FileViewer.vue";
-import SessionChangesSection from "@/components/session/SessionChangesSection.vue";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import FeatureIcon from "@/components/icon/FeatureIcon.vue";
 import { Button } from "@/components/ui/button";
@@ -30,11 +30,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { classifyPathRef } from "@/lib/path-ref";
-import { workspaceErrorMessage } from "@/lib/workspace-errors";
 import { useBrowserStore } from "@/stores/browser";
 import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
-import { useLayoutStore } from "@/stores/layout";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useSessionWorktreeStore } from "@/stores/session-worktree";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -57,74 +55,49 @@ const workspaceStore = useWorkspaceStore();
 const chatStore = useChatStore();
 const worktreeStore = useSessionWorktreeStore();
 const rightPanel = useRightPanelStore();
-const layout = useLayoutStore();
 const files = ref<WorkspaceFile[]>([]);
 const loading = ref(false);
-const readError = ref("");
-let requestId = 0;
 const selected = ref("");
 /** 消息流行号锚点（:12 / #L12）拆出的定位行 */
 const selectedLine = ref<number | undefined>(undefined);
 const expanded = ref(new Set<string>([""]));
 const query = ref("");
-const filtering = computed(() => !!query.value.trim());
-const filteredFolders = ref(new Set<string>());
 const viewerRef = ref<InstanceType<typeof FileViewer> | null>(null);
 const viewerDirty = ref(false);
 const viewerSaving = ref(false);
-const confirmRevert = ref(false);
-const stacked = computed(() => layout.rightWidth < 600);
-const showChanges = computed(() => !selected.value && !layout.infoOpen && !!workspaceStore.pathOf(chatStore.sessionWorkspaceId));
 
 /** 树/预览分割比例（%）：由 Resizable 的 min/max 负责钳制，这里只跟随 */
+const filePanel = ref<HTMLElement | null>(null);
+const { width: panelWidth } = useElementSize(filePanel);
+// 改变方向时保留同一个编辑器实例，避免拖动右栏时丢失未保存内容。
+const stacked = computed(() => panelWidth.value > 0 && panelWidth.value < 560);
 const splitPct = ref(42);
 const SPLIT_MIN = 18;
 const SPLIT_MAX = 66;
 
 function onSplitResize(size: number) {
-  if (size >= SPLIT_MIN && size <= SPLIT_MAX) splitPct.value = size;
+  splitPct.value = size;
 }
 
 /**
  * 公共区会话没有工作区，Agent 把文件写在会话缓存目录；文件面板必须用同一个根，
  * 否则引用是相对路径、FileViewer 拿不到 root 就会显示空白。
  */
-watch(
-  () => chatStore.sessionId,
-  (id) => {
-    if (id && !worktreeStore.rootStateBySession[id]) void worktreeStore.load(id).catch(() => undefined);
-  },
-  { immediate: true },
-);
 const treeRoot = computed(() => pickPanelRoot(
   worktreeStore.cwd(chatStore.sessionId, workspaceStore.pathOf(chatStore.sessionWorkspaceId)),
   "",
 ));
-const matches = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  return q ? files.value.filter(item => !item.isDir && item.path.toLowerCase().includes(q)) : files.value;
-});
-const fileCount = computed(() => matches.value.filter(item => !item.isDir).length);
-// Filtering opens matching paths without changing the user's original tree.
-watch(matches, items => {
-  const folders = new Set<string>();
-  if (filtering.value) {
-    for (const item of items) {
-      let dir = parentDirPath(item.path);
-      while (dir && !folders.has(dir)) {
-        folders.add(dir);
-        dir = parentDirPath(dir);
-      }
-    }
-  }
-  filteredFolders.value = folders;
-});
-const visibleFolders = computed(() => filtering.value ? filteredFolders.value : expanded.value);
+const fileCount = computed(() => files.value.filter((item) => !item.isDir).length);
 
 const tree = computed<FileNode[]>(() => {
   const root: FileNode = { name: "", path: "", isDir: true, children: [] };
   const map = new Map<string, FileNode>([["", root]]);
-  for (const file of matches.value) {
+  const q = query.value.trim().toLowerCase();
+  const source = q
+    ? files.value.filter((item) => !item.isDir && item.path.toLowerCase().includes(q))
+    : files.value;
+
+  for (const file of source) {
     const parts = file.path.split("/");
     let parent = root;
     let acc = "";
@@ -158,29 +131,24 @@ function sortNodes(nodes: FileNode[]) {
 }
 
 async function reload() {
-  // Revalidating a live root temporarily clears it and would discard the open editor.
-  if (treeRoot.value) return load();
-  await worktreeStore.load(chatStore.sessionId).catch(() => undefined);
+  await worktreeStore.load(chatStore.persistedSessionId).catch(() => undefined);
+  await load();
 }
 
 async function load() {
-  const request = ++requestId;
-  readError.value = "";
   const zen = window.vela;
   const root = treeRoot.value;
-  if (!zen?.workspace?.listFiles || !root) {
-    files.value = [];
+  if (!zen || !root) {
     loading.value = false;
+    files.value = [];
     return;
   }
   loading.value = true;
   try {
     const found = await zen.workspace.listFiles(root);
-    if (request === requestId) files.value = found;
-  } catch (error) {
-    if (request === requestId) readError.value = workspaceErrorMessage(error);
+    if (treeRoot.value === root) files.value = found;
   } finally {
-    if (request === requestId) loading.value = false;
+    if (treeRoot.value === root) loading.value = false;
   }
 }
 
@@ -201,6 +169,7 @@ function isDirPath(rel: string): boolean {
   return classifyPathRef(rel) === "dir" || rel.endsWith("/");
 }
 
+watch(selected, () => { viewerDirty.value = viewerSaving.value = false; });
 const selectedIsDir = computed(() => !!selected.value && isDirPath(selected.value));
 
 /** .html/.htm 引用左键 → 内置浏览器打开（file:// URL）；无根可挂时返回 false 走原有行为 */
@@ -216,7 +185,6 @@ function openHtmlInBrowser(refPath: string): boolean {
 
 function toggle(node: FileNode) {
   if (!node.isDir) {
-    if (node.path === selected.value || !canLeaveEditor()) return;
     if (isHtmlRefPath(node.path) && openHtmlInBrowser(node.path)) {
       return;
     }
@@ -224,37 +192,42 @@ function toggle(node: FileNode) {
     selectedLine.value = undefined;
     return;
   }
-  const folders = visibleFolders.value;
-  if (folders.has(node.path)) folders.delete(node.path);
-  else folders.add(node.path);
+  const next = new Set(expanded.value);
+  if (next.has(node.path)) {
+    next.delete(node.path);
+  } else {
+    next.add(node.path);
+  }
+  expanded.value = next;
 }
 
-function canLeaveEditor() {
-  if (!viewerDirty.value && !viewerSaving.value) return true;
-  toast.err(t("panels.saveBeforeSwitch"));
-  return false;
-}
-
-function closeViewer() {
-  if (!canLeaveEditor()) return;
-  selected.value = "";
-  selectedLine.value = undefined;
-}
-
+const fileView = computed(() => rightPanel.fileView(treeRoot.value));
 watch(
-  () => treeRoot.value,
-  () => {
-    selected.value = "";
-    selectedLine.value = undefined;
-    viewerDirty.value = false;
-    viewerSaving.value = false;
-    confirmRevert.value = false;
-    query.value = "";
+  fileView,
+  (view, previous, onCleanup) => {
+    if (previous) {
+      copyBuffer.value = null;
+      renameTarget.value = null;
+      deleteTarget.value = null;
+      renamePending.value = deletePending.value = false;
+    }
     files.value = [];
-    expanded.value = new Set([""]);
+    viewerDirty.value = viewerSaving.value = false;
+    selected.value = view.selected;
+    selectedLine.value = view.line;
+    query.value = view.query;
+    expanded.value = view.expanded;
+    splitPct.value = view.splitPct;
+    onCleanup(() => {
+      view.selected = selected.value;
+      view.line = selectedLine.value;
+      view.query = query.value;
+      view.expanded = expanded.value;
+      view.splitPct = splitPct.value;
+    });
     void load();
   },
-  { immediate: true, flush: "sync" },
+  { immediate: true },
 );
 
 /** Agent 写文件后自动刷新树与当前预览（本地有未保存修改时不覆盖） */
@@ -277,8 +250,10 @@ function onViewerDirty(dirty: boolean) {
 
 async function saveViewer() {
   if (!treeRoot.value) return;
+  const viewer = viewerRef.value;
   viewerSaving.value = true;
-  const ok = await viewerRef.value?.save();
+  const ok = await viewer?.save();
+  if (viewer !== viewerRef.value) return;
   viewerSaving.value = false;
   if (ok) {
     viewerDirty.value = false;
@@ -287,7 +262,6 @@ async function saveViewer() {
 }
 
 function revertViewer() {
-  confirmRevert.value = false;
   viewerRef.value?.revert();
   viewerDirty.value = false;
 }
@@ -296,10 +270,10 @@ function revertViewer() {
 watch(
   [() => rightPanel.pendingReveal, treeRoot],
   ([raw]) => {
-    if (!raw || worktreeStore.rootStateBySession[chatStore.sessionId] === "loading") return;
+    if (!raw || worktreeStore.rootBlocked(chatStore.sessionId)) {
+      return;
+    }
     rightPanel.pendingReveal = "";
-    if (!canLeaveEditor()) return;
-    query.value = "";
     const { file, line } = splitLineAnchor(raw);
     let rel = toPosixPath(file);
     if (rel === ".") {
@@ -326,7 +300,7 @@ watch(
     }
     selectedLine.value = line;
     selected.value = rel;
-    if (!files.value.length && !loading.value) {
+    if (!files.value.length) {
       void load();
     }
   },
@@ -345,7 +319,8 @@ const deleteTarget = ref<{ path: string; name: string; isDir: boolean } | null>(
 const deletePending = ref(false);
 
 onMounted(() => {
-  void window.vela?.shell?.platformInfo?.()
+  void window.vela?.shell
+    .platformInfo()
     .then((info) => {
       showInFolderLabel.value = info.showInFolderLabel || showInFolderLabel.value;
     })
@@ -399,6 +374,7 @@ async function pasteInto(destDirRel: string) {
     return;
   }
   const result = await zen.workspace.copy(root, buffer.path, destDirRel).catch(ipcFallback);
+  if (root !== treeRoot.value || buffer !== copyBuffer.value) return;
   if (!result.ok) {
     toast.err(result.error ?? t("panels.pasteFailed"));
     return;
@@ -456,6 +432,7 @@ async function confirmRename(newName: string) {
   }
   renamePending.value = true;
   const result = await zen.workspace.renameEntry(root, target.path, newName).catch(ipcFallback);
+  if (root !== treeRoot.value || target !== renameTarget.value) return;
   renamePending.value = false;
   if (!result.ok) {
     toast.err(result.error ?? t("panels.renameFailed"));
@@ -481,6 +458,7 @@ async function confirmDelete() {
   }
   deletePending.value = true;
   const result = await zen.workspace.trash(root, target.path).catch(ipcFallback);
+  if (root !== treeRoot.value || target !== deleteTarget.value) return;
   deletePending.value = false;
   if (!result.ok) {
     toast.err(result.error ?? t("panels.deleteFailed"));
@@ -496,52 +474,45 @@ async function confirmDelete() {
 </script>
 
 <template>
+  <div ref="filePanel" class="flex min-h-0 min-w-0 flex-1">
   <ResizablePanelGroup :direction="stacked ? 'vertical' : 'horizontal'" class="min-h-0 flex-1">
     <ResizablePanel
       :order="1"
+      :default-size="splitPct"
       :min-size="SPLIT_MIN"
-      class="overflow-hidden"
+      :max-size="SPLIT_MAX"
+      class="min-h-0 min-w-0 overflow-hidden"
       @resize="onSplitResize"
     >
-      <div class="flex min-h-0 flex-1 flex-col gap-2">
-      <div class="flex flex-none items-center gap-1">
+      <div class="flex h-full min-h-0 w-full flex-col gap-1.5">
+      <div class="inspector-toolbar">
         <span
-          class="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--color-txt-strong)]"
+          class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]"
         >
           {{ t("panels.workspaceFiles") }}
         </span>
-        <span class="flex-none text-[12px] tabular-nums text-[var(--color-mut)]">{{ fileCount }}</span>
+        <span class="flex-none text-[10px] text-[var(--color-dim)]">{{ fileCount }}</span>
         <Button
           variant="ghost"
           size="icon-xs"
           :aria-label="t('panels.refreshFileList')"
           :title="t('panels.refresh')"
-          :disabled="loading"
           @click="reload"
         >
           <RefreshCw :class="loading ? 'animate-spin' : ''" />
         </Button>
       </div>
-      <label class="relative block flex-none">
-        <IconSearch class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-mut)]" aria-hidden="true" />
-        <Input
-          v-model="query"
-          type="search"
-          class="h-8 rounded-[var(--radius-sm)] bg-[var(--color-sunken)] pl-8 text-[12px] md:text-[12px]"
-          :placeholder="t('panels.filterFiles')"
-          :aria-label="t('panels.filterFiles')"
-          @keydown.esc.stop="query = ''"
-        />
-      </label>
+      <Input
+        v-model="query"
+        variant="ghost"
+        class="h-7 w-full flex-none rounded-md border border-[var(--color-line)] bg-[var(--color-input-bg)] px-2 text-[12px] md:text-[12px] text-[var(--color-txt-strong)] outline-none placeholder:text-[var(--color-composer-placeholder)] focus-visible:border-ring"
+        :placeholder="t('panels.filterFiles')"
+      />
       <ContextMenu>
         <!-- 树空白处右键 = 粘贴到工作区根（无缓冲时禁用）；行内右键由 FileTreeNode 自带菜单处理 -->
         <ContextMenuTrigger as-child>
           <div class="flex min-h-0 flex-1 flex-col">
-            <p v-if="worktreeStore.rootStateBySession[chatStore.sessionId] === 'loading'" class="m-0 px-1 text-[12px] text-[var(--color-mut)]" role="status">{{ t("workspaceManagement.resolvingRoot") }}</p>
-            <p v-else-if="worktreeStore.rootError(chatStore.sessionId) || readError" class="m-0 px-1 text-[12px] text-[var(--color-mut)] [overflow-wrap:anywhere]" role="status">
-              {{ readError || workspaceErrorMessage(worktreeStore.rootError(chatStore.sessionId)) }}
-              <Button variant="outline" size="xs" @click="reload">{{ t("sessionEnvironment.retry") }}</Button>
-            </p>
+            <p v-if="chatStore.persistedSessionId && worktreeStore.rootError(chatStore.sessionId)" class="m-0 px-1 text-[12px] text-[var(--color-err)]" role="alert">{{ worktreeStore.rootError(chatStore.sessionId) }}</p>
             <p v-else-if="!treeRoot" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
               {{ t("panels.workspaceUnbound") }}
             </p>
@@ -559,7 +530,7 @@ async function confirmDelete() {
                 v-for="node in tree"
                 :key="node.path"
                 :node="node"
-                :expanded="visibleFolders"
+                :expanded="expanded"
                 :selected="selected"
                 :can-paste="!!copyBuffer"
                 :show-in-folder-label="showInFolderLabel || t('panels.showInFolder')"
@@ -578,11 +549,11 @@ async function confirmDelete() {
       </div>
     </ResizablePanel>
 
-    <ResizableHandle v-if="selected" />
+    <ResizableHandle />
 
-    <ResizablePanel v-if="selected" :order="2" :default-size="100 - splitPct" :min-size="100 - SPLIT_MAX" class="min-w-0 overflow-hidden">
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div class="flex flex-none items-center gap-1 pb-1">
+    <ResizablePanel :order="2" class="min-h-0 min-w-0 overflow-hidden">
+      <div class="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      <div v-if="selected" class="flex flex-none items-center gap-1 pb-1">
         <FileLabel
           :path="selected"
           :root="treeRoot ?? ''"
@@ -594,7 +565,7 @@ async function confirmDelete() {
             size="sm"
             class="h-6 px-1.5 text-[11px]"
             :disabled="viewerSaving"
-            @click="confirmRevert = true"
+            @click="revertViewer"
           >
             {{ t("panels.discard") }}
           </Button>
@@ -607,12 +578,16 @@ async function confirmDelete() {
             <Save :size="12" data-icon="inline-start" />{{ t("panels.save") }}
           </Button>
         </template>
-        <Button v-else variant="ghost" size="icon-xs" :aria-label="t('panels.closePreview')" :title="t('panels.closePreview')" @click="closeViewer">
-          <IconX class="size-3.5" />
-        </Button>
       </div>
       <div
-        v-if="selectedIsDir"
+        v-if="!selected"
+        class="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--color-dim)]"
+      >
+        <FeatureIcon name="file" class="size-5" />
+        <p class="m-0 text-[12px]">{{ t("panels.selectFileHint") }}</p>
+      </div>
+      <div
+        v-else-if="selectedIsDir"
         class="flex flex-1 flex-col items-center justify-center gap-2 text-[var(--color-dim)]"
       >
         <FeatureIcon name="project" class="size-5" />
@@ -625,6 +600,7 @@ async function confirmDelete() {
           :key="`viewer-${treeRoot}-${selected}`"
           ref="viewerRef"
           :can-write="(root) => root === treeRoot && !worktreeStore.rootBlocked(chatStore.sessionId)"
+          :drafts="fileView.drafts"
           :path="selected"
           :root="treeRoot"
           :line="selectedLine"
@@ -634,15 +610,6 @@ async function confirmDelete() {
       </div>
     </ResizablePanel>
 
-    <ConfirmDialog
-      :open="confirmRevert"
-      :title="t('panels.discardFileTitle', { path: selected })"
-      :description="t('panels.discardEdits')"
-      :confirm-label="t('panels.discard')"
-      :pending="viewerSaving"
-      @update:open="confirmRevert = $event"
-      @confirm="revertViewer"
-    />
     <FileRenameDialog
       :open="!!renameTarget"
       :name="renameTarget?.name ?? ''"
@@ -668,5 +635,5 @@ async function confirmDelete() {
       @confirm="confirmDelete"
     />
   </ResizablePanelGroup>
-  <SessionChangesSection v-if="showChanges" class="mt-2 max-h-[36%] shrink-0 overflow-y-auto border-t border-[var(--color-line)] pt-2" />
+  </div>
 </template>

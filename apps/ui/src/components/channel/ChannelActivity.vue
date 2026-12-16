@@ -47,7 +47,7 @@ onBeforeUnmount(() => {
         :data-channel="`lark:${item.chatId}`"
       >
         <span
-          class="mt-0.5 grid size-[18px] flex-none place-items-center rounded-[var(--radius-xs)] bg-[#3370ff] text-[10px] font-semibold leading-none text-white"
+          class="mt-0.5 grid size-[18px] flex-none place-items-center rounded-[var(--radius-xs)] bg-[var(--brand-lark)] text-[10px] font-semibold leading-none text-white"
           aria-hidden="true"
         >
           飞

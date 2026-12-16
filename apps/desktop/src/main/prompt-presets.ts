@@ -1,4 +1,4 @@
-import type { PromptPreset, PromptViewVersion } from "@vela/shared";
+import { promptVersionKey, resolvePresetVersion, type AgentSettings, type PromptPreset } from "@vela/shared";
 
 import { mainT } from "./i18n";
 import type { MainLocale } from "./i18n";
@@ -229,7 +229,7 @@ if (dimagent?.versions) {
   dimagent.text = dimagent.versions.zh || dimagent.versions.en || DIMAGENT_PARSED;
 }
 
-export function resolvePromptText(settings: AgentSettingsLike): string {
+export function resolvePromptText(settings: Pick<AgentSettings, "prompt" | "promptOverrides">): string {
   if (settings.prompt.presetId === "custom") {
     const custom = settings.prompt.customText.trim();
     return custom || ZEN_DISTILLED;
@@ -238,18 +238,9 @@ export function resolvePromptText(settings: AgentSettingsLike): string {
   if (!preset) {
     return ZEN_DISTILLED;
   }
-  // 用户选择的注入版本（提炼版 / 完整中文版 / 完整英文原文）；
-  // 该版本缺失时回落到预设默认 text（如 MiMo 无提炼版、DimAgent 默认中文）
-  const version = settings.prompt.version ?? "distilled";
-  const picked = preset.versions?.[version];
-  if (picked) {
-    return picked;
-  }
-  return preset.text || ZEN_DISTILLED;
-}
-
-interface AgentSettingsLike {
-  prompt: { presetId: string; customText: string; version?: PromptViewVersion };
+  const version = resolvePresetVersion(preset, settings.prompt.version);
+  const local = settings.promptOverrides?.[promptVersionKey(preset.id, version)];
+  return local || preset.versions?.[version] || preset.text || ZEN_DISTILLED;
 }
 
 /** 设置页展示用：按界面语言返回 name/description 已本地化的预设副本（origin 为来源引用，保持原样） */
