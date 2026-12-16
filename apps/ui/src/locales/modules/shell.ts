@@ -102,7 +102,7 @@ export default {
     turnReapplyOk: "已重新套用第 {n} 轮改动（{applied} 个文件）",
     turnSkippedSuffix: "，{n} 个文件副本缺失已跳过",
     fileSnapshotsHelp:
-      "Agent 每次写/改文件前，会把原文件备份到本机 ~/.zen/cache 下，用于撤销该轮改动或单项恢复；不影响 git 与工作区文件。",
+      "Agent 每次写/改文件前，会把原文件备份到本机 ~/.vela/cache 下，用于撤销该轮改动或单项恢复；不影响 git 与工作区文件。",
     turnDelete: "删除第 {n} 轮快照",
     turnDeleteConfirmTitle: "删除第 {n} 轮快照？",
     turnDeleteConfirmDesc:
@@ -443,7 +443,7 @@ export default {
     turnReapplyOk: "Turn {n} reapplied ({applied} files)",
     turnSkippedSuffix: ", {n} files skipped (missing copies)",
     fileSnapshotsHelp:
-      "Before the agent writes or edits a file, the original is copied under ~/.zen/cache so you can undo a whole turn or restore a single file. Git and your workspace files are untouched.",
+      "Before the agent writes or edits a file, the original is copied under ~/.vela/cache so you can undo a whole turn or restore a single file. Git and your workspace files are untouched.",
     turnDelete: "Delete snapshots of turn {n}",
     turnDeleteConfirmTitle: "Delete snapshots of turn {n}?",
     turnDeleteConfirmDesc:

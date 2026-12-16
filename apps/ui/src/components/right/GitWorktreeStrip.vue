@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconChevronDown, IconPlus, IconTrash, IconX } from "@tabler/icons-vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { RepoWorktree } from "@vela/shared";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -12,6 +12,8 @@ const git = useGitStore();
 const { t } = useI18n();
 const gp = (key: string) => t(`git-panel.gitPanel.${key}`);
 const visible = computed(() => git.worktrees.filter((tree) => !git.isClosed(tree.path)));
+const closed = computed(() => git.worktrees.filter(tree => git.isClosed(tree.path)));
+const reopening = ref(false);
 const adding = ref(false);
 const name = ref("");
 const pending = ref(false);
@@ -19,6 +21,12 @@ const target = ref<RepoWorktree>();
 const error = ref("");
 const busy = computed(() => git.mutationBusy || git.treesLoading || pending.value);
 const branch = (tree: RepoWorktree) => (tree.path === git.cwd() && git.branch ? git.branch : tree.branch || tree.head);
+
+watch(() => git.repoKey, () => {
+  target.value = undefined;
+  adding.value = reopening.value = false;
+  name.value = error.value = "";
+});
 
 async function mutate(remove: boolean) {
   if (busy.value) return;
@@ -51,6 +59,23 @@ async function mutate(remove: boolean) {
       <span class="count-pill tabular">{{ git.treesLoading ? '…' : git.worktrees.length }}</span>
     </div>
 
+    <Popover v-if="closed.length" v-model:open="reopening">
+      <PopoverTrigger as-child>
+        <button class="wt-op-btn" type="button" :title="gp('treeMenu')" :aria-label="gp('treeMenu')">
+          <IconChevronDown class="size-4" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" class="max-h-64 w-64 overflow-y-auto p-1">
+        <button v-for="tree in closed" :key="tree.path" type="button"
+          class="flex w-full flex-col items-start gap-0.5 rounded-[var(--radius-sm)] p-2 hover:bg-[var(--color-menu-hover)] disabled:opacity-50"
+          :disabled="busy || !tree.operable" :title="tree.blockedReason || tree.path"
+          @click="git.selectTree(tree.path); reopening = false">
+          <span class="max-w-full truncate">{{ branch(tree) }}</span>
+          <span class="max-w-full truncate text-xs text-[var(--color-mut)]">{{ tree.path }}</span>
+        </button>
+      </PopoverContent>
+    </Popover>
+
     <div class="wt-cards">
       <div
         v-for="tree in visible"
@@ -62,12 +87,13 @@ async function mutate(remove: boolean) {
         <button
           type="button"
           class="wt-info"
+          :aria-pressed="tree.path === git.cwd()"
           :disabled="busy || !tree.operable"
           @click="git.selectTree(tree.path)"
         >
           <div class="wt-branch-line">
-            <span class="mono">{{ branch(tree) }}</span>
-            <span v-if="tree.path === git.cwd()" class="wt-status-tag">当前</span>
+            <span class="mono truncate">{{ branch(tree) }}</span>
+            <span v-if="tree.path === git.cwd()" class="wt-status-tag">{{ gp("currentBranch") }}</span>
             <span v-else-if="git.summaries[tree.path]?.dirty" class="badge-dirty tabular">+{{ git.summaries[tree.path]?.dirty }}</span>
           </div>
           <span class="wt-path-line mono">{{ tree.path }}</span>
@@ -114,16 +140,20 @@ async function mutate(remove: boolean) {
           <span>{{ t('worktree.create') }}</span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" class="w-64 p-3 border-[var(--border-hair)] bg-[var(--bg-elevated)]">
+      <PopoverContent align="end" class="w-64 p-3 break-all">
         <form class="flex flex-col gap-2" @submit.prevent="mutate(false)">
           <p class="m-0 text-xs text-muted-foreground">{{ t('git-panel.gitPanel.treeHint', { path: git.cwd() }) }}</p>
-          <Input v-model="name" :disabled="pending" :placeholder="gp('treeName')" :aria-label="gp('treeName')" class="h-7 text-xs bg-[var(--bg-input)]" />
+          <Input v-model="name" :disabled="pending" :placeholder="gp('treeName')" :aria-label="gp('treeName')" class="h-7 text-xs bg-[var(--color-input-bg)]" />
           <p v-if="error" role="alert" class="m-0 text-xs text-destructive">{{ error }}</p>
           <button type="submit" class="action-btn primary justify-center" :disabled="busy || !name.trim()">{{ t('worktree.create') }}</button>
         </form>
       </PopoverContent>
     </Popover>
 
+    <p v-if="git.treesError || (!adding && error)" role="alert" class="m-0 basis-full break-all text-xs text-[var(--color-err)]">
+      {{ git.treesError || error }}
+      <button v-if="git.treesError" type="button" class="underline" :disabled="busy" @click="git.refreshTrees()">{{ t('panels.retry') }}</button>
+    </p>
     <ConfirmDialog
       :open="!!target"
       :title="t('worktree.remove')"
@@ -138,9 +168,10 @@ async function mutate(remove: boolean) {
 
 <style scoped>
 .worktree-strip {
+  flex-wrap: wrap;
   padding: 8px 14px;
-  border-bottom: 1px solid var(--border-hair, #242934);
-  background: rgba(22, 25, 31, 0.55);
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-panel);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -154,7 +185,7 @@ async function mutate(remove: boolean) {
   gap: 5px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   flex-shrink: 0;
 }
 
@@ -163,8 +194,8 @@ async function mutate(remove: boolean) {
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 99px;
-  background: var(--bg-hover, #212630);
-  color: var(--text-secondary, #9aa3b2);
+  background: var(--color-menu-hover);
+  color: var(--color-mut);
 }
 
 .wt-cards {
@@ -178,27 +209,29 @@ async function mutate(remove: boolean) {
 }
 .wt-cards::-webkit-scrollbar { height: 4px; }
 .wt-cards::-webkit-scrollbar-thumb {
-  background: rgba(154, 163, 178, 0.18);
+  background: var(--color-line-strong);
   border-radius: 99px;
 }
 
 .wt-card {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-hair, #242934);
+  border-radius: var(--radius-sm);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
   flex-shrink: 0;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .wt-card.active {
-  border-color: rgba(88, 214, 141, 0.45);
-  background: rgba(88, 214, 141, 0.06);
+  border-color: color-mix(in srgb, var(--color-ok) 45%, transparent);
+  background: color-mix(in srgb, var(--color-ok) 7%, transparent);
 }
 
 .wt-info {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -210,20 +243,22 @@ async function mutate(remove: boolean) {
 }
 
 .wt-branch-line {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
 }
 
 .wt-status-tag {
+  flex: none;
   font-size: 10px;
   padding: 0 4px;
   border-radius: 4px;
-  background: var(--green-soft, rgba(88, 214, 141, 0.14));
-  color: var(--green, #58d68d);
+  background: color-mix(in srgb, var(--color-ok) 14%, transparent);
+  color: var(--color-ok);
   font-weight: 600;
 }
 
@@ -232,14 +267,14 @@ async function mutate(remove: boolean) {
   font-weight: 600;
   padding: 0 4px;
   border-radius: 4px;
-  background: var(--amber-soft, rgba(240, 180, 41, 0.14));
-  color: var(--amber, #f0b429);
+  background: color-mix(in srgb, var(--agent-approval) 14%, transparent);
+  color: var(--agent-approval);
 }
 
 .wt-path-line {
-  font-size: 10.5px;
-  color: var(--text-muted, #687283);
-  max-width: 140px;
+  font-size: 11px;
+  color: var(--color-dim);
+  max-width: min(140px, 100%);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -252,11 +287,11 @@ async function mutate(remove: boolean) {
 }
 
 .wt-op-btn {
-  height: 21px;
+  height: var(--control-h-xs);
   padding: 0 5px;
   border-radius: 4px;
-  font-size: 10.5px;
-  color: var(--text-secondary, #9aa3b2);
+  font-size: 11px;
+  color: var(--color-mut);
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -264,21 +299,21 @@ async function mutate(remove: boolean) {
   border: none;
 }
 .wt-op-btn:hover {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 .wt-op-btn.danger:hover {
-  background: var(--red-soft, rgba(248, 113, 113, 0.14));
-  color: var(--red, #f87171);
+  background: color-mix(in srgb, var(--color-err) 14%, transparent);
+  color: var(--color-err);
 }
 
 .wt-add-btn {
-  height: 28px;
+  height: var(--control-h-sm);
   padding: 0 9px;
-  border-radius: 6px;
-  border: 1px dashed var(--border-strong, #323947);
-  color: var(--text-secondary, #9aa3b2);
-  font-size: 11.5px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--color-line-strong);
+  color: var(--color-mut);
+  font-size: 12px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -286,19 +321,24 @@ async function mutate(remove: boolean) {
   background: none;
 }
 .wt-add-btn:hover {
-  border-color: var(--accent, #5e6ad2);
-  color: var(--accent-text, #a5b0ff);
-  background: var(--accent-soft, rgba(94, 106, 210, 0.16));
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
 
 .action-btn.primary {
-  height: 26px;
+  height: var(--control-h-sm);
   padding: 0 11px;
-  border-radius: 5px;
-  background: var(--accent, #5e6ad2);
-  color: #fff;
+  border-radius: var(--radius-sm);
+  background: var(--color-send);
+  color: var(--color-send-fg);
   font-size: 12px;
   font-weight: 500;
   border: none;
+}
+@container inspector (max-width: 530px) {
+  .worktree-strip { gap: 4px; padding: 6px 8px; }
+  .wt-add-btn { margin-left: auto; padding-inline: 6px; }
+  .wt-cards { order: 1; flex-basis: 100%; }
 }
 </style>

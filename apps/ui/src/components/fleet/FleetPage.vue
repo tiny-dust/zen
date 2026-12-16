@@ -95,19 +95,21 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col bg-[var(--color-panel)]" :aria-label="t('shell.fleetTitle')" data-testid="fleet-page">
-    <header class="flex flex-none items-center gap-2 border-b border-[var(--color-line-soft)] px-3 py-2">
-      <Button variant="ghost" size="icon-sm" :aria-label="t('shell.fleetBack')" :title="t('shell.fleetBack')" @click="pageStore.close()">
-        <ArrowLeft class="size-4" aria-hidden="true" />
-      </Button>
-      <div class="min-w-0">
-        <h2 class="m-0 truncate text-[14px] font-semibold text-[var(--color-txt-strong)]">{{ t("shell.fleetTitle") }}</h2>
-        <p class="m-0 truncate text-[11px] text-[var(--color-dim)]">{{ t("shell.fleetSubtitle") }}</p>
+  <section class="resource-page" :aria-label="t('shell.fleetTitle')" data-testid="fleet-page">
+    <header class="resource-heading">
+      <div class="resource-identity">
+        <Button variant="ghost" size="icon-sm" :aria-label="t('shell.fleetBack')" :title="t('shell.fleetBack')" @click="pageStore.close()">
+          <ArrowLeft class="size-4" aria-hidden="true" />
+        </Button>
+        <div class="min-w-0 flex-1">
+          <h2 class="m-0 font-semibold text-[var(--color-txt-strong)]">{{ t("shell.fleetTitle") }}</h2>
+          <p class="resource-subtitle">{{ t("shell.fleetSubtitle") }}</p>
+        </div>
       </div>
-      <Input v-model="query" class="ml-auto h-8 w-[200px] flex-none text-[12px]" :placeholder="t('shell.fleetSearch')" :aria-label="t('shell.fleetSearch')" />
+      <Input v-model="query" type="search" class="resource-search" :placeholder="t('shell.fleetSearch')" :aria-label="t('shell.fleetSearch')" />
     </header>
 
-    <div class="flex flex-none items-center gap-1 px-3 py-2" role="group" :aria-label="t('shell.fleetBoard')">
+    <div class="resource-switch flex flex-none flex-wrap items-center gap-1" role="group" :aria-label="t('shell.fleetBoard')">
       <button
         v-for="key in (['all', 'zen', 'external'] as Filter[])"
         :key="key"
@@ -121,16 +123,16 @@ onMounted(() => {
         {{ key === "all" ? t("shell.fleetAll") : key === "zen" ? t("shell.fleetZen") : t("shell.fleetExternal") }}
         <span class="tabular-nums text-[var(--color-dim)]">{{ counts[key] }}</span>
       </button>
-      <span v-if="externalLoading" class="ml-2 flex items-center gap-1 text-[11px] text-[var(--color-dim)]">
+      <span v-if="externalLoading" class="ml-2 flex items-center gap-1 text-[12px] text-[var(--color-dim)]">
         <LoaderCircle class="size-3 animate-spin" aria-hidden="true" />
       </span>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-auto px-3 pb-3">
-      <p v-if="!visibleZen.length && !visibleExternal.length" class="m-0 py-6 text-center text-[12px] text-[var(--color-dim)]">
-        {{ t("shell.fleetEmpty") }}
+    <div class="min-h-0 flex-1 resource-scroll overflow-auto">
+      <p v-if="!visibleZen.length && !visibleExternal.length" role="status" class="m-0 py-6 text-center text-[12px] text-[var(--color-dim)]">
+        {{ t(externalLoading && filter !== "zen" ? "common.loading" : "shell.fleetEmpty") }}
       </p>
-      <ul v-else class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 p-0">
+      <ul v-else class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-2 p-0">
         <li v-for="card in visibleZen" :key="`zen-${card.id}`">
           <button
             type="button"
@@ -140,10 +142,10 @@ onMounted(() => {
           >
             <span class="flex items-center gap-1.5">
               <Bot class="size-3.5 flex-none text-[var(--color-accent)]" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--color-txt-strong)]">{{ card.name }}</span>
-              <span class="flex-none text-[11px] text-[var(--color-dim)]">{{ card.status }}</span>
+              <span class="min-w-0 flex-1 truncate text-[14px] font-medium text-[var(--color-txt-strong)]">{{ card.name }}</span>
+              <span class="flex-none text-[12px] text-[var(--color-dim)]">{{ card.status }}</span>
             </span>
-            <span class="line-clamp-2 text-[11px] text-[var(--color-mut)]">{{ card.task }}</span>
+            <span class="wrap-anywhere line-clamp-2 text-[12px] text-[var(--color-mut)]">{{ card.task }}</span>
           </button>
         </li>
         <li v-for="card in visibleExternal" :key="card.id">
@@ -154,11 +156,11 @@ onMounted(() => {
             @click="openExternal(card.id)"
           >
             <span class="flex items-center gap-1.5">
-              <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--color-txt-strong)]">{{ card.title }}</span>
-              <span class="flex-none text-[11px] text-[var(--color-dim)]">{{ clientLabel(card.client) }}</span>
+              <span class="min-w-0 flex-1 truncate text-[14px] font-medium text-[var(--color-txt-strong)]">{{ card.title }}</span>
+              <span class="flex-none text-[12px] text-[var(--color-dim)]">{{ clientLabel(card.client) }}</span>
             </span>
-            <span class="truncate text-[11px] text-[var(--color-mut)]">{{ card.cwd }}</span>
-            <span class="flex items-center gap-1.5 text-[11px] text-[var(--color-dim)]">
+            <span :title="card.cwd" class="truncate text-[12px] text-[var(--color-mut)]">{{ card.cwd }}</span>
+            <span class="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-dim)]">
               <span>{{ formatAgo(card.updatedAt) }}</span>
               <span>· {{ t("panels.externalEventCount", { n: card.eventCount }) }}</span>
               <span v-if="externalStore.canResume(card.id)" class="text-[var(--color-accent)]">

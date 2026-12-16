@@ -298,7 +298,7 @@ function onSearchKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section v-show="props.active" class="trace-wb" aria-label="trace">
+  <section v-show="props.active" class="trace-wb" :aria-label="t('trace.panelTitle')">
     <div class="kpi-strip">
       <Tag size="compact" variant="outline" class="scope-badge">{{ t("trace.scopeSession") }}</Tag>
       <span v-if="startLabel" class="kpi-item">
@@ -336,14 +336,14 @@ function onSearchKeydown(event: KeyboardEvent) {
 
     <div v-if="discussions.length" class="discussion-trace" data-testid="trace-discussions">
       <span class="discussion-trace-label">{{ t('chat.teamBoard.title') }}</span>
-      <button v-for="item in discussions" :key="item.id" type="button" class="discussion-trace-link" :class="{ 'discussion-trace-selected': rightPanel.discussionTarget?.discussionId === item.id }" :data-discussion-id="item.id" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id })">
+      <button v-for="item in discussions" :key="item.id" type="button" class="discussion-trace-link" :title="item.topic" :class="{ 'discussion-trace-selected': rightPanel.discussionTarget?.discussionId === item.id }" :data-discussion-id="item.id" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id })">
         {{ item.topic }} · {{ t('chat.teamBoard.roundProgress', { done: item.completedRounds, total: item.rounds }) }}
       </button>
     </div>
 
     <div class="nav-bar">
-      <Tabs v-model="view">
-        <TabsList class="nav-tabs">
+      <Tabs v-model="view" class="min-w-0 flex-1">
+        <TabsList class="nav-tabs max-w-full">
           <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
             {{ tab.label }}
           </TabsTrigger>
@@ -354,6 +354,7 @@ function onSearchKeydown(event: KeyboardEvent) {
         :variant="inspectorOpen ? 'secondary' : 'ghost'"
         size="icon-sm"
         :aria-label="t('trace.toggleInspector')"
+        :title="t('trace.toggleInspector')"
         :aria-pressed="inspectorOpen"
         @click="inspectorOpen = !inspectorOpen"
       >
@@ -706,5 +707,19 @@ function onSearchKeydown(event: KeyboardEvent) {
   .workspace {
     flex-direction: column;
   }
+}
+
+/* 小面板中的所有视图、筛选与详情开关均可达，保留主要区域给轨迹。 */
+@container trace-wb (max-width: 440px) {
+  .kpi-strip, .chip-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .kpi-item { flex: none; }
+  .filter-bar { gap: 4px; }
+  .chip-row { max-width: 100%; }
+  .nav-bar { gap: 4px; }
+  .workspace { gap: 6px; }
 }
 </style>

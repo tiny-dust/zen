@@ -70,9 +70,9 @@ onBeforeUnmount(() => { disposed = true; store.dispose(); });
     <header class="wm-header">
       <Button v-if="!embedded" variant="ghost" size="icon-sm" :aria-label="t('workspaceManagement.back')" @click="pages.close()"><ArrowLeft class="size-4" /></Button>
       <span v-if="embedded" class="wm-identity" :class="{ 'wm-live': runningCount }"><Folder class="size-4" aria-hidden="true" /></span>
-      <div class="min-w-0 flex-1"><h2>{{ embedded ? workspace?.name || t('workspaceManagement.title') : t('workspaceManagement.title') }}</h2><p class="wm-path">{{ directoryPath || workspace?.path || workspaceId }}</p></div>
+      <div class="wm-title min-w-0 flex-1"><h2 :title="workspace?.name">{{ embedded ? workspace?.name || t('workspaceManagement.title') : t('workspaceManagement.title') }}</h2><p class="wm-path" :title="directoryPath || workspace?.path || workspaceId">{{ directoryPath || workspace?.path || workspaceId }}</p></div>
       <span v-if="directoryReady" class="wm-running" :class="{ 'wm-live': runningCount }" role="status"><span class="wm-running-dot" aria-hidden="true" />{{ t(servicesView?.localCount === null ? 'workspaceManagement.runningManaged' : 'workspaceManagement.runningInstances', { count: runningCount }) }}</span>
-      <Button v-if="!directoryIssue" variant="ghost" :size="embedded ? 'icon-sm' : 'sm'" :aria-label="t('workspaceManagement.refresh')" :disabled="refreshing || managedServices.pending" @click="refreshPage"><RefreshCw class="size-3.5" /><span v-if="!embedded">{{ t('workspaceManagement.refresh') }}</span></Button>
+      <Button v-if="!directoryIssue" variant="ghost" :size="embedded ? 'icon-sm' : 'sm'" :aria-label="t('workspaceManagement.refresh')" :disabled="refreshing || managedServices.pending" @click="refreshPage"><RefreshCw class="size-3.5" :class="{ 'animate-spin': refreshing }" /><span v-if="!embedded">{{ t('workspaceManagement.refresh') }}</span></Button>
     </header>
     <div v-if="directoryIssue" class="wm-body wm-directory" data-testid="directory-recovery">
       <div role="status">
@@ -120,4 +120,13 @@ p { margin:0; } .wm-running { display:inline-flex; align-items:center; gap:6px; 
 .wm-error { color:var(--color-err); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; padding:8px 0; }
 .wm-page > .wm-error { padding:8px 24px; }
 @container workspace (max-width:600px) { .wm-header { padding:16px 12px 12px; gap:6px; } .wm-body { padding-inline:12px; } }
+.wm-title h2 { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.wm-title .wm-path { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.wm-page > .wm-error { max-height:25%; overflow:auto; }
+@container workspace (max-width:390px) {
+  .wm-embedded .wm-header { gap:6px; padding:10px; }
+  .wm-embedded .wm-body, .wm-embedded > .wm-error { padding-inline:10px; }
+  .wm-embedded .wm-running { order:1; margin-left:38px; }
+  .wm-embedded .wm-title { flex-basis:calc(100% - 76px); }
+}
 </style>

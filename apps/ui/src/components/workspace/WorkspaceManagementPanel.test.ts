@@ -10,6 +10,7 @@ describe("workspace right-panel scope", () => {
   it("shows a clear empty state for common and unbound sessions without mounting the overview", async () => {
     const wrapper = render("common");
     expect(wrapper.get('[data-testid="workspace-management-empty"]').text()).toContain("未绑定工作区");
+    expect(wrapper.text()).not.toContain("当前会话改动");
     expect(wrapper.findComponent({ name: "WorkspaceManagementPage" }).exists()).toBe(false);
     await wrapper.setProps({ workspaceId: "" });
     expect(wrapper.find('[data-testid="workspace-management-empty"]').exists()).toBe(true);

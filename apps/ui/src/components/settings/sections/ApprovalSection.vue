@@ -90,7 +90,7 @@ function toggleReviewer(enabled: boolean) {
           :key="`${rule.pattern}-${index}`"
           class="flex min-h-8 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-[var(--color-menu-hover)]"
         >
-          <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]">
+          <span class="min-w-0 flex-1 text-[12px] text-[var(--color-txt)] [overflow-wrap:anywhere]">
             {{ rule.pattern }}
           </span>
           <Tag size="compact" variant="secondary" class="flex-none">
@@ -114,16 +114,17 @@ function toggleReviewer(enabled: boolean) {
       <p v-else class="m-0 text-[11px] leading-snug text-[var(--color-mut)]">
         {{ t("settings.agent.approvalRuleEmpty") }}
       </p>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <Input
           v-model="newPattern"
-          class="h-8 min-w-0 flex-1 text-[12px]"
+          class="h-8 min-w-0 flex-[1_1_220px] text-[12px]"
+          :aria-label="t('settings.agent.approvalRulePatternPlaceholder')"
           :placeholder="t('settings.agent.approvalRulePatternPlaceholder')"
-          @keydown.enter="addRule"
+          @keydown.enter="!$event.isComposing && addRule()"
         />
         <Select v-model="newDecision">
           <SelectTrigger
-            class="h-8 w-[112px] flex-none text-[12px]"
+            class="h-8 w-[112px] flex-auto text-[12px] @[480px]/settings:flex-none"
             :aria-label="t('settings.agent.approvalDecisionAria')"
           >
             <SelectValue />

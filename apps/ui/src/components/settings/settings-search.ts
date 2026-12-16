@@ -79,7 +79,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: "permissions",
     sectionId: "set-agent-cua",
     titleKey: "settings.agent.cuaTitle",
-    keywords: ["cua desktop automation mouse keyboard accessibility 桌面自动化 鼠标 键盘 辅助功能 屏幕操作"],
+    keywords: ["cua desktop automation computer use computer-use mouse keyboard accessibility 桌面自动化 鼠标 键盘 辅助功能 屏幕操作 录屏 屏幕录制"],
   },
   // 专家
   {
@@ -163,17 +163,25 @@ export function searchSettings(
   query: string,
   translate: (key: string) => string,
 ): Array<SettingsIndexEntry & { title: string; desc: string }> {
-  const q = query.trim().toLowerCase();
+  const q = query.trim().toLowerCase().replace(/\s+/g, " ");
   if (!q) {
     return [];
   }
-  return SETTINGS_INDEX.flatMap((entry) => {
+  const words = q.split(" ");
+  const matches = SETTINGS_INDEX.flatMap((entry) => {
     const title = translate(entry.titleKey);
     const desc = entry.descKey ? translate(entry.descKey) : "";
-    const haystack = [title, desc, ...(entry.keywords ?? [])].join(" ").toLowerCase();
-    if (!haystack.includes(q)) {
+    const tab = translate("settings.nav." + entry.tab);
+    const haystack = [tab, title, desc, ...(entry.keywords ?? [])].join(" ").toLowerCase();
+    if (!words.every(word => haystack.includes(word))) {
       return [];
     }
     return [{ ...entry, title, desc }];
   });
+  // 回车进入首项，直接搜“模型”时优先定位供应商，而非关键词里提到模型的专家页。
+  const rank = (entry: typeof matches[number]) => {
+    const title = entry.title.toLowerCase();
+    return title === q ? 0 : title.startsWith(q) ? 1 : title.includes(q) ? 2 : 3;
+  };
+  return matches.sort((a, b) => rank(a) - rank(b));
 }

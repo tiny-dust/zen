@@ -169,20 +169,20 @@ watch(versionKey, () => {
 <template>
   <div class="flex flex-col gap-5">
     <section id="set-prompts-presets" class="flex flex-col gap-2.5 scroll-mt-2">
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <h3 class="m-0 text-[13px] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.prompts.title") }}</h3>
         <Tag size="compact" variant="secondary">{{ t("settings.prompts.currentBadge", { name: activePresetName }) }}</Tag>
       </div>
       <p class="m-0 text-[12px] text-[var(--color-mut)]">
         {{ t("settings.prompts.description") }}
       </p>
-      <div class="grid gap-2 sm:grid-cols-2">
+      <div class="grid gap-2 @[520px]/settings:grid-cols-2">
         <Button
           v-for="preset in presets"
           :key="preset.id"
           variant="ghost"
           :disabled="saving || editing"
-          class="h-auto min-w-0 flex flex-col whitespace-normal rounded-xl border p-3 text-left font-normal transition-colors"
+          class="h-auto min-w-0 flex flex-col items-start justify-start gap-1 whitespace-normal rounded-[var(--radius-lg)] border p-3 text-left font-normal transition-colors"
           :class="
             settings.prompt.presetId === preset.id
               ? 'border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
@@ -191,7 +191,7 @@ watch(versionKey, () => {
           :aria-pressed="settings.prompt.presetId === preset.id"
           @click="selectPreset(preset.id)"
         >
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
               {{ preset.name }}
             </span>
@@ -203,17 +203,17 @@ watch(versionKey, () => {
               {{ t("settings.prompts.fullOriginalBadge") }}
             </Tag>
           </div>
-          <p class="m-0 mt-1 text-[11px] leading-snug text-[var(--color-mut)]">
+          <p class="m-0 text-[12px] leading-relaxed text-[var(--color-mut)]">
             {{ preset.description }}
           </p>
-          <p class="m-0 mt-1 max-w-full truncate text-[10px] text-[var(--color-dim)]">
+          <p :title="preset.origin" class="m-0 mt-auto max-w-full truncate text-[11px] text-[var(--color-dim)]">
             {{ t("settings.prompts.originPrefix", { origin: preset.origin }) }}
           </p>
         </Button>
         <Button
           variant="ghost"
           :disabled="saving || editing"
-          class="h-auto min-w-0 flex flex-col whitespace-normal rounded-xl border p-3 text-left font-normal transition-colors"
+          class="h-auto min-w-0 flex flex-col items-start justify-start gap-1 whitespace-normal rounded-[var(--radius-lg)] border p-3 text-left font-normal transition-colors"
           :class="
             settings.prompt.presetId === 'custom'
               ? 'border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-line))] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] dark:hover:bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]'
@@ -223,7 +223,7 @@ watch(versionKey, () => {
           @click="selectPreset('custom')"
         >
           <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.prompts.customName") }}</span>
-          <p class="m-0 mt-1 text-[11px] text-[var(--color-mut)]">
+          <p class="m-0 text-[12px] leading-relaxed text-[var(--color-mut)]">
             {{ t("settings.prompts.customDesc") }}
           </p>
         </Button>

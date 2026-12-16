@@ -31,7 +31,7 @@ const approvalInputText = computed(() => {
 <template>
   <div
     v-if="chatStore.pendingApproval"
-    class="rounded-md bg-[var(--color-composer-surface)] p-2.5 shadow-[var(--shadow-raised)] outline outline-1 -outline-offset-1 outline-[color-mix(in_srgb,var(--agent-approval)_48%,transparent)]"
+    class="rounded-[var(--radius-md)] bg-[var(--color-composer-surface)] p-2.5 [overflow-wrap:anywhere] outline outline-1 -outline-offset-1 outline-[color-mix(in_srgb,var(--agent-approval)_48%,transparent)]"
     role="alertdialog"
     :aria-label="t('chat.approval.title')"
   >
@@ -42,16 +42,16 @@ const approvalInputText = computed(() => {
         <Wrench :size="15" />
       </div>
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-1.5 text-[var(--color-txt-strong)]">
+        <div class="flex flex-wrap items-center gap-1.5 text-[var(--color-txt-strong)]">
           <strong>{{ t("chat.approval.needsConfirmation") }}</strong>
           <Tag size="compact" variant="outline">{{ chatStore.pendingApproval.toolName }}</Tag>
         </div>
-        <p class="m-0 mt-0.5 truncate whitespace-normal text-[11px] text-[var(--color-mut)]">
+        <p class="m-0 mt-1 whitespace-pre-wrap text-[length:var(--font-size-xs)] leading-relaxed text-[var(--color-mut)]">
           {{ chatStore.pendingApproval.prompt }}
         </p>
         <pre
           v-if="approvalInputText"
-          class="mt-2 max-h-40 overflow-auto rounded-sm bg-[var(--color-code-bg)] p-2.5 font-[family-name:var(--font-mono)] text-[11px] leading-normal whitespace-pre-wrap break-words text-[var(--color-code-fg)]"
+          class="mt-2 max-h-40 overflow-auto rounded-sm bg-[var(--color-code-bg)] p-2.5 font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-normal whitespace-pre-wrap text-[var(--color-code-fg)]"
         >{{ approvalInputText }}</pre>
       </div>
     </div>

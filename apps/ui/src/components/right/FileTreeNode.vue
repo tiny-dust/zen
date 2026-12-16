@@ -65,7 +65,10 @@ function isOpen() {
                 : 'text-[var(--color-side-item)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt)] dark:hover:bg-[var(--color-side-hover)]',
             )
           "
-          :style="{ paddingLeft: `${pad()}px` }"
+          :style="{ paddingLeft: `min(${pad()}px, 36%)` }"
+          :title="node.path"
+          :aria-current="active() ? 'true' : undefined"
+          :aria-expanded="node.isDir ? isOpen() : undefined"
           @click="emit('toggle', node)"
         >
           <ChevronDown

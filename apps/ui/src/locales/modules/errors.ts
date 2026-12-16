@@ -5,6 +5,7 @@ export default {
   "zh-CN": {
     description: "软件运行时的报错会自动收集到这里",
     refresh: "刷新",
+    loadFailed: "无法读取最新异常记录，请点击刷新重试。",
     clearAll: "清空全部",
     emptyTitle: "暂无异常",
     emptyHint: "软件运行时的报错会自动收集到这里",
@@ -45,6 +46,7 @@ export default {
   "en-US": {
     description: "Runtime errors are collected here automatically",
     refresh: "Refresh",
+    loadFailed: "Could not load the latest reports. Select Refresh to try again.",
     clearAll: "Clear all",
     emptyTitle: "No errors",
     emptyHint: "Runtime errors are collected here automatically",

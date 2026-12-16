@@ -455,14 +455,14 @@ function toggleDependency(id: string): void {
 <template>
   <aside
     v-if="task"
-    class="flex h-full w-[400px] flex-none flex-col border-l border-[var(--color-line)] bg-[var(--color-panel)]"
+    class="flex h-full min-w-0 max-w-full w-[400px] flex-none flex-col border-l border-[var(--color-line)] bg-[var(--color-panel)]"
     :aria-label="t('tasks.detail.tabProgress')"
     data-testid="task-detail"
   >
     <header class="flex flex-none flex-col gap-1.5 border-b border-[var(--color-line-soft)] px-4 py-3">
       <div class="flex min-w-0 items-start gap-1.5">
         <div class="min-w-0 flex-1">
-          <h3 class="m-0 text-[14px] font-semibold break-words text-[var(--color-txt-strong)]">{{ task.title }}</h3>
+          <h3 class="m-0 text-[14px] font-semibold wrap-anywhere text-[var(--color-txt-strong)]">{{ task.title }}</h3>
           <div class="mt-1">
             <Tag size="compact" v-if="task.archivedAt" variant="outline">{{ t("tasks.archived") }}</Tag>
             <Tag size="compact" v-else variant="secondary" :data-testid="`task-detail-status-${stage}`">
@@ -495,7 +495,7 @@ function toggleDependency(id: string): void {
         </Button>
       </div>
 
-      <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-[11px]">
+      <dl class="m-0 grid grid-cols-[auto_minmax(0,1fr)] wrap-anywhere gap-x-2 gap-y-0.5 text-[11px]">
         <dt class="text-[var(--color-mut)]">{{ t("tasks.detail.metaExecutor") }}</dt>
         <dd class="m-0 truncate text-[var(--color-txt)]">{{ t(executorLabel(task.executor).key) }}</dd>
         <dt class="text-[var(--color-mut)]">{{ t("tasks.detail.metaTrigger") }}</dt>

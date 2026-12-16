@@ -7,7 +7,7 @@ import { Tag } from "@/components/ui/tag";
     IconTrash as Trash2,
   } from "@tabler/icons-vue";
   import { storeToRefs } from "pinia";
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -100,35 +100,61 @@ import { Tag } from "@/components/ui/tag";
 
   const searchActive = computed(() => searchQuery.value.trim().length > 0);
 
+  const searchInput = ref<InstanceType<typeof Input>>();
+  const resultsList = ref<HTMLUListElement>();
+  const searching = ref(false);
+  const searchFailed = ref(false);
+
   watch(searchQuery, (value) => {
+    // 在下一次防抖开始时就废弃旧请求，不能让旧结果短暂可点。
     clearTimeout(searchTimer);
+    const seq = ++searchSeq;
     const trimmed = value.trim();
-    if (!trimmed) {
-      // 空串/纯空格：立即恢复原列表，不发查询
-      searchSeq += 1;
-      searchResults.value = [];
-      return;
-    }
-    searchTimer = setTimeout(() => void runSearch(trimmed), 200);
+    searching.value = !!trimmed;
+    searchFailed.value = false;
+    searchResults.value = [];
+    if (trimmed) searchTimer = setTimeout(() => void runSearch(trimmed, seq), 200);
   });
 
-  async function runSearch(query: string) {
-    const zen = window.vela;
-    if (!zen) {
-      return;
+  async function runSearch(query: string, seq: number) {
+    searching.value = true;
+    searchFailed.value = false;
+    try {
+      const results = await window.vela?.session.search(query, SEARCH_LIMIT);
+      if (seq !== searchSeq) return;
+      if (results) searchResults.value = results;
+      else searchFailed.value = true;
+    } catch {
+      if (seq === searchSeq) searchFailed.value = true;
+    } finally {
+      if (seq === searchSeq) searching.value = false;
     }
-    const seq = ++searchSeq;
-    const results = await zen.session.search(query, SEARCH_LIMIT);
-    if (seq !== searchSeq) {
-      return;
-    }
-    searchResults.value = results;
   }
 
-  /** Esc：清空关键词并还原输入框，交还焦点给应用主体（不留在侧栏搜索框） */
-  function onSearchEsc(event: KeyboardEvent) {
-    searchQuery.value = "";
-    (event.target as HTMLInputElement).blur();
+  function onSearchKey(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const fromInput = event.target instanceof HTMLInputElement;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      searchQuery.value = "";
+      if (fromInput) searchInput.value?.blur();
+      else searchInput.value?.focus();
+      return;
+    }
+    if (!searchResults.value.length) return;
+    if (fromInput && event.key === "Enter") {
+      event.preventDefault();
+      void openSession(searchResults.value[0]!);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const rows = Array.from(resultsList.value?.querySelectorAll("button") ?? []);
+    const index = rows.indexOf(event.target as HTMLButtonElement);
+    const next = event.key === "ArrowDown" ? index + 1 : (fromInput ? rows.length : index) - 1;
+    if (rows[next]) rows[next].focus();
+    else searchInput.value?.focus();
   }
 
   /** 搜索结果行的所属组名：公共区用分组内置名；查不到（已删工作区等）留空 */
@@ -151,6 +177,8 @@ import { Tag } from "@/components/ui/tag";
     // 收起时清空关键词，否则结果列表会顶掉会话分区却看不到搜索框
     if (!searchOpen.value) {
       searchQuery.value = "";
+    } else {
+      void nextTick(() => searchInput.value?.focus());
     }
   }
 
@@ -594,9 +622,9 @@ import { Tag } from "@/components/ui/tag";
       <div class="relative min-w-0 flex-1">
         <SidebarActionIcon name="search"
           class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--color-mut)]" />
-        <Input id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
+        <Input ref="searchInput" type="search" id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
           :aria-label="t('sidebar.searchSessions')" :placeholder="t('sidebar.searchSessions')"
-          @keydown.esc="onSearchEsc" />
+          @keydown="onSearchKey" />
       </div>
     </div>
 
@@ -604,10 +632,17 @@ import { Tag } from "@/components/ui/tag";
     <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-0 pt-1 pb-2">
       <!-- 搜索结果：平铺列表（标题 + 所属组名小字），点击直接打开该会话 -->
       <template v-if="searchActive">
-        <p v-if="!searchResults.length" class="px-2.5 pt-1 text-[12px] text-[var(--color-dim)]">
+        <p v-if="searching" role="status" class="px-2.5 pt-1 text-[12px] text-[var(--color-dim)]">
+          {{ t("sidebar.searching") }}
+        </p>
+        <div v-else-if="searchFailed" role="alert" class="flex flex-wrap items-center gap-1 px-2.5 text-[12px] text-[var(--color-err)]">
+          {{ t("sidebar.searchFailed") }}
+          <Button variant="ghost" size="xs" @click="runSearch(searchQuery.trim(), searchSeq)">{{ t("common.retry") }}</Button>
+        </div>
+        <p v-else-if="!searchResults.length" role="status" class="px-2.5 pt-1 text-[12px] text-[var(--color-dim)]">
           {{ t("sidebar.searchNoResults") }}
         </p>
-        <ul v-else class="flex flex-col gap-0.5 px-2" :aria-label="t('sidebar.searchResults')">
+        <ul v-else ref="resultsList" @keydown="onSearchKey" class="flex flex-col gap-0.5 px-2" :aria-label="t('sidebar.searchResults')">
           <li v-for="session in searchResults" :key="session.id">
             <button type="button"
               class="flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-[13px] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)] focus-visible:bg-[var(--color-side-hover)]"
@@ -616,7 +651,7 @@ import { Tag } from "@/components/ui/tag";
                 : 'text-[var(--color-side-item)]'"
               :aria-current="session.id === sessionId ? 'true' : undefined"
               @click="openSession(session)">
-              <span class="min-w-0 flex-1 truncate">{{ session.title }}</span>
+              <span :title="session.title" class="min-w-0 flex-1 truncate">{{ session.title }}</span>
               <span v-if="activeSessionCounts[session.id]"
                 :title="t('sidebar.activeTerminalServices', { n: activeSessionCounts[session.id] })"
                 :aria-label="t('sidebar.activeTerminalServices', { n: activeSessionCounts[session.id] })" role="status"

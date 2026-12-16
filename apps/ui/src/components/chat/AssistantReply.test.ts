@@ -15,6 +15,21 @@ function reply(): ChatMessage {
 const ask = { askId: "q", toolCallId: "ask", question: "选择哪个目录？", options: [], allowFreeText: true };
 
 describe("助手回复与过程摘要", () => {
+  it("实时阶段手动收起后，流式进度变化不会重开详情", async () => {
+    const message = reactive(reply());
+    applyStreamToMessage(message, { type: "reasoning_delta", sessionId: "s", text: "progress" });
+    const w = mount(AssistantReply, { props: { message, streaming: true } });
+    await w.get("button.stage-toggle").trigger("click");
+    await flushPromises();
+    const toggle = w.get(".sub-stage-toggle");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    await toggle.trigger("click");
+    applyStreamToMessage(message, { type: "reasoning_delta", sessionId: "s", text: " update" });
+    await nextTick();
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    w.unmount();
+  });
+
   it("长任务从准备、执行、分析结果到正文持续更新，计时与原始记录不进入播报", async () => {
     const message = reactive(reply());
     message.parts = Array.from({ length: 94 }, (_, n) => ({ ...read, toolCallId: String(n) }));

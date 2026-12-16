@@ -733,7 +733,8 @@ export const useGitStore = defineStore("git", () => {
       .join("\n");
   }
 
-  async function selectFile(path: string, side?: DiffSide) {
+  /** 行内 diff 也使用本次读取；并发展开时只有最后选中的文件可写入共享预览。 */
+  async function selectFile(path: string, side?: DiffSide): Promise<string | undefined> {
     const zen = window.vela;
     const key = scopeKey.value;
     const request = ++diffRequest;
@@ -749,15 +750,16 @@ export const useGitStore = defineStore("git", () => {
     diffLoading.value = true;
     try {
       const change = files.value.find((item) => item.path === path);
+      let result: string;
       if (change?.untracked && target === "unstaged") {
         const content = await zen.workspace.readFile(root, path);
-        if (request === diffRequest && isCurrentRepository(key, root) && selectedPath.value === path) {
-          diff.value = content ? toAddedDiff(path, content.content) : `Binary files ${path} differ`;
-        }
-        return;
+        result = content ? toAddedDiff(path, content.content) : `Binary files ${path} differ`;
+      } else {
+        result = (await zen.git.diff(root, path, target === "staged")) ?? "";
       }
-      const raw = await zen.git.diff(root, path, target === "staged");
-      if (request === diffRequest && isCurrentRepository(key, root) && selectedPath.value === path) diff.value = raw ?? "";
+      if (!isCurrentRepository(key, root)) return;
+      if (request === diffRequest && selectedPath.value === path) diff.value = result;
+      return result;
     } catch (error) {
       if (request === diffRequest) reportReadError(error, key, root);
     } finally {
@@ -778,7 +780,7 @@ export const useGitStore = defineStore("git", () => {
     }
     diffSides.value = { ...diffSides.value, [path]: target };
     activeDiffTab.value = path;
-    void selectFile(path, target);
+    return selectFile(path, target);
   }
 
   /** 关闭文件 diff tab：激活 tab 被关则切到相邻文件 tab，否则回图谱 */

@@ -135,9 +135,9 @@ async function revoke() {
     <div class="flex flex-col gap-3 rounded-xl border border-[var(--color-line)] p-3">
       <label for="remote-relay-url" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.relayLabel") }}</label>
       <div class="flex flex-wrap items-center gap-2">
-        <Input id="remote-relay-url" v-model="relayUrl" :placeholder="t('settings.remote.relayPlaceholder')" class="min-w-[200px] flex-1 text-[12px]" autocomplete="url" spellcheck="false" />
+        <Input id="remote-relay-url" v-model="relayUrl" :placeholder="t('settings.remote.relayPlaceholder')" class="min-w-0 flex-1 text-[length:var(--font-size-sm)]" autocomplete="url" spellcheck="false" />
       </div>
-      <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.relayHint") }}</p>
+      <p class="m-0 text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("settings.remote.relayHint") }}</p>
       <label for="remote-device-name" class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.deviceName") }}</label>
       <Input id="remote-device-name" v-model="deviceName" maxlength="100" autocomplete="off" />
       <Button variant="outline" size="sm" class="self-start" :disabled="pending || !config" @click="saveConfig(config?.enabled ?? false)">{{ t("settings.remote.save") }}</Button>
@@ -145,7 +145,7 @@ async function revoke() {
     <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] p-3">
       <div class="flex flex-col gap-1">
         <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.enable") }}</span>
-        <span class="text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.status", { value: t(`settings.remote.states.${config?.status ?? 'disabled'}`) }) }}</span>
+        <span class="text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("settings.remote.status", { value: t(`settings.remote.states.${config?.status ?? 'disabled'}`) }) }}</span>
       </div>
       <Switch :model-value="config?.enabled ?? false" :disabled="pending || !config" :aria-label="t('settings.remote.enable')" @update:model-value="(value) => saveConfig(value === true)" />
     </div>
@@ -154,9 +154,9 @@ async function revoke() {
         <div class="flex flex-col gap-1">
           <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">
             {{ t("remote.access.title") }}
-            <span class="ml-1 text-[11px] font-normal text-[var(--color-mut)]">{{ accessLabel }}</span>
+            <span class="ml-1 text-[12px] leading-relaxed font-normal text-[var(--color-mut)]">{{ accessLabel }}</span>
           </span>
-          <span id="remote-access-hint" class="text-[11px] text-[var(--color-mut)]">{{ t("remote.access.readOnlyHint") }}</span>
+          <span id="remote-access-hint" class="text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("remote.access.readOnlyHint") }}</span>
         </div>
         <Switch
           :model-value="config?.access === 'operate'"
@@ -166,22 +166,22 @@ async function revoke() {
           @update:model-value="(value) => setAccess(value === true)"
         />
       </div>
-      <span class="text-[11px] text-[var(--color-mut)]">{{ t("remote.access.downgradeHint") }}</span>
+      <span class="text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("remote.access.downgradeHint") }}</span>
     </div>
     <div v-if="config?.enabled" class="flex flex-col gap-2 rounded-xl border border-[var(--color-line)] p-3">
       <span class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("settings.remote.pairTitle") }}</span>
-      <p class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.pairHint") }}</p>
+      <p class="m-0 text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("settings.remote.pairHint") }}</p>
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" :disabled="pending || config.status !== 'connected'" @click="requestCode">{{ t("settings.remote.generateCode") }}</Button>
         <span v-if="pairCode" class="font-[family-name:var(--font-mono)] text-lg tracking-[0.2em] text-[var(--color-txt-strong)]" role="status">{{ pairCode }}</span>
       </div>
-      <p v-if="pairCode" class="m-0 text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.codeExpiry") }}</p>
+      <p v-if="pairCode" class="m-0 text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("settings.remote.codeExpiry") }}</p>
     </div>
-    <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] p-3">
-      <span class="text-[11px] text-[var(--color-mut)]">{{ t("settings.remote.revokeHint") }}</span>
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-line)] p-3">
+      <span class="text-[12px] leading-relaxed text-[var(--color-mut)]">{{ t("settings.remote.revokeHint") }}</span>
       <Button variant="destructive" size="sm" :disabled="pending || config?.status !== 'connected'" @click="confirmRevoke = true">{{ t("settings.remote.revoke") }}</Button>
     </div>
-    <p v-if="config?.error || error" class="m-0 text-[11px] text-[var(--color-err)]" role="alert">{{ error || config?.error }}</p>
+    <p v-if="config?.error || error" class="m-0 text-[12px] leading-relaxed text-[var(--color-err)]" role="alert">{{ error || config?.error }}</p>
     <ConfirmDialog :open="confirmRevoke" :title="t('settings.remote.revokeTitle')" :description="t('settings.remote.revokeDescription')" :confirm-label="t('settings.remote.revoke')" :pending="pending" @update:open="confirmRevoke = $event" @confirm="revoke" />
   </section>
 </template>

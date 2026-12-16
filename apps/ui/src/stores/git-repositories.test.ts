@@ -314,3 +314,24 @@ it("keeps a pending push visible only in the repository it belongs to", async ()
   await pushing;
   expect(store.mutationBusy).toBe(false);
 });
+
+it("并发展开 diff 各自返回原始结果，晚到结果不覆盖当前 tab，切仓后丢弃旧内容", async () => {
+  const slow = deferred<string>();
+  const obsolete = deferred<string>();
+  const diff = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValueOnce("new").mockReturnValueOnce(obsolete.promise);
+  vi.stubGlobal("vela", { git: { ...gitApi(), diff } });
+  const store = useGitStore();
+  await store.refreshRepositories();
+  const first = store.openFileTab("a.ts", "staged");
+  expect(await store.openFileTab("b.ts", "unstaged")).toBe("new");
+  slow.resolve("old");
+  expect(await first).toBe("old");
+  expect(store.selectedPath).toBe("b.ts");
+  expect(store.diff).toBe("new");
+  expect(diff).toHaveBeenCalledTimes(2);
+  const third = store.openFileTab("a.ts", "unstaged");
+  await store.selectRepository(nestedRepo.path);
+  obsolete.resolve("from previous repository");
+  expect(await third).toBeUndefined();
+  expect(store.diff).toBe("");
+});

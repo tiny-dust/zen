@@ -72,21 +72,56 @@ const suggestionLayer = ref<HTMLElement | null>(null);
 useOverlayGeometry(browserSettingsLayer);
 useOverlayGeometry(suggestionLayer);
 
-function openSettings() {
-  settingsOpen.value = !settingsOpen.value;
-  if (settingsOpen.value) {
-    void browserStore.loadBrowserSettingsState();
+const settingsPending = ref(false);
+const settingsError = ref("");
+const settingsReady = ref(false);
+const settingsTrigger = ref<InstanceType<typeof Button>>();
+
+function closeSettings() {
+  if (settingsPending.value) return;
+  settingsOpen.value = false;
+  settingsTrigger.value?.$el?.focus();
+}
+
+async function openSettings() {
+  if (settingsOpen.value && settingsReady.value) return closeSettings();
+  if (settingsPending.value) return;
+  settingsOpen.value = true;
+  settingsReady.value = false;
+  settingsPending.value = true;
+  settingsError.value = "";
+  try {
+    if (!window.vela?.browser?.getSettings) throw new Error(t("app.browser.ipcNotReadyFull"));
+    await browserStore.loadBrowserSettingsState();
     uaDraft.value = browserSettings.value.userAgent;
     zoomDraft.value = browserSettings.value.zoomPercent;
+    settingsReady.value = true;
+    await nextTick();
+    browserSettingsLayer.value?.querySelector<HTMLInputElement>("input")?.focus();
+  } catch (cause) {
+    settingsError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    settingsPending.value = false;
   }
 }
 
 async function saveSettings() {
-  await browserStore.updateBrowserSettings({
-    userAgent: uaDraft.value.trim(),
-    zoomPercent: zoomDraft.value,
-  });
-  settingsOpen.value = false;
+  if (settingsPending.value || !settingsReady.value) return;
+  settingsPending.value = true;
+  settingsError.value = "";
+  try {
+    if (!window.vela?.browser?.setSettings) throw new Error(t("app.browser.ipcNotReadyFull"));
+    await browserStore.updateBrowserSettings({
+      userAgent: uaDraft.value.trim(),
+      zoomPercent: zoomDraft.value,
+    });
+  } catch (cause) {
+    settingsError.value = cause instanceof Error ? cause.message : String(cause);
+    return;
+  } finally {
+    settingsPending.value = false;
+  }
+  closeSettings();
   browserStore.panelNote = uaDraft.value.trim()
     ? t("panels.settingsSaved")
     : t("panels.settingsSavedDefault");
@@ -539,11 +574,11 @@ watch(
             @mousedown.prevent
             @click="pickSuggestion(item.url)"
           >
-            <span class="truncate text-[12px] text-[var(--color-txt-strong)]">{{
+            <span class="max-w-full truncate text-[12px] text-[var(--color-txt-strong)]">{{
               item.title || item.url
             }}</span>
             <span
-              class="truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]"
+              class="max-w-full truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]"
               >{{ item.url }}</span
             >
           </Button>
@@ -564,6 +599,8 @@ watch(
         <Button
           variant="ghost"
           size="icon-xs"
+          ref="settingsTrigger"
+          :aria-expanded="settingsOpen"
           :class="settingsOpen ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]' : ''"
           :title="t('panels.browserSettingsTitle')"
           :aria-label="t('panels.browserSettings')"
@@ -616,11 +653,16 @@ watch(
       <div
         v-if="settingsOpen"
         ref="browserSettingsLayer"
-        class="absolute top-full right-0 z-[var(--z-popup)] mt-1 w-72 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] p-2.5 shadow-[var(--shadow-menu)]"
+        :aria-busy="settingsPending"
+        @keydown.esc.stop="closeSettings"
+        class="absolute top-full right-0 z-[var(--z-popup)] mt-1 max-h-[55vh] w-72 max-w-full overflow-auto rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] p-2.5 shadow-[var(--shadow-menu)]"
       >
         <div class="mb-1 text-[12px] font-medium text-[var(--color-txt-strong)]">
           {{ t("panels.browserSettings") }}
         </div>
+        <p v-if="settingsError" role="alert" class="mb-2 text-xs text-[var(--color-err)] [overflow-wrap:anywhere]">{{ settingsError }}</p>
+        <p v-if="settingsPending" role="status" class="mb-2 text-xs">{{ t('panels.loading') }}</p>
+        <fieldset v-if="settingsReady" class="min-w-0" :disabled="settingsPending">
         <label class="mb-2 block">
           <span class="mb-0.5 block text-[11px] text-[var(--color-dim)]">
             {{ t("panels.uaLabel") }}
@@ -632,7 +674,7 @@ watch(
             placeholder="Mozilla/5.0 …"
             spellcheck="false"
             autocomplete="off"
-            @keydown.enter.prevent="saveSettings()"
+            @keydown.enter.prevent="!$event.isComposing && saveSettings()"
           />
         </label>
         <label class="mb-2 block">
@@ -666,11 +708,13 @@ watch(
             </SelectContent>
           </Select>
         </label>
-        <div class="flex items-center justify-end gap-1">
-          <Button variant="ghost" size="xs" class="font-normal text-[11px] md:text-[11px] text-[var(--color-dim)]" @click="settingsOpen = false">
+        </fieldset>
+        <div class="flex flex-wrap items-center justify-end gap-1">
+          <Button variant="ghost" size="xs" class="font-normal text-[11px] md:text-[11px] text-[var(--color-dim)]" :disabled="settingsPending" @click="closeSettings">
             {{ t("panels.cancel") }}
           </Button>
-          <Button size="xs" class="font-normal text-[11px] md:text-[11px]" @click="saveSettings()">
+          <Button v-if="!settingsReady" size="xs" :disabled="settingsPending" @click="openSettings">{{ t('common.retry') }}</Button>
+          <Button v-else size="xs" :disabled="settingsPending" class="font-normal text-[11px] md:text-[11px]" @click="saveSettings()">
             {{ t("panels.save") }}
           </Button>
         </div>

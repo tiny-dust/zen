@@ -84,6 +84,38 @@ describe("TraceWorkbench", () => {
     wrapper.unmount();
   });
 
+  it("时间线方向键跟随当前焦点，逐行浏览并联动详情", async () => {
+    setMessages(fixture());
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private notify: (entries: unknown[]) => void) {}
+      observe(target: Element) {
+        queueMicrotask(() => this.notify([{ target, isIntersecting: true }]));
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const wrapper = mount(TraceWorkbench, { attachTo: document.body });
+    try {
+      const tab = wrapper.findAll('[role="tab"]').find(item => item.text() === "时间线")!;
+      await tab.trigger("mousedown");
+      await tab.trigger("click");
+      await flushPromises();
+      const rows = wrapper.findAll<HTMLButtonElement>(".timeline-list button[data-node-id]");
+      expect(rows.length).toBeGreaterThan(2);
+      rows[1]!.element.focus();
+      await rows[1]!.trigger("keydown", { key: "ArrowDown" });
+      await flushPromises();
+      expect(document.activeElement).toBe(rows[2]!.element);
+      expect(rows[2]!.attributes("aria-pressed")).toBe("true");
+      await rows[2]!.trigger("keydown", { key: "ArrowUp" });
+      await flushPromises();
+      expect(document.activeElement).toBe(rows[1]!.element);
+    } finally {
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("无数据的三类视图给出空态文案，原始事件给出 JSON", async () => {
     setMessages(fixture());
     const wrapper = mount(TraceWorkbench);

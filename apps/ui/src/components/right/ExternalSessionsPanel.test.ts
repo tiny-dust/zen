@@ -106,6 +106,7 @@ describe("ExternalSessionsPanel", () => {
     stubZen({ sessions: [summary("gemini:g", "gemini")] });
     const wrapper = mountPanel();
     await flushPromises();
+    expect(wrapper.get('[data-slot="select-trigger"]').attributes("aria-label")).toBeTruthy();
     await openSession(wrapper, "g");
 
     expect(wrapper.find('[data-testid="external-reason"]').text()).toContain("gemini");

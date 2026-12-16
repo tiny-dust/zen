@@ -38,6 +38,11 @@ const factoryRelay = import.meta.env.VITE_VELA_RELAY_URL?.trim() || "";
 const relay = shallowRef(factoryRelay);
 const showRelay = shallowRef(!relay.value);
 const code = shallowRef("");
+const pairCode = computed(() => code.value.normalize("NFKC").replace(/[\s-]/g, ""));
+const validCode = computed(() => /^\d{8}$/.test(pairCode.value));
+const codeTouched = shallowRef(false);
+const codeInvalid = computed(() => !!code.value && !validCode.value &&
+  (codeTouched.value || /\D/.test(pairCode.value) || pairCode.value.length > 8));
 const draft = shallowRef("");
 // 等本机配对读取完成后再选择更新源。出厂地址只用于首次启动检查，输入框中的草稿不发请求。
 let updateStarted = false;
@@ -53,7 +58,12 @@ watch([remote.pairingOrigin, remote.loading], ([origin, loading], [previous]) =>
 onUnmounted(() => void checkAppUpdate(null));
 
 async function pair() {
-  if (await remote.pair(relay.value, code.value)) code.value = "";
+  codeTouched.value = true;
+  if (!validCode.value || !relay.value.trim() || remote.busy.value) return;
+  if (await remote.pair(relay.value, pairCode.value)) {
+    code.value = "";
+    codeTouched.value = false;
+  }
 }
 
 async function disconnect() {
@@ -561,13 +571,16 @@ const contextTitle = computed(() => {
         <p>在桌面端的「设置 → 手机远程」生成配对码。</p>
         <form class="remote-pair-form" @submit.prevent="pair">
           <label for="remote-code">一次性配对码</label>
-          <Input id="remote-code" v-model="code" type="text" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go" maxlength="8" placeholder="8 位数字" :disabled="remote.busy.value" />
+          <Input id="remote-code" v-model="code" type="text" inputmode="numeric" autocomplete="one-time-code" :enterkeyhint="relay.trim() ? 'go' : 'next'"
+            :aria-invalid="codeInvalid" :aria-describedby="codeInvalid ? 'remote-code-error' : undefined"
+            placeholder="8 位数字" :disabled="remote.busy.value" @blur="codeTouched = true" />
+          <span v-if="codeInvalid" id="remote-code-error" role="alert">请输入 8 位数字，可包含空格或短横线。</span>
           <template v-if="showRelay">
             <label for="remote-relay">中继地址（与桌面端相同）</label>
             <Input id="remote-relay" v-model="relay" inputmode="url" placeholder="https://relay.example.com" autocapitalize="none" autocomplete="url" spellcheck="false" :disabled="remote.busy.value" />
           </template>
           <Button v-else variant="ghost" type="button" @click="showRelay = true">更换中继地址</Button>
-          <Button size="lg" type="submit" :disabled="remote.busy.value || !relay.trim() || !/^\d{8}$/.test(code.trim())">{{ remote.busy.value ? '正在配对…' : '连接设备' }}</Button>
+          <Button size="lg" type="submit" :disabled="remote.busy.value || !relay.trim() || !validCode">{{ remote.busy.value ? '正在配对…' : '连接设备' }}</Button>
         </form>
       </section>
 
@@ -845,6 +858,12 @@ const contextTitle = computed(() => {
 .remote-head-context { flex: none; padding: 0 6px; border: 1px solid var(--color-line-soft); border-radius: 999px; color: var(--color-mut); font-size: 11px; line-height: 18px; white-space: nowrap; }
 .remote-head-status { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; color: var(--color-mut); font-size: 11px; white-space: nowrap; }
 .remote-head-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
+@media (max-width: 420px) {
+  .remote-header:has(.remote-head-context) { flex-wrap: wrap; row-gap: 0; }
+  .remote-header:has(.remote-head-context) .remote-heading { flex-basis: 100%; }
+  .remote-header:has(.remote-head-context) .remote-head-actions { width: 100%; justify-content: flex-end; }
+  .remote-head-context { margin-inline-end: auto; margin-inline-start: 8px; }
+}
 .remote-head-status.is-offline { color: var(--color-danger-fg); }
 .remote-head-status.is-offline .remote-head-dot { background: var(--color-danger-fg); }
 .remote-title-group { min-width: 0; }
@@ -861,6 +880,7 @@ const contextTitle = computed(() => {
 .remote-pair h2 { margin: 0; font-size: var(--font-size-2xl); font-weight: 600; line-height: 1.4; color: var(--color-txt-strong); }
 .remote-pair p { margin: 9px 0 32px; max-width: 340px; text-wrap: balance; color: var(--color-mut); font-size: var(--font-size-md); }
 .remote-pair-form { display: flex; flex-direction: column; gap: 12px; width: min(100%, 340px); text-align: left; }
+#remote-code-error { grid-column: 1 / -1; color: var(--color-danger-fg); font-size: var(--font-size-sm); }
 .remote-pair-form label { font-size: 12px; font-weight: 600; color: var(--color-mut); }
 .remote-pair-form :deep([data-slot="input"]) { height: 44px; font-size: var(--font-size-lg); }
 .remote-pair-form :deep(#remote-code) { font-family: var(--font-mono); letter-spacing: .08em; }
@@ -897,7 +917,7 @@ const contextTitle = computed(() => {
 .remote-session:active { background: var(--color-menu-active); }
 .remote-session-copy { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .remote-session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
-.remote-session-meta { display: flex; align-items: center; gap: 6px; color: var(--color-mut); font-size: 12px; font-weight: 400; }
+.remote-session-meta { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--color-mut); font-size: 12px; font-weight: 400; }
 .remote-session-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-dim); }
 .remote-session-dot.is-idle { background: var(--color-ok); }
 .remote-session-dot.is-busy { background: var(--color-accent); }
@@ -915,18 +935,19 @@ const contextTitle = computed(() => {
 .remote-archive-name { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-txt-strong); font-size: 13px; }
 .remote-archive-body { margin: 0; color: var(--color-mut); font-size: 12px; }
 .remote-archive-actions { display: flex; flex: none; gap: 8px; }
-.remote-archive-actions :deep([data-slot="button"]) { min-height: 40px; }
+.remote-archive-actions :deep([data-slot="button"]) { min-height: 44px; }
 /* 新建会话：先选工作区再确认，取消不发请求 */
-.remote-new-session-dialog { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); }
+.remote-new-session-dialog { max-height: 72dvh; overflow-y: auto; overscroll-behavior: contain; display: flex; flex: none; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--color-line-soft); background: var(--color-side-sel); }
 .remote-new-session-title { margin: 0; color: var(--color-txt-strong); font-size: 14px; font-weight: 600; }
 .remote-new-session-hint { margin: 0; color: var(--color-txt-strong); font-size: 13px; }
 .remote-new-session-note { margin: 0; color: var(--color-mut); font-size: 12px; }
 .remote-new-session-warn { margin: 0; color: var(--color-danger-fg); font-size: 12px; }
 .remote-new-session-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.remote-new-session-option { min-height: 40px; }
+.remote-new-session-list > li { min-width: 0; max-width: 100%; }
+.remote-new-session-option { min-height: 44px; max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .remote-new-session-option.is-picked { border-color: var(--color-accent); color: var(--color-accent); }
 .remote-new-session-actions { display: flex; gap: 8px; }
-.remote-new-session-actions :deep([data-slot="button"]) { min-height: 40px; }
+.remote-new-session-actions :deep([data-slot="button"]) { min-height: 44px; }
 
 /* 对话：单层滚动 + 底部统一操作坞 */
 .remote-conversation { display: flex; flex: 1; flex-direction: column; min-height: 0; }

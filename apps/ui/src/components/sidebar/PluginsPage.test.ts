@@ -12,7 +12,7 @@ const item = {
 function render() {
   const listSkills = vi.fn(async () => []);
   const list = vi.fn(async () => [
-    item, { ...item, name: "Other", id: "other@local", skills: [], hostOnly: ["Hooks"] },
+    item, { ...item, name: "Other", marketplace: "curated", id: "other@local", skills: [], hostOnly: ["Hooks"] },
   ]);
   const setEnabled = vi.fn(async (_id, _version, enabled) => [{ ...item, enabled }]);
   vi.stubGlobal("vela", { agent: { listSkills }, plugins: { list, setEnabled } });
@@ -28,6 +28,9 @@ describe("PluginsPage", () => {
     await flushPromises();
     expect(wrapper.findAll("article")).toHaveLength(2);
     expect(wrapper.findAll("[role=switch]")).toHaveLength(1);
+    await wrapper.get("input").setValue("Curated");
+    expect(wrapper.findAll("article")).toHaveLength(1);
+    expect(wrapper.text()).toContain("Other");
     await wrapper.get("input").setValue("draft");
     expect(wrapper.findAll("article")).toHaveLength(1);
     expect(wrapper.text()).toContain("Report");

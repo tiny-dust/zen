@@ -19,6 +19,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { openSessionById } from "@/lib/open-session";
+import { useWorkbenchPageStore } from "@/stores/workbench-page";
 import { useSchedulerStore } from "@/stores/scheduler";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -26,6 +27,7 @@ import type { ComponentInstance } from "vue";
 import type { ScheduledTask, ScheduledTaskInput, ScheduledTaskSchedule, ScheduleUnit } from "@vela/shared";
 import { isValidSchedule } from "@vela/shared";
 
+const pages = useWorkbenchPageStore();
 const schedulerStore = useSchedulerStore();
 const workspaceStore = useWorkspaceStore();
 const { tasks, runs } = storeToRefs(schedulerStore);
@@ -367,17 +369,18 @@ function lastRunLabel(task: ScheduledTask): string {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col overflow-hidden">
-    <header class="flex flex-none items-start gap-3 px-6 pb-3 pt-5">
+  <section class="resource-page">
+    <header class="resource-heading">
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 truncate text-[16px] font-semibold text-[var(--color-txt-strong)]">
+        <h2 class="m-0 font-semibold text-[var(--color-txt-strong)]">
           {{ t("scheduler.title") }}
         </h2>
-        <p class="m-0 truncate text-[12px] text-[var(--color-mut)]">{{ t("scheduler.desc") }}</p>
+        <p class="resource-subtitle">{{ t("scheduler.desc") }}</p>
       </div>
+      <Button v-if="view === 'list'" variant="ghost" size="sm" @click="pages.open('inbox')">{{ t('activityInbox.scheduled') }}</Button>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-5">
+    <div class="flex min-h-0 flex-1 flex-col gap-4 resource-scroll overflow-y-auto">
       <!-- 任务列表（默认视图）：先看列表，新建/编辑才进配置页 -->
       <template v-if="view === 'list'">
         <div class="flex flex-none items-center justify-between gap-2">
@@ -388,16 +391,21 @@ function lastRunLabel(task: ScheduledTask): string {
             <Plus class="size-3.5" />{{ t("scheduler.add") }}
           </Button>
         </div>
-        <div v-if="tasks.length" class="flex min-w-0 flex-col gap-1.5">
+        <div v-if="schedulerStore.error && !schedulerStore.loaded" role="alert" class="flex flex-wrap items-center gap-2 text-[13px] text-[var(--color-err)]">
+          {{ t("activityInbox.scheduleFailed") }}
+          <Button size="sm" variant="outline" @click="schedulerStore.load()">{{ t("common.retry") }}</Button>
+        </div>
+        <p v-else-if="!schedulerStore.loaded" role="status" class="text-[13px] text-[var(--color-mut)]">{{ t("common.loading") }}</p>
+        <div v-else-if="tasks.length" class="flex min-w-0 flex-col gap-1.5">
           <div
             v-for="task in tasks"
             :key="task.id"
             class="rounded-lg border border-[var(--color-line)] px-3 py-2"
           >
-            <div class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
+            <div class="schedule-line flex min-w-0 flex-col gap-2">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-1.5">
-                <span class="min-w-0 max-w-full break-words text-[12px] font-medium text-[var(--color-txt-strong)]">{{ task.name }}</span>
+                <span class="min-w-0 max-w-full wrap-anywhere text-[14px] font-medium text-[var(--color-txt-strong)]">{{ task.name }}</span>
                 <Tag size="compact" variant="secondary">
                   <template #icon>
                     <CalendarClock class="mr-0.5" aria-hidden="true" />
@@ -407,23 +415,23 @@ function lastRunLabel(task: ScheduledTask): string {
                 <Tag size="compact" v-if="task.lastRunOk !== null" :variant="task.lastRunOk ? 'secondary' : 'destructive'">
                   {{ task.lastRunOk ? t("scheduler.ok") : t("scheduler.failed") }}
                 </Tag>
-                <span class="text-[10px] text-[var(--color-dim)]">{{ workspaceLabel(task) }}</span>
+                <span class="text-[12px] text-[var(--color-dim)]">{{ workspaceLabel(task) }}</span>
               </div>
-              <p class="m-0 mt-0.5 line-clamp-2 text-[11px] text-[var(--color-mut)]" :title="task.prompt">
+              <p class="m-0 mt-0.5 line-clamp-2 text-[12px] text-[var(--color-mut)]" :title="task.prompt">
                 {{ task.prompt }}
               </p>
-              <p class="m-0 mt-0.5 text-[10px] text-[var(--color-dim)]">
+              <p class="m-0 mt-0.5 text-[12px] text-[var(--color-dim)]">
                 {{ t("scheduler.lastRun") }}：{{ lastRunLabel(task) }}
               </p>
               <p
                 v-if="task.lastResult"
-                class="m-0 mt-0.5 line-clamp-2 text-[11px]"
+                class="m-0 mt-0.5 line-clamp-2 text-[12px]"
                 :class="task.lastRunOk === false ? 'text-[var(--color-danger-fg)]' : 'text-[var(--color-dim)]'"
                 :title="task.lastResult"
               >
                 {{ t("scheduler.lastResult") }}：{{ task.lastResult }}
               </p>
-              <p v-if="runErrors[task.id]" class="m-0 mt-0.5 text-[11px] text-[var(--color-danger-fg)]">
+              <p v-if="runErrors[task.id]" class="m-0 mt-0.5 text-[12px] text-[var(--color-danger-fg)]">
                 {{ runErrors[task.id] }}
               </p>
             </div>
@@ -493,7 +501,7 @@ function lastRunLabel(task: ScheduledTask): string {
             >
               <div
                 v-if="!runs[task.id]"
-                class="flex items-center gap-1.5 text-[11px] text-[var(--color-dim)]"
+                class="flex items-center gap-1.5 text-[12px] text-[var(--color-dim)]"
               >
                 <Loader2 class="size-3 animate-spin" aria-hidden="true" />{{ t("common.loading") }}
               </div>
@@ -509,12 +517,12 @@ function lastRunLabel(task: ScheduledTask): string {
                   >
                     {{ runStatusLabel(run.ok) }}
                   </Tag>
-                  <span class="flex-none text-[10px] tabular-nums text-[var(--color-dim)]">
+                  <span class="flex-none text-[12px] tabular-nums text-[var(--color-dim)]">
                     {{ runTimeLabel(run.startedAt) }}
                   </span>
                   <span
                     v-if="run.summary"
-                    class="min-w-0 flex-1 truncate text-[11px] text-[var(--color-mut)]"
+                    class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-mut)]"
                     :title="run.summary"
                   >
                     {{ run.summary }}
@@ -531,7 +539,7 @@ function lastRunLabel(task: ScheduledTask): string {
                   </Button>
                 </div>
               </template>
-              <p v-else class="m-0 text-[11px] text-[var(--color-dim)]">{{ t("scheduler.noRuns") }}</p>
+              <p v-else class="m-0 text-[12px] text-[var(--color-dim)]">{{ t("scheduler.noRuns") }}</p>
             </div>
           </div>
         </div>
@@ -563,9 +571,9 @@ function lastRunLabel(task: ScheduledTask): string {
         </div>
         <div class="flex min-w-0 flex-col gap-2 border-t border-[var(--color-line-soft)] pt-3">
           <div class="text-[12px] font-medium text-[var(--color-txt-strong)]">{{ t("scheduler.destination") }}</div>
-          <div class="grid min-w-0 gap-2 sm:grid-cols-2">
+          <div class="schedule-fields grid min-w-0 gap-2">
             <div class="min-w-0">
-              <div class="mb-1 text-[11px] text-[var(--color-mut)]">{{ t("scheduler.workspace") }}</div>
+              <div class="mb-1 text-[12px] text-[var(--color-mut)]">{{ t("scheduler.workspace") }}</div>
               <Select :model-value="form.workspacePath" @update:model-value="changeWorkspace(String($event))">
                 <SelectTrigger class="h-8 w-full min-w-0 text-[12px]" :aria-label="t('scheduler.workspace')">
                   <SelectValue :placeholder="t('scheduler.workspace')" />
@@ -576,7 +584,7 @@ function lastRunLabel(task: ScheduledTask): string {
               </Select>
             </div>
             <div class="min-w-0">
-              <div class="mb-1 text-[11px] text-[var(--color-mut)]">{{ t("scheduler.targetSession") }}</div>
+              <div class="mb-1 text-[12px] text-[var(--color-mut)]">{{ t("scheduler.targetSession") }}</div>
               <Select v-model="targetSessionChoice">
                 <SelectTrigger class="h-8 w-full min-w-0 text-[12px]" :aria-label="t('scheduler.targetSession')">
                   <SelectValue :placeholder="t('scheduler.targetSession')" />
@@ -588,7 +596,7 @@ function lastRunLabel(task: ScheduledTask): string {
               </Select>
             </div>
           </div>
-          <p class="m-0 break-words text-[11px] text-[var(--color-mut)]">
+          <p class="m-0 break-words text-[12px] text-[var(--color-mut)]">
             {{ selectedSessionMissing ? t("scheduler.errSessionUnavailable") : form.targetSessionId ? t("scheduler.existingSessionHint") : t("scheduler.newSessionHint") }}
           </p>
         </div>
@@ -601,7 +609,7 @@ function lastRunLabel(task: ScheduledTask): string {
             <Button size="sm" @click="submitForm">{{ t("common.save") }}</Button>
           </div>
         </div>
-        <p v-if="formError" role="alert" class="m-0 break-words text-[11px] text-[var(--color-danger-fg)]">{{ formError }}</p>
+        <p v-if="formError" role="alert" class="m-0 break-words text-[12px] text-[var(--color-danger-fg)]">{{ formError }}</p>
       </div>
     </div>
   </section>

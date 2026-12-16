@@ -100,7 +100,10 @@ describe("SettingsPermissions 命令规则与自动核准冒烟", () => {
     stubZen();
     const wrapper = await mountWith();
 
-    await inputByPlaceholder(wrapper, "命令前缀，如 git status").setValue("  git push  ");
+    const pattern = inputByPlaceholder(wrapper, "命令前缀，如 git status");
+    await pattern.setValue("  git push  ");
+    await pattern.trigger("keydown", { key: "Enter", isComposing: true });
+    expect(setSettings).not.toHaveBeenCalled();
     await buttonByText(wrapper, "添加规则").trigger("click");
     await flushPromises();
 

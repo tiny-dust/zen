@@ -35,6 +35,15 @@ const notice = shallowRef("");
 const busy = shallowRef(false);
 /** 面板分区：编辑器独占画布高度，运行相关的其它功能收进「运行记录」 */
 const panelTab = shallowRef<"editor" | "runs">("editor");
+function switchTab(event: KeyboardEvent) {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  const list = event.currentTarget as HTMLElement;
+  const tabs = list.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  event.preventDefault();
+  const editor = event.key === "Home" || (event.key !== "End" && panelTab.value === "runs");
+  panelTab.value = editor ? "editor" : "runs";
+  tabs[editor ? 0 : 1]?.focus();
+}
 /** 会话已落库？草稿会话（还没发过消息）没有工作流记录，主进程会以「Session not found」拒绝查询 */
 const sessionExists = shallowRef(false);
 const pendingDecision = shallowRef<"skip" | "retry" | null>(null);
@@ -108,7 +117,8 @@ async function action(work: () => Promise<void>) {
 async function refreshList() {
   await action(async () => {
     const sessionId = chat.sessionId;
-    const exists = sessionId ? await window.vela!.session.snapshot(sessionId) : null;
+    if (!window.vela?.session?.snapshot) throw new Error(t("workflow.errApi"));
+    const exists = sessionId ? await window.vela.session.snapshot(sessionId) : null;
     sessionExists.value = Boolean(exists && sessionId);
     items.value = sessionExists.value && sessionId ? await api().list(sessionId) : [];
     recentRuns.value = sessionExists.value && sessionId ? await api().listRuns(sessionId) : [];
@@ -361,7 +371,7 @@ async function resolveUncertain() {
           <p class="mb-0 mt-1 text-[var(--color-mut)]">{{ t('workflow.guideRecovery') }}</p>
         </HoverCardContent>
       </HoverCard>
-      <div class="ml-auto flex flex-none items-center gap-0.5 rounded-lg bg-[var(--color-sunken)] p-0.5" role="tablist" :aria-label="t('workflow.title')">
+      <div class="ml-auto flex flex-none items-center gap-0.5 rounded-lg bg-[var(--color-sunken)] p-0.5" role="tablist" @keydown="switchTab" :aria-label="t('workflow.title')">
         <Button
           v-for="tab in [{ id: 'editor', label: 'workflow.editorTab' }, { id: 'runs', label: 'workflow.runsTab' }]"
           :key="tab.id"
@@ -370,6 +380,7 @@ async function resolveUncertain() {
           class="h-6 rounded-md px-2 text-[11px] font-normal"
           :class="panelTab === tab.id ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
           :aria-selected="panelTab === tab.id"
+          :tabindex="panelTab === tab.id ? 0 : -1"
           @click="panelTab = tab.id as 'editor' | 'runs'"
         >
           {{ t(tab.label) }}
@@ -377,12 +388,12 @@ async function resolveUncertain() {
       </div>
     </header>
 
-    <p v-if="error" role="alert" class="m-0 flex-none pb-2 text-xs text-[var(--color-danger-fg)]">{{ error }}</p>
+    <p v-if="error" role="alert" class="m-0 max-h-24 flex-none overflow-y-auto wrap-anywhere pb-2 text-xs text-[var(--color-danger-fg)]">{{ error }}</p>
     <p v-if="notice" role="status" class="m-0 flex-none pb-2 text-xs text-[var(--color-accent)]">{{ notice }}</p>
 
     <!-- 编辑器：工具栏压成两行，其余高度全部留给画布 -->
-    <div v-if="panelTab === 'editor'" class="flex min-h-0 flex-1 flex-col gap-2">
-      <div class="flex flex-none items-end gap-1.5">
+    <div v-if="panelTab === 'editor'" class="workflow-body flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+      <div class="workflow-fields grid flex-none items-end gap-1.5">
         <div class="flex min-w-0 flex-[3] flex-col gap-1">
           <Label for="workflow-template" class="text-[11px] text-[var(--color-mut)]">{{ t('workflow.templateLabel') }}</Label>
           <!-- 模板选择是一次性动作而非受控状态：选中后立刻生成草稿，触发器保持占位提示 -->
@@ -401,7 +412,7 @@ async function resolveUncertain() {
           </Select>
         </div>
         <div class="flex min-w-0 flex-[3] flex-col gap-1"><Label for="workflow-name" class="text-[11px] text-[var(--color-mut)]">{{ t('workflow.name') }}</Label><Input id="workflow-name" v-model="name" :disabled="running" maxlength="120" @update:model-value="dirty = true" /></div>
-        <div class="flex w-24 flex-none flex-col gap-1"><Label for="workflow-wall" class="text-[11px] text-[var(--color-mut)]">{{ t('workflow.wallTime') }}</Label><Input id="workflow-wall" v-model="wallMs" :disabled="running" type="number" min="1000" max="86400000" step="1000" @update:model-value="dirty = true" /></div>
+        <div class="flex min-w-0 flex-col gap-1"><Label for="workflow-wall" class="text-[11px] text-[var(--color-mut)]">{{ t('workflow.wallTime') }}</Label><Input id="workflow-wall" v-model="wallMs" :disabled="running" type="number" min="1000" max="86400000" step="1000" @update:model-value="dirty = true" /></div>
       </div>
       <div class="flex flex-none flex-wrap items-center gap-1.5">
         <div class="flex min-w-[160px] flex-1 flex-col">
@@ -422,7 +433,7 @@ async function resolveUncertain() {
         <Button size="sm" :disabled="busy || running || !id || dirty" :title="t('workflow.start')" @click="start">{{ t('workflow.startShort') }}</Button>
       </div>
       <span v-if="version" class="flex-none text-[11px] text-[var(--color-mut)]">{{ t('workflow.version', { version }) }}{{ dirty ? t('workflow.unsaved') : '' }}</span>
-      <WorkflowEditor class="min-h-0 flex-1" :model-value="graph" :models="modelOptions" :tools="tools" @update:model-value="updateGraph" />
+      <WorkflowEditor class="workflow-canvas flex-1" :model-value="graph" :models="modelOptions" :tools="tools" @update:model-value="updateGraph" />
     </div>
 
     <!-- 运行记录：最近运行 / 运行控制 / 日志与输出 -->
@@ -499,3 +510,13 @@ async function resolveUncertain() {
     <ConfirmDialog :open="pendingDecision !== null" :title="t(pendingDecision === 'retry' ? 'workflow.retryEffect' : 'workflow.skipEffect')" :description="t(pendingDecision === 'retry' ? 'workflow.retryWarning' : 'workflow.skipWarning')" :confirm-label="t(pendingDecision === 'retry' ? 'workflow.confirmRetry' : 'workflow.confirmSkip')" :pending="busy" @update:open="(value) => { if (value === false) pendingDecision = null; }" @confirm="resolveUncertain" />
   </div>
 </template>
+
+<style scoped>
+.workflow-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) 108px; }
+.workflow-fields :deep(label) { flex-wrap: wrap; }
+.workflow-body .workflow-canvas { min-height: 300px; }
+@container inspector (max-width: 440px) {
+  .workflow-fields { grid-template-columns: minmax(0, 1fr) 102px; }
+  .workflow-fields > :first-child { grid-column: 1 / -1; }
+}
+</style>

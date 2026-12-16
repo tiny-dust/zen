@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { IconChevronLeft, IconChevronRight, IconGitFork, IconLayoutSidebarRightCollapse, IconLayoutSidebarRightExpand } from "@tabler/icons-vue";
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { IconChevronRight, IconGitFork } from "@tabler/icons-vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import GitBranchCard from "@/components/right/GitBranchCard.vue";
@@ -9,17 +9,8 @@ import GitCommitsSection from "@/components/right/GitCommitsSection.vue";
 import GitQuickCommit from "@/components/right/GitQuickCommit.vue";
 import GitWorktreeStrip from "@/components/right/GitWorktreeStrip.vue";
 import GitRepositoryPicker from "@/components/git/GitRepositoryPicker.vue";
+import { toast } from "@/components/ui/toast";
 import { useGitStore } from "@/stores/git";
-
-/**
- * 右侧 Git 工作台 (1:1 复刻 vela_git.html 风格并增强交互)：
- * 左侧：repo-rail 264px 独立侧栏 (仓库列表、搜索、过滤 pills、底部统计)
- * 顶部：repo-command-header (当前仓库名、分支切换器 popover、上游状态与领先落后、Fetch/Pull/Push/提交按钮)
- * 次顶：worktree-strip (工作树条，切换、关闭、新建、移除)
- * 正文：split-body 
- *   - 顺序对换：左侧为主变更区 (changes-pane，包含变更文件列表、行内 Diff、快捷提交)
- *   - 右侧为图谱区 (graph-pane，支持展开与折叠)
- */
 
 const gitStore = useGitStore();
 const { t } = useI18n();
@@ -33,111 +24,113 @@ onMounted(() => {
   gitStore.startStatusWatch();
   void gitStore.refreshLog();
   void gitStore.refreshBranches();
-  void gitStore.refreshTrees();
 });
+// 仓库列表首次到达或手动重扫时才刷新全量摘要，切仓仅补新仓工作树。
+watch([() => gitStore.repositories, () => gitStore.repoKey], async ([repos, key], previous, onCleanup) => {
+  if (!gitStore.cwd()) return;
+  let active = true;
+  onCleanup(() => { active = false; });
+  await gitStore.refreshTrees();
+  if (active && key === gitStore.repoKey && !gitStore.summariesLoading) {
+    await gitStore.refreshSummaries(previous?.[0] === repos);
+  }
+}, { immediate: true });
 onUnmounted(() => gitStore.stopStatusWatch());
 
 type SyncOp = "Fetch" | "Pull" | "Push";
 const syncBusy = ref<SyncOp | "">("");
 
-const feedbackText = ref("");
-let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
-
-function triggerFeedback(text: string) {
-  feedbackText.value = text;
-  clearTimeout(feedbackTimer);
-  feedbackTimer = setTimeout(() => {
-    feedbackText.value = "";
-  }, 2400);
-}
+// 窄栏以同一组面板切换，不卸载搜索结果、展开的 diff 和提交草稿。
+type View = "repos" | "changes" | "graph";
+const view = ref<View>("changes");
+const currentView = computed(() => gitStore.cwd() ? view.value : "repos");
+const changesPanel = ref<HTMLElement>();
+const syncDisabled = computed(() => !!syncBusy.value || gitStore.mutationBusy || !gitStore.cwd());
 
 async function runSync(op: SyncOp) {
-  if (syncBusy.value || !gitStore.cwd()) return;
+  if (syncDisabled.value) return;
   syncBusy.value = op;
   try {
-    if (op === "Fetch") {
-      await gitStore.fetchRemote();
-      triggerFeedback("Fetch 已完成");
-    } else if (op === "Pull") {
-      await gitStore.pull();
-      triggerFeedback("Pull 已完成");
-    } else {
-      await gitStore.push();
-      triggerFeedback("Push 已完成");
-    }
-  } catch (err) {
-    triggerFeedback(`失败: ${err instanceof Error ? err.message : String(err)}`);
+    // store 按实际结果（含冲突）提供反馈，不能把 Promise 完成当成同步成功。
+    if (op === "Fetch") await gitStore.fetchRemote();
+    else if (op === "Pull") await gitStore.pull();
+    else await gitStore.push();
+  } catch (cause) {
+    toast.err(cause instanceof Error ? cause.message : String(cause));
   } finally {
     syncBusy.value = "";
   }
 }
 
+async function showChanges() {
+  view.value = "changes";
+  await nextTick();
+  changesPanel.value?.focus();
+}
+
 const quickCommitRef = ref<InstanceType<typeof GitQuickCommit>>();
 
 async function focusCommitInput() {
+  view.value = "changes";
   await nextTick();
   quickCommitRef.value?.focus();
 }
 
-function refreshRepositories() {
-  void gitStore.refreshRepositories();
-  triggerFeedback(`已扫描 ${gitStore.repositories.length} 个仓库状态`);
-}
 </script>
 
 <template>
-  <div class="git-card">
-    <!-- LEFT RAIL: 仓库列表 (264px) -->
-    <GitRepositoryPicker @refresh="refreshRepositories" />
+  <div class="git-card" :data-view="currentView" :class="{ 'no-repo': !gitStore.cwd() }">
+    <div class="git-views" role="group" :aria-label="t('panels.gitRepositories')">
+      <button type="button" :aria-pressed="currentView === 'repos'" @click="view = 'repos'">{{ gp('repos') }}</button>
+      <button type="button" :aria-pressed="currentView === 'changes'" @click="view = 'changes'">{{ t('panels.changesSection') }}</button>
+      <button type="button" :aria-pressed="currentView === 'graph'" @click="view = 'graph'">{{ t('panels.graphTab') }}</button>
+    </div>
+    <GitRepositoryPicker @refresh="gitStore.refreshRepositories()" @selected="showChanges" />
 
     <!-- RIGHT MAIN WORKSPACE -->
     <section class="main-workspace">
       <!-- 顶栏：仓库信息 + 同步与提交操作 -->
       <header class="repo-command-header">
-        <GitBranchCard />
+        <GitBranchCard @show-changes="showChanges" />
 
         <div class="git-actions">
-          <div v-if="feedbackText" class="action-feedback show">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m3.5 8.5 3 3 6-7"/>
-            </svg>
-            <span>{{ feedbackText }}</span>
-          </div>
-
           <button
             type="button"
             class="action-btn"
-            :disabled="syncBusy !== '' || !gitStore.cwd()"
+            :disabled="syncDisabled"
+            :aria-busy="syncBusy === 'Fetch'"
             @click="runSync('Fetch')"
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M8 2.5v8M4.75 7.5 8 10.75 11.25 7.5M3 13.5h10"/>
             </svg>
-            <span>Fetch</span>
+            <span>{{ syncBusy === 'Fetch' ? 'Fetch…' : 'Fetch' }}</span>
           </button>
 
           <button
             type="button"
             class="action-btn"
-            :disabled="syncBusy !== '' || !gitStore.cwd()"
+            :disabled="syncDisabled"
+            :aria-busy="syncBusy === 'Pull'"
             @click="runSync('Pull')"
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M8 3v9M4.5 8.5 8 12l3.5-3.5"/>
             </svg>
-            <span>Pull</span>
+            <span>{{ syncBusy === 'Pull' ? 'Pull…' : 'Pull' }}</span>
           </button>
 
           <button
             type="button"
             class="action-btn"
-            :disabled="syncBusy !== '' || !gitStore.cwd()"
+            :disabled="syncDisabled"
+            :aria-busy="syncBusy === 'Push'"
             @click="runSync('Push')"
           >
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M8 13V4M4.5 7.5 8 4l3.5 3.5"/>
             </svg>
-            <span>Push</span>
+            <span>{{ syncBusy === 'Push' ? 'Push…' : 'Push' }}</span>
           </button>
 
           <button
@@ -160,10 +153,10 @@ function refreshRepositories() {
       <!-- Split Workspace: 对换顺序（左侧变更 + 提交，右侧图谱），且图谱支持展开/折叠 -->
       <div class="split-body" :class="{ 'graph-collapsed': graphCollapsed }">
         <!-- 变更面板（左侧为主，支持展开查看文件 Diff） -->
-        <aside class="changes-pane">
+        <aside ref="changesPanel" class="changes-pane" tabindex="-1" :aria-label="t('panels.changesSection')">
           <div class="changes-header">
             <div class="changes-title-wrap">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#9aa3b2" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--color-mut)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5.5A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7Z"/>
               </svg>
               <span class="changes-title">{{ t('panels.changesSection') }}</span>
@@ -175,12 +168,12 @@ function refreshRepositories() {
               v-if="graphCollapsed"
               type="button"
               class="graph-toggle-btn"
-              title="展开图谱"
-              aria-label="展开图谱"
+              :title="t('panels.expand') + ' ' + t('panels.graphTab')"
+              :aria-label="t('panels.expand') + ' ' + t('panels.graphTab')"
               @click="graphCollapsed = false"
             >
               <IconGitFork class="size-3.5" />
-              <span>展开图谱</span>
+              <span>{{ t('panels.graphTab') }}</span>
             </button>
           </div>
 
@@ -190,13 +183,13 @@ function refreshRepositories() {
         </aside>
 
         <!-- 图谱面板（右侧，支持折叠与搜索） -->
-        <div v-show="!graphCollapsed" class="graph-wrapper">
+        <div class="graph-wrapper">
           <div class="graph-collapse-bar">
             <button
               type="button"
               class="collapse-trigger-btn"
-              title="折叠图谱"
-              aria-label="折叠图谱"
+              :title="t('panels.collapse') + ' ' + t('panels.graphTab')"
+              :aria-label="t('panels.collapse') + ' ' + t('panels.graphTab')"
               @click="graphCollapsed = true"
             >
               <IconChevronRight class="size-3.5" />
@@ -214,12 +207,15 @@ function refreshRepositories() {
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr);
-  background: var(--bg-card, #13161b);
-  border: 1px solid var(--border-hair, #242934);
+  grid-template-columns: clamp(220px, 24cqi, 264px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
   overflow: hidden;
   font-family: var(--font-sans);
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   font-size: 13px;
   line-height: 1.45;
 }
@@ -229,21 +225,24 @@ function refreshRepositories() {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--bg-card, #13161b);
+  background: var(--color-panel);
 }
 
 .repo-command-header {
+  flex-wrap: wrap;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--border-hair, #242934);
+  border-bottom: 1px solid var(--color-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
-  background: var(--bg-rail, #16191f);
+  background: var(--color-side);
 }
 
 .git-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -251,46 +250,35 @@ function refreshRepositories() {
 }
 
 .action-btn {
-  height: 28px;
+  height: var(--control-h-sm);
   padding: 0 10px;
-  border-radius: 6px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-hair, #242934);
+  border-radius: var(--radius-sm);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   transition: background 0.12s ease, border-color 0.12s ease;
   cursor: pointer;
 }
 .action-btn:hover:not(:disabled) {
-  background: var(--bg-hover, #212630);
-  border-color: var(--border-strong, #323947);
+  background: var(--color-menu-hover);
+  border-color: var(--color-line-strong);
 }
 .action-btn.primary {
-  background: var(--accent, #5e6ad2);
-  border-color: var(--accent, #5e6ad2);
-  color: #ffffff;
+  background: var(--color-send);
+  border-color: var(--color-send);
+  color: var(--color-send-fg);
 }
 .action-btn.primary:hover:not(:disabled) {
-  background: #6b77e0;
+  opacity: .86;
 }
 .action-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.action-feedback {
-  font-size: 11.5px;
-  color: var(--green, #58d68d);
-  background: var(--green-soft, rgba(88, 214, 141, 0.14));
-  padding: 2px 8px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 /* 顺序对换：左侧为变更（主区），右侧为图谱；支持图谱折叠 */
@@ -298,8 +286,8 @@ function refreshRepositories() {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr);
-  transition: grid-template-columns 0.15s ease;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .split-body.graph-collapsed {
@@ -311,8 +299,8 @@ function refreshRepositories() {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--bg-rail, #16191f);
-  border-right: 1px solid var(--border-hair, #242934);
+  background: var(--color-side);
+  border-right: 1px solid var(--color-line);
 }
 
 .graph-wrapper {
@@ -326,49 +314,49 @@ function refreshRepositories() {
   display: flex;
   align-items: center;
   padding: 4px 2px;
-  background: var(--bg-card, #13161b);
-  border-right: 1px solid var(--border-hair, #242934);
+  background: var(--color-panel);
+  border-right: 1px solid var(--color-line);
 }
 
 .collapse-trigger-btn {
   width: 18px;
-  height: 28px;
+  height: var(--control-h-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
   background: none;
   border: none;
   cursor: pointer;
   transition: color 0.1s ease, background 0.1s ease;
 }
 .collapse-trigger-btn:hover {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 
 .graph-toggle-btn {
   height: 24px;
   padding: 0 7px;
   border-radius: 4px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-hair, #242934);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
   font-size: 11px;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   display: inline-flex;
   align-items: center;
   gap: 4px;
   cursor: pointer;
 }
 .graph-toggle-btn:hover {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 
 .changes-header {
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border-hair, #242934);
+  border-bottom: 1px solid var(--color-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -385,9 +373,9 @@ function refreshRepositories() {
 }
 
 .changes-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -398,24 +386,59 @@ function refreshRepositories() {
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 99px;
-  background: var(--bg-hover, #212630);
-  color: var(--text-secondary, #9aa3b2);
+  background: var(--color-menu-hover);
+  color: var(--color-mut);
 }
 
-@media (max-width: 900px) {
-  .git-card {
-    grid-template-columns: 200px minmax(0, 1fr);
-  }
-}
-@media (max-width: 700px) {
+.git-views, .graph-collapsed .graph-wrapper, .no-repo .main-workspace { display: none; }
+.no-repo { grid-template-columns: minmax(0, 1fr); }
+.changes-pane:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
+
+/* 以可拖动的面板宽度为准。仓库、变更和图谱在窄栏共用可用宽度。 */
+@container inspector (max-width: 960px) {
   .git-card {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
-  .split-body {
-    grid-template-columns: 1fr;
+  .git-card.no-repo { grid-template-rows: minmax(0, 1fr); }
+  .git-card:not(.no-repo) .git-views {
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    border-bottom: 1px solid var(--color-line);
   }
-  .graph-wrapper {
-    display: none;
+  .git-views button {
+    flex: 1 0 auto;
+    padding: 0 4px;
+    min-height: var(--control-h-sm);
+    font-size: 12px;
+    border-radius: var(--radius-sm);
+    color: var(--color-mut);
+    cursor: pointer;
   }
+  .git-views button:hover { background: var(--color-menu-hover); }
+  .git-views button[aria-pressed=true] {
+    color: var(--color-txt-strong);
+    background: var(--color-menu-active);
+    font-weight: 550;
+  }
+  .git-card:not([data-view="repos"]) .repo-rail,
+  [data-view="repos"] .main-workspace,
+  [data-view="changes"] .graph-wrapper,
+  [data-view="graph"] .changes-pane,
+  .graph-collapse-bar, .graph-toggle-btn { display: none; }
+  [data-view="graph"] .graph-wrapper { display: flex; }
+  .main-workspace { overflow-y: auto; }
+  .split-body { grid-template-columns: minmax(0, 1fr); min-height: 270px; }
+  .changes-pane { border-right: 0; }
+  .repo-command-header { gap: 6px; padding: 8px; }
+  .git-actions { gap: 4px; }
+  .action-btn { padding: 0 7px; }
+}
+@container inspector (max-width: 370px) {
+  .git-actions { width: 100%; }
+  .action-btn { padding: 0 4px; justify-content: center; flex: 1 0 auto; }
+  .action-btn svg { display: none; }
+  .git-views button { font-size: 11px; }
 }
 </style>

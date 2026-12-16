@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconBlocks as Blocks, IconCircleCheck as CircleCheck, IconCircleOff as CircleOff, IconLoader2 as Loader2, IconRefresh as RefreshCw } from "@tabler/icons-vue";
+import { IconCircleCheck as CircleCheck, IconCircleOff as CircleOff, IconLoader2 as Loader2, IconRefresh as RefreshCw } from "@tabler/icons-vue";
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -17,7 +17,7 @@ const entries = ref<FeatureStatus[]>([]);
 async function loadList() {
   const zen = window.vela;
   if (!zen?.features) {
-    errorMsg.value = t("features.loadFailed", { error: "features API unavailable" });
+    errorMsg.value = t("features.unavailable");
     return;
   }
   loading.value = true;
@@ -73,13 +73,13 @@ function usageOf(entry: FeatureStatus): string {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col overflow-hidden">
-    <header class="flex flex-none items-start gap-3 px-6 pb-3 pt-5">
+  <section class="resource-page">
+    <header class="resource-heading">
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 truncate text-[16px] font-semibold text-[var(--color-txt-strong)]">
+        <h2 class="m-0 font-semibold text-[var(--color-txt-strong)]">
           {{ t("features.title") }}
         </h2>
-        <p class="m-0 truncate text-[12px] text-[var(--color-mut)]">{{ t("features.desc") }}</p>
+        <p class="resource-subtitle">{{ t("features.desc") }}</p>
       </div>
       <Button variant="ghost" size="sm" class="flex-none" :disabled="loading" @click="loadList">
         <Loader2 v-if="loading" class="size-3.5 animate-spin" data-icon="inline-start" />
@@ -88,19 +88,18 @@ function usageOf(entry: FeatureStatus): string {
       </Button>
     </header>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-      <p v-if="errorMsg" class="m-0 text-[12px] text-[var(--color-danger-fg)]">{{ errorMsg }}</p>
-      <div v-else-if="entries.length" class="flex flex-col gap-1.5">
+    <div class="min-h-0 flex-1 resource-scroll overflow-y-auto">
+      <p v-if="errorMsg" role="alert" class="m-0 text-[12px] text-[var(--color-danger-fg)]">{{ errorMsg }}</p>
+      <div v-else-if="entries.length" class="resource-list">
         <div
           v-for="entry in entries"
           :key="entry.id"
-          class="flex items-start gap-2 rounded-lg border border-[var(--color-line)] px-3 py-2"
-          :class="entry.available ? '' : 'opacity-70'"
+          class="resource-row"
         >
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-1.5">
               <span
-                class="text-[12px] font-medium"
+                class="text-[14px] font-medium"
                 :class="entry.available ? 'text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
               >
                 {{ nameOf(entry) }}
@@ -124,16 +123,15 @@ function usageOf(entry: FeatureStatus): string {
             {{ statusLabel(entry) }}
               </Tag>
             </div>
-            <p class="m-0 mt-0.5 text-[11px] text-[var(--color-mut)]">{{ descOf(entry) }}</p>
-            <p v-if="entry.available" class="m-0 mt-1 text-[11px] text-[var(--color-txt)]">
+            <p class="m-0 mt-0.5 text-[13px] text-[var(--color-mut)]">{{ descOf(entry) }}</p>
+            <p v-if="entry.available" class="m-0 mt-1 text-[13px] text-[var(--color-txt)]">
               <span class="text-[var(--color-dim)]">{{ t("features.usageLabel") }}</span>
               {{ usageOf(entry) }}
             </p>
-            <p v-if="!entry.available" class="m-0 mt-0.5 text-[10px] text-[var(--color-dim)]">
+            <p v-if="!entry.available" class="m-0 mt-0.5 text-[12px] text-[var(--color-dim)]">
               {{ hintOf(entry) }}
             </p>
           </div>
-          <Blocks class="mt-0.5 size-4 flex-none text-[var(--color-dim)]" aria-hidden="true" />
         </div>
       </div>
       <p v-else-if="!loading" class="m-0 text-[12px] text-[var(--color-dim)]">

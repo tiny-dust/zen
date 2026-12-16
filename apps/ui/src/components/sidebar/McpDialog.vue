@@ -392,10 +392,10 @@ async function authorizeServer(id: string) {
   <section class="resource-page">
     <header class="resource-heading">
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 truncate text-[length:var(--font-size-xl)] font-semibold text-[var(--color-txt-strong)]">
+        <h2 class="m-0 font-semibold text-[var(--color-txt-strong)]">
           {{ t("sidebar.mcp.title") }}
         </h2>
-        <p class="m-0 mt-1 text-[12px] text-[var(--color-mut)] [overflow-wrap:anywhere]">
+        <p class="resource-subtitle">
           {{ t("sidebar.mcp.descA") }}<code class="font-[family-name:var(--font-mono)]">{{ t("sidebar.mcp.toolPattern") }}</code>{{ t("sidebar.mcp.descB") }}
         </p>
       </div>

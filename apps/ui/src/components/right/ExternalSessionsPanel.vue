@@ -11,6 +11,7 @@ import {
   IconSend as Send,
   IconTool as Wrench,
 } from "@tabler/icons-vue";
+import { useElementSize } from "@vueuse/core";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -21,6 +22,7 @@ import VendorLogo from "@/components/brand/VendorLogo.vue";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useExternalSessionsStore } from "@/stores/external-sessions";
 
@@ -96,6 +98,13 @@ const capabilityBadge = computed(() => {
     ? t("panels.externalCapabilityMissingCli")
     : t("panels.externalCapabilityUnsupported");
 });
+
+const sessionList = ref<HTMLElement>();
+const { width: listWidth } = useElementSize(sessionList);
+function selectClient(value: unknown) {
+  const client = CLIENTS.find(item => item === value);
+  if (client || value === "all") store.setClientFilter(client ?? "all");
+}
 
 function clientLabel(client: ExternalAgentClient): string {
   return t(`panels.externalClients.${client}`);
@@ -285,14 +294,27 @@ onUnmounted(() => {
 
     <div class="external-body grid min-h-0 flex-1 grid-cols-[minmax(150px,34%)_minmax(0,1fr)] gap-2">
       <!-- 会话列表 -->
-      <section class="flex min-h-0 min-w-0 flex-col gap-2">
+      <section ref="sessionList" class="flex min-h-0 min-w-0 flex-col gap-2">
         <Input
           v-model="query"
           class="h-7 flex-none text-[12px]"
           :placeholder="t('panels.externalSearch')"
           :aria-label="t('panels.externalSearch')"
         />
-        <div class="flex flex-none gap-1 overflow-x-auto [scrollbar-width:thin]" role="group" :aria-label="t('panels.externalFilter')">
+        <Select v-if="listWidth < 520" :model-value="clientFilter" @update:model-value="selectClient">
+          <SelectTrigger size="sm" class="w-full min-w-0 shrink-0 text-xs" :aria-label="t('panels.externalFilter')">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{{ t('panels.externalAll') }}</SelectItem>
+            <SelectItem v-for="client in CLIENTS" :key="client" :value="client"
+              :disabled="!groups.find(group => group.client === client)?.detected"
+              :title="groups.find(group => group.client === client)?.detected ? clientLabel(client) : t('panels.externalNotDetectedLong', { name: clientLabel(client) })">
+              {{ clientLabel(client) }} · {{ groups.find(group => group.client === client)?.count ?? 0 }}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+        <div v-else class="flex flex-none flex-wrap gap-1" role="group" :aria-label="t('panels.externalFilter')">
           <button
             type="button"
             class="flex h-7 flex-none items-center gap-1 rounded-md px-2 text-[length:var(--font-size-xs)] transition-colors"
@@ -460,7 +482,7 @@ onUnmounted(() => {
             <div class="flex items-end gap-1">
               <Textarea
                 v-model="draft"
-                class="max-h-40 min-h-[60px] text-[13px]"
+                class="max-h-40 min-h-[60px] min-w-0 flex-1 text-[13px]"
                 :placeholder="blockedText || t('panels.externalComposerPlaceholder')"
                 :aria-label="t('panels.externalComposerPlaceholder')"
                 :disabled="!canSend"
@@ -522,12 +544,14 @@ onUnmounted(() => {
 /* 常规右栏上下阅读，拖宽后并排对照。 */
 .external-panel {
   container-type: inline-size;
+  overflow-wrap: anywhere;
 }
+.external-panel > [role="alert"] { max-height: 25%; overflow: auto; }
 
 @container (max-width: 640px) {
   .external-body {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(124px, 36%) minmax(0, 1fr);
+    grid-template-rows: minmax(148px, 36%) minmax(0, 1fr);
   }
   .external-body:not(:has([aria-current])):not(:has([data-testid="external-record"])) {
     grid-template-rows: minmax(0, 1fr) auto;

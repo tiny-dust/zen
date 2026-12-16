@@ -110,7 +110,8 @@ onBeforeUnmount(() => {
 
     <p
       v-if="error"
-      class="m-0 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-err)]"
+      role="alert"
+      class="m-0 max-h-[28%] overflow-auto [overflow-wrap:anywhere] font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-err)]"
     >
       {{ error }}
     </p>
@@ -136,7 +137,7 @@ onBeforeUnmount(() => {
           variant="ghost"
           class="h-auto min-w-0 flex-1 justify-start rounded-none px-0 text-left font-normal text-[12px] md:text-[12px] hover:bg-transparent dark:hover:bg-transparent hover:text-inherit"
           :aria-pressed="item.id === activeId"
-          :title="item.cwd"
+          :title="terminalStore.displayName(item.id, index) + ' · ' + item.cwd"
           @click="showInRightPanel(item.id)"
         >
           <span class="truncate">{{ terminalStore.displayName(item.id, index) }}</span>

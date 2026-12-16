@@ -141,6 +141,20 @@ async function clickButton(wrapper: ReturnType<typeof mount>, label: string) {
 }
 
 describe("远程更新的中继选择", () => {
+  it("配对码可粘贴分组数字，非法字符显示提示且不可提交", async () => {
+    const wrapper = mount(RemoteApp);
+    await flushPromises();
+    await wrapper.get("#remote-relay").setValue(origin);
+    const field = wrapper.get("#remote-code");
+    await field.setValue("1234567X");
+    expect(field.attributes("aria-invalid")).toBe("true");
+    expect(wrapper.get("#remote-code-error").text()).toContain("8 位数字");
+    expect(wrapper.get(".remote-pair-form button[type=submit]").attributes("disabled")).toBeDefined();
+    await field.setValue("１２３４-５６ ７８");
+    expect(wrapper.find("#remote-code-error").exists()).toBe(false);
+    expect(wrapper.get(".remote-pair-form button[type=submit]").attributes("disabled")).toBeUndefined();
+  });
+
   it("输入与改写中继地址不会触发更新检查，配对成功后才使用新地址", async () => {
     const check = vi.spyOn(updates, "checkAppUpdate");
     const wrapper = mount(RemoteApp);

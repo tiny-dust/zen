@@ -1571,11 +1571,14 @@
   min-height: 0;
   overflow: hidden;
 }
-.resource-heading, .resource-scroll, .resource-switch {
+.resource-heading, .resource-scroll, .resource-switch, .resource-inset {
+  min-width: 0;
+  overflow-wrap: anywhere;
   width: 100%;
   padding-inline: max(24px, (100% - 1000px) / 2);
 }
 .resource-heading {
+  flex: none;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1583,7 +1586,45 @@
   padding-block: 20px 16px;
   border-bottom: 1px solid var(--color-line-soft);
 }
-.resource-heading > :first-child { flex: 1 1 280px; }
+.resource-heading > :first-child { flex: 1 1 260px; min-width: 0; }
+.resource-identity { display: flex; align-items: flex-start; gap: 10px; }
+.resource-heading :is(h1, h2) {
+  font-size: var(--font-size-2xl);
+  line-height: 1.4;
+  text-wrap: balance;
+}
+.resource-subtitle {
+  margin: 4px 0 0;
+  color: var(--color-mut);
+  font-size: var(--font-size-sm);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.resource-heading .resource-search {
+  width: min(100%, 240px);
+  height: var(--control-h);
+  font-size: var(--font-size-sm);
+}
+.resource-actions { flex: 0 1 320px; }
+.resource-page :is(.resource-switch,.resource-inset) [aria-pressed="true"] {
+  color: var(--color-txt-strong);
+  background: var(--color-menu-active);
+}
+.resource-scroll { scroll-padding-block: 12px; }
+.resource-page [role="alert"] { overflow-wrap: anywhere; }
+@container resources (min-width: 620px) {
+  .schedule-line { flex-direction: row; align-items: flex-start; }
+  .schedule-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container resources (max-width: 620px) {
+  .resource-heading { gap: 10px; padding-block: 16px 12px; }
+  .resource-actions, .resource-heading .resource-search { flex: 1 1 100%; width: 100%; }
+  .resource-heading:has(.resource-search) > :first-child { flex-basis: 180px; }
+}
+@container resources (max-width: 400px) {
+  .resource-heading > :first-child { flex-basis: 100%; }
+}
+
 .resource-switch { padding-top: 14px; }
 .resource-scroll { padding-block: 16px 28px; }
 .resource-list {
@@ -1608,7 +1649,7 @@
   border-radius: var(--radius-md);
 }
 @container resources (max-width: 540px) {
-  .resource-heading, .resource-scroll, .resource-switch { padding-inline: 14px; }
+  .resource-heading, .resource-scroll, .resource-switch, .resource-inset { padding-inline: 14px; }
   .resource-row { padding: 12px; gap: 8px; }
   .resource-icon { display: none; }
 }

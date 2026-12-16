@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconExternalLink, IconFolder, IconRefresh } from "@tabler/icons-vue";
+import { IconRefresh } from "@tabler/icons-vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useGitStore } from "@/stores/git";
@@ -30,6 +30,7 @@ const totalDirtyCount = computed(() => {
   return allRows.value.reduce((acc, r) => acc + (r.dirty || 0), 0);
 });
 
+const allKnown = computed(() => allRows.value.length > 0 && allRows.value.every(row => !!row.status));
 const dirtyCount = computed(() => allRows.value.filter((r) => r.dirty > 0).length);
 const syncCount = computed(() => allRows.value.filter((r) => r.ahead > 0 || r.behind > 0).length);
 
@@ -80,7 +81,7 @@ function filterLabel(item: (typeof filters)[number]): string {
       </div>
 
       <div class="search-box">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#687283" stroke-width="1.5" stroke-linecap="round">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--color-dim)" stroke-width="1.5" stroke-linecap="round">
           <circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>
         </svg>
         <input v-model="query" type="text" :placeholder="gp('repoSearch')" :aria-label="gp('repoSearch')" />
@@ -93,6 +94,7 @@ function filterLabel(item: (typeof filters)[number]): string {
           type="button"
           class="filter-pill"
           :class="{ active: filter === item }"
+          :aria-pressed="filter === item"
           @click="filter = item"
         >
           {{ filterLabel(item) }}
@@ -101,7 +103,8 @@ function filterLabel(item: (typeof filters)[number]): string {
     </div>
 
     <div class="repo-list">
-      <p v-if="!rows.length" class="empty-hint" role="status">
+      <p v-if="git.repositoryError" class="empty-hint text-[var(--color-err)]!" role="alert">{{ git.repositoryError }}</p>
+      <p v-else-if="!rows.length" class="empty-hint" role="status">
         {{ git.repositoriesLoading || git.summariesLoading ? t('panels.loading') : git.repositories.length ? gp('noMatch') : t('panels.noGitRepositories') }}
       </p>
 
@@ -111,6 +114,8 @@ function filterLabel(item: (typeof filters)[number]): string {
         type="button"
         class="repo-item"
         :class="{ active: repo.path === git.selectedRepositoryPath }"
+        :aria-pressed="repo.path === git.selectedRepositoryPath"
+        :disabled="git.mutationBusy"
         :title="repo.path"
         @click="select(repo.path)"
       >
@@ -118,7 +123,7 @@ function filterLabel(item: (typeof filters)[number]): string {
           <div class="repo-name-wrap">
             <span
               class="repo-dot"
-              :class="dirty > 0 ? 'dirty' : (ahead > 0 || behind > 0 ? 'sync' : 'clean')"
+              :class="!status ? 'unknown' : dirty > 0 ? 'dirty' : (ahead > 0 || behind > 0 ? 'sync' : 'clean')"
             />
             <span class="repo-name">{{ repo.relativePath === '.' ? repo.name : repo.relativePath }}</span>
           </div>
@@ -140,15 +145,15 @@ function filterLabel(item: (typeof filters)[number]): string {
             class="repo-sync tabular"
             :class="{ 'has-diff': ahead > 0 || behind > 0 }"
           >
-            {{ ahead > 0 || behind > 0 ? `${ahead > 0 ? '↑' + ahead : ''} ${behind > 0 ? '↓' + behind : ''}`.trim() : (status ? gp('clean') : '—') }}
+            {{ ahead > 0 || behind > 0 ? `${ahead > 0 ? '↑' + ahead : ''} ${behind > 0 ? '↓' + behind : ''}`.trim() : (dirty ? gp('dirty') : status ? gp('clean') : '—') }}
           </span>
         </div>
       </button>
     </div>
 
     <div class="rail-footer">
-      <span class="truncate max-w-[160px]">{{ git.workspacePath || '~/Workspace' }}</span>
-      <span class="tabular font-medium">{{ totalDirtyCount > 0 ? `${totalDirtyCount} 处未提交` : gp('clean') }}</span>
+      <span class="min-w-0 truncate" :title="git.workspacePath">{{ git.workspacePath }}</span>
+      <span class="shrink-0 tabular font-medium">{{ totalDirtyCount ? t("panels.changesCount", { n: totalDirtyCount }) : allKnown ? gp("clean") : "—" }}</span>
     </div>
   </aside>
 </template>
@@ -157,18 +162,18 @@ function filterLabel(item: (typeof filters)[number]): string {
 .repo-rail {
   width: 100%;
   height: 100%;
-  background: var(--bg-rail, #16191f);
-  border-right: 1px solid var(--border-hair, #242934);
+  background: var(--color-side);
+  border-right: 1px solid var(--color-line);
   display: flex;
   flex-direction: column;
   min-height: 0;
   font-family: var(--font-sans);
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
 }
 
 .rail-header {
   padding: 12px 12px 10px;
-  border-bottom: 1px solid var(--border-hair, #242934);
+  border-bottom: 1px solid var(--color-line);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -187,7 +192,7 @@ function filterLabel(item: (typeof filters)[number]): string {
   gap: 7px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
 }
 
 .count-pill {
@@ -195,63 +200,66 @@ function filterLabel(item: (typeof filters)[number]): string {
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 99px;
-  background: var(--bg-hover, #212630);
-  color: var(--text-secondary, #9aa3b2);
+  background: var(--color-menu-hover);
+  color: var(--color-mut);
 }
 
 .icon-btn {
   width: 26px;
-  height: 26px;
-  border-radius: 6px;
+  height: var(--control-h-sm);
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   transition: background 0.12s ease, color 0.12s ease;
 }
 .icon-btn:hover {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 
 .search-box {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 28px;
+  height: var(--control-h-sm);
   padding: 0 9px;
-  background: var(--bg-input, #101318);
-  border: 1px solid var(--border-hair, #242934);
-  border-radius: 6px;
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
   transition: border-color 0.12s ease;
 }
 .search-box:focus-within {
-  border-color: var(--accent, #5e6ad2);
+  border-color: var(--color-accent);
 }
 .search-box input {
+  min-width: 0;
   width: 100%;
   font-size: 12px;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   outline: none;
   background: transparent;
   border: none;
 }
 .search-box input::placeholder {
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
 }
 
 .filter-pills {
+  flex-wrap: wrap;
   display: flex;
   gap: 4px;
 }
 
 .filter-pill {
-  flex: 1;
+  flex: 1 0 auto;
+  padding-inline: 4px;
   height: 24px;
-  border-radius: 5px;
-  font-size: 11.5px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
   font-weight: 500;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -259,12 +267,12 @@ function filterLabel(item: (typeof filters)[number]): string {
   transition: background 0.12s ease, color 0.12s ease;
 }
 .filter-pill:hover {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 .filter-pill.active {
-  background: var(--accent-soft, rgba(94, 106, 210, 0.16));
-  color: var(--accent-text, #a5b0ff);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
 }
 
 .repo-list {
@@ -278,9 +286,10 @@ function filterLabel(item: (typeof filters)[number]): string {
 }
 
 .empty-hint {
+  overflow-wrap: anywhere;
   padding: 12px 8px;
-  font-size: 11.5px;
-  color: var(--text-muted, #687283);
+  font-size: 12px;
+  color: var(--color-dim);
   text-align: center;
 }
 
@@ -298,23 +307,12 @@ function filterLabel(item: (typeof filters)[number]): string {
   background: transparent;
 }
 .repo-item:hover {
-  background: var(--bg-hover, #212630);
+  background: var(--color-menu-hover);
 }
 .repo-item.active {
-  background: var(--bg-active, #252b38);
-  border-color: rgba(94, 106, 210, 0.45);
+  background: var(--color-menu-active);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
 }
-.repo-item.active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2.5px;
-  border-radius: 2px;
-  background: var(--accent, #5e6ad2);
-}
-
 .repo-row-top {
   display: flex;
   align-items: center;
@@ -335,14 +333,15 @@ function filterLabel(item: (typeof filters)[number]): string {
   border-radius: 50%;
   flex-shrink: 0;
 }
-.repo-dot.dirty { background: var(--amber, #f0b429); }
-.repo-dot.clean { background: var(--green, #58d68d); }
-.repo-dot.sync { background: var(--accent-text, #a5b0ff); }
+.repo-dot.dirty { background: var(--agent-approval); }
+.repo-dot.unknown { background: var(--color-dim); }
+.repo-dot.clean { background: var(--color-ok); }
+.repo-dot.sync { background: var(--color-accent); }
 
 .repo-name {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -362,19 +361,19 @@ function filterLabel(item: (typeof filters)[number]): string {
   height: 17px;
   line-height: 17px;
   border-radius: 4px;
-  background: var(--amber-soft, rgba(240, 180, 41, 0.14));
-  color: var(--amber, #f0b429);
+  background: color-mix(in srgb, var(--agent-approval) 14%, transparent);
+  color: var(--agent-approval);
 }
 
 .badge-wt {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   padding: 0 5px;
   height: 17px;
   line-height: 17px;
   border-radius: 4px;
-  background: rgba(154, 163, 178, 0.12);
-  color: var(--text-secondary, #9aa3b2);
+  background: var(--color-menu-hover);
+  color: var(--color-mut);
 }
 
 .repo-row-bottom {
@@ -389,8 +388,8 @@ function filterLabel(item: (typeof filters)[number]): string {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
-  color: var(--text-secondary, #9aa3b2);
+  font-size: 12px;
+  color: var(--color-mut);
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -399,22 +398,23 @@ function filterLabel(item: (typeof filters)[number]): string {
 
 .repo-sync {
   font-size: 11px;
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
   flex-shrink: 0;
 }
 .repo-sync.has-diff {
-  color: var(--accent-text, #a5b0ff);
+  color: var(--color-accent);
   font-weight: 500;
 }
 
 .rail-footer {
+  gap: 8px;
   padding: 8px 12px;
-  border-top: 1px solid var(--border-hair, #242934);
+  border-top: 1px solid var(--color-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
-  color: var(--text-muted, #687283);
+  font-size: 12px;
+  color: var(--color-dim);
   flex-shrink: 0;
 }
 </style>

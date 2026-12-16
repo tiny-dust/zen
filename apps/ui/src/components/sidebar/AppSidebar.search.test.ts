@@ -170,4 +170,44 @@ describe("AppSidebar 会话搜索", () => {
     expect(wrapper.text()).toContain("工作区");
     wrapper.unmount();
   });
+  it("搜索失败可重试，方向键在输入框和结果间移动，输入法确认不打开会话", async () => {
+    search.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = await mountSidebar();
+    const input = wrapper.get('#sidebar-session-search');
+    await input.setValue("Vue");
+    expect(wrapper.get('[role=status]').text()).toContain("正在搜索");
+    await settleDebounce();
+    await wrapper.get('[role=alert] button').trigger("click");
+    await flushPromises();
+    await input.trigger("keydown", { key: "Enter", isComposing: true });
+    expect(useChatStore().sessionId).not.toBe(workspaceHit.id);
+    await input.trigger("keydown", { key: "ArrowDown" });
+    const rows = wrapper.findAll('ul[aria-label="搜索结果"] button');
+    expect(document.activeElement).toBe(rows[0]!.element);
+    await rows[0]!.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rows[1]!.element);
+    await rows[1]!.trigger("keydown", { key: "Escape" });
+    expect(document.activeElement).toBe(input.element);
+    expect(wrapper.find('ul[aria-label="搜索结果"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("新关键词防抖期间旧响应不可展示或通过回车误打开", async () => {
+    let reply!: (items: SessionRecord[]) => void;
+    search.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    const wrapper = await mountSidebar();
+    const input = wrapper.get('#sidebar-session-search');
+    await input.setValue("旧");
+    await settleDebounce();
+    await input.setValue("新");
+    reply([commonHit]);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain(commonHit.title);
+    await settleDebounce();
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(useChatStore().sessionId).toBe(workspaceHit.id);
+    wrapper.unmount();
+  });
+
 });

@@ -23,18 +23,12 @@ const { t } = useI18n();
 const summary = computed(() => (props.stage && !props.progress ? stageSummary(props.stage) : undefined));
 const label = computed(() => props.progress?.headline ?? summary.value?.label);
 
-// 二级层层展开状态：思考内容和工具调用列表默认先收起，需用户二次点击才展示大段内容
+// 打开正在执行的阶段时展示已有记录。后续流式更新不能覆盖用户的手动折叠。
 const thoughtsExpanded = ref(false);
-const toolsExpanded = ref(true);
-
-// 当阶段外层被关闭或切换时，重置内层折叠
 watch(
-  () => props.open,
-  (isOpen) => {
-    if (!isOpen) {
-      thoughtsExpanded.value = false;
-    }
-  },
+  [() => props.open, () => props.stage?.key, () => !!props.progress],
+  ([open, , live]) => { thoughtsExpanded.value = open && live; },
+  { immediate: true },
 );
 
 const tools = computed(() =>
@@ -65,20 +59,20 @@ const thoughts = computed(() =>
         <button
           type="button"
           class="sub-stage-toggle"
-          :class="{ active: thoughtsExpanded || !!progress }"
-          :aria-expanded="thoughtsExpanded || !!progress"
+          :class="{ active: thoughtsExpanded }"
+          :aria-expanded="thoughtsExpanded"
           @click="thoughtsExpanded = !thoughtsExpanded"
         >
           <Brain class="size-3 shrink-0 text-[var(--color-dim)]" aria-hidden="true" />
           <span class="sub-stage-title">{{ t("chat.bubble.thoughts") }} ({{ thoughts.length }})</span>
           <ChevronRight
             class="sub-stage-arrow size-3 shrink-0 transition-transform duration-150"
-            :class="{ 'rotate-90': thoughtsExpanded || !!progress }"
+            :class="{ 'rotate-90': thoughtsExpanded }"
             aria-hidden="true"
           />
         </button>
         <!-- 流式输出时自动呈现，完成后走用户受控折叠 -->
-        <div v-show="thoughtsExpanded || !!progress" class="thoughts-content pl-4 pt-1">
+        <div v-show="thoughtsExpanded" class="thoughts-content pl-4 pt-1">
           <div v-for="(thought, idx) in thoughts" :key="'thought-' + idx" class="reasoning-dim">
             <Response :content="thought.text" :streaming="!!progress && !thought.done" />
           </div>
@@ -118,7 +112,7 @@ const thoughts = computed(() =>
 }
 button.stage-toggle { cursor: pointer; transition: color var(--motion-fast); }
 button.stage-toggle:hover, .stage-toggle:focus-visible { color: var(--color-txt-strong); }
-.stage-toggle:focus-visible { outline: 1px solid var(--ring); outline-offset: 2px; }
+.stage-toggle:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 .stage-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .stage-arrow { transition: transform var(--motion-fast) var(--ease-enter); }
 .stage-toggle[aria-expanded="true"] .stage-arrow { transform: rotate(90deg); }
@@ -140,12 +134,12 @@ button.stage-toggle:hover, .stage-toggle:focus-visible { color: var(--color-txt-
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: var(--control-h-xs);
   padding: 0 6px;
-  border-radius: 4px;
-  font-size: 11.5px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
   color: var(--color-dim);
-  background: var(--color-side, #191d23);
+  background: var(--color-side);
   border: 1px solid var(--color-line-soft);
   cursor: pointer;
   width: fit-content;

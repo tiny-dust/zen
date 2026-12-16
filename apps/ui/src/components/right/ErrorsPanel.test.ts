@@ -57,6 +57,24 @@ afterEach(() => {
 });
 
 describe("ErrorsPanel", () => {
+  it("桌面连接缺失时结束加载，重试恢复后保留最近成功的记录", async () => {
+    vi.stubGlobal("vela", undefined);
+    const wrapper = await mountPanel();
+    expect(wrapper.text()).toContain("无法读取最新异常记录");
+    expect(wrapper.text()).not.toContain("暂无异常");
+    stubErrorsZen();
+    listMock.mockResolvedValueOnce([recordOf("retry")]).mockRejectedValueOnce(new Error("offline"));
+    const refresh = wrapper.get('button[aria-label="刷新"]');
+    await refresh.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("boom retry");
+    expect(wrapper.text()).not.toContain("无法读取");
+    await refresh.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("无法读取最新异常记录");
+    expect(wrapper.text()).toContain("boom retry");
+  });
+
   it("空列表渲染平静空态与收集说明", async () => {
     listMock.mockResolvedValue([]);
     const wrapper = await mountPanel();

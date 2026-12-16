@@ -57,6 +57,8 @@ const worktreeStore = useSessionWorktreeStore();
 const rightPanel = useRightPanelStore();
 const files = ref<WorkspaceFile[]>([]);
 const loading = ref(false);
+const listError = ref("");
+let listRequest = 0;
 const selected = ref("");
 /** 消息流行号锚点（:12 / #L12）拆出的定位行 */
 const selectedLine = ref<number | undefined>(undefined);
@@ -136,6 +138,8 @@ async function reload() {
 }
 
 async function load() {
+  const request = ++listRequest;
+  listError.value = "";
   const zen = window.vela;
   const root = treeRoot.value;
   if (!zen || !root) {
@@ -146,9 +150,11 @@ async function load() {
   loading.value = true;
   try {
     const found = await zen.workspace.listFiles(root);
-    if (treeRoot.value === root) files.value = found;
+    if (request === listRequest && treeRoot.value === root) files.value = found;
+  } catch (cause) {
+    if (request === listRequest && treeRoot.value === root) listError.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    if (treeRoot.value === root) loading.value = false;
+    if (request === listRequest && treeRoot.value === root) loading.value = false;
   }
 }
 
@@ -497,6 +503,8 @@ async function confirmDelete() {
           size="icon-xs"
           :aria-label="t('panels.refreshFileList')"
           :title="t('panels.refresh')"
+          :aria-busy="loading"
+          :disabled="loading"
           @click="reload"
         >
           <RefreshCw :class="loading ? 'animate-spin' : ''" />
@@ -507,12 +515,14 @@ async function confirmDelete() {
         variant="ghost"
         class="h-7 w-full flex-none rounded-md border border-[var(--color-line)] bg-[var(--color-input-bg)] px-2 text-[12px] md:text-[12px] text-[var(--color-txt-strong)] outline-none placeholder:text-[var(--color-composer-placeholder)] focus-visible:border-ring"
         :placeholder="t('panels.filterFiles')"
+        :aria-label="t('panels.filterFiles')"
+        @keydown.esc.stop="query = ''"
       />
       <ContextMenu>
         <!-- 树空白处右键 = 粘贴到工作区根（无缓冲时禁用）；行内右键由 FileTreeNode 自带菜单处理 -->
         <ContextMenuTrigger as-child>
           <div class="flex min-h-0 flex-1 flex-col">
-            <p v-if="chatStore.persistedSessionId && worktreeStore.rootError(chatStore.sessionId)" class="m-0 px-1 text-[12px] text-[var(--color-err)]" role="alert">{{ worktreeStore.rootError(chatStore.sessionId) }}</p>
+            <p v-if="chatStore.persistedSessionId && worktreeStore.rootError(chatStore.sessionId)" class="m-0 overflow-auto px-1 text-[12px] text-[var(--color-err)] [overflow-wrap:anywhere]" role="alert">{{ worktreeStore.rootError(chatStore.sessionId) }}</p>
             <p v-else-if="!treeRoot" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
               {{ t("panels.workspaceUnbound") }}
             </p>
@@ -522,6 +532,10 @@ async function confirmDelete() {
             >
               {{ t("panels.loading") }}
             </p>
+            <div v-else-if="listError" role="alert" class="min-h-0 overflow-auto px-1 text-xs text-[var(--color-err)] [overflow-wrap:anywhere]">
+              <p class="m-0">{{ listError }}</p>
+              <Button variant="outline" size="xs" class="mt-1" @click="reload">{{ t('common.retry') }}</Button>
+            </div>
             <p v-else-if="!tree.length" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
               {{ query ? t("panels.noMatchFiles") : t("panels.emptyDir") }}
             </p>

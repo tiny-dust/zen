@@ -20,12 +20,13 @@ import type { ErrorReportRecord } from "@vela/shared";
  */
 const { t } = useI18n();
 const store = useErrorsStore();
-const { reports, analysisMap, analyzing, loaded } = storeToRefs(store);
+const { reports, analysisMap, analyzing, loaded, loadFailed } = storeToRefs(store);
 
-onMounted(() => {
+function refreshReports() {
   store.init();
   void store.refresh();
-});
+}
+onMounted(refreshReports);
 
 /** 堆栈展开态（按记录 id） */
 const expandedIds = ref<Record<string, boolean>>({});
@@ -91,7 +92,7 @@ function relativeTime(ts: number): string {
   <div class="flex h-full min-h-0 flex-col gap-2" :aria-label="t('app.panel.errors')">
     <!-- 顶部：说明 + 刷新 / 清空 -->
     <div class="inspector-toolbar">
-      <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-mut)]">
+      <span :title="t('errors.description')" class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-mut)]">
         {{ t("errors.description") }}
       </span>
       <Button
@@ -99,7 +100,8 @@ function relativeTime(ts: number): string {
         size="icon-xs"
         :aria-label="t('errors.refresh')"
         :title="t('errors.refresh')"
-        @click="void store.refresh()"
+        :disabled="!loaded"
+        @click="refreshReports"
       >
         <RefreshCw :class="!loaded ? 'animate-spin' : ''" />
       </Button>
@@ -118,8 +120,12 @@ function relativeTime(ts: number): string {
 
     <!-- 列表 / 空态 -->
     <div class="min-h-0 flex-1 overflow-auto px-1">
+      <p v-if="loadFailed" role="status" class="py-3 text-center text-xs text-[var(--color-mut)]">
+        {{ t("errors.loadFailed") }}
+      </p>
+      <p v-if="!loaded && !reports.length" role="status" class="py-3 text-center text-xs text-[var(--color-mut)]">{{ t("panels.loading") }}</p>
       <div
-        v-if="!reports.length"
+        v-else-if="!loadFailed && !reports.length"
         class="flex h-full flex-col items-center justify-center gap-1.5 text-center"
       >
         <Bug class="size-5 text-[var(--color-dim)]" aria-hidden="true" />
@@ -127,7 +133,7 @@ function relativeTime(ts: number): string {
         <p class="m-0 text-[11px] text-[var(--color-dim)]">{{ t("errors.emptyHint") }}</p>
       </div>
 
-      <div v-else class="flex flex-col gap-2">
+      <div v-else-if="reports.length" class="flex flex-col gap-2">
         <article
           v-for="record in reports"
           :key="record.id"
@@ -152,7 +158,7 @@ function relativeTime(ts: number): string {
             </span>
           </div>
 
-          <p class="m-0 truncate text-[12px] text-[var(--color-txt-strong)]" :title="record.message">
+          <p :class="{ 'line-clamp-3': !expandedIds[record.id] }" class="m-0 text-[13px] leading-relaxed text-[var(--color-txt-strong)]" :title="record.message">
             {{ record.message }}
           </p>
 

@@ -194,3 +194,30 @@ describe("BrowserPanel 打开失败", () => {
     wrapper.unmount();
   });
 });
+
+it("浏览器设置读取最新值，保存失败保留草稿并能重试，关闭后焦点回到设置入口", async () => {
+  const setSettings = vi.fn().mockRejectedValueOnce(new Error("save failed"))
+    .mockResolvedValueOnce({ userAgent: "Custom", zoomPercent: 125 });
+  const { wrapper } = await mountPanel(browserMock({
+    getSettings: async () => ({ userAgent: "Latest", zoomPercent: 125 }), setSettings,
+  }));
+  const trigger = wrapper.get('button[aria-label="浏览器设置"]');
+  await trigger.trigger("click");
+  await flushPromises();
+  const field = wrapper.get("fieldset input");
+  expect((field.element as HTMLInputElement).value).toBe("Latest");
+  expect(document.activeElement).toBe(field.element);
+  await field.setValue("Custom");
+  await field.trigger("keydown", { key: "Enter", isComposing: true });
+  expect(setSettings).not.toHaveBeenCalled();
+  await field.trigger("keydown", { key: "Enter" });
+  await flushPromises();
+  expect(wrapper.get('[role="alert"]').text()).toContain("save failed");
+  expect((field.element as HTMLInputElement).value).toBe("Custom");
+  await field.trigger("keydown", { key: "Enter" });
+  await flushPromises();
+  expect(setSettings).toHaveBeenLastCalledWith({ userAgent: "Custom", zoomPercent: 125 });
+  expect(wrapper.find("fieldset").exists()).toBe(false);
+  expect(document.activeElement).toBe(trigger.element);
+  wrapper.unmount();
+});

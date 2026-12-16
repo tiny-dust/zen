@@ -3,6 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SchedulerDialog from "@/components/sidebar/SchedulerDialog.vue";
+import { useWorkbenchPageStore } from "@/stores/workbench-page";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 import type { VueWrapper } from "@vue/test-utils";
@@ -440,9 +441,11 @@ describe("SchedulerDialog 运行记录与查看运行", () => {
     await wrapper.findAll('button[aria-label="运行记录"]')[0].trigger("click"); // 收起
     await wrapper.findAll('button[aria-label="运行记录"]')[0].trigger("click"); // 再展开（刷新）
     await flushPromises();
+    useWorkbenchPageStore().open("scheduler");
     await wrapper.findAll('button[aria-label="查看运行"]')[0].trigger("click");
     await flushPromises();
 
+    expect(useWorkbenchPageStore().page).toBe("scheduler");
     expect(wrapper.text()).toContain("找不到该次运行的会话");
     expect(wrapper.find('button[aria-label="编辑任务"]').exists()).toBe(true);
     wrapper.unmount();
@@ -505,10 +508,12 @@ describe("SchedulerDialog 运行记录与查看运行", () => {
 
     await wrapper.findAll('button[aria-label="运行记录"]')[0].trigger("click");
     await flushPromises();
+    useWorkbenchPageStore().open("scheduler");
     await wrapper.findAll('button[aria-label="查看运行"]')[0].trigger("click");
     await flushPromises();
 
     expect(sessionOpen).toHaveBeenCalledWith("s-1");
+    expect(useWorkbenchPageStore().page).toBe("chat");
     wrapper.unmount();
   });
 });

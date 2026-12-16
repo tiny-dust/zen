@@ -1082,16 +1082,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col overflow-hidden">
+  <section class="resource-page">
     <!-- 页头：身份 + 立即收集 -->
-    <header class="flex flex-none items-start gap-3 border-b border-[var(--color-line-soft)] px-6 py-4">
-      <FeishuLogo class="mt-0.5 size-[28px] shrink-0" />
-      <div class="min-w-0 flex-1">
-        <h1 class="text-[15px] font-semibold text-[var(--color-txt-strong)]">
-          {{ t("workIntegration.title") }}
-        </h1>
-        <p class="mt-0.5 text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.subtitle") }}</p>
-        <p class="mt-0.5 text-[12px] text-[var(--color-dim)]">{{ identityText }}</p>
+    <header class="resource-heading">
+      <div class="resource-identity">
+        <FeishuLogo class="mt-0.5 size-[28px] shrink-0" />
+        <div class="min-w-0 flex-1">
+          <h1 class="font-semibold text-[var(--color-txt-strong)]">
+            {{ t("workIntegration.title") }}
+          </h1>
+          <p class="resource-subtitle">{{ t("workIntegration.subtitle") }}</p>
+          <p class="mt-0.5 text-[12px] text-[var(--color-dim)]">{{ identityText }}</p>
+        </div>
       </div>
       <div class="flex shrink-0 items-center gap-2">
         <Button variant="outline" size="sm" :disabled="!canCollect" @click="onRunNow">
@@ -1100,13 +1102,14 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <nav class="flex flex-none items-center gap-1 border-b border-[var(--color-line-soft)] px-6 py-2">
+    <nav class="resource-inset flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] py-2">
       <Button
         v-for="key in (['items', 'memory', 'runs', 'settings'] as const)"
         :key="key"
         variant="ghost"
         size="sm"
         :data-tab="key"
+        :aria-pressed="tab === key"
         :class="tab === key ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
         @click="tab = key"
       >
@@ -1117,7 +1120,7 @@ onBeforeUnmount(() => {
     <!-- 任务列表的二级页签：未处理（默认）/ 推进中 / 已完成 + 时间范围 -->
     <nav
       v-if="tab === 'items'"
-      class="flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] px-6 py-1.5"
+      class="flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] resource-inset py-1.5"
     >
       <Button
         v-for="value in WORK_ITEM_TABS"
@@ -1150,18 +1153,18 @@ onBeforeUnmount(() => {
       </Button>
     </nav>
 
-    <p v-if="error" class="flex-none px-6 pt-2 text-[12px] text-[var(--color-del)]">
+    <p role="alert" v-if="error" class="flex-none resource-inset pt-2 text-[12px] text-[var(--color-del)]">
       {{ t(`workIntegration.runs.errors.${error}`, error) }}
     </p>
-    <p v-if="advanceError" class="flex-none px-6 pt-2 text-[12px] text-[var(--color-del)]">
+    <p role="alert" v-if="advanceError" class="flex-none resource-inset pt-2 text-[12px] text-[var(--color-del)]">
       {{ advanceError }}
     </p>
     <!-- 材料缺口不阻断推进，只说明缺了什么（缺文档 / 无权限） -->
-    <p v-if="advanceNotice" data-advance-gaps class="flex-none px-6 pt-2 text-[12px] text-[var(--color-accent-2)]">
+    <p v-if="advanceNotice" data-advance-gaps class="flex-none resource-inset pt-2 text-[12px] text-[var(--color-accent-2)]">
       {{ advanceNotice }}
     </p>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+    <div class="min-h-0 flex-1 resource-scroll overflow-y-auto">
       <!-- 任务 -->
       <div v-if="tab === 'items'" class="flex flex-col gap-2">
         <div v-if="!items.length" class="flex flex-col items-center gap-2 py-10">
@@ -1229,7 +1232,7 @@ onBeforeUnmount(() => {
           <p class="text-[13px] font-medium text-[var(--color-txt-strong)]">
             {{ memoryDraft.id ? t("workIntegration.memory.editTitle") : t("workIntegration.memory.addTitle") }}
           </p>
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] gap-2">
             <label class="flex flex-col gap-1 text-[12px] text-[var(--color-mut)]">
               {{ t("workIntegration.memory.name") }}
               <Input v-model="memoryDraft.projectName" data-memory-field="name" class="h-8" />

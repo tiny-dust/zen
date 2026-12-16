@@ -82,3 +82,24 @@ describe("GitCommitsSection 提交列表", () => {
     expect(wrapper.text()).toContain("目录中没有 Git 仓库");
   });
 });
+
+it("提交可展开查看被截断的完整标识，收起后恢复紧凑布局", async () => {
+  const wrapper = mountSection();
+  const first = wrapper.get("button.commit-row");
+  expect(first.attributes("aria-expanded")).toBe("false");
+  await first.trigger("click");
+  expect(first.attributes("aria-expanded")).toBe("true");
+  expect(first.get(".commit-hash").text()).toBe(LOG[0]!.hash);
+  await first.trigger("click");
+  expect(wrapper.find(".commit-hash").exists()).toBe(false);
+});
+
+it("读取记录失败保留错误和重试入口，避免误报仓库为空", async () => {
+  const wrapper = mountSection([]);
+  useGitStore().logError = "history unavailable";
+  await wrapper.vm.$nextTick();
+  const alert = wrapper.get('[role="alert"]');
+  expect(alert.text()).toContain("history unavailable");
+  expect(alert.get("button").text()).toBe("重试");
+  expect(wrapper.text()).not.toContain("目录中没有 Git 仓库");
+});

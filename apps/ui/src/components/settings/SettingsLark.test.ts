@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setAppLocale } from "@/locales";
 import SettingsLark from "@/components/settings/SettingsLark.vue";
 import { useAgentStore } from "@/stores/agent";
 
@@ -306,6 +307,20 @@ describe("SettingsLark 状态与测试卡片", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("检查失败");
     wrapper.unmount();
+  });
+
+  it("英文界面以返回状态标记成功，不依赖中文提示", async () => {
+    stubZen({ testAskCard: { ok: true } });
+    setAppLocale("en-US");
+    try {
+      const wrapper = await mountWith();
+      await buttonByText(wrapper, "Send test ask card").trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[role="status"]').classes()).toContain("text-[var(--color-ok)]");
+      wrapper.unmount();
+    } finally {
+      setAppLocale("zh-CN");
+    }
   });
 
   it("发送测试问询卡片：成功与失败给出对应提示", async () => {

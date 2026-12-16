@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Response } from "@/components/ai-elements/response";
+import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { useAgentStore } from "@/stores/agent";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -146,16 +147,17 @@ watch(
     <template v-else>
       <div class="inspector-toolbar">
         <Sparkles class="size-3.5 flex-none text-[var(--color-accent)]" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--color-txt-strong)]">
+        <span :title="skillPreview.name" class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--color-txt-strong)]">
           {{ skillPreview.name }}
         </span>
       </div>
       <p
         v-if="filesError"
-        class="m-0 px-1 text-[11px] text-[var(--color-err)]"
+        class="m-0 overflow-auto px-1 text-xs text-[var(--color-err)] [overflow-wrap:anywhere]"
         role="alert"
       >
         {{ filesError }}
+        <Button variant="outline" size="xs" @click="loadSkill(skillPreview.dir)">{{ t("common.retry") }}</Button>
       </p>
 
       <div
@@ -175,6 +177,7 @@ watch(
               : 'border-[var(--color-line)] bg-[var(--color-chip-bg)] text-[var(--color-mut)] hover:text-[var(--color-txt)]'
           "
           :title="`${file.path} · ${formatSize(file.size)}`"
+          :aria-pressed="file.path === activePath"
           @click="loadFile(skillPreview.dir, file.path)"
         >
           <template #icon><FileText aria-hidden="true" /></template>
@@ -190,10 +193,11 @@ watch(
         </div>
         <p
           v-else-if="contentError"
-          class="m-0 py-3 text-[12px] text-[var(--color-err)]"
+          class="m-0 py-3 text-xs text-[var(--color-err)] [overflow-wrap:anywhere]"
           role="alert"
         >
           {{ contentError }}
+          <Button variant="outline" size="xs" @click="loadFile(skillPreview.dir, activePath)">{{ t("common.retry") }}</Button>
         </p>
         <template v-else-if="content">
           <Response :content="markdown" class="text-[13px] [overflow-wrap:anywhere]" />

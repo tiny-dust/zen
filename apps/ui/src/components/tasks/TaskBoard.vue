@@ -36,7 +36,7 @@ const columns = computed(() => {
 </script>
 
 <template>
-  <div class="grid gap-3 lg:grid-cols-2 2xl:grid-cols-4" data-testid="task-board">
+  <div class="grid gap-3 @min-[548px]/results:grid-cols-2 @min-[1080px]/results:grid-cols-4" data-testid="task-board">
     <section
       v-for="column in columns"
       :key="column.stage"

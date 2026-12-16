@@ -25,11 +25,16 @@ const expandedFiles = ref<Set<string>>(new Set());
 const fileDiffs = ref<Map<string, string>>(new Map());
 const loadingDiffs = ref<Set<string>>(new Set());
 
-watch(() => gitStore.cwd(), () => {
+const failedDiffs = ref(new Set<string>());
+let generation = 0;
+watch(() => gitStore.contextKey, () => {
+  generation++;
+  discardTarget.value = null;
+  failedDiffs.value.clear();
   expandedFiles.value.clear();
   fileDiffs.value.clear();
   loadingDiffs.value.clear();
-});
+}, { flush: "sync" });
 
 function splitPath(fullPath: string) {
   const parts = fullPath.split("/");
@@ -44,43 +49,25 @@ function statusChar(c: GitFileChange): string {
   return c.y !== " " ? c.y : "M";
 }
 
-async function loadDiff(path: string, isStaged: boolean) {
-  const root = gitStore.cwd();
-  if (!root || !window.vela?.git?.diff) return;
-  const key = `${isStaged ? "s:" : "u:"}${path}`;
-  if (fileDiffs.value.has(key)) return;
+async function toggleFileDiff(path: string, side?: "staged" | "unstaged") {
+  const key = `${side === "staged" ? "s:" : "u:"}${path}`;
+  if (expandedFiles.value.delete(key)) {
+    fileDiffs.value.delete(key);
+    return;
+  }
+  expandedFiles.value.add(key);
+  if (loadingDiffs.value.has(key)) return;
+  const request = generation;
+  failedDiffs.value.delete(key);
   loadingDiffs.value.add(key);
   try {
-    const change = gitStore.files.find((item) => item.path === path);
-    if (change?.untracked && !isStaged) {
-      const content = await window.vela.workspace.readFile(root, path);
-      fileDiffs.value.set(
-        key,
-        content?.content
-          ? `diff --git a/${path} b/${path}\nnew file mode\n@@ -0,0 +1 @@\n+${content.content}`
-          : "",
-      );
-    } else {
-      const raw = await window.vela.git.diff(root, path, isStaged);
-      fileDiffs.value.set(key, raw ?? "");
-    }
-  } catch {
-    fileDiffs.value.set(key, "");
+    const result = await gitStore.openFileTab(path, side);
+    if (request !== generation || !expandedFiles.value.has(key)) return;
+    if (result === undefined) failedDiffs.value.add(key);
+    else fileDiffs.value.set(key, result);
   } finally {
-    loadingDiffs.value.delete(key);
+    if (request === generation) loadingDiffs.value.delete(key);
   }
-}
-
-function toggleFileDiff(path: string, side?: "staged" | "unstaged") {
-  const key = `${side === "staged" ? "s:" : "u:"}${path}`;
-  if (expandedFiles.value.has(key)) {
-    expandedFiles.value.delete(key);
-  } else {
-    expandedFiles.value.add(key);
-    void loadDiff(path, side === "staged");
-  }
-  // 保持与 store 选中的同步
-  gitStore.openFileTab(path, side);
 }
 
 async function confirmDiscard() {
@@ -92,6 +79,7 @@ async function confirmDiscard() {
 
 <template>
   <div class="changes-list">
+    <p v-if="gitStore.repositoryError" role="alert" class="break-all text-xs text-[var(--color-err)]">{{ gitStore.repositoryError }}</p>
     <!-- 冲突文件 -->
     <div v-if="conflicts.length" class="change-group">
       <header class="change-group-head">
@@ -114,7 +102,7 @@ async function confirmDiscard() {
             />
             <span class="status-char status-D">U</span>
             <div class="file-path-wrap">
-              <button type="button" class="file-name mono text-left">{{ splitPath(f.path).name }}</button>
+              <button type="button" class="file-name mono text-left" :title="f.path" :aria-expanded="expandedFiles.has(`u:${f.path}`)">{{ splitPath(f.path).name }}</button>
               <span v-if="splitPath(f.path).dir" class="file-dir mono">{{ splitPath(f.path).dir }}</span>
             </div>
           </div>
@@ -132,6 +120,7 @@ async function confirmDiscard() {
         </div>
         <div v-if="expandedFiles.has(`u:${f.path}`)" class="inline-diff-pane">
           <div v-if="loadingDiffs.has(`u:${f.path}`)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
+          <div v-else-if="failedDiffs.has(`u:${f.path}`)" role="alert" class="diff-hint">{{ gp("historyDiffFailed") }}</div>
           <DiffView
             v-else-if="fileDiffs.get(`u:${f.path}`)"
             :diff="fileDiffs.get(`u:${f.path}`)!"
@@ -164,7 +153,7 @@ async function confirmDiscard() {
             />
             <span class="status-char" :class="`status-${statusChar(f)}`">{{ statusChar(f) }}</span>
             <div class="file-path-wrap">
-              <button type="button" class="file-name mono text-left">{{ splitPath(f.path).name }}</button>
+              <button type="button" class="file-name mono text-left" :title="f.path" :aria-expanded="expandedFiles.has(`s:${f.path}`)">{{ splitPath(f.path).name }}</button>
               <span v-if="splitPath(f.path).dir" class="file-dir mono">{{ splitPath(f.path).dir }}</span>
             </div>
           </div>
@@ -186,6 +175,7 @@ async function confirmDiscard() {
         </div>
         <div v-if="expandedFiles.has(`s:${f.path}`)" class="inline-diff-pane">
           <div v-if="loadingDiffs.has(`s:${f.path}`)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
+          <div v-else-if="failedDiffs.has(`s:${f.path}`)" role="alert" class="diff-hint">{{ gp("historyDiffFailed") }}</div>
           <DiffView
             v-else-if="fileDiffs.get(`s:${f.path}`)"
             :diff="fileDiffs.get(`s:${f.path}`)!"
@@ -219,7 +209,7 @@ async function confirmDiscard() {
             />
             <span class="status-char" :class="`status-${statusChar(f)}`">{{ statusChar(f) }}</span>
             <div class="file-path-wrap">
-              <button type="button" class="file-name mono text-left">{{ splitPath(f.path).name }}</button>
+              <button type="button" class="file-name mono text-left" :title="f.path" :aria-expanded="expandedFiles.has(`u:${f.path}`)">{{ splitPath(f.path).name }}</button>
               <span v-if="splitPath(f.path).dir" class="file-dir mono">{{ splitPath(f.path).dir }}</span>
             </div>
           </div>
@@ -250,6 +240,7 @@ async function confirmDiscard() {
         </div>
         <div v-if="expandedFiles.has(`u:${f.path}`)" class="inline-diff-pane">
           <div v-if="loadingDiffs.has(`u:${f.path}`)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
+          <div v-else-if="failedDiffs.has(`u:${f.path}`)" role="alert" class="diff-hint">{{ gp("historyDiffFailed") }}</div>
           <DiffView
             v-else-if="fileDiffs.get(`u:${f.path}`)"
             :diff="fileDiffs.get(`u:${f.path}`)!"
@@ -260,8 +251,8 @@ async function confirmDiscard() {
       </div>
     </div>
 
-    <p v-if="!conflicts.length && !staged.length && !unstaged.length" class="empty-hint">
-      {{ t('panels.noChanges') }}
+    <p v-if="!gitStore.repositoryError && !conflicts.length && !staged.length && !unstaged.length" role="status" class="empty-hint">
+      {{ gitStore.loading ? t('panels.loading') : t('panels.noChanges') }}
     </p>
 
     <ConfirmDialog
@@ -300,7 +291,7 @@ async function confirmDiscard() {
   padding: 0 4px 4px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
@@ -308,7 +299,7 @@ async function confirmDiscard() {
 .group-action-link {
   font-size: 11px;
   font-weight: 500;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   text-transform: none;
   letter-spacing: 0;
   background: none;
@@ -316,7 +307,7 @@ async function confirmDiscard() {
   cursor: pointer;
 }
 .group-action-link:hover {
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
 }
 
 .file-item-wrap {
@@ -330,12 +321,12 @@ async function confirmDiscard() {
   justify-content: space-between;
   gap: 8px;
   padding: 5px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   transition: background 0.1s ease;
   cursor: pointer;
 }
 .file-row:hover {
-  background: var(--bg-hover, #212630);
+  background: var(--color-menu-hover);
 }
 
 .file-left {
@@ -349,7 +340,7 @@ async function confirmDiscard() {
   width: 16px;
   height: 16px;
   border-radius: 4px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   font-family: var(--font-mono);
   display: inline-flex;
@@ -357,10 +348,10 @@ async function confirmDiscard() {
   justify-content: center;
   flex-shrink: 0;
 }
-.status-M { background: var(--amber-soft, rgba(240, 180, 41, 0.14)); color: var(--amber, #f0b429); }
-.status-A { background: var(--green-soft, rgba(88, 214, 141, 0.14)); color: var(--green, #58d68d); }
-.status-D { background: var(--red-soft, rgba(248, 113, 113, 0.14)); color: var(--red, #f87171); }
-.status-\? { background: rgba(154, 163, 178, 0.14); color: var(--text-secondary, #9aa3b2); }
+.status-M { background: color-mix(in srgb, var(--agent-approval) 14%, transparent); color: var(--agent-approval); }
+.status-A { background: color-mix(in srgb, var(--color-ok) 14%, transparent); color: var(--color-ok); }
+.status-D { background: color-mix(in srgb, var(--color-err) 14%, transparent); color: var(--color-err); }
+.status-\? { background: var(--color-menu-active); color: var(--color-mut); }
 
 .file-path-wrap {
   display: flex;
@@ -370,7 +361,7 @@ async function confirmDiscard() {
 .file-name {
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -380,8 +371,8 @@ async function confirmDiscard() {
   cursor: pointer;
 }
 .file-dir {
-  font-size: 10.5px;
-  color: var(--text-muted, #687283);
+  font-size: 11px;
+  color: var(--color-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -401,17 +392,17 @@ async function confirmDiscard() {
   align-items: center;
   gap: 4px;
 }
-.diff-add { color: var(--green, #58d68d); }
-.diff-del { color: var(--red, #f87171); }
+.diff-add { color: var(--color-ok); }
+.diff-del { color: var(--color-err); }
 
 .stage-btn {
-  width: 20px;
-  height: 20px;
+  width: var(--control-h-xs);
+  height: var(--control-h-xs);
   border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   opacity: 0.7;
   background: none;
   border: none;
@@ -419,23 +410,23 @@ async function confirmDiscard() {
 }
 .file-row:hover .stage-btn {
   opacity: 1;
-  background: var(--bg-active, #252b38);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-active);
+  color: var(--color-txt);
 }
 
 .inline-diff-pane {
   margin: 4px 0 8px 18px;
   padding: 6px;
-  border-radius: 6px;
-  background: var(--bg-input, #101318);
-  border: 1px solid var(--border-hair, #242934);
+  border-radius: var(--radius-sm);
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-line);
   max-height: 380px;
   overflow: auto;
 }
 
 .diff-hint {
-  font-size: 11.5px;
-  color: var(--text-muted, #687283);
+  font-size: 12px;
+  color: var(--color-dim);
   padding: 8px;
   text-align: center;
 }
@@ -443,7 +434,13 @@ async function confirmDiscard() {
 .empty-hint {
   padding: 16px 8px;
   font-size: 12px;
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
   text-align: center;
+}
+@container inspector (max-width: 340px) {
+  .change-group-head { flex-wrap: wrap; gap: 4px; }
+  .file-row { padding-inline: 2px; gap: 4px; }
+  .file-right { flex-wrap: wrap; justify-content: end; max-width: 42%; gap: 2px; }
+  .diff-stat { flex-wrap: wrap; justify-content: end; }
 }
 </style>

@@ -499,7 +499,7 @@ function resetLark() {
 
         <!-- 登录方式选择（飞书优先 / GitHub） -->
         <div v-else-if="loginChoiceOpen" class="flex w-full flex-col gap-2">
-          <div class="grid w-full grid-cols-2 gap-2">
+          <div class="grid w-full gap-2 @[480px]/settings:grid-cols-2">
             <Button
               variant="outline"
               class="h-auto w-full flex-col items-start gap-1.5 whitespace-normal rounded-lg border-[var(--color-line-soft)] bg-[var(--color-np-btn-bg)] p-3 text-left font-normal transition-colors duration-[var(--motion-fast)] hover:border-[var(--color-line)] hover:bg-[var(--color-np-btn-bg)] dark:hover:bg-[var(--color-np-btn-bg)]"

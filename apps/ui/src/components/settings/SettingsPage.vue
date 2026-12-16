@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconRobot as Bot, IconBoxMultiple as Boxes, IconCat as Cat, IconChartBar as ChartColumnIncreasing, IconKeyboard as Keyboard, IconMessage as MessageSquare, IconDevices as MonitorSmartphone, IconPalette as Palette, IconSearch as Search, IconAdjustments as Settings2, IconShieldCheck as ShieldCheck, IconSparkles as Sparkles, IconUserCircle as UserRound, IconUserCog as UserCog, IconX as X } from "@tabler/icons-vue";
+import { IconChevronDown, IconRobot as Bot, IconBoxMultiple as Boxes, IconCat as Cat, IconChartBar as ChartColumnIncreasing, IconKeyboard as Keyboard, IconMessage as MessageSquare, IconDevices as MonitorSmartphone, IconPalette as Palette, IconSearch as Search, IconAdjustments as Settings2, IconShieldCheck as ShieldCheck, IconSparkles as Sparkles, IconUserCircle as UserRound, IconUserCog as UserCog, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -21,6 +21,9 @@ import SettingsShortcuts from "@/components/settings/SettingsShortcuts.vue";
 import SettingsUsage from "@/components/settings/SettingsUsage.vue";
 import { searchSettings } from "@/components/settings/settings-search";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { useLayoutStore } from "@/stores/layout";
@@ -34,6 +37,9 @@ const settingsStore = useSettingsStore();
 const { activeTab } = storeToRefs(settingsStore);
 
 const search = ref("");
+const searchInput = ref<InstanceType<typeof Input>>();
+const resultsList = ref<HTMLElement>();
+const heading = ref<HTMLElement>();
 /** 面板滚动容器：搜索命中后把小节滚进可视区 */
 const paneScroll = ref<HTMLElement | null>(null);
 
@@ -76,24 +82,35 @@ const searchResults = computed(() =>
 const searching = computed(() => search.value.trim().length > 0);
 
 function tabLabel(tab: SettingsTab): string {
-  const map: Record<SettingsTab, string> = {
-    general: t("settings.nav.general"),
-    appearance: t("settings.nav.appearance"),
-    shortcuts: t("settings.nav.shortcuts"),
-    agent: t("settings.nav.agent"),
-    experts: t("settings.nav.experts"),
-    permissions: t("settings.nav.permissions"),
-    lark: t("settings.nav.lark"),
-    remote: t("settings.nav.remote"),
-    prompts: t("settings.nav.prompts"),
-    profile: t("settings.nav.profile"),
-    models: t("settings.nav.models"),
-    usage: t("settings.nav.usage"),
-    pet: t("settings.nav.pet"),
-    skills: t("settings.nav.general"),
-    mcp: t("settings.nav.general"),
-  };
-  return map[tab];
+  return t("settings.nav." + (tab === "skills" || tab === "mcp" ? "general" : tab));
+}
+
+function clearSearch() {
+  search.value = "";
+  searchInput.value?.focus();
+}
+
+function onSearchKey(event: KeyboardEvent) {
+  if (event.isComposing || !search.value) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    clearSearch();
+    return;
+  }
+  const matches = resultsList.value?.querySelectorAll<HTMLButtonElement>("button");
+  if (!matches?.length) return;
+  const current = Array.from(matches).findIndex(button => button === event.target);
+  if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+    event.preventDefault();
+    void jumpToResult(searchResults.value[0]!);
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = current < 0 && event.key === "ArrowUp"
+      ? matches.length - 1 : current + (event.key === "ArrowDown" ? 1 : -1);
+    if (next < 0 || next >= matches.length) searchInput.value?.focus();
+    else matches[next]?.focus();
+  }
 }
 
 const paneTitle = computed(() => tabLabel(activeTab.value));
@@ -142,20 +159,20 @@ function selectTab(next: SettingsTab) {
 async function jumpToResult(entry: { tab: SettingsTab; sectionId?: string }) {
   selectTab(entry.tab);
   search.value = "";
-  const sectionId = entry.sectionId;
-  if (!sectionId) return;
   await nextTick();
-  // 等面板内容挂载完成再定位；找不到锚点静默降级为只切 tab
-  requestAnimationFrame(() => {
-    if (entry.tab !== activeTab.value) return;
-    const el = document.getElementById(sectionId);
-    if (!el || !paneScroll.value?.contains(el)) {
-      return;
-    }
-    el.scrollIntoView({ behavior: userScrollBehavior(), block: "start" });
-    el.classList.add("settings-hit");
-    window.setTimeout(() => el.classList.remove("settings-hit"), 1600);
-  });
+  if (entry.tab !== activeTab.value || !paneScroll.value) return;
+  const section = entry.sectionId ? paneScroll.value.querySelector<HTMLElement>(`#${entry.sectionId}`) : null;
+  // 搜索结果按钮已被卸载，把键盘起点放在目标小节，Tab 可直接进入首个设置项。
+  if (!section) {
+    paneScroll.value.scrollTo({ top: 0, behavior: userScrollBehavior() });
+    heading.value?.focus({ preventScroll: true });
+    return;
+  }
+  section.tabIndex = -1;
+  section.focus({ preventScroll: true });
+  section.scrollIntoView({ behavior: userScrollBehavior(), block: "start" });
+  section.classList.add("settings-hit");
+  window.setTimeout(() => section.classList.remove("settings-hit"), 1600);
 }
 
 /** 离开设置页：清搜索词与 #settings 深链接，下次进入是干净状态 */
@@ -179,6 +196,7 @@ onUnmounted(() => {
       <aside
         v-if="!leftCollapsed"
         data-layout-panel="settings-nav"
+        @keydown="onSearchKey"
         :aria-label="t('settings.nav.title')"
         class="flex min-h-0 flex-col gap-2.5 overflow-hidden border-r border-[var(--color-line)] bg-[var(--color-settings-nav)] p-3.5"
       >
@@ -186,19 +204,26 @@ onUnmounted(() => {
         <div class="relative">
           <Search class="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--color-mut)]" aria-hidden="true" />
           <Input
+            ref="searchInput"
             v-model="search"
-            class="h-8 w-full flex-none pl-7 bg-[var(--color-np-btn-bg)] text-[13px]"
+            type="text"
+            autocomplete="off"
+            class="h-8 w-full flex-none pl-7 pr-7 bg-[var(--color-np-btn-bg)] text-[13px]"
             :aria-label="t('settings.nav.searchPlaceholder')"
             :placeholder="t('settings.nav.searchPlaceholder')"
-            @keydown.esc="search = ''"
-            @keydown.enter="!$event.isComposing && searchResults[0] && jumpToResult(searchResults[0])"
           />
+          <Button
+            v-if="search" variant="ghost" size="icon-xs"
+            class="absolute right-1 top-1/2 -translate-y-1/2 text-[var(--color-mut)]"
+            :aria-label="t('settings.nav.clearSearch')" :title="t('settings.nav.clearSearch')"
+            @click="clearSearch"
+          ><X /></Button>
         </div>
 
         <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           <!-- 搜索中：设置项命中列表（点击直达对应小节） -->
-          <div v-if="searching" class="flex flex-col gap-0.5 py-0.5 pb-3">
-            <div class="flex items-center gap-1.5 px-2.5 pb-1.5 text-[11px] text-[var(--color-dim)]">
+          <div v-if="searching" ref="resultsList" class="flex flex-col gap-0.5 py-0.5 pb-3">
+            <div role="status" class="flex items-center gap-1.5 px-2.5 pb-1.5 text-[12px] text-[var(--color-dim)]">
               <Search class="size-3" aria-hidden="true" />
               {{ t("settings.nav.searchResults", { count: searchResults.length }) }}
             </div>
@@ -206,12 +231,13 @@ onUnmounted(() => {
               v-for="entry in searchResults"
               :key="`${entry.tab}-${entry.sectionId ?? 'page'}`"
               variant="ghost"
-              class="flex min-h-9 w-full flex-row items-start justify-start gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left font-normal hover:bg-[var(--color-menu-hover)]"
+              :title="entry.title"
+              class="flex h-auto min-h-9 w-full flex-row items-start justify-start gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left font-normal hover:bg-[var(--color-menu-hover)]"
               @click="jumpToResult(entry)"
             >
               <span class="flex min-w-0 flex-1 flex-col items-start">
-                <span class="w-full truncate text-[12px] text-[var(--color-txt-strong)]">{{ entry.title }}</span>
-                <span class="w-full truncate text-[11px] text-[var(--color-mut)]">
+                <span class="w-full whitespace-normal text-[length:var(--font-size-sm)] leading-snug text-[var(--color-txt-strong)] [overflow-wrap:anywhere]">{{ entry.title }}</span>
+                <span v-if="entry.title !== tabLabel(entry.tab)" class="w-full truncate text-[12px] text-[var(--color-mut)]">
                   {{ tabLabel(entry.tab) }}
                 </span>
               </span>
@@ -227,7 +253,7 @@ onUnmounted(() => {
           <!-- 平时：分组导航 -->
           <div v-else class="flex flex-col gap-3.5 py-0.5 pb-3">
             <div v-for="group in navGroups" :key="group.title">
-              <div class="px-2.5 pb-1.5 text-[11px] text-[var(--color-dim)]">
+              <div class="px-2.5 pb-1.5 text-[12px] font-medium text-[var(--color-mut)]">
                 {{ group.title }}
               </div>
               <Button
@@ -253,15 +279,33 @@ onUnmounted(() => {
 
       <div
         data-layout-panel="settings-content"
-        ref="paneScroll"
-        class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-settings-content)]"
+        class="@container/settings-body flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-settings-content)]"
       >
-        <header class="mx-auto flex w-full max-w-[960px] flex-none items-start justify-between gap-3 px-6 py-5">
+        <header class="mx-auto flex w-full max-w-[960px] flex-none items-start justify-between gap-3 px-4 py-4 @[540px]/settings-body:px-6 @[540px]/settings-body:py-5">
           <div class="min-w-0">
-            <h2 class="m-0 text-[length:var(--font-size-xl)] font-semibold text-[var(--color-txt-strong)]">
-              {{ paneTitle }}
+            <h2 ref="heading" tabindex="-1"
+              class="m-0 text-[length:var(--font-size-2xl)] leading-[1.4] font-semibold text-[var(--color-txt-strong)]">
+              <DropdownMenu v-if="leftCollapsed">
+                <DropdownMenuTrigger as-child>
+                  <Button variant="ghost" class="h-auto max-w-full gap-2 px-0 py-0 text-[length:inherit] font-semibold">
+                    <span class="truncate">{{ paneTitle }}</span><IconChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" class="min-w-48">
+                  <template v-for="group in navGroups" :key="group.title">
+                    <DropdownMenuLabel>{{ group.title }}</DropdownMenuLabel>
+                    <DropdownMenuItem v-for="item in group.items" :key="item.id"
+                      :aria-current="activeTab === item.id ? 'page' : undefined"
+                      :class="{ 'bg-[var(--color-menu-active)]': activeTab === item.id }"
+                      @select="selectTab(item.id)">
+                      <component :is="item.icon" aria-hidden="true" />{{ item.label }}
+                    </DropdownMenuItem>
+                  </template>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <template v-else>{{ paneTitle }}</template>
             </h2>
-            <p class="mt-0.5 mb-0 text-[12px] text-[var(--color-mut)]">{{ paneDesc }}</p>
+            <p class="mt-1 mb-0 text-[length:var(--font-size-sm)] leading-relaxed text-[var(--color-mut)]">{{ paneDesc }}</p>
           </div>
           <Button
             variant="ghost"
@@ -276,8 +320,8 @@ onUnmounted(() => {
 
         <Separator />
 
-        <div :key="activeTab" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-          <div class="@container/settings mx-auto flex w-full max-w-[960px] flex-col gap-4 px-6 pb-10 pt-5">
+        <div ref="paneScroll" :key="activeTab" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+          <div class="@container/settings mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pb-10 pt-4 [overflow-wrap:anywhere] @[540px]/settings-body:px-6 @[540px]/settings-body:pt-5">
             <SettingsGeneral v-if="activeTab === 'general'" />
             <SettingsAppearance v-else-if="activeTab === 'appearance'" />
             <SettingsShortcuts v-else-if="activeTab === 'shortcuts'" />

@@ -69,19 +69,19 @@ function toggleScope() {
   <div class="graph-pane">
     <div class="pane-toolbar">
       <div class="pane-title-tabs">
-        <button type="button" class="pane-tab active">
+        <h3 class="pane-tab active">
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="8" r="1.5"/>
             <path d="M4.5 5.5v5M10.2 7.2 5.8 4.8"/>
           </svg>
           <span>{{ t('panels.graphTab') }}</span>
-        </button>
+        </h3>
         <span class="count-pill tabular">{{ gitStore.branches.local.length }} {{ t('panels.branchesSection') }}</span>
       </div>
 
       <div class="graph-controls">
         <div class="search-box">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#687283" stroke-width="1.5" stroke-linecap="round">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--color-dim)" stroke-width="1.5" stroke-linecap="round">
             <circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>
           </svg>
           <input
@@ -91,8 +91,8 @@ function toggleScope() {
             :aria-label="t('panels.searchCommits')"
           />
         </div>
-        <button type="button" class="mini-select" @click="toggleScope">
-          <span>{{ graphScope === 'all' ? '全部分支' : (gitStore.branch || '当前分支') }}</span>
+        <button type="button" class="mini-select" :aria-pressed="graphScope !== 'all'" :title="graphScope === 'all' ? gp('currentBranch') : t('panels.allBranches')" @click="toggleScope">
+          <span class="truncate">{{ graphScope === 'all' ? t('panels.allBranches') : (gitStore.branch || gp('currentBranch')) }}</span>
           <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
             <path d="m4 6 4 4 4-4"/>
           </svg>
@@ -101,7 +101,11 @@ function toggleScope() {
     </div>
 
     <div class="graph-list">
-      <p v-if="gitStore.logLoading && !graphRows.length" class="empty-hint">
+      <div v-if="gitStore.logError" class="empty-hint" role="alert">
+        <p class="break-all text-[var(--color-err)]">{{ gitStore.logError }}</p>
+        <button type="button" class="action-btn mt-1" :disabled="gitStore.logLoading" @click="gitStore.refreshLog()">{{ t('panels.retry') }}</button>
+      </div>
+      <p v-else-if="gitStore.logLoading && !graphRows.length" class="empty-hint">
         {{ t('panels.loading') }}
       </p>
       <p v-else-if="!graphRows.length" class="empty-hint">
@@ -114,8 +118,11 @@ function toggleScope() {
         }}
       </p>
 
-      <div
+      <button
         v-for="row in graphRows"
+        type="button"
+        :aria-expanded="selectedSha === row.entry.hash"
+        :title="row.entry.subject"
         :key="row.entry.hash"
         class="commit-row"
         :class="{
@@ -138,7 +145,7 @@ function toggleScope() {
               :cx="14"
               cy="19"
               :r="isBranchTip(row) ? 4.5 : 3.5"
-              :fill="isMerge(row) ? '#13161b' : laneColor(row.lane)"
+              :fill="isMerge(row) ? 'var(--color-panel)' : laneColor(row.lane)"
               :stroke="laneColor(row.lane)"
               stroke-width="1.5"
             />
@@ -163,7 +170,8 @@ function toggleScope() {
           <span class="commit-author">{{ row.entry.author }}</span>
           <span class="commit-time tabular mono">{{ fmtShortTime(row.entry.time) }}</span>
         </div>
-      </div>
+        <span v-if="selectedSha === row.entry.hash" class="commit-hash">{{ row.entry.hash }}</span>
+      </button>
 
       <div v-if="gitStore.hasMoreLog" class="p-2">
         <button
@@ -185,13 +193,14 @@ function toggleScope() {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--border-hair, #242934);
+  border-right: 1px solid var(--color-line);
   font-family: var(--font-sans);
 }
 
 .pane-toolbar {
+  flex-wrap: wrap;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border-hair, #242934);
+  border-bottom: 1px solid var(--color-line);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -206,12 +215,12 @@ function toggleScope() {
 }
 
 .pane-tab {
-  height: 26px;
+  height: var(--control-h-sm);
   padding: 0 9px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -219,8 +228,8 @@ function toggleScope() {
   border: none;
 }
 .pane-tab.active {
-  background: var(--bg-active, #252b38);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-active);
+  color: var(--color-txt);
 }
 
 .count-pill {
@@ -228,55 +237,62 @@ function toggleScope() {
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 99px;
-  background: var(--bg-hover, #212630);
-  color: var(--text-secondary, #9aa3b2);
+  background: var(--color-menu-hover);
+  color: var(--color-mut);
 }
 
 .graph-controls {
+  min-width: 0;
+  flex: 1 1 240px;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
 .search-box {
+  min-width: 0;
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 26px;
+  height: var(--control-h-sm);
   width: 176px;
   padding: 0 8px;
-  background: var(--bg-input, #101318);
-  border: 1px solid var(--border-hair, #242934);
-  border-radius: 6px;
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
 }
+.search-box:focus-within { border-color: var(--ring); }
 .search-box input {
+  min-width: 0;
   width: 100%;
-  font-size: 11.5px;
-  color: var(--text-primary, #eceff4);
+  font-size: 12px;
+  color: var(--color-txt);
   background: transparent;
   border: none;
   outline: none;
 }
 .search-box input::placeholder {
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
 }
 
 .mini-select {
-  height: 26px;
+  max-width: 48%;
+  height: var(--control-h-sm);
   padding: 0 8px;
-  border-radius: 5px;
-  background: var(--bg-input, #101318);
-  border: 1px solid var(--border-hair, #242934);
-  font-size: 11.5px;
-  color: var(--text-secondary, #9aa3b2);
+  border-radius: var(--radius-sm);
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-line);
+  font-size: 12px;
+  color: var(--color-mut);
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
 }
 .mini-select:hover {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 
 .graph-list {
@@ -288,20 +304,22 @@ function toggleScope() {
 
 .commit-row {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) auto;
+  grid-template-columns: 38px minmax(0, 1fr) minmax(0, 25%);
   align-items: center;
   padding: 0 12px 0 6px;
   height: 38px;
   cursor: pointer;
-  border-left: 2px solid transparent;
+  text-align: left;
+  width: 100%;
   transition: background 0.1s ease;
 }
 .commit-row:hover {
-  background: var(--bg-hover, #212630);
+  background: var(--color-menu-hover);
 }
 .commit-row.selected {
-  background: var(--bg-active, #252b38);
-  border-left-color: var(--accent, #5e6ad2);
+  background: var(--color-menu-active);
+  height: auto;
+  padding-block: 6px;
 }
 
 .graph-svg-cell {
@@ -320,17 +338,19 @@ function toggleScope() {
 }
 
 .commit-msg {
-  font-size: 12.5px;
-  color: var(--text-primary, #eceff4);
+  font-size: 13px;
+  color: var(--color-txt);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .commit-row.merge .commit-msg {
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
 }
 
 .commit-refs {
+  max-width: 42%;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -338,21 +358,22 @@ function toggleScope() {
 }
 
 .ref-pill {
-  font-size: 10.5px;
+  white-space: nowrap;
+  font-size: 11px;
   font-family: var(--font-mono);
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-strong, #323947);
-  color: var(--text-secondary, #9aa3b2);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  background: var(--color-raise);
+  border: 1px solid var(--color-line-strong);
+  color: var(--color-mut);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ref-pill.head {
-  background: var(--accent-soft, rgba(94, 106, 210, 0.16));
-  border-color: rgba(94, 106, 210, 0.45);
-  color: var(--accent-text, #a5b0ff);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  color: var(--color-accent);
 }
 
 .commit-meta {
@@ -362,33 +383,51 @@ function toggleScope() {
   line-height: 1.25;
   flex-shrink: 0;
 }
+.commit-author, .commit-time { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit-author {
   font-size: 11px;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
 }
 .commit-time {
-  font-size: 10.5px;
-  color: var(--text-muted, #687283);
+  font-size: 11px;
+  color: var(--color-dim);
 }
 
 .empty-hint {
   padding: 16px;
   font-size: 12px;
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
   text-align: center;
 }
 
 .action-btn {
-  height: 28px;
+  height: var(--control-h-sm);
   padding: 0 10px;
-  border-radius: 6px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-hair, #242934);
+  border-radius: var(--radius-sm);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
+}
+.selected .commit-main, .selected .commit-refs { flex-wrap: wrap; }
+.selected .commit-refs, .selected .commit-author, .selected .commit-time, .selected .ref-pill, .selected .commit-msg {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.commit-hash {
+  grid-column: 2 / -1;
+  font: 11px/1.5 var(--font-mono);
+  color: var(--color-mut);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@container inspector (max-width: 360px) {
+  .commit-row { grid-template-columns: 26px minmax(0,1fr) minmax(0,25%); padding-inline: 4px; }
+  .commit-row:not(.selected) .commit-refs { display: none; }
 }
 </style>

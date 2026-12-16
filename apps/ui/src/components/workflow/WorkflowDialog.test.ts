@@ -73,6 +73,27 @@ afterEach(() => {
 });
 
 describe("WorkflowDialog", () => {
+  it("方向键在编辑器和运行记录间切换并同步 Tab 停靠点", async () => {
+    stubZen();
+    const wrapper = mountPanel();
+    const tabs = wrapper.findAll('[role=tab]');
+    await tabs[0]!.trigger("keydown", { key: "ArrowRight" });
+    expect(tabs[1]!.attributes("aria-selected")).toBe("true");
+    expect(tabs[1]!.attributes("tabindex")).toBe("0");
+    expect(wrapper.find("#workflow-name").exists()).toBe(false);
+    await tabs[1]!.trigger("keydown", { key: "Home" });
+    expect(wrapper.find("#workflow-name").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("没有桌面桥接时显示明确提示，不泄露 JS 异常", async () => {
+    vi.stubGlobal("vela", undefined);
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(wrapper.get('[role=alert]').text()).toContain("未提供工作流");
+    wrapper.unmount();
+  });
+
   it("草稿会话不查询运行记录，也不弹 Session not found", async () => {
     vi.useFakeTimers();
     stubZen();

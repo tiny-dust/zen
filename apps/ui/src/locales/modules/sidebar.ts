@@ -36,6 +36,8 @@ export default {
     // 会话搜索（侧栏）
     searchSessions: "搜索会话",
     searchResults: "搜索结果",
+    searching: "正在搜索会话…",
+    searchFailed: "会话搜索失败",
     searchNoResults: "未找到匹配会话",
     // 会话行与分组
     newSession: "新建会话",
@@ -182,7 +184,7 @@ export default {
       descA: "配置本地 stdio 或远程 MCP；工具以 ",
       toolPattern: "mcp__服务__工具",
       descB:
-        " 接入 Agent。配置写入 ~/.zen/mcp.json。远程服务要求 OAuth 时，点服务行的「授权登录」在系统浏览器完成认证。",
+        " 接入 Agent。配置写入 ~/.vela/mcp.json。远程服务要求 OAuth 时，点服务行的「授权登录」在系统浏览器完成认证。",
       editServer: "编辑服务",
       addServer: "添加服务",
       add: "添加",
@@ -271,6 +273,8 @@ export default {
     // Session search (sidebar)
     searchSessions: "Search sessions",
     searchResults: "Search results",
+    searching: "Searching sessions…",
+    searchFailed: "Session search failed",
     searchNoResults: "No matching sessions",
     newSession: "New session",
     running: "Running",
@@ -417,7 +421,7 @@ export default {
       descA: "Set up local stdio or remote MCP servers; tools attach to the agent as ",
       toolPattern: "mcp__server__tool",
       descB:
-        " . Configs are saved to ~/.zen/mcp.json. If a remote server requires OAuth, click \"Sign in\" on its row to authenticate in the system browser.",
+        " . Configs are saved to ~/.vela/mcp.json. If a remote server requires OAuth, click \"Sign in\" on its row to authenticate in the system browser.",
       editServer: "Edit server",
       addServer: "Add server",
       add: "Add",

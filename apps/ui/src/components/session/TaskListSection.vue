@@ -94,37 +94,33 @@ function select(id: string) {
       :open="open"
       :count="tasks.length ? `${doneCount}/${tasks.length}` : undefined"
       @toggle="open = !open"
-    >
-      <template #title-extra>
-        <div
-          v-if="versions.length > 1"
-          class="inline-flex items-center gap-px rounded-[5px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] p-px"
-          role="tablist"
-          :aria-label="t('shell.taskListVersions')"
-        >
-          <Button
-            v-for="item in versions"
-            :key="item.id"
-            variant="ghost"
-            role="tab"
-            :aria-selected="item.id === activeId"
-            :class="
-              cn(
-                'h-auto min-h-0 rounded-[4px] px-1.5 py-px text-[10.5px] font-medium leading-4',
-                item.id === activeId
-                  ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)] hover:bg-[var(--color-menu-active)] hover:text-[var(--color-txt-strong)] dark:hover:bg-[var(--color-menu-active)]'
-                  : 'text-[var(--color-dim)] hover:bg-transparent hover:text-[var(--color-txt)] dark:hover:bg-transparent',
-              )
-            "
-            @click="select(item.id)"
-          >
-            v{{ item.version }}
-          </Button>
-        </div>
-      </template>
-    </SessionSectionHead>
+    />
 
-    <div v-if="open" class="mt-0 flex min-w-0 flex-col gap-1.5">
+    <div v-if="open" class="flex min-w-0 flex-col gap-1.5">
+      <div
+        v-if="versions.length > 1"
+        class="flex flex-wrap items-center gap-px rounded-[5px] border border-[var(--color-line-soft)] bg-[var(--color-sunken)] p-px"
+        role="group"
+        :aria-label="t('shell.taskListVersions')"
+      >
+        <Button
+          v-for="item in versions"
+          :key="item.id"
+          variant="ghost"
+          :aria-pressed="item.id === activeId"
+          :class="
+            cn(
+              'h-6 rounded-[var(--radius-sm)] px-1.5 text-[length:var(--font-size-xs)] font-medium leading-4',
+              item.id === activeId
+                ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)] hover:bg-[var(--color-menu-active)] hover:text-[var(--color-txt-strong)] dark:hover:bg-[var(--color-menu-active)]'
+                : 'text-[var(--color-dim)] hover:bg-transparent hover:text-[var(--color-txt)] dark:hover:bg-transparent',
+            )
+          "
+          @click="select(item.id)"
+        >
+          v{{ item.version }}
+        </Button>
+      </div>
       <div
         v-if="tasks.length"
         class="h-0.5 w-full overflow-hidden rounded-full bg-[var(--color-chip-bg)]"

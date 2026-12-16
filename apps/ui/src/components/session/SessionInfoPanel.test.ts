@@ -1,6 +1,8 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 
+import TaskListSection from "./TaskListSection.vue";
+import { useSessionInfoStore } from "@/stores/session-info";
 import SessionInfoPanel from "./SessionInfoPanel.vue";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
@@ -32,8 +34,24 @@ describe("session environment card", () => {
   it("opens the trace beside the chat and supports the embedded card", async () => {
     const wrapper = render();
     await wrapper.setProps({ embedded: true });
-    await wrapper.get('[data-environment-section="trace"]').trigger("click");
+    await wrapper.get('button[data-environment-section="trace"]').trigger("click");
     expect(useRightPanelStore().activeTab?.kind).toBe("trace");
+    wrapper.unmount();
+  });
+  it("keeps the task list open when switching versions and exposes its real toggle state", async () => {
+    const info = useSessionInfoStore();
+    info.ensureSession("task-session");
+    info.applyTasksUpdated("task-session", 1, [{ id: "a", label: "first", done: true }]);
+    info.applyTasksUpdated("task-session", 2, [{ id: "b", label: "second", done: false }]);
+    const wrapper = mount(TaskListSection);
+    const header = wrapper.get(".sec-head button");
+    await wrapper.get('[role="group"] button').trigger("click");
+    expect(header.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get('[aria-pressed="true"]').text()).toBe("v1");
+    expect(wrapper.get("li").text()).toContain("first");
+    await header.trigger("click");
+    expect(header.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find("li").exists()).toBe(false);
     wrapper.unmount();
   });
   it("pins the footer outside the scroll body", () => {

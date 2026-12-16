@@ -111,33 +111,33 @@ function onCreated(task: Task): void {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col overflow-hidden" data-testid="tasks-page">
-    <header class="flex flex-none flex-wrap items-start gap-3 px-6 py-5">
+  <section class="resource-page" data-testid="tasks-page">
+    <header class="resource-heading">
       <div class="min-w-0 flex-1">
-        <h2 class="m-0 truncate text-[16px] font-semibold text-[var(--color-txt-strong)]">{{ t("tasks.title") }}</h2>
-        <p class="m-0 truncate text-[12px] text-[var(--color-mut)]">{{ t("tasks.subtitle") }}</p>
+        <h2 class="m-0 font-semibold text-[var(--color-txt-strong)]">{{ t("tasks.title") }}</h2>
+        <p class="resource-subtitle">{{ t("tasks.subtitle") }}</p>
       </div>
-      <div class="flex flex-none items-center gap-1.5">
+      <div class="resource-actions flex min-w-0 max-w-full items-center gap-2">
         <Input
           v-model="query"
-          class="h-8 w-[200px] text-[12px]"
+          type="search" class="h-8 min-w-0 flex-1 text-[13px]"
           :placeholder="t('tasks.searchPlaceholder')"
           :aria-label="t('tasks.searchPlaceholder')"
           data-testid="tasks-search"
         />
-        <Button size="sm" class="flex-none" data-testid="tasks-create" @click="formOpen = true">
+        <Button class="flex-none" data-testid="tasks-create" @click="formOpen = true">
           <Plus class="size-3.5" aria-hidden="true" />{{ t("tasks.create") }}
         </Button>
       </div>
     </header>
 
-    <div class="flex flex-none flex-wrap items-center gap-1 px-6 pb-2" role="group" :aria-label="t('tasks.title')">
+    <div class="resource-switch flex flex-none flex-wrap items-center gap-1" role="group" :aria-label="t('tasks.title')">
       <Button
         v-for="item in STAGE_FILTERS"
         :key="item"
         variant="ghost"
         size="xs"
-        class="gap-1 text-[11px]"
+        class="gap-1 text-[12px]"
         :class="stage === item ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
         :aria-pressed="stage === item"
         :data-testid="`tasks-stage-${item}`"
@@ -152,7 +152,7 @@ function onCreated(task: Task): void {
       <Button
         variant="ghost"
         size="xs"
-        class="text-[11px]"
+        class="text-[12px]"
         :class="showArchived ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
         :aria-pressed="showArchived"
         data-testid="tasks-archived-toggle"
@@ -192,14 +192,14 @@ function onCreated(task: Task): void {
 
     <p
       v-if="actionError || error"
-      class="m-0 flex-none px-6 pb-2 text-[11px] text-[var(--color-err)]"
-      data-testid="tasks-error"
+      class="resource-inset m-0 flex-none py-2 text-[12px] text-[var(--color-err)]"
+      role="alert" data-testid="tasks-error"
     >
       {{ t("tasks.error", { error: actionError || error }) }}
     </p>
 
-    <div class="flex min-h-0 flex-1">
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 pb-6">
+    <div class="task-layout flex min-h-0 flex-1">
+      <div class="task-results @container/results resource-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <TaskBoard
           v-if="view === 'board'"
           :tasks="visible"
@@ -225,9 +225,23 @@ function onCreated(task: Task): void {
         />
       </div>
 
-      <TaskDetail v-if="selectedId" @close="store.clearSelection()" />
+      <TaskDetail v-if="selectedId" class="task-inspector" @close="store.clearSelection()" />
     </div>
 
     <TaskForm v-model:open="formOpen" @created="onCreated" />
   </section>
 </template>
+
+
+<style scoped>
+/* 列表和详情共用管理页内容宽度；侧栏展开时以可用空间决定是否分栏。 */
+.task-layout { width: min(100%, 1120px); margin-inline: auto; }
+.task-results { padding-inline: 24px; }
+@container resources (max-width: 760px) {
+  .task-results:has(+ .task-inspector) { display: none; }
+  .task-layout .task-inspector { width: 100%; min-width: 0; border-inline-start: none; }
+}
+@container resources (max-width: 540px) {
+  .task-results { padding-inline: 14px; }
+}
+</style>

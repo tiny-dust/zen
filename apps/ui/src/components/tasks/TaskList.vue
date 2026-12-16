@@ -26,7 +26,7 @@ const emit = defineEmits<{
   <div
     v-if="tasks.length"
     class="grid gap-2"
-    style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr))"
+    style="grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr))"
     data-testid="task-list"
   >
     <TaskCard

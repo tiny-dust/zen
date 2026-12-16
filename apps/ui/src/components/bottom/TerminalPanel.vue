@@ -164,14 +164,15 @@ async function openExternal() {
   <!-- 与上方工作区同属一张卡片：分隔交给分栏手柄与阴影，不重复画边框 -->
   <div class="flex h-full min-h-0 bg-[var(--color-bg)]">
     <!-- 主区：终端分屏，只保留功能画面 -->
-    <div class="relative min-h-0 min-w-0 flex-1 px-1 py-1">
+    <div class="relative flex min-h-0 min-w-0 flex-1 flex-col px-1 py-1">
       <div
         v-if="error"
-        class="mb-1 truncate px-2 font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-err)]"
+        role="alert"
+        class="mb-1 max-h-[35%] overflow-auto px-2 [overflow-wrap:anywhere] font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-err)]"
       >
         {{ error }}
       </div>
-      <div class="min-h-0" :class="error ? 'h-[calc(100%-22px)]' : 'h-full'">
+      <div class="min-h-0 flex-1">
         <div :class="layoutCls" class="h-full">
           <ContextMenu
             v-for="item in visibleSessions"
@@ -299,11 +300,12 @@ async function openExternal() {
             v-if="renamingId !== item.id"
             variant="ghost"
             class="h-auto min-w-0 flex-1 justify-start rounded-none px-0 text-left font-normal text-[12px] md:text-[12px] hover:bg-transparent dark:hover:bg-transparent hover:text-inherit"
-            :title="item.cwd"
+            :aria-pressed="activeId === item.id"
+            :title="terminalStore.displayName(item.id, index) + ' · ' + item.cwd"
             @click="onSelectSession(item.id)"
             @dblclick="beginRename(item.id)"
           >
-            {{ terminalStore.displayName(item.id, index) }}
+            <span class="truncate">{{ terminalStore.displayName(item.id, index) }}</span>
           </Button>
           <Input
             v-else
@@ -312,7 +314,7 @@ async function openExternal() {
             variant="ghost"
             class="min-w-0 flex-1 text-[12px] md:text-[12px] text-[var(--color-txt)]"
             :aria-label="t('shell.renameTerminal')"
-            @keydown.enter="commitRename"
+            @keydown.enter="!$event.isComposing && commitRename()"
             @keydown.esc="cancelRename"
             @blur="commitRename"
           />

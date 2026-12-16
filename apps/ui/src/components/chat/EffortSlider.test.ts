@@ -25,6 +25,18 @@ describe("EffortSlider", () => {
     expect(wrapper.emitted("update:modelValue")).toEqual([["xhigh"]]);
   });
 
+  it("键盘打开后聚焦滑杆，Escape 收起后回到原按钮", async () => {
+    const wrapper = mount(EffortSlider, { attachTo: document.body, props: { modelValue: "high", allowed: ["medium", "high"] } });
+    const trigger = wrapper.get<HTMLButtonElement>("button");
+    trigger.element.focus();
+    await trigger.trigger("click");
+    const slider = wrapper.get("input[type=range]");
+    expect(document.activeElement).toBe(slider.element);
+    await slider.trigger("keydown", { key: "Escape" });
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(trigger.element);
+  });
+
   it("当前档位不可用时保留配置列表原有的默认档位", async () => {
     const wrapper = mount(EffortSlider, { props: { modelValue: "off", allowed: ["xhigh", "low", "high"] } });
     const trigger = wrapper.get('button[aria-label="思考强度"]');

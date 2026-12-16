@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
@@ -68,6 +68,7 @@ function toggle() {
     return;
   }
   open.value = !open.value;
+  if (open.value) void nextTick(() => rootEl.value?.querySelector<HTMLInputElement>("input[type=range]")?.focus());
 }
 
 function onDocClick(event: MouseEvent) {
@@ -77,30 +78,36 @@ function onDocClick(event: MouseEvent) {
   }
 }
 
+function leavePicker(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !rootEl.value?.contains(event.relatedTarget)) open.value = false;
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && open.value) {
+    event.stopPropagation();
     open.value = false;
+    rootEl.value?.querySelector("button")?.focus({ preventScroll: true });
   }
 }
 
 onMounted(() => {
   document.addEventListener("mousedown", onDocClick);
-  document.addEventListener("keydown", onKeydown);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("mousedown", onDocClick);
-  document.removeEventListener("keydown", onKeydown);
 });
 </script>
 
 <template>
-  <div ref="rootEl" class="relative">
+  <div ref="rootEl" class="relative" @keydown="onKeydown" @focusout="leavePicker">
     <Button
       variant="ghost"
       class="h-auto min-h-8 gap-1.5 px-1.5 font-normal text-[12px] md:text-[12px] text-[var(--color-txt-strong)] hover:bg-[var(--color-menu-hover)] dark:hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)] aria-expanded:bg-transparent aria-expanded:text-[var(--color-txt-strong)] disabled:cursor-not-allowed disabled:opacity-55"
       :disabled="steps.length <= 1"
       :aria-expanded="open"
+      aria-haspopup="dialog"
+      :aria-description="label"
       :aria-label="t('chat.effort.title')"
       :title="compact ? label : undefined"
       @click="toggle"

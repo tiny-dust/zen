@@ -410,7 +410,7 @@ async function ocrAttachment(path: string) {
           :key="skill.name"
           size="compact"
           variant="outline"
-          class="max-w-[220px] bg-[var(--color-composer-surface)] text-[var(--color-txt)]"
+          class="max-w-[min(220px,100%)] bg-[var(--color-composer-surface)] text-[var(--color-txt)]"
           :title="skill.description"
         >
           <template #icon><Sparkles class="text-[var(--color-mut)]" aria-hidden="true" /></template>
@@ -422,7 +422,7 @@ async function ocrAttachment(path: string) {
           size="compact"
           variant="outline"
           :interactive="!!el.ref.sourceFiles?.length"
-          class="max-w-[220px] border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] text-[var(--color-txt)]"
+          class="max-w-[min(220px,100%)] border-[color-mix(in_srgb,var(--color-accent)_22%,var(--color-line))] bg-[var(--color-composer-surface)] text-[var(--color-txt)]"
           :title="elementHoverTitle(el.ref)"
           @activate="revealElementSource(el)"
         >
@@ -433,7 +433,7 @@ async function ocrAttachment(path: string) {
       <div class="m-0 whitespace-pre-wrap break-words"><template v-for="(seg, index) in userSegments" :key="index"><template v-if="seg.type === 'file'"><FileTag
             :path="seg.path ?? ''"
             interactive
-            class="mx-0.5 max-w-[240px] bg-[var(--color-chip-bg)] text-[var(--color-link)] hover:underline"
+            class="mx-0.5 max-w-[min(240px,100%)] bg-[var(--color-chip-bg)] text-[var(--color-link)] hover:underline"
             @activate="openFileRef(seg.path ?? '')"
           /></template><Tag v-else-if="seg.type === 'reference'" variant="outline" size="compact"
             :title="seg.reference.target" class="mx-0.5 max-w-full bg-[var(--color-chip-bg)] align-middle">
@@ -455,7 +455,7 @@ async function ocrAttachment(path: string) {
             v-if="ocrSupported"
             variant="ghost"
             size="icon-xs"
-            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100"
+            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
             :disabled="ocrRecognizing"
             :aria-label="t('system-abilities.ocr.recognize')"
             :title="ocrRecognizing ? t('system-abilities.ocr.recognizing') : t('system-abilities.ocr.recognizeTitle')"

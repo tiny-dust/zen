@@ -6,12 +6,13 @@ import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
 import CustomThemeEditor from "@/components/settings/CustomThemeEditor.vue";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SliderRange } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent } from "@/components/ui/card";
 import { useSettingsStore } from "@/stores/settings";
 
-import { ACCENT_COLORS, THEME_PRESET_INFO, THEME_MODES, customThemeSwatch } from "@vela/shared";
+import { ACCENT_COLORS, THEME_PRESET_INFO, customThemeSwatch } from "@vela/shared";
 import type { AppLocale, CustomTheme, ThemeMode } from "@vela/shared";
 
 /** 外观与语言：七套主题预设 + 跟随系统（色卡预览）、强调色、界面语言 */
@@ -179,7 +180,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
           </div>
         </div>
         <div class="flex flex-col gap-2" data-testid="custom-themes">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.general.customThemes") }}</span>
             <div class="ml-auto flex items-center gap-1">
               <Button variant="ghost" size="sm" type="button" :disabled="customBusy" data-testid="custom-theme-import" @click="importPack">
@@ -207,7 +208,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
                 type="button"
                 role="radio"
                 :aria-checked="settings.theme === `custom:${theme.id}`"
-                class="flex flex-col gap-1 text-left"
+                class="flex min-w-0 flex-col gap-1 text-left" :title="nameOf(theme)"
                 @click="settingsStore.setTheme(`custom:${theme.id}`)"
               >
                 <span class="flex h-9 w-full overflow-hidden rounded-[var(--radius-xs)]" aria-hidden="true">
@@ -235,7 +236,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
             </div>
           </div>
 
-          <p v-if="customError" class="m-0 text-[11px] text-[var(--color-err)]" data-testid="custom-theme-error">{{ customError }}</p>
+          <p v-if="customError" role="alert" class="m-0 text-[11px] text-[var(--color-err)]" data-testid="custom-theme-error">{{ customError }}</p>
         </div>
 
         <CustomThemeEditor v-model:open="editorOpen" :theme="editing" />
@@ -264,7 +265,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
             />
           </div>
 
-          <p v-if="imageErrorMessage()" class="m-0 text-[11px] text-[var(--color-err)]" data-testid="image-theme-error">
+          <p v-if="imageErrorMessage()" role="alert" class="m-0 text-[11px] text-[var(--color-err)]" data-testid="image-theme-error">
             {{ imageErrorMessage() }}
           </p>
 
@@ -311,7 +312,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
             <span class="text-right text-[11px] tabular-nums text-[var(--color-dim)]">{{ Math.round(settings.themeImage.dim * 100) }}%</span>
           </div>
         </div>
-        <div class="grid grid-cols-[88px_minmax(0,1fr)] items-start gap-3">
+        <div class="grid items-start gap-2 @[380px]/settings:grid-cols-[104px_minmax(0,1fr)]">
           <span class="pt-2 text-[12px] text-[var(--color-mut)]">{{ t("settings.general.accentColor") }}</span>
           <div class="min-w-0">
             <div class="flex flex-wrap gap-2" :aria-label="t('settings.general.accentColor')" role="group">
@@ -322,7 +323,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
                 size="icon"
                 type="button"
                 class="size-9 rounded-full p-1"
-                :class="settings.accentColor === color ? 'ring-2 ring-[var(--color-accent)] ring-offset-2 ring-offset-[var(--color-settings-card)]' : ''"
+                :class="settings.accentColor === color ? 'ring-1 ring-[var(--color-accent)] ring-offset-1 ring-offset-[var(--color-settings-card)]' : ''"
                 :aria-label="t(`settings.general.accent.${color}`)"
                 :aria-pressed="settings.accentColor === color"
                 :title="t(`settings.general.accent.${color}`)"
@@ -336,13 +337,13 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
             <p class="mt-2 text-[11px] text-[var(--color-mut)]">{{ t("settings.general.accentHint") }}</p>
           </div>
         </div>
-        <div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-3">
-          <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.general.language") }}</span>
+        <div class="grid items-center gap-2 @[380px]/settings:grid-cols-[104px_minmax(0,1fr)]">
+          <label for="settings-language" class="text-[12px] text-[var(--color-mut)]">{{ t("settings.general.language") }}</label>
           <Select
             :model-value="settings.locale"
             @update:model-value="settingsStore.setLocale(String($event) as AppLocale)"
           >
-            <SelectTrigger class="h-8 w-full rounded-[10px] bg-[var(--color-np-btn-bg)] text-[13px]">
+            <SelectTrigger id="settings-language" :aria-label="t('settings.general.language')" class="h-8 w-full min-w-0 rounded-[var(--radius-md)] bg-[var(--color-np-btn-bg)] text-[13px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

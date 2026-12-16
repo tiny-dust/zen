@@ -54,6 +54,8 @@ export const useErrorsStore = defineStore("errors", () => {
   /** id → 本地启发式分析结果 */
   const analysisMap = ref<Record<string, ErrorReportAnalysis>>({});
   const loaded = ref(false);
+  const loadFailed = ref(false);
+  let latestRequest = 0;
   /** 正在分析的记录 id（按钮 loading 态） */
   const analyzing = ref<Record<string, boolean>>({});
 
@@ -61,17 +63,23 @@ export const useErrorsStore = defineStore("errors", () => {
   let unlisten: (() => void) | null = null;
 
   async function refresh() {
+    const request = ++latestRequest;
+    loaded.value = false;
+    loadFailed.value = false;
     const zen = window.vela?.errors;
-    if (!zen) {
-      return;
-    }
     try {
+      if (!zen) {
+        loadFailed.value = true;
+        return;
+      }
       const list = await zen.list();
+      if (request !== latestRequest) return;
       reports.value = [...list].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
     } catch {
-      // IPC 失败保留上次快照
+      if (request === latestRequest) loadFailed.value = true;
+    } finally {
+      if (request === latestRequest) loaded.value = true;
     }
-    loaded.value = true;
   }
 
   /** 面板挂载时调用：订阅变更广播（无载荷，收到重新 list），幂等 */
@@ -146,6 +154,7 @@ export const useErrorsStore = defineStore("errors", () => {
     reports,
     analysisMap,
     loaded,
+    loadFailed,
     analyzing,
     refresh,
     init,

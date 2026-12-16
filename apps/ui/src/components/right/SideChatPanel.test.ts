@@ -96,6 +96,8 @@ describe("SideChatPanel", () => {
 
     const composer = wrapper.get('[data-testid="side-chat-composer"]');
     await composer.setValue("你好");
+    await composer.trigger("keydown", { key: "Enter", isComposing: true });
+    expect(bridge.send).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="side-chat-send"]').trigger("click");
     await flushPromises();
 

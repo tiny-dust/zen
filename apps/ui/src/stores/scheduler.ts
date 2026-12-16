@@ -72,11 +72,13 @@ export const useSchedulerStore = defineStore("scheduler", () => {
 
   async function load(): Promise<void> {
     const zen = window.vela;
-    if (!zen) {
+    if (!zen?.scheduler) {
+      error.value = "Scheduler unavailable";
       return;
     }
-    ensureSubscriptions();
+    error.value = "";
     try {
+      ensureSubscriptions();
       tasks.value = await zen.scheduler.list();
       loaded.value = true;
       error.value = "";

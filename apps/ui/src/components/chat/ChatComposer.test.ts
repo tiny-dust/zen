@@ -928,8 +928,14 @@ describe("桌面引用", () => {
     ]);
     expect(picker.get('[aria-selected="true"]').text()).toBe("应用");
     expect(wrapper.get('[role="option"]').text()).toContain("computer-use");
+    expect(editor.attributes("aria-controls")).toBe(wrapper.get('[role="listbox"]').attributes("id"));
+    expect(editor.attributes("aria-activedescendant")).toBe(wrapper.get('[role="option"]').attributes("id"));
+    await editor.trigger("keydown", { key: "Enter", isComposing: true });
+    expect(useChatStore().input).toBe("@fig");
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
     await editor.trigger("keydown", { key: "Enter" });
     await flushPromises();
+    expect(editor.attributes("aria-activedescendant")).toBeUndefined();
     expect(wrapper.get(".composer-token-reference img").attributes("src")).toContain("data:image/png");
     expect(wrapper.get(".composer-token-reference").attributes("aria-label")).toBe("Figma");
     const token = "[@Figma](computer-use:com.figma.Desktop)";

@@ -306,7 +306,7 @@ function edgeSummary(edge: WorkflowEdge) {
       <!-- 画布：卡片直拖定位；右侧出口拖到目标节点建立连线 -->
       <div
         ref="canvasEl"
-        class="wf-canvas min-h-0 overflow-auto rounded-[var(--radius)] border border-[var(--color-line)] bg-[var(--color-sunken)]"
+        class="wf-canvas min-h-0 min-w-0 overflow-auto rounded-[var(--radius)] border border-[var(--color-line)] bg-[var(--color-sunken)]"
         :aria-label="t('workflow.graph')"
       >
         <div ref="surfaceEl" class="relative" :style="{ width: `${canvasWidth}px`, height: `${canvasHeight}px` }">
@@ -589,6 +589,18 @@ function edgeSummary(edge: WorkflowEdge) {
   max-height: 42%;
 }
 
+/* 小于节点库和单个节点的合计宽度时，先横向选节点，再使用整行画布。 */
+@container (max-width: 460px) {
+  .wf-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(128px, 1fr) minmax(0, auto);
+    gap: 8px;
+  }
+  .wf-layout > aside:first-child { flex-direction: row; align-items: center; overflow-x: auto; }
+  .wf-layout > aside:first-child p { display: none; }
+  .wf-palette { flex: none; }
+  .wf-inspector { grid-column: auto; max-height: 148px; }
+}
 @container (min-width: 900px) {
   .wf-layout {
     grid-template-columns: 168px minmax(0, 1fr) 300px;
@@ -631,7 +643,7 @@ function edgeSummary(edge: WorkflowEdge) {
 }
 
 .wf-palette:focus-visible,
-.wf-node:focus-visible { outline: none; }
+.wf-node:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -2px; }
 
 .wf-canvas {
   background-image: radial-gradient(var(--color-line) 1px, transparent 1px);

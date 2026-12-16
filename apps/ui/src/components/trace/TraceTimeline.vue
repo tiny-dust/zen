@@ -120,17 +120,29 @@ function barOf(node: TraceNode): { left: number; width: number } | null {
   };
 }
 
+// 搜索定位或键盘跨过懒加载边界时，先挂载目标轮次与目标行，再滚动。
+function revealRow(row: FlatRow) {
+  collapsedTurns.value.delete(row.turnId);
+  revealed.value.add(`turn:${row.turnId}`);
+  revealed.value.add(row.node.id);
+}
+
+function rowButton(id: string) {
+  return listRef.value?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
+}
+
 watch(
   () => props.selectedId,
-  async () => {
-    if (!props.selectedId) {
-      return;
-    }
+  async (id) => {
+    if (!id) return;
+    const node = props.doc.nodesById[id];
+    if (!node) return;
+    if (!rowsByTurn.value.has(node.turnId)) return;
+    revealRow({ node, turnId: node.turnId });
     await nextTick();
-    listRef.value
-      ?.querySelector<HTMLElement>(`[data-node-id="${props.selectedId}"]`)
-      ?.scrollIntoView?.({ block: "nearest" });
+    rowButton(id)?.scrollIntoView?.({ block: "nearest" });
   },
+  { immediate: true },
 );
 
 function toggleTurn(turnId: string) {
@@ -143,24 +155,26 @@ function toggleTurn(turnId: string) {
   collapsedTurns.value = next;
 }
 
-function onKeydown(event: KeyboardEvent) {
+async function onKeydown(event: KeyboardEvent) {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
     return;
   }
-  if (!flatRows.value.length) {
+  const source = event.target;
+  if (!(source instanceof HTMLElement) || !source.dataset.nodeId || !flatRows.value.length) {
     return;
   }
   event.preventDefault();
-  const current = props.selectedId
-    ? flatRows.value.findIndex((row) => row.node.id === props.selectedId)
-    : -1;
+  const current = flatRows.value.findIndex(row => row.node.id === source.dataset.nodeId);
   const nextIndex =
     event.key === "ArrowDown"
       ? Math.min(flatRows.value.length - 1, current + 1)
       : Math.max(0, current <= 0 ? 0 : current - 1);
   const next = flatRows.value[nextIndex];
   if (next) {
+    revealRow(next);
     emit("select", next.node.id);
+    await nextTick();
+    if (document.activeElement === source) rowButton(next.node.id)?.focus();
   }
 }
 </script>
@@ -210,6 +224,7 @@ function onKeydown(event: KeyboardEvent) {
           size="xs"
           class="turn-divider"
           :aria-expanded="!collapsedTurns.has(turn.id)"
+          :title="turn.label"
           @click="toggleTurn(turn.id)"
         >
           <component :is="collapsedTurns.has(turn.id) ? ChevronRight : ChevronDown" :size="14" />
@@ -234,7 +249,8 @@ function onKeydown(event: KeyboardEvent) {
               variant="ghost"
               size="xs"
               class="row"
-              :aria-selected="selectedId === row.node.id"
+              :aria-pressed="selectedId === row.node.id"
+              :title="row.node.title"
               :data-kind="row.node.kind"
               :data-status="row.node.status"
               :data-node-id="row.node.id"
@@ -285,6 +301,7 @@ function onKeydown(event: KeyboardEvent) {
 <style scoped>
 .timeline-root {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1;
   flex-direction: column;
@@ -294,6 +311,7 @@ function onKeydown(event: KeyboardEvent) {
 
 .timeline-topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -320,9 +338,8 @@ function onKeydown(event: KeyboardEvent) {
 
 .scale {
   display: flex;
-  flex: 1;
+  flex: 1 1 106px;
   justify-content: space-between;
-  margin-inline-start: 12px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--color-dim);
@@ -358,6 +375,9 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .turn-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
 }
 
@@ -410,7 +430,7 @@ function onKeydown(event: KeyboardEvent) {
   text-align: start;
 }
 
-.row[aria-selected="true"] {
+.row[aria-pressed="true"] {
   background: var(--color-side-sel);
 }
 
@@ -490,5 +510,16 @@ function onKeydown(event: KeyboardEvent) {
   padding: 0 12px;
   font-size: 12px;
   color: var(--color-dim);
+}
+
+@container trace-wb (max-width: 440px) {
+  .timeline-root { padding: 6px; gap: 4px; }
+  .timeline-topbar { gap: 4px; }
+  .row {
+    grid-template-columns: minmax(0, 1fr) 56px;
+    grid-template-rows: 1fr 3px;
+    gap: 0 4px;
+  }
+  .track { grid-column: 1 / -1; grid-row: 2; height: 3px; }
 }
 </style>

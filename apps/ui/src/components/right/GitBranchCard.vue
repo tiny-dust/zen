@@ -36,19 +36,21 @@ const pullRequest = computed(() => gitStore.pullRequest);
 <template>
   <div class="repo-identity">
     <div class="repo-title-group">
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#a5b0ff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 12 14H4a1.5 1.5 0 0 1-1.5-1.5v-9Z"/>
         <path d="M6 5.5h4M6 8h4M6 10.5h2.5"/>
       </svg>
-      <span class="active-repo-name truncate">{{ gitStore.selectedRepositoryPath ? gitStore.selectedRepositoryPath.split('/').pop() : 'vela' }}</span>
+      <span class="active-repo-name truncate" :title="gitStore.selectedRepositoryPath">
+        {{ gitStore.selectedRepositoryPath.split(/[\\/]/).filter(Boolean).pop() || t('panels.gitRepositories') }}
+      </span>
 
       <!-- 未选择工作区或单测无 cwd 时显示静态分支标签；有 cwd 时显示交互切换按钮 -->
       <span v-if="!gitStore.cwd()" class="branch-switcher-btn disabled opacity-75">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#a5b0ff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="5" cy="4" r="1.75"/><circle cx="5" cy="12" r="1.75"/><circle cx="11.5" cy="6" r="1.75"/>
           <path d="M5 5.75v4.5M11.5 7.75c0 2-6.5 1.25-6.5 3.25"/>
         </svg>
-        <span class="mono">{{ branch || t('panels.unknownGitBranch') }}</span>
+        <span class="mono truncate">{{ branch || t('panels.unknownGitBranch') }}</span>
       </span>
 
       <Popover v-else v-model:open="branchOpen">
@@ -59,11 +61,11 @@ const pullRequest = computed(() => gitStore.pullRequest);
             :disabled="gitStore.mutationBusy"
             :title="branch"
           >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#a5b0ff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--color-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="5" cy="4" r="1.75"/><circle cx="5" cy="12" r="1.75"/><circle cx="11.5" cy="6" r="1.75"/>
               <path d="M5 5.75v4.5M11.5 7.75c0 2-6.5 1.25-6.5 3.25"/>
             </svg>
-            <span class="mono">{{ branch || t('panels.unknownGitBranch') }}</span>
+            <span class="mono truncate">{{ branch || t('panels.unknownGitBranch') }}</span>
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
               <path d="m4 6 4 4 4-4"/>
             </svg>
@@ -86,8 +88,8 @@ const pullRequest = computed(() => gitStore.pullRequest);
       </button>
     </div>
 
-    <div v-if="upstream || hasUpstream" class="upstream-tag">
-      <span v-if="upstream" class="mono truncate max-w-[120px]">{{ upstream }}</span>
+    <div v-if="upstream || ahead || behind" class="upstream-tag">
+      <span v-if="upstream" :title="upstream" class="mono truncate max-w-[120px]">{{ upstream }}</span>
       <span
         v-if="ahead > 0 || behind > 0"
         class="sync-chip tabular"
@@ -112,6 +114,8 @@ const pullRequest = computed(() => gitStore.pullRequest);
 
 <style scoped>
 .repo-identity {
+  flex-wrap: wrap;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -121,6 +125,8 @@ const pullRequest = computed(() => gitStore.pullRequest);
 }
 
 .repo-title-group {
+  max-width: 100%;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -128,29 +134,32 @@ const pullRequest = computed(() => gitStore.pullRequest);
 }
 
 .active-repo-name {
+  max-width: calc(100% - 24px);
   font-size: 14px;
   font-weight: 600;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
 }
 
 .branch-switcher-btn {
-  height: 26px;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--control-h-sm);
   padding: 0 9px;
-  border-radius: 6px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-strong, #323947);
+  border-radius: var(--radius-sm);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line-strong);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   transition: border-color 0.12s ease, background 0.12s ease;
   cursor: pointer;
 }
 .branch-switcher-btn:hover:not(:disabled) {
-  background: var(--bg-hover, #212630);
-  border-color: var(--accent, #5e6ad2);
+  background: var(--color-menu-hover);
+  border-color: var(--color-accent);
 }
 .branch-switcher-btn:disabled,
 .branch-switcher-btn.disabled {
@@ -161,17 +170,17 @@ const pullRequest = computed(() => gitStore.pullRequest);
   height: 22px;
   padding: 0 6px;
   border-radius: 4px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-hair, #242934);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
   font-size: 11px;
-  color: var(--text-secondary, #9aa3b2);
+  color: var(--color-mut);
   display: inline-flex;
   align-items: center;
   cursor: pointer;
 }
 .changes-trigger-btn:hover:not(:disabled) {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 .changes-trigger-btn:disabled {
   opacity: 0.5;
@@ -179,8 +188,8 @@ const pullRequest = computed(() => gitStore.pullRequest);
 }
 
 .upstream-tag {
-  font-size: 11.5px;
-  color: var(--text-muted, #687283);
+  font-size: 12px;
+  color: var(--color-dim);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -191,7 +200,7 @@ const pullRequest = computed(() => gitStore.pullRequest);
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--accent-soft, rgba(94, 106, 210, 0.16));
-  color: var(--accent-text, #a5b0ff);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
 }
 </style>

@@ -89,7 +89,8 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 
     <p v-if="candidate" role="status" class="candidate-text mono">
       {{ candidate }}
-      <span class="adopt-link" @click="git.draft = candidate; invalidate(); inputRef?.focus()">[{{ gp('adopt') }}]</span>
+      <button type="button" class="adopt-link" @click="git.draft = candidate; invalidate(); inputRef?.focus()">{{ gp('adopt') }}</button>
+      <button type="button" class="adopt-link" @click="invalidate(); inputRef?.focus()">{{ gp('dismissCandidate') }}</button>
     </p>
 
     <p v-if="error" role="alert" class="error-text">{{ error }}</p>
@@ -99,7 +100,7 @@ defineExpose({ focus: () => inputRef.value?.focus() });
         {{ !git.stagedFiles.length ? gp('nothingStagedHint') : `${gp('stagedBadge')} ${git.stagedFiles.length}` }}
       </span>
 
-      <div class="flex items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           class="ai-btn"
@@ -130,9 +131,12 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 
 <style scoped>
 .commit-box {
+  max-height: 60%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 10px;
-  border-top: 1px solid var(--border-hair, #242934);
-  background: var(--bg-card, #13161b);
+  border-top: 1px solid var(--color-line);
+  background: var(--color-panel);
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -144,34 +148,34 @@ defineExpose({ focus: () => inputRef.value?.focus() });
   width: 100%;
   height: 32px;
   padding: 0 9px;
-  border-radius: 6px;
-  background: var(--bg-input, #101318);
-  border: 1px solid var(--border-hair, #242934);
+  border-radius: var(--radius-sm);
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-line);
   font-size: 12px;
-  color: var(--text-primary, #eceff4);
+  color: var(--color-txt);
   outline: none;
   transition: border-color 0.12s ease;
 }
 .commit-input:focus {
-  border-color: var(--accent, #5e6ad2);
+  border-color: var(--color-accent);
 }
 .commit-input::placeholder {
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
 }
 
 .candidate-text {
   margin: 0;
   padding: 4px 6px;
   border-radius: 4px;
-  background: var(--bg-elevated, #1b1f27);
+  background: var(--color-raise);
   font-size: 11px;
-  color: var(--accent-text, #a5b0ff);
+  color: var(--color-accent);
   word-break: break-all;
 }
 
 .adopt-link {
   margin-left: 6px;
-  color: var(--green, #58d68d);
+  color: var(--color-ok);
   cursor: pointer;
   font-weight: 500;
 }
@@ -182,10 +186,11 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 .error-text {
   margin: 0;
   font-size: 11px;
-  color: var(--red, #f87171);
+  color: var(--color-err);
 }
 
 .commit-box-actions {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -194,25 +199,25 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 
 .commit-hint {
   font-size: 11px;
-  color: var(--text-muted, #687283);
+  color: var(--color-dim);
 }
 
 .ai-btn {
-  height: 26px;
+  height: var(--control-h-sm);
   padding: 0 8px;
-  border-radius: 5px;
-  background: var(--bg-elevated, #1b1f27);
-  border: 1px solid var(--border-hair, #242934);
-  color: var(--text-secondary, #9aa3b2);
-  font-size: 11.5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
+  color: var(--color-mut);
+  font-size: 12px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   transition: background 0.12s ease, color 0.12s ease;
 }
 .ai-btn:hover:not(:disabled) {
-  background: var(--bg-hover, #212630);
-  color: var(--text-primary, #eceff4);
+  background: var(--color-menu-hover);
+  color: var(--color-txt);
 }
 .ai-btn:disabled {
   opacity: 0.5;
@@ -220,11 +225,11 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 }
 
 .commit-submit-btn {
-  height: 26px;
+  height: var(--control-h-sm);
   padding: 0 11px;
-  border-radius: 5px;
-  background: var(--accent, #5e6ad2);
-  color: #fff;
+  border-radius: var(--radius-sm);
+  background: var(--color-send);
+  color: var(--color-send-fg);
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
@@ -234,7 +239,7 @@ defineExpose({ focus: () => inputRef.value?.focus() });
   cursor: pointer;
 }
 .commit-submit-btn:hover:not(:disabled) {
-  background: #6b77e0;
+  opacity: .86;
 }
 .commit-submit-btn:disabled {
   opacity: 0.5;

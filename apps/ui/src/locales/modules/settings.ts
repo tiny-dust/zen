@@ -134,11 +134,12 @@ export default {
     codeTheme: {
       title: "代码主题",
       selectPlaceholder: "选择代码主题",
-      hint: "主题同时作用于对话消息里的代码块；左侧为浅色模式、右侧为深色模式下的效果。",
+      hint: "依次预览浅色和深色模式。所选主题也会应用于对话里的代码块。",
     },
     nav: {
       title: "设置",
       searchPlaceholder: "搜索设置",
+      clearSearch: "清空搜索",
       searchResults: "命中 {count} 项",
       searchEmpty: "没有匹配的设置，换个关键词试试",
       groupPrefs: "偏好",
@@ -715,7 +716,7 @@ export default {
       introA: "工具会以 ",
       toolPattern: "mcp__服务器__工具",
       introB:
-        " 的形式接入 Agent；配置持久化在 ~/.zen/mcp.json。支持 stdio 本地进程、SSE 旧版远程与 Streamable HTTP 新版远程三种传输。",
+        " 的形式接入 Agent；配置持久化在 ~/.vela/mcp.json。支持 stdio 本地进程、SSE 旧版远程与 Streamable HTTP 新版远程三种传输。",
       presetsTitle: "知名服务预设",
       reconnect: "重新连接",
       presetsDesc: "点击即预填表单；带 {'{path}/{token}'} 占位或需 OAuth 的服务，补全后添加。",
@@ -940,11 +941,12 @@ export default {
     codeTheme: {
       title: "Code Theme",
       selectPlaceholder: "Select a code theme",
-      hint: "The theme also applies to code blocks in chat; left shows light mode, right shows dark mode.",
+      hint: "Preview light and dark modes in order. The theme also applies to code blocks in chat.",
     },
     nav: {
       title: "Settings",
       searchPlaceholder: "Search settings",
+      clearSearch: "Clear search",
       searchResults: "{count} matches",
       searchEmpty: "No matching settings — try another keyword",
       groupPrefs: "Preferences",
@@ -1545,7 +1547,7 @@ export default {
       introA: "Tools attach to the Agent as ",
       toolPattern: "mcp__server__tool",
       introB:
-        " . Configs are saved to ~/.zen/mcp.json. Supports stdio local processes, legacy SSE remote, and Streamable HTTP remote transports.",
+        " . Configs are saved to ~/.vela/mcp.json. Supports stdio local processes, legacy SSE remote, and Streamable HTTP remote transports.",
       presetsTitle: "Popular presets",
       reconnect: "Reconnect",
       presetsDesc:

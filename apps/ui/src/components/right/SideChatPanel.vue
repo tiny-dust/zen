@@ -115,6 +115,12 @@ function flushDraft() {
   draftDirty = false;
 }
 
+function onComposerEnter(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  if (!event.repeat) void submit();
+}
+
 async function submit() {
   const text = draft.value.trim();
   if (!text || running.value) {
@@ -235,7 +241,7 @@ onUnmounted(() => {
         :aria-label="running ? t('sideChat.running') : t('sideChat.idle')"
         data-testid="side-chat-status"
       />
-      <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">
+      <span :title="record?.title" class="side-chat-title min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">
         {{ record?.title ?? t("sideChat.tabTitle") }}
       </span>
       <span class="flex-none text-[11px] text-[var(--color-dim)]">
@@ -244,7 +250,7 @@ onUnmounted(() => {
       <Select :model-value="modelValue" @update:model-value="onModelChange">
         <SelectTrigger
           size="sm"
-          class="h-7 w-[150px] flex-none text-[12px]"
+          class="side-chat-model h-7 w-[150px] min-w-0 flex-none text-[12px]"
           :aria-label="t('sideChat.modelAria')"
           data-testid="side-chat-model"
         >
@@ -371,19 +377,19 @@ onUnmounted(() => {
 
     <!-- 输入区 -->
     <footer class="flex flex-none flex-col gap-1 border-t border-[var(--color-line-soft)] p-2">
-      <p v-if="sendError" class="m-0 text-[11px] text-[var(--color-danger-fg)]" role="alert">
+      <p v-if="sendError" class="m-0 max-h-20 overflow-auto [overflow-wrap:anywhere] text-[11px] text-[var(--color-danger-fg)]" role="alert">
         {{ sendError }}
       </p>
       <div class="flex items-end gap-1">
         <Textarea
           :model-value="draft"
-          class="max-h-40 min-h-[60px] text-[13px]"
+          class="max-h-40 min-h-[60px] min-w-0 flex-1 text-[13px]"
           :placeholder="t('sideChat.placeholder')"
           :aria-label="t('sideChat.placeholder')"
           data-testid="side-chat-composer"
           @update:model-value="onInput"
           @blur="flushDraft"
-          @keydown.enter.exact.prevent="submit"
+          @keydown.enter.exact="onComposerEnter"
         />
         <Button
           v-if="running"
@@ -424,3 +430,9 @@ onUnmounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+@container inspector (max-width: 400px) {
+  .side-chat-model { order: 1; width: 100%; }
+}
+</style>

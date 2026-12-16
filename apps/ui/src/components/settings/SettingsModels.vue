@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { IconChevronDown as ChevronDown, IconPlus as Plus, IconSearch as Search } from "@tabler/icons-vue";
+import { IconPlus as Plus, IconSearch as Search } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import { classes } from "rattail";
@@ -296,6 +296,7 @@ async function confirmRemoveModel() {
           <Input
             v-model="providerQuery"
             class="h-7 pl-6 text-[12px]"
+            :aria-label="t('settings.models.searchProviderPlaceholder')"
             :placeholder="t('settings.models.searchProviderPlaceholder')"
           />
         </div>
@@ -310,10 +311,9 @@ async function confirmRemoveModel() {
           <Plus />
         </Button>
       </div>
-      <div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto p-[5px]">
+      <div class="flex max-h-[min(38vh,280px)] min-h-0 flex-auto flex-col gap-0.5 overflow-auto p-[5px] @[610px]/settings:max-h-[60vh]">
         <template v-for="group in providerGroups" :key="group.key">
           <div v-if="group.items.length" class="flex items-center gap-1 px-1 pt-1 pb-0.5">
-            <ChevronDown class="size-3 flex-none text-[var(--color-dim)]" aria-hidden="true" />
             <span class="text-[11px] text-[var(--color-mut)]">{{ group.label }}</span>
             <span class="font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]">
               {{ group.items.length }}
@@ -324,6 +324,7 @@ async function confirmRemoveModel() {
             :key="provider.id"
             variant="ghost"
             :class="[railClass(provider.id), 'h-auto font-normal dark:hover:bg-[var(--color-menu-hover)]']"
+            :aria-current="provider.id === activeProviderId && mode === 'view' ? 'true' : undefined"
             :title="provider.name"
             @click="selectProvider(provider)"
           >
@@ -337,7 +338,7 @@ async function confirmRemoveModel() {
           </Button>
         </template>
         <p v-if="!providers.length" class="m-0 px-2 py-1.5 text-[12px] text-[var(--color-dim)]">{{ t("settings.models.noProviders") }}</p>
-        <p v-else-if="!visibleProviders.length" class="m-0 px-2 py-1.5 text-[12px] text-[var(--color-dim)]">{{ t("settings.models.noMatchProviders") }}</p>
+        <p v-else-if="!visibleProviders.length" role="status" class="m-0 px-2 py-1.5 text-[12px] text-[var(--color-dim)]">{{ t("settings.models.noMatchProviders") }}</p>
       </div>
       <div class="border-t border-[var(--color-line)] p-[5px]">
         <DropdownMenu>

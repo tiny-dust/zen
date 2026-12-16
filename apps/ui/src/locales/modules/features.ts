@@ -13,6 +13,7 @@ export default {
     notInstalledHint: "该能力尚未在本机安装，安装后会自动亮起",
     unsupportedPlatformHint: "当前操作系统不支持该能力",
     usageLabel: "如何使用：",
+    unavailable: "当前无法读取功能目录，请在 Vela 桌面端重试。",
     loadFailed: "目录加载失败：{error}",
     category: {
       input: "输入",
@@ -72,6 +73,7 @@ export default {
     notInstalledHint: "This capability is not installed on this machine yet; it lights up automatically after installation",
     unsupportedPlatformHint: "This capability is not supported on your operating system",
     usageLabel: "How to use: ",
+    unavailable: "The catalog is unavailable. Retry in Vela Desktop.",
     loadFailed: "Failed to load catalog: {error}",
     category: {
       input: "Input",

@@ -104,16 +104,16 @@ async function execute(branch?: string) {
   <div ref="section" class="flex min-w-0 flex-col gap-2" data-testid="session-changes">
     <SessionSectionHead :icon="GitBranch" :title="t('sessionEnvironment.changes')" :open="open" @toggle="open = !open">
       <template #actions>
-        <button
-          type="button"
-          class="icon-btn"
+        <Button
+          type="button" variant="ghost" size="icon-xs"
+          class="text-[var(--color-mut)]"
           :title="t('sessionEnvironment.refresh')"
           :aria-label="t('sessionEnvironment.refresh')"
           :disabled="!savedSession || loading || busy"
           @click.stop="changes.refresh()"
         >
           <Refresh class="size-[13px]" :class="loading ? 'animate-spin' : ''" />
-        </button>
+        </Button>
       </template>
     </SessionSectionHead>
 
@@ -130,16 +130,16 @@ async function execute(branch?: string) {
     </div>
 
     <Dialog v-model:open="dialogOpen">
-      <DialogContent class="max-w-sm gap-3 border-[var(--color-line)] bg-[var(--color-popover)] p-4" :show-close-button="!busy" @close-auto-focus="restoreActionFocus">
+      <DialogContent class="max-h-[85vh] max-w-sm overflow-y-auto gap-3 border-[var(--color-line)] bg-[var(--color-popover)] p-4" :show-close-button="!busy" @close-auto-focus="restoreActionFocus">
         <DialogTitle class="text-[14px] text-[var(--color-txt-strong)]">{{ dialogTitle }}</DialogTitle>
         <DialogDescription class="break-words text-[12px] leading-5 text-[var(--color-mut)]">{{ dialogDescription }}</DialogDescription>
-        <p v-if="target" class="m-0 truncate text-[12px] text-[var(--color-txt)]">{{ target.name }} · {{ target.branch }}</p>
+        <p v-if="target" class="m-0 [overflow-wrap:anywhere] text-[12px] text-[var(--color-txt)]">{{ target.name }} · {{ target.branch }}</p>
         <template v-if="action === 'checkout'">
           <Input v-model="filter" :aria-label="t('sessionEnvironment.branch')" :placeholder="t('sessionEnvironment.chooseBranch')" />
           <p v-if="branchLoading" class="m-0 text-[12px] text-[var(--color-dim)]">{{ t('sessionEnvironment.loading') }}</p>
           <p v-if="branchError" class="m-0 text-[12px] text-[var(--color-err)]" role="alert">{{ branchError }}</p>
           <div class="flex max-h-56 flex-col overflow-y-auto">
-            <Button v-for="branch in filteredBranches" :key="branch" variant="ghost" class="h-8 justify-start gap-2 text-[12px] font-normal" :disabled="busy" @click="execute(branch)"><GitBranch class="size-3.5" /><span class="truncate">{{ branch }}</span></Button>
+            <Button v-for="branch in filteredBranches" :key="branch" variant="ghost" :title="branch" class="h-8 min-w-0 justify-start gap-2 text-[12px] font-normal" :disabled="busy" @click="execute(branch)"><GitBranch class="size-3.5" /><span class="truncate">{{ branch }}</span></Button>
             <p v-if="!branchLoading && !branchError && !filteredBranches.length" class="m-0 text-[12px] text-[var(--color-dim)]">{{ t('sessionEnvironment.noBranches') }}</p>
           </div>
         </template>
@@ -151,20 +151,3 @@ async function execute(branch?: string) {
     </Dialog>
   </div>
 </template>
-
-<style scoped>
-.icon-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary, #96a0af);
-  transition: background 0.12s ease, color 0.12s ease;
-}
-.icon-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.045));
-  color: var(--text-primary, #e6eaf0);
-}
-</style>

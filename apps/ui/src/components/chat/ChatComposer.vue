@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { IconArrowUp as ArrowUp, IconCheck as Check, IconFolder as Folder, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
+import { IconArrowUp as ArrowUp, IconPlaylistAdd as Queue, IconCheck as Check, IconFolder as Folder, IconLoader2 as LoaderCircle, IconMicrophone as Mic, IconPlayerPlay as Play, IconSparkles as Sparkles, IconSquare as Square, IconTerminal2 as Terminal, IconAlertTriangle as TriangleAlert, IconTool as Wrench, IconX as X, IconUsersGroup as UsersGroup } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ComposerAttachments from "@/components/chat/ComposerAttachments.vue";
@@ -81,6 +81,7 @@ const selectedReasoningEfforts = computed<ReasoningEffort[]>(() => {
   return [];
 });
 const viewportCompact = useMediaQuery("(max-width: 1024px)");
+const suggestionId = useId();
 const triggerListEl = ref<HTMLElement | null>(null);
 useOverlayGeometry(triggerListEl);
 /** 底栏实际宽度：比视口更准——侧栏/右栏占用后 composer 变窄也要收成 icon */
@@ -424,10 +425,11 @@ function fillReplySuggestion(event: KeyboardEvent): void {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (triggers.onKeydown(event)) {
+  // 输入法尚未确认候选词时，Enter 与方向键属于输入法，不应选择引用或发送。
+  if (event.isComposing || composing.value) {
     return;
   }
-  if (event.isComposing || composing.value) {
+  if (triggers.onKeydown(event)) {
     return;
   }
   if (event.key === "Tab") {
@@ -529,6 +531,9 @@ function removeAttachment(id: string) {
         />
         <ComposerEditor
           id="chat-input"
+          :aria-controls="triggers.open.value ? suggestionId : undefined"
+          :aria-autocomplete="triggers.open.value ? 'list' : undefined"
+          :aria-activedescendant="triggers.open.value && triggers.activeItem.value ? suggestionId + '-' + triggers.active.value : undefined"
           ref="editorRef"
           :model-value="input"
           :attachments="attachments"
@@ -684,14 +689,16 @@ function removeAttachment(id: string) {
                 class="flex size-8 shrink-0 items-center justify-center rounded-full disabled:opacity-45"
                 :class="
                   canSubmit
-                    ? 'bg-[var(--color-send)] text-[var(--color-send-fg)] hover:opacity-90'
+                    ? 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)] dark:hover:bg-[var(--color-accent)] hover:opacity-90'
                     : 'bg-[var(--color-send-empty)] text-[var(--color-send-fg)]'
                 "
                 :disabled="!canSubmit"
                 :aria-label="isPreparing ? t('chat.bubble.thinking') : canQueue ? t('composerSurface.queue') : t('chat.send')"
+                :title="canQueue ? t('composerSurface.queue') : undefined"
                 @click="sendMessage()"
               >
                 <LoaderCircle v-if="isPreparing" class="size-[18px] animate-spin" />
+                <Queue v-else-if="canQueue" class="size-[18px]" />
                 <ArrowUp v-else class="size-[18px]" />
               </Button>
             </div>
@@ -701,7 +708,7 @@ function removeAttachment(id: string) {
       </div>
 
       <div
-        class="mt-1.5 flex h-4 items-center justify-center text-[11px] text-[var(--color-dim)]"
+        class="mt-1.5 flex min-h-4 items-center justify-center text-center text-[11px] text-[var(--color-dim)]"
       >
         {{ t("chat.aiDisclaimer") }}
       </div>
@@ -709,6 +716,7 @@ function removeAttachment(id: string) {
       <div
         v-if="triggers.open.value"
         ref="triggerListEl"
+        :id="triggers.kind.value !== 'file' ? suggestionId : undefined"
         class="absolute inset-x-0 bottom-[calc(100%+6px)] z-20 flex max-h-[300px] flex-col overflow-hidden rounded-xl border border-[var(--color-line-strong)] bg-[var(--color-popover)] shadow-[var(--shadow-menu)]"
         :role="triggers.kind.value === 'file' ? 'group' : 'listbox'"
         data-browser-overlay-geometry
@@ -743,7 +751,7 @@ function removeAttachment(id: string) {
           </button>
         </div>
 
-        <div class="min-h-0 flex-1 overflow-auto p-1.5" :role="triggers.kind.value === 'file' ? 'listbox' : undefined" :aria-label="t('chat.triggerSuggestions')">
+        <div class="min-h-0 flex-1 overflow-auto p-1.5" :id="triggers.kind.value === 'file' ? suggestionId : undefined" :role="triggers.kind.value === 'file' ? 'listbox' : undefined" :aria-label="t('chat.triggerSuggestions')">
           <Button
             v-for="(item, index) in triggers.items.value"
             :key="item.insert + index"
@@ -755,6 +763,8 @@ function removeAttachment(id: string) {
                 : 'text-[var(--color-txt)]'
             "
             role="option"
+            :id="suggestionId + '-' + index"
+            :title="item.desc && item.desc !== item.label ? item.label + ' · ' + item.desc : item.label"
             :aria-selected="index === triggers.active.value"
             @mousedown.prevent
             @mousemove="triggers.active.value = index"

@@ -99,3 +99,19 @@ describe("GitChangesSection 三段分组", () => {
     expect(resolveConflicts).toHaveBeenCalledTimes(1);
   });
 });
+
+it("展开行复用文件 tab 的结果，收起不再读取，失败时明确提示可重试", async () => {
+  const { wrapper, store } = mountSection([change({ path: "src/working.ts", y: "M" })]);
+  const open = vi.spyOn(store, "openFileTab").mockResolvedValueOnce(undefined).mockResolvedValueOnce("");
+  const button = wrapper.get("button.file-name");
+  await button.trigger("click");
+  await wrapper.vm.$nextTick();
+  expect(button.attributes("aria-expanded")).toBe("true");
+  expect(wrapper.get('[role="alert"]').text()).toContain("重试");
+  await button.trigger("click");
+  expect(open).toHaveBeenCalledOnce();
+  await button.trigger("click");
+  await wrapper.vm.$nextTick();
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(wrapper.text()).toContain("无变更内容");
+});

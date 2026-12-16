@@ -20,6 +20,7 @@ import CollapsedSessionPeek from "@/components/sidebar/CollapsedSessionPeek.vue"
 import ExternalEndpointRail from "@/components/sidebar/ExternalEndpointRail.vue";
 import UserBlock from "@/components/sidebar/UserBlock.vue";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useActivityInboxStore } from "@/stores/activity-inbox";
 import { useChatStore } from "@/stores/chat";
 import { NAV_RAIL_W, useLayoutStore } from "@/stores/layout";
@@ -81,7 +82,7 @@ function isActive(target: WorkbenchPage) {
   <nav
     class="flex flex-none flex-col items-center gap-0.5 px-2 py-2.5"
     :style="{ width: `${NAV_RAIL_W}px` }"
-    :aria-label="t('sidebar.zoneTasks')"
+    :aria-label="t('sidebar.tools')"
     data-testid="app-rail"
   >
     <!-- 首图标与右侧会话面板顶行居中对齐：(36 − 36) / 2 = 0，留 6px 上边距与标题行同高 -->
@@ -111,13 +112,13 @@ function isActive(target: WorkbenchPage) {
         size="icon"
         class="relative size-9 flex-none"
         :class="
-          rightPanel.activeTab?.kind === 'workspace' && !rightCollapsed
+          isActive('chat') && rightPanel.activeTab?.kind === 'workspace' && !rightCollapsed
             ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
             : 'text-[var(--color-mut)]'
         "
         :aria-label="t('workspaceManagement.title')"
         :title="t('workspaceManagement.manage')"
-        :aria-pressed="rightPanel.activeTab?.kind === 'workspace' && !rightCollapsed"
+        :aria-pressed="isActive('chat') && rightPanel.activeTab?.kind === 'workspace' && !rightCollapsed"
         :disabled="!workspaceTarget"
         data-testid="rail-workspace"
         @click="pageStore.openWorkspace(workspaceTarget)"
@@ -130,29 +131,33 @@ function isActive(target: WorkbenchPage) {
       <!-- 会话面板收起时：悬停「最近会话」浮出可点列表 -->
       <CollapsedSessionPeek v-if="leftCollapsed" />
 
-      <Button
-        v-for="entry in entries"
-        :key="entry.page"
-        variant="ghost"
-        size="icon"
-        class="relative size-9 flex-none"
-        :class="
-          isActive(entry.page)
-            ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
-            : 'text-[var(--color-mut)]'
-        "
-        :aria-label="entry.label"
-        :title="entry.label"
-        :aria-current="isActive(entry.page) ? 'page' : undefined"
-        @click="pageStore.toggle(entry.page)"
-      >
-        <component :is="entry.icon" :size="22" class="size-[22px]" aria-hidden="true" />
-        <span
-          v-if="entry.badge"
-          class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--color-accent)]"
-          aria-hidden="true"
-        />
-      </Button>
+      <TooltipProvider :delay-duration="320">
+        <Tooltip v-for="entry in entries" :key="entry.page">
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="relative size-9 flex-none"
+              :class="
+                isActive(entry.page)
+                  ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+                  : 'text-[var(--color-mut)]'
+              "
+              :aria-label="entry.label"
+              :aria-current="isActive(entry.page) ? 'page' : undefined"
+              @click="pageStore.toggle(entry.page)"
+            >
+              <component :is="entry.icon" :size="22" class="size-[22px]" aria-hidden="true" />
+              <span
+                v-if="entry.badge"
+                class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--color-accent)]"
+                aria-hidden="true"
+              />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right" :side-offset="9" class="text-xs">{{ entry.label }}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
 
       <!-- 工作集成：首期只有飞书一项（第二项接入时再抽分组容器） -->
       <span
@@ -196,7 +201,9 @@ function isActive(target: WorkbenchPage) {
     <Button
       variant="ghost"
       size="icon"
-      class="size-9 flex-none text-[var(--color-mut)]"
+      class="size-9 flex-none"
+      :class="isActive('settings') ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
+      :aria-current="isActive('settings') ? 'page' : undefined"
       :aria-label="t('sidebar.user.settings')"
       :title="t('sidebar.user.settings')"
       @click="settingsStore.openSettings('general')"
