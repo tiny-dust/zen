@@ -54,17 +54,22 @@ async function save(definition: ManagedServiceDefinition) {
 }
 async function acquire(definition: ManagedServiceDefinition) {
   const ok = await store.acquireShared(definition);
-  if (definition.workspaceId !== props.workspaceId || store.cancelled) return;
-  if (!ok) toast.err(error.value || t("workspaceManagement.actionFailed"));
+  if (definition.workspaceId !== props.workspaceId || store.cancelled.has(definition.id)) return;
+  if (!ok) toast.err(store.actionErrors[definition.id] || error.value || t("workspaceManagement.actionFailed"));
   else toast.ok(`${definition.name} · ${t("workspaceManagement.serviceStarted")}`);
 }
 function targetLabel(item: ManagedServiceInstance | ManagedServiceDefinition) {
   if (!("status" in item)) return item.name;
   return [item.name, item.version?.branch, ...item.ports.map(port => ":" + port), item.cwd].filter(Boolean).join(" · ");
 }
+const confirming = computed(() => {
+  const target = confirmation.value;
+  if (!target) return false;
+  return target.action === "remove" ? store.isAcquiring(target.item) : store.instancePending(target.item);
+});
 async function confirm() {
   const action = confirmation.value;
-  if (!action || pending.value) return;
+  if (!action || confirming.value) return;
   const scope = props.workspaceId;
   confirmation.value = null;
   let ok: boolean;
@@ -85,7 +90,7 @@ async function confirm() {
     }
   }
   if (scope !== props.workspaceId) return;
-  if (!ok && !store.cancelled) toast.err(store.actionErrors[action.item.id] || error.value || t("workspaceManagement.actionFailed"));
+  if (!ok && !store.cancelled.has(action.item.id)) toast.err(store.actionErrors[action.item.id] || error.value || t("workspaceManagement.actionFailed"));
 }
 </script>
 
@@ -94,7 +99,7 @@ async function confirm() {
     <WorkspaceProjectCatalog ref="catalog" :workspace-id="workspaceId" :suspended="suspended"
       :workspace-root="workspaceRoot" @directory-error="emit('directory-error', $event)" @control="requestControl" />
     <p v-if="error" class="service-error" role="alert">{{ error }}</p>
-    <p v-if="loading" class="service-meta" role="status">{{ t('workspaceManagement.loading') }}</p>
+    <p v-if="loading && !definitions.length && !instances.length" class="service-meta" role="status">{{ t('workspaceManagement.loading') }}</p>
     <Button variant="ghost" size="sm" class="mt-4" :aria-expanded="configuring" data-testid="service-configuration" @click="configuring = !configuring">{{ t('workspaceManagement.configureServices') }}</Button>
     <div v-if="configuring" class="service-toolbar">
       <Button size="sm" variant="outline" :disabled="pending || !recipeRepositories.length" @click="editing = null">{{ t('workspaceManagement.createService') }}</Button>
@@ -107,10 +112,10 @@ async function confirm() {
         <p class="service-mono break-all">{{ definition.command }}</p>
         <p class="service-meta break-all">{{ definition.cwd || definition.repositoryPath }}</p>
         <p class="service-meta">{{ t('workspaceManagement.dependencies') }}: {{ definition.dependencies.length ? definition.dependencies.map(dependencyName).join(', ') : t('workspaceManagement.noDependencies') }}</p>
-        <div class="service-toolbar mt-2"><Button size="xs" :disabled="pending || !definition.trusted" @click="acquire(definition)">{{ t('workspaceManagement.acquire') }}</Button><Button size="xs" variant="ghost" :disabled="pending" @click="editing = definition">{{ t('workspaceManagement.editService') }}</Button><Button size="xs" variant="ghost" class="text-[var(--color-del)]" :disabled="pending" @click="confirmation = { action: 'remove', item: definition }">{{ t('workspaceManagement.remove') }}</Button></div>
+        <div class="service-toolbar mt-2"><Button size="xs" :disabled="store.isAcquiring(definition) || !definition.trusted" @click="acquire(definition)">{{ t('workspaceManagement.acquire') }}</Button><Button size="xs" variant="ghost" :disabled="pending" @click="editing = definition">{{ t('workspaceManagement.editService') }}</Button><Button size="xs" variant="ghost" class="text-[var(--color-del)]" :disabled="pending" @click="confirmation = { action: 'remove', item: definition }">{{ t('workspaceManagement.remove') }}</Button></div>
       </div>
     </section>
-    <ConfirmDialog :open="!!confirmation" :title="t(`workspaceManagement.${confirmation?.action === 'acknowledge' ? 'acknowledgeTitle' : confirmation?.action === 'stop' ? 'stopTitle' : confirmation?.action === 'restart' ? 'restartTitle' : 'removeTitle'}`)" :description="confirmation ? t(`workspaceManagement.${confirmation.action === 'acknowledge' ? 'acknowledgeDescription' : confirmation.action === 'stop' ? 'stopDescription' : confirmation.action === 'restart' ? (confirmation.item.ownership === 'external' ? 'restartExternalDescription' : 'restartDescription') : 'removeDescription'}`, { name: targetLabel(confirmation.item), command: confirmation.item.command }) : ''" :confirm-label="t(`workspaceManagement.${confirmation?.action === 'acknowledge' ? 'acknowledge' : confirmation?.action === 'stop' ? 'stop' : confirmation?.action === 'restart' ? 'restart' : 'remove'}`)" :pending="pending" @update:open="(open) => { if (!open) confirmation = null; }" @confirm="confirm" />
+    <ConfirmDialog :open="!!confirmation" :title="t(`workspaceManagement.${confirmation?.action === 'acknowledge' ? 'acknowledgeTitle' : confirmation?.action === 'stop' ? 'stopTitle' : confirmation?.action === 'restart' ? 'restartTitle' : 'removeTitle'}`)" :description="confirmation ? t(`workspaceManagement.${confirmation.action === 'acknowledge' ? 'acknowledgeDescription' : confirmation.action === 'stop' ? 'stopDescription' : confirmation.action === 'restart' ? (confirmation.item.ownership === 'external' ? 'restartExternalDescription' : 'restartDescription') : 'removeDescription'}`, { name: targetLabel(confirmation.item), command: confirmation.item.command }) : ''" :confirm-label="t(`workspaceManagement.${confirmation?.action === 'acknowledge' ? 'acknowledge' : confirmation?.action === 'stop' ? 'stop' : confirmation?.action === 'restart' ? 'restart' : 'remove'}`)" :pending="confirming" @update:open="(open) => { if (!open) confirmation = null; }" @confirm="confirm" />
   </div>
 </template>
 

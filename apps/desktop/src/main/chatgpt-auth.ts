@@ -8,7 +8,9 @@ import { getDb } from "./model-db-connection";
 import { decryptSecret, encryptSecret } from "./secret";
 import { parseIdTokenClaims, verifyChatGptIdToken } from "./chatgpt-oauth-validation";
 
-import type { ChatGptAuthStatus } from "@vela/shared";
+import { CODEX_API_BASE_URL, type ChatGptAuthStatus } from "@vela/shared";
+
+export { CODEX_API_BASE_URL };
 
 /**
  * ChatGPT / Codex 授权，两套客户端并存：
@@ -33,8 +35,6 @@ const CODEX_AUTHORIZE_URL = `${OAUTH_ISSUER}/oauth/authorize`;
 const CODEX_TOKEN_URL = `${OAUTH_ISSUER}/oauth/token`;
 const CODEX_SCOPE = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const CODEX_ORIGINATOR = "codex_cli_rs";
-/** Codex 账号模式使用的接口前缀（ChatGPT 后端，而非 api.openai.com） */
-export const CODEX_API_BASE_URL = "https://chatgpt.com/backend-api/codex";
 /** 授权链接生成后 10 分钟内可粘贴回调 */
 const CODEX_PENDING_TTL_MS = 10 * 60_000;
 
@@ -316,6 +316,22 @@ export async function resolveChatGptCredentials(
     tokens = refreshed;
   }
   return { accessToken: tokens.accessToken, accountId: tokens.accountId, profile: tokens.profile };
+}
+
+/** 仅用于 Codex 请求的缓存路由。实际线程、消息历史和用量归属仍按原会话隔离。 */
+export function codexCacheSessionId(scope: {
+  userId: string | null;
+  accountKey: string | null;
+  providerId: string;
+  model: string;
+  workspaceRoot: string | undefined;
+}): string | undefined {
+  const { userId, accountKey, providerId, model, workspaceRoot } = scope;
+  if (!accountKey || !workspaceRoot) return undefined;
+  // 不在路由头中暴露本地用户名、账号或工作树路径。登录令牌轮换不影响路由。
+  return createHash("sha256")
+    .update(JSON.stringify(["vela-codex-v1", userId, accountKey, providerId, model, workspaceRoot]))
+    .digest("hex");
 }
 
 /** 模型请求被拒绝时使用 OAuth 续期，再重试一次尚未开始的 Responses 请求。 */

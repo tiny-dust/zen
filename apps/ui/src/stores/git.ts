@@ -19,6 +19,7 @@ import { useRightPanelStore } from "@/stores/right-panel";
 import { useSessionWorktreeStore } from "@/stores/session-worktree";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { i18n } from "@/locales";
+import { worktreeRemovalBlock } from "@/lib/worktree-removal";
 
 export type DiffLayout = "single" | "double";
 
@@ -187,6 +188,12 @@ export const useGitStore = defineStore("git", () => {
       worktrees.value = result.repos[0]?.worktrees.filter(tree => absolute(tree.path)) ?? [];
       treeCounts.value[root] = worktrees.value.length;
       treesError.value = result.error ?? "";
+      // 其它客户端可能已经移除了面板选中的副本。仅在成功取得新清单后回到原仓。
+      const selected = selectedTrees.value.get(repoKey.value);
+      if (!result.error && selected && selected !== root && worktrees.value.some(t => t.path === root && t.operable)
+        && !worktrees.value.some(t => t.path === selected && t.operable)) {
+        await selectTree(root);
+      }
     } catch (error) {
       if (request === treeRequest) treesError.value = String(error);
     } finally {
@@ -227,24 +234,30 @@ export const useGitStore = defineStore("git", () => {
     await Promise.all([refreshTrees(), refreshBranches()]);
   }
 
-  function canRemoveTree(tree: RepoWorktree) {
-    return tree.kind === "linked" && !tree.blockedReason && !tree.sessionId && !tree.current
-      && !tree.locked && tree.operable && tree.path !== selectedRepositoryPath.value && tree.path !== cwd();
-  }
+  const treeRemovalBlock = (tree: RepoWorktree) => worktreeRemovalBlock(tree, selectedRepositoryPath.value);
+  const canRemoveTree = (tree: RepoWorktree) => !treeRemovalBlock(tree);
 
-  async function removeTree(path: string) {
+  async function removeTree(path: string, pruneOnly?: boolean) {
     const repo = selectedRepositoryPath.value;
     const key = contextKey.value;
     const tree = worktrees.value.find(t => t.path === path);
     const api = window.vela?.git;
     if (!api?.removeWorktree) throw new Error(i18n.global.t("worktree.removeFailed"));
-    if (!cwd() || !absolute(repo) || !absolute(path) || mutationBusy.value || !tree || !canRemoveTree(tree)) return;
-    const result = await runMutation(() => api.removeWorktree(repo, path));
+    if (!cwd() || !absolute(repo) || !absolute(path) || mutationBusy.value || !tree || !canRemoveTree(tree)) {
+      throw new Error((tree && treeRemovalBlock(tree)) || i18n.global.t("worktree.removeFailed"));
+    }
+    const result = await runMutation(() => pruneOnly || tree.missing
+      ? api.removeWorktree(repo, path, true)
+      : api.removeWorktree(repo, path));
     if (key !== contextKey.value) return;
     if (!result.ok) throw new Error(result.error || i18n.global.t("worktree.removeFailed"));
     drafts.value.delete(treeKey(path));
     closedTrees.value.delete(treeKey(path));
-    toast.ok(i18n.global.t("worktree.removed", { branch: tree.branch }));
+    worktrees.value = worktrees.value.filter(t => t.path !== path);
+    treeCounts.value[repo] = worktrees.value.length;
+    toast.ok(i18n.global.t(result.pruned ? "worktree.removedPruned" : "worktree.removed", { branch: tree.branch }));
+    if (cwd() === path) await selectTree(repo);
+    if (repo !== selectedRepositoryPath.value) return;
     await Promise.all([refreshTrees(), refreshBranches()]);
   }
 
@@ -1352,7 +1365,7 @@ export const useGitStore = defineStore("git", () => {
 
   return {
     draft, drafts, contextKey, repoKey, selectedTrees, closedTrees, isClosed,
-    worktrees, refreshTrees, treesLoading, treesError, selectTree, closeTree, createTree, removeTree, canRemoveTree,
+    worktrees, refreshTrees, treesLoading, treesError, selectTree, closeTree, createTree, removeTree, canRemoveTree, treeRemovalBlock,
     summaries, treeCounts, refreshSummaries, summariesLoading, pathForRepository,
     workspacePath: computed(() => directoryScope().root),
     hasMoreLog, loadMoreLog, logError,

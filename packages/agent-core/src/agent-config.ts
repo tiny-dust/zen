@@ -154,6 +154,8 @@ export interface AgentSessionConfig {
   /** 等待模型响应的空闲上限（ms）；工具执行/用户等待不计时，不限制任务总时长。 */
   modelIdleTimeoutMs?: number;
   sessionId: string;
+  /** 主进程为 Codex 项目会话派生的匿名缓存路由标识，不用于历史或持久化。 */
+  codexCacheSessionId?: string;
   workspaceRoot: string;
   /** Original workspace when this chat has moved to a worktree; historical absolute paths follow the chat. */
   sourceWorkspaceRoot?: string;
@@ -196,6 +198,8 @@ export interface AgentSessionConfig {
   taskListSeed?: { version: number; items: TaskItem[] };
   /** 记忆上下文（desktop 侧渲染好的文本块：设备环境 + 用户习惯；缺省不注入） */
   memoryContext?: string;
+  /** 仅本轮相关的历史摘录，发送时放在本轮用户输入之前，不写入回放历史。 */
+  memoryRecall?: string;
   /** 记忆桥：updateMemory 工具把新备注落盘 ~/.vela/memory（desktop 注入；缺省不注册该工具） */
   memoryBridge?: MemoryAgentBridge;
   /** 技能清单提示（loadSkill 可取全文） */
@@ -318,7 +322,7 @@ export function buildInstructions(config: AgentSessionConfig): string | undefine
   }
   if (config.skills?.length) {
     const lines = config.skills
-      .map((skill) => `- ${skill.name}（id: ${skill.id}）：${skill.description || "无描述"}`)
+      .map(({ name, description }) => `- ${name}${description ? "：" + description.replace(/\s+/g, " ").trim() : ""}`)
       .join("\n");
     parts.push(`可用技能：\n${lines}`);
   }

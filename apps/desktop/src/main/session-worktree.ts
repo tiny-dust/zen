@@ -74,7 +74,17 @@ export function findSessionIdByWorktreePath(worktreePath: string): string | null
     .prepare("SELECT session_id, worktree_path FROM session_worktrees")
     .all() as Array<{ session_id: string; worktree_path: string }>;
   const resolved = resolve(target);
-  return rows.find((row) => resolve(row.worktree_path) === resolved)?.session_id ?? null;
+  const session = rows.find((row) => resolve(row.worktree_path) === resolved);
+  if (session) return session.session_id;
+  // 迁移前的自动隔离副本可能仍在旧用户目录，不能只按当前 worktrees 根判断归属。
+  const db = getDb();
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automatic_workspace_routes'").get()) {
+    const route = db.prepare(`SELECT json_extract(route_json, '$.ownerId') AS owner
+      FROM automatic_workspace_routes WHERE json_extract(route_json, '$.target') = ? LIMIT 1`)
+      .get(resolved) as { owner: string } | undefined;
+    if (route?.owner) return route.owner;
+  }
+  return null;
 }
 
 /** 仅返回当前用户可见会话的绑定，不创建目录。 */

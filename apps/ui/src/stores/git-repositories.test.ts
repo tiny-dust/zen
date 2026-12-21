@@ -2,7 +2,7 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GitRepository, GitStatus } from "@vela/shared";
+import type { GitLogEntry, GitRepository, GitStatus } from "@vela/shared";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useGitStore } from "./git";
@@ -27,7 +27,7 @@ function gitApi() {
     status: vi.fn(async (path: string) => gitStatus(path === rootRepo.path ? "main" : "feature/ui")),
     branches: vi.fn(async () => ({ local: [], remote: [] })),
     pr: vi.fn(async () => null),
-    log: vi.fn(async () => []),
+    log: vi.fn(async (): Promise<GitLogEntry[]> => []),
     stashList: vi.fn(async () => []),
     checkout: vi.fn(async () => ({ ok: true })),
   };
@@ -334,4 +334,30 @@ it("并发展开 diff 各自返回原始结果，晚到结果不覆盖当前 tab
   obsolete.resolve("from previous repository");
   expect(await third).toBeUndefined();
   expect(store.diff).toBe("");
+});
+
+it("图谱分页沿用当前筛选，忽略前一分支的迟到响应，切仓后恢复全部", async () => {
+  const git = gitApi();
+  vi.stubGlobal("vela", { git });
+  const store = useGitStore();
+  await store.refreshRepositories();
+  await vi.waitFor(() => expect(store.branch).toBe("main"));
+  const page = Array.from({ length: 200 }, (_, i) => ({
+    hash: String(i), parents: [], author: "test", time: 1, refs: [], subject: "commit",
+  }));
+  const pending = deferred<GitLogEntry[]>();
+  git.log.mockResolvedValueOnce(page).mockReturnValueOnce(pending.promise);
+  await store.setLogRef("refs/remotes/origin/topic");
+  const more = store.loadMoreLog();
+  expect(git.log).toHaveBeenLastCalledWith(rootRepo.path, "refs/remotes/origin/topic", 200);
+  git.log.mockResolvedValueOnce(page.slice(0, 1));
+  await store.setLogRef("refs/heads/main");
+  pending.resolve(page.slice(5));
+  await more;
+  expect(store.log).toEqual(page.slice(0, 1));
+  expect(store.hasMoreLog).toBe(false);
+  await store.selectRepository(nestedRepo.path);
+  expect(store.logRef).toBe("");
+  expect(git.log).toHaveBeenLastCalledWith(nestedRepo.path, undefined);
+  expect(git.checkout).not.toHaveBeenCalled();
 });

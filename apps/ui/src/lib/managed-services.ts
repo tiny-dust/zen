@@ -1,4 +1,4 @@
-import type { ManagedServiceInstance, WorkspaceLocalService } from "@vela/shared";
+import { managedServiceHistoryKey, type ManagedServiceInstance, type WorkspaceLocalService } from "@vela/shared";
 
 /** A launcher can be alive before it has selected a target or opened a socket.
  * Keep observations separate from configured ports and lifecycle controls. */
@@ -29,7 +29,7 @@ export function managedServiceBelongsToSession(instance: ManagedServiceInstance,
 
 /** Keep actionable generations while hiding terminal records replaced at the same working directory. */
 export function visibleManagedServiceInstances(instances: ManagedServiceInstance[]): ManagedServiceInstance[] {
-  const key = (instance: ManagedServiceInstance) => JSON.stringify([instance.workspaceId, instance.definitionId, instance.cwd]);
+  const key = managedServiceHistoryKey;
   const latest = new Map<string, number>();
   instances.forEach((instance, index) => {
     const previous = latest.get(key(instance));

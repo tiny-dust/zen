@@ -327,7 +327,7 @@ export interface VelaApi {
     info(cwd?: string): Promise<{ repo: string; branch: string }>;
     worktrees(cwd: string | string[], currentPath?: string): Promise<WorktreeListResult>;
     createWorktree(repoPath: string, branch: string): Promise<{ ok: boolean; path?: string; error?: string }>;
-    removeWorktree(repoPath: string, worktreePath: string): Promise<WorktreeRemoveResult>;
+    removeWorktree(repoPath: string, worktreePath: string, pruneOnly?: boolean): Promise<WorktreeRemoveResult>;
     stage(cwd: string, paths: string[]): Promise<GitSyncResult>;
     unstage(cwd: string, paths: string[]): Promise<GitSyncResult>;
     status(cwd?: string): Promise<GitStatus | null>;

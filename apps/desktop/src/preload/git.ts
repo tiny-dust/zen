@@ -136,8 +136,8 @@ export const gitApi = {
       return ipcRenderer.invoke("git:worktree-create", repoPath, branch);
     },
     /** 删除一个链接工作树：不做 --force，不顺带删分支；目录已丢失时只清理 Git 登记 */
-    removeWorktree(repoPath: string, worktreePath: string): Promise<WorktreeRemoveResult> {
-      return ipcRenderer.invoke("git:worktree-remove", repoPath, worktreePath);
+    removeWorktree(repoPath: string, worktreePath: string, pruneOnly?: boolean): Promise<WorktreeRemoveResult> {
+      return ipcRenderer.invoke("git:worktree-remove", repoPath, worktreePath, pruneOnly);
     },
     branches(cwd?: string): Promise<GitBranches> {
       return ipcRenderer.invoke("git:branches", cwd);

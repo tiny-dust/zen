@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { git } from "./git-exec";
 import { generateAiMessage } from "./git-commit-ai";
 import { registerGitQueryIpc } from "./git-ipc-query";
-import type { GitCommitDetail, GitLogEntry, GitStatus } from "@vela/shared";
+import type { GitBranches, GitCommitDetail, GitLogEntry, GitStatus } from "@vela/shared";
 
 const { handlers, model } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
@@ -75,4 +75,21 @@ describe("Git 工作台查询", () => {
     expect(detail.files).toEqual([{ path: "feature.txt", add: 1, del: 0, status: "A" }]);
     expect(await invoke("git:commit-diff", merge!.hash, "feature.txt")).toContain("+feature change");
   });
+});
+
+it("图谱分开读取同名本地和远端分支，忽略远端 HEAD 并保持检出分支", async () => {
+  await git(repo, ["commit", "--no-gpg-sign", "-qm", "base"]);
+  await git(repo, ["branch", "origin/topic"]);
+  await git(repo, ["commit", "--no-gpg-sign", "--allow-empty", "-qm", "next"]);
+  await git(repo, ["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+  await git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic"]);
+  const refs = await invoke<GitBranches>("git:branches");
+  expect(refs.local.map(item => item.name)).toEqual(["main", "origin/topic"]);
+  expect(refs.remote.map(item => item.name)).toEqual(["origin/topic"]);
+  const local = await invoke<GitLogEntry[]>("git:log", "refs/heads/origin/topic");
+  const remote = await invoke<GitLogEntry[]>("git:log", "refs/remotes/origin/topic");
+  expect(local.map(item => item.subject)).toEqual(["base"]);
+  expect(remote.map(item => item.subject)).toEqual(["next", "base"]);
+  expect(await invoke("git:log", "refs/remotes/origin/topic", 1)).toEqual(local);
+  expect((await git(repo, ["branch", "--show-current"])).trim()).toBe("main");
 });

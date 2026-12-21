@@ -96,8 +96,8 @@ describe("buildInstructions", () => {
           ],
         }),
       ) ?? "";
-    expect(text).toContain("- coder（id: /x/coder）：编码入口");
-    expect(text).toContain("- bare（id: /x/bare）：无描述");
+    expect(text).toContain("- coder：编码入口\n- bare");
+    expect(text).not.toContain("/x/");
     expect(text).toContain("用户当前的指令优先于技能");
     expect(text).not.toContain("【多 Agent 协作】");
   });

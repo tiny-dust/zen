@@ -14,6 +14,7 @@ import { useI18n } from "vue-i18n";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
+import { worktreeRemovalBlock } from "@/lib/worktree-removal";
 import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
 import { useSessionWorktreeStore } from "@/stores/session-worktree";
@@ -136,8 +137,16 @@ async function openInPanel(wt: RepoWorktree) {
   gitStore.openGitPanel();
 }
 
+function removalLabel(wt: RepoWorktree | null) {
+  return t(wt?.missing && wt.prunable ? "worktree.prune" : "worktree.remove");
+}
+
+function removalBlock(wt: RepoWorktree) {
+  return worktreeRemovalBlock(wt, props.repoPath);
+}
+
 function startRemove(wt: RepoWorktree) {
-  if (wt.blockedReason) return;
+  if (removalBlock(wt)) return;
   error.value = "";
   removeTarget.value = wt;
 }
@@ -145,7 +154,7 @@ function startRemove(wt: RepoWorktree) {
 const removeDescription = computed(() => {
   const target = removeTarget.value;
   if (!target) return "";
-  return t("worktree.removeTarget", { path: target.path, branch: target.branch });
+  return t(target.missing ? "worktree.pruneTarget" : "worktree.removeTarget", { path: target.path, branch: target.branch });
 });
 
 async function confirmRemove() {
@@ -159,7 +168,9 @@ async function confirmRemove() {
   }
   removing.value = true;
   try {
-    const result = await zen.git.removeWorktree(props.repoPath, target.path);
+    const result = target.missing
+      ? await zen.git.removeWorktree(props.repoPath, target.path, true)
+      : await zen.git.removeWorktree(props.repoPath, target.path);
     removeTarget.value = null;
     if (!result.ok) {
       // 失败保留列表项：错误原因来自主进程（脏目录、锁定、被占用等）
@@ -337,9 +348,9 @@ async function confirmRemove() {
               variant="ghost"
               size="icon-xs"
               class="size-6 flex-none text-[var(--color-dim)] hover:text-[var(--color-err)]"
-              :aria-label="t('worktree.remove')"
-              :title="wt.blockedReason || t('worktree.remove')"
-              :disabled="!!wt.blockedReason || removing"
+              :aria-label="removalLabel(wt)"
+              :title="removalBlock(wt) || removalLabel(wt)"
+              :disabled="!!removalBlock(wt) || removing"
               @click="startRemove(wt)"
             >
               <Trash2 class="size-3" aria-hidden="true" />
@@ -351,9 +362,9 @@ async function confirmRemove() {
 
     <ConfirmDialog
       :open="!!removeTarget"
-      :title="t('worktree.removeTitle')"
+      :title="removalLabel(removeTarget)"
       :description="removeDescription"
-      :confirm-label="t('worktree.remove')"
+      :confirm-label="removalLabel(removeTarget)"
       :pending="removing"
       @update:open="(value: boolean) => { if (!value) removeTarget = null; }"
       @confirm="confirmRemove"

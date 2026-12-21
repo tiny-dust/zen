@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { onScopeDispose, ref, shallowRef } from "vue";
+import { computed, onScopeDispose, ref, shallowRef } from "vue";
+import { isCompletedServiceRecord, managedServiceHistoryKey } from "@vela/shared";
 
 import type { ManagedServiceDefinition, ManagedServiceInstance, ManagedServiceResult, ManagedServiceTerminalRequest, WorkspaceProjectLaunchRequest, WorkspaceProjectLaunchResult } from "@vela/shared";
 
@@ -14,21 +15,32 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
   const definitionsByWorkspace = shallowRef<Record<string, ManagedServiceDefinition[]>>({});
   const error = ref("");
   const loading = ref(false);
-  const pending = ref(false);
-  const cancelling = ref("");
-  const cancelled = ref(false);
-  // Cancellation must bypass the pending launch lock, but only for this starting generation.
+  // Shared by every panel. A command belongs to its actual checkout, including before
+  // the host publishes an instance. Changing views must not drop an in-flight guard.
+  const operations = ref(new Map<string, string>());
+  const pending = computed(() => [...operations.value.values()].some(id => id === workspaceId.value));
+  const cancelling = ref(new Set<string>());
+  const cancelled = ref(new Set<string>());
+  const commandKey = (id: string, path: string, command: string) => JSON.stringify([id, path, command]);
+  const definitionKey = (id: string, definitionId: string) => JSON.stringify([id, definitionId]);
+  const isLaunching = (id: string, path: string, command: string) => operations.value.has(commandKey(id, path, command));
+  const isAcquiring = (item: ManagedServiceDefinition) => operations.value.has(definitionKey(item.workspaceId, item.id));
+  function instancePending(item: ManagedServiceInstance) {
+    return operations.value.has(item.id) || operations.value.has(definitionKey(item.workspaceId, item.definitionId))
+      || isLaunching(item.workspaceId, item.cwd, item.command);
+  }
+  // Terminal input and cancellation must remain available during an interactive launch.
   async function cancelStartup(instance: ManagedServiceInstance, sessionId?: string) {
-    if (cancelling.value || (sessionId && sessionId !== instance.creatorSessionId) ||
+    if (cancelling.value.has(instance.id) || (sessionId && sessionId !== instance.creatorSessionId) ||
       instance.status !== "starting" || instance.ownership === "external") return;
-    cancelling.value = instance.id;
+    cancelling.value.add(instance.id);
     try {
       const result = await api().stop({ instanceId: instance.id, ...(sessionId ? { sessionId } : { workspaceId: instance.workspaceId }), cancelStartupOnly: true });
       if (!result.ok) return result.error;
     } catch (cause) {
       return cause instanceof Error ? cause.message : String(cause);
     } finally {
-      cancelling.value = "";
+      cancelling.value.delete(instance.id);
     }
   }
   const focusedId = createPanelState(() => ({ focusedId: "" })).field("focusedId");
@@ -64,7 +76,7 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
       scopeVersion++;
       definitions.value = definitionsByWorkspace.value[id] ?? [];
       instances.value = instancesByWorkspace.value[id] ?? [];
-      pending.value = false;
+      cancelled.value.clear();
       actionErrors.value = {};
     }
     if (select) workspaceId.value = id;
@@ -103,13 +115,11 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
     }
   }
 
-  // Catalog starts share the same lock as restarts and stops. A returned question
-  // is not a failure: the catalog presents it next to the initiating command.
   async function launchProject(request: WorkspaceProjectLaunchRequest): Promise<WorkspaceProjectLaunchResult> {
-    if (pending.value) return { ok: false, code: "conflict", error: i18n.global.t("workspaceManagement.loading") };
+    const key = commandKey(request.workspaceId, request.checkoutPath ?? request.projectPath, request.command);
+    if (operations.value.has(key)) return { ok: false, code: "conflict", error: i18n.global.t("workspaceManagement.loading") };
     const scope = scopeVersion;
-    pending.value = true;
-    error.value = "";
+    operations.value.set(key, request.workspaceId);
     try {
       if (!window.vela?.workspaceManagement?.launchProjectCommand) throw new Error(i18n.global.t("workspaceManagement.unavailable"));
       const result = await window.vela.workspaceManagement.launchProjectCommand(request);
@@ -122,19 +132,21 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
       if (scope === scopeVersion) await load(request.workspaceId, { select: false });
       return { ok: false, code: "conflict", error: cause instanceof Error ? cause.message : String(cause) };
     } finally {
-      if (scope === scopeVersion) pending.value = false;
+      operations.value.delete(key);
     }
   }
 
-  async function act(run: () => Promise<ManagedServiceResult<unknown>>, instanceId = "", targetWorkspaceId = "", onTimeout?: () => void): Promise<boolean> {
-    if (pending.value) return false;
+  async function act(run: () => Promise<ManagedServiceResult<unknown>>, instanceId = "", targetWorkspaceId = "", onTimeout?: () => void, definitionId = ""): Promise<boolean> {
     const scope = scopeVersion;
     const knownInstance = Object.values(instancesByWorkspace.value).flat().find((item) => item.id === instanceId);
     const id = targetWorkspaceId || knownInstance?.workspaceId || workspaceId.value;
-    pending.value = true;
+    const key = instanceId || definitionKey(id, definitionId);
+    if (operations.value.has(key) || (knownInstance && instancePending(knownInstance))) return false;
+    operations.value.set(key, id);
     if (id === workspaceId.value) error.value = "";
-    cancelled.value = false;
-    if (instanceId) actionErrors.value[instanceId] = "";
+    const target = instanceId || definitionId;
+    cancelled.value.delete(target);
+    if (target) actionErrors.value[target] = "";
     try {
       let result: ManagedServiceResult<unknown>;
       try {
@@ -146,14 +158,17 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
       // Refresh even after a failed startup: cleanup failures must remain inspectable.
       await load(id, { select: false });
       if (scope === scopeVersion && !result.ok) {
-        if (result.code === "cancelled") cancelled.value = true;
+        if (result.code === "cancelled") cancelled.value.add(target);
         else if (result.code === "stop-timeout" && onTimeout && (!result.instanceId || result.instanceId === instanceId)) onTimeout();
         else if (instanceId && instancesForWorkspace(id).some(item => item.id === instanceId)) actionErrors.value[instanceId] = result.error;
-        else if (id === workspaceId.value) error.value = result.error;
+        else if (id === workspaceId.value) {
+          if (definitionId) actionErrors.value[definitionId] = result.error;
+          error.value = result.error;
+        }
       }
       return result.ok;
     } finally {
-      if (scope === scopeVersion) pending.value = false;
+      operations.value.delete(key);
     }
   }
 
@@ -175,13 +190,13 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
   function instancesForWorkspace(id: string) { return instancesByWorkspace.value[id] ?? instances.value.filter((item) => item.workspaceId === id); }
   function definitionsForWorkspace(id: string) { return definitionsByWorkspace.value[id] ?? definitions.value.filter((item) => item.workspaceId === id); }
 
-  const save = (definition: ManagedServiceDefinition) => act(() => api().save(definition), "", definition.workspaceId);
+  const save = (definition: ManagedServiceDefinition) => act(() => api().save(definition), "", definition.workspaceId, undefined, definition.id);
   function definitionWorkspace(id: string) { return Object.values(definitionsByWorkspace.value).flat().find((item) => item.id === id)?.workspaceId || workspaceId.value; }
-  const remove = (id: string) => act(() => api().remove(id), "", definitionWorkspace(id));
-  const acquire = (definitionId: string, consumerId: string) => act(() => api().acquire({ definitionId, consumerId, sessionId: consumerId }), "", definitionWorkspace(definitionId));
+  const remove = (id: string) => act(() => api().remove(id), "", definitionWorkspace(id), undefined, id);
+  const acquire = (definitionId: string, consumerId: string) => act(() => api().acquire({ definitionId, consumerId, sessionId: consumerId }), "", definitionWorkspace(definitionId), undefined, definitionId);
   const acquireShared = (definition: ManagedServiceDefinition) => act(() => api().acquire({
     workspaceId: definition.workspaceId, definitionId: definition.id,
-  }), "", definition.workspaceId);
+  }), "", definition.workspaceId, undefined, definition.id);
   const controlShared = (action: "stop" | "restart", instance: ManagedServiceInstance, force = false, onTimeout?: () => void) =>
     act(() => api()[action]({ instanceId: instance.id, workspaceId: instance.workspaceId, ...(action === "stop" && force ? { force: true } : {}) }), instance.id, instance.workspaceId, action === "stop" && !force ? onTimeout : undefined);
   const release = (instanceId: string, consumerId: string) => act(() => api().release({ instanceId, consumerId }), instanceId);
@@ -210,21 +225,33 @@ export const useManagedServicesStore = defineStore("managedServices", () => {
     unbind?.();
     unbind = undefined;
     loading.value = false;
-    pending.value = false;
+    operations.value.clear();
+    cancelling.value.clear();
+    cancelled.value.clear();
   }
   onScopeDispose(dispose);
 
   // remove() deletes a recipe. Only acknowledge() can remove a completed instance.
   function canDismiss(item: ManagedServiceInstance) {
-    return ["exited", "failed"].includes(item.status) && !item.pids.length && !validationFor(item);
+    return isCompletedServiceRecord(item) && !validationFor(item);
   }
-  async function dismiss(item: ManagedServiceInstance) {
+  function completedIdsFor(item: ManagedServiceInstance) {
+    const key = managedServiceHistoryKey(item);
+    return instancesForWorkspace(item.workspaceId)
+      .filter(entry => managedServiceHistoryKey(entry) === key && canDismiss(entry))
+      .map(entry => entry.id);
+  }
+  async function dismiss(item: ManagedServiceInstance, completedIds = completedIdsFor(item)) {
     const current = instancesForWorkspace(item.workspaceId).find(entry => entry.id === item.id && entry.startedAt === item.startedAt);
-    if (!current || !canDismiss(current)) return false;
-    const ok = await act(() => api().acknowledge({ workspaceId: item.workspaceId, instanceId: item.id }), item.id, item.workspaceId);
-    if (ok && focusedId.value === item.id) focusedId.value = "";
-    return ok;
+    if (!current || !canDismiss(current) || !completedIds.includes(current.id)) return false;
+    const ok = await act(() => api().acknowledge({ workspaceId: item.workspaceId, instanceId: item.id, completedIds }), item.id, item.workspaceId);
+    if (!ok) return false;
+    const removed = new Set(completedIds);
+    if (instancesForWorkspace(item.workspaceId).some(entry => removed.has(entry.id))) return false;
+    if (removed.has(focusedId.value)) focusedId.value = "";
+    for (const id of removed) delete actionErrors.value[id];
+    return true;
   }
 
-  return { canDismiss, dismiss, terminal, acquireShared, controlShared, cancelStartup, cancelling, cancelled, workspaceId, definitions, instances, instancesForWorkspace, definitionsForWorkspace, error, loading, pending, focusedId, actionErrors, validationFor, protectedByOther, protect, renewValidation, releaseValidation, bindEvents, load, launchProject, save, remove, acquire, release, stop, restart, acknowledge, dispose };
+  return { isLaunching, isAcquiring, instancePending, canDismiss, completedIdsFor, dismiss, terminal, acquireShared, controlShared, cancelStartup, cancelling, cancelled, workspaceId, definitions, instances, instancesForWorkspace, definitionsForWorkspace, error, loading, pending, focusedId, actionErrors, validationFor, protectedByOther, protect, renewValidation, releaseValidation, bindEvents, load, launchProject, save, remove, acquire, release, stop, restart, acknowledge, dispose };
 });

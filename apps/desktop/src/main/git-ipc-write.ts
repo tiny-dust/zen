@@ -303,5 +303,5 @@ export function registerGitWriteIpc(): void {
   );
 
   registerMutation("git:worktree-create", (_event, repoPath: string, branch: string) => createWorktree(repoPath, branch));
-  registerMutation("git:worktree-remove", (_event, repoPath: string, target: string) => removeWorktree(repoPath, target));
+  registerMutation("git:worktree-remove", (_event, repoPath: string, target: string, pruneOnly?: boolean) => removeWorktree(repoPath, target, pruneOnly));
 }

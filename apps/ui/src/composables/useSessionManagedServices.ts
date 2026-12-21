@@ -11,7 +11,9 @@ import { useChatStore } from "@/stores/chat";
 import { useManagedServicesStore } from "@/stores/managed-services";
 
 type ManagedAction = "stop" | "restart" | "acknowledge" | "dismiss" | "cancelStartup";
-type Request = { action: ManagedAction; item: ManagedServiceInstance } | { action: "terminal"; item: AgentServiceInfo };
+type Request = { action: Exclude<ManagedAction, "dismiss">; item: ManagedServiceInstance }
+  | { action: "dismiss"; item: ManagedServiceInstance; completedIds: string[] }
+  | { action: "terminal"; item: AgentServiceInfo };
 
 /** The session card and right panel share snapshots and locks, but not open dialogs. */
 export function useSessionManagedServices(terminals: Readonly<Ref<AgentServiceInfo[]>>) {
@@ -59,15 +61,18 @@ export function useSessionManagedServices(terminals: Readonly<Ref<AgentServiceIn
 
   function canAct(item: ManagedServiceInstance, action = actionFor(item)) {
     if (!action || managed.protectedByOther(item, chat.sessionId)) return false;
-    if (action === "cancelStartup") return !managed.cancelling && actionFor(item) === action;
-    if (managed.pending || (!chat.sessionId && action !== "dismiss")) return false;
+    if (action === "cancelStartup") return !managed.cancelling.has(item.id) && actionFor(item) === action;
+    if (managed.instancePending(item) || (!chat.sessionId && action !== "dismiss")) return false;
     if (action === "restart") return (item.ownership !== "external" || item.controllable === true)
       && ["ready", "unhealthy", "exited", "failed"].includes(item.status);
     return actionFor(item) === action;
   }
 
   function ask(item: ManagedServiceInstance, action = actionFor(item)) {
-    if (action && canAct(item, action)) request.value = { action, item: { ...item } };
+    if (!action || !canAct(item, action)) return;
+    request.value = action === "dismiss"
+      ? { action, item: { ...item }, completedIds: managed.completedIdsFor(item) }
+      : { action, item: { ...item } };
   }
   function askTerminal(item: AgentServiceInfo) {
     if (!services.killingIds[item.id]) request.value = { action: "terminal", item: { ...item } };
@@ -80,7 +85,7 @@ export function useSessionManagedServices(terminals: Readonly<Ref<AgentServiceIn
     const target = request.value;
     if (!target) return false;
     if (target.action === "terminal") return !!services.killingIds[target.item.id];
-    return target.action === "cancelStartup" ? !!managed.cancelling : managed.pending;
+    return target.action === "cancelStartup" ? managed.cancelling.has(target.item.id) : managed.instancePending(target.item);
   });
   const dialog = computed(() => {
     const target = request.value;
@@ -94,7 +99,8 @@ export function useSessionManagedServices(terminals: Readonly<Ref<AgentServiceIn
       title: t("shell.closeService", { name }), confirmLabel: t("workspaceManagement.stop"), description: `${t("shell.closeServiceTitle")} · ${target.item.cwd}`,
     };
     if (target.action === "dismiss") return {
-      title: t("shell.removeProcess", { name }), confirmLabel: t("common.delete"), description: t("shell.removeProcessTitle"),
+      title: t("shell.removeProcess", { name }), confirmLabel: t("common.delete"),
+      description: t("shell.removeServiceHistory", { count: target.completedIds.length, cwd: target.item.cwd }),
     };
     if (target.action === "cancelStartup") return {
       title: t("workspaceManagement.cancelStartup"), confirmLabel: t("workspaceManagement.cancelStartup"), description: identity,
@@ -141,10 +147,13 @@ export function useSessionManagedServices(terminals: Readonly<Ref<AgentServiceIn
       }
       case "restart": await managed.restart(id, chat.sessionId); break;
       case "acknowledge": await managed.acknowledge(id); break;
-      case "dismiss":
-        managed.dismiss(target.item);
-        toast.ok(t("shell.processRemoved"));
+      case "dismiss": {
+        const removed = await managed.dismiss(target.item, target.completedIds);
+        if (request.value !== target) return;
+        if (removed) toast.ok(t("shell.processRemoved"));
+        else toast.err(managed.actionErrors[id] || t("shell.removeServiceFailed"));
         break;
+      }
     }
     if (request.value !== target) return;
     request.value = null;

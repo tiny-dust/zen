@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { IconCheck, IconChevronDown } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   computeGraphRows,
   fmtShortTime,
@@ -16,6 +19,8 @@ const gitStore = useGitStore();
 const { t } = useI18n();
 const gp = (key: string) => t(`git-panel.gitPanel.${key}`);
 
+const scopeOpen = ref(false);
+const graphList = ref<HTMLElement>();
 const query = ref("");
 const selectedSha = ref("");
 
@@ -45,24 +50,46 @@ watch(
   () => {
     selectedSha.value = "";
     query.value = "";
+    scopeOpen.value = false;
   },
 );
 
-const graphScope = computed({
-  get: () => (gitStore.logRef ? gitStore.logRef : "all"),
-  set: (val: string) => {
-    selectedSha.value = "";
-    void gitStore.setLogRef(val === "all" ? "" : val);
-  },
+// HEAD 跟随当前工作树；具体分支使用完整 ref，避免本地、远端和标签同名时读错历史。
+const graphLabel = computed(() => {
+  if (!gitStore.logRef) return t("panels.allBranches");
+  if (gitStore.logRef === "HEAD") return gitStore.branch || gp("currentBranch");
+  return gitStore.logRef.replace(/^refs\/(heads|remotes)\//, "");
 });
 
-function toggleScope() {
-  if (graphScope.value === "all") {
-    graphScope.value = gitStore.branch || "HEAD";
-  } else {
-    graphScope.value = "all";
-  }
+const scopeGroups = computed(() => [
+  {
+    heading: "",
+    items: [
+      { value: "all", label: t("panels.allBranches") },
+      { value: "HEAD", label: gp("currentBranch") },
+    ],
+  },
+  {
+    heading: t("panels.localBranches"),
+    items: gitStore.branches.local.map(({ name }) => ({ value: `refs/heads/${name}`, label: name })),
+  },
+  {
+    heading: t("panels.remoteBranches"),
+    items: gitStore.branches.remote
+      .filter(({ name }) => name !== "HEAD" && !name.endsWith("/HEAD"))
+      .map(({ name }) => ({ value: `refs/remotes/${name}`, label: name })),
+  },
+]);
+
+function selectScope(value: string) {
+  scopeOpen.value = false;
+  void gitStore.setLogRef(value === "all" ? "" : value);
 }
+
+watch(() => gitStore.logRef, () => {
+  selectedSha.value = "";
+  if (graphList.value) graphList.value.scrollTop = 0;
+});
 </script>
 
 <template>
@@ -91,16 +118,34 @@ function toggleScope() {
             :aria-label="t('panels.searchCommits')"
           />
         </div>
-        <button type="button" class="mini-select" :aria-pressed="graphScope !== 'all'" :title="graphScope === 'all' ? gp('currentBranch') : t('panels.allBranches')" @click="toggleScope">
-          <span class="truncate">{{ graphScope === 'all' ? t('panels.allBranches') : (gitStore.branch || gp('currentBranch')) }}</span>
-          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-            <path d="m4 6 4 4 4-4"/>
-          </svg>
-        </button>
+        <Popover v-model:open="scopeOpen">
+          <PopoverTrigger as-child>
+            <button type="button" class="mini-select" :aria-label="`${t('panels.filterBranches')} · ${graphLabel}`" :title="graphLabel">
+              <span class="truncate">{{ graphLabel }}</span>
+              <IconChevronDown class="size-3 shrink-0" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" class="w-72 p-0" :aria-label="t('panels.filterBranches')">
+            <Command :model-value="gitStore.logRef || 'all'" class="h-auto max-h-[min(340px,var(--reka-popover-content-available-height))]">
+              <CommandInput auto-focus :placeholder="t('panels.filterBranches')" />
+              <CommandList class="flex-auto" :aria-label="t('panels.filterBranches')">
+                <CommandGroup v-for="group in scopeGroups" :key="group.heading" :heading="group.heading" class="scope-group">
+                  <CommandItem v-for="item in group.items" :key="item.value" :value="item.value"
+                    :keywords="[item.label, group.heading]" :title="item.label" @select="selectScope(item.value)">
+                    <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+                    <IconCheck v-if="item.value === (gitStore.logRef || 'all')" class="size-3.5" aria-hidden="true" />
+                  </CommandItem>
+                </CommandGroup>
+                <p v-if="gitStore.branchesLoading" role="status" class="p-2 text-center text-xs text-[var(--color-mut)]">{{ t('panels.loading') }}</p>
+                <CommandEmpty v-else>{{ t('panels.noBranches') }}</CommandEmpty>
+              </CommandList>
+            </Command>
+          </PopoverContent>
+        </Popover>
       </div>
     </div>
 
-    <div class="graph-list">
+    <div ref="graphList" class="graph-list">
       <div v-if="gitStore.logError" class="empty-hint" role="alert">
         <p class="break-all text-[var(--color-err)]">{{ gitStore.logError }}</p>
         <button type="button" class="action-btn mt-1" :disabled="gitStore.logLoading" @click="gitStore.refreshLog()">{{ t('panels.retry') }}</button>
@@ -114,7 +159,9 @@ function toggleScope() {
             ? t('panels.noSearchResults')
             : !gitStore.cwd()
               ? t('panels.noGitRepositories')
-              : t('panels.noCommits')
+              : gitStore.logRef.startsWith('refs/remotes/') && !gitStore.log.length
+                ? t('panels.remoteHistoryUnavailable')
+                : t('panels.noCommits')
         }}
       </p>
 
@@ -276,8 +323,11 @@ function toggleScope() {
   color: var(--color-dim);
 }
 
+.scope-group:not(:has([role="option"])) { display: none; }
+
 .mini-select {
-  max-width: 48%;
+  min-width: 0;
+  max-width: min(48%, 18rem);
   height: var(--control-h-sm);
   padding: 0 8px;
   border-radius: var(--radius-sm);

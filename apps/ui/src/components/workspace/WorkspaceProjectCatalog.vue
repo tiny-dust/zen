@@ -82,15 +82,20 @@ const review = shallowRef<{
   project: WorkspaceProject; command: ProjectCommand; main: ManagedServiceInstance[];
   localPorts: number[]; choice?: LaunchChoice;
 } | null>(null);
-const launchError = ref<{ key: string; message: string; instanceId?: string }>();
-const starting = ref("");
-const busy = computed(() => working.value || !!starting.value || services.pending);
+const launchErrors = ref(new Map<string, string>());
+// Stopping a main checkout is part of the same command, even before launch IPC starts.
+const starting = ref(new Set<string>());
+const busy = computed(() => working.value || services.pending);
+function isStarting(project: WorkspaceProject, command: ProjectCommand) {
+  return starting.value.has(portKey(project, command))
+    || services.isLaunching(props.workspaceId, project.path, command.command);
+}
 let launchVersion = 0;
 function resetLaunch() {
   launchVersion++;
   review.value = null;
-  launchError.value = undefined;
-  starting.value = "";
+  launchErrors.value.clear();
+  starting.value.clear();
   portEdits.value = {};
 }
 watch(() => props.workspaceId, resetLaunch);
@@ -117,9 +122,13 @@ function branchLabel(path: string) {
   const head = version?.head || link?.head;
   return version?.branch || link?.branch || (head ? t("workspaceManagement.detached") + ' · ' + head.slice(0, 8) : "");
 }
+function byService(a: ManagedServiceInstance, b: ManagedServiceInstance) {
+  return a.name.localeCompare(b.name) || a.definitionId.localeCompare(b.definitionId)
+    || (a.ports[0] ?? 0) - (b.ports[0] ?? 0) || a.startedAt - b.startedAt;
+}
 function otherInstances(project: WorkspaceProject) {
   return retained.value.filter(item => item.cwd === project.path &&
-    !project.commands.some(command => matchesProjectCommand(project, command, item)));
+    !project.commands.some(command => matchesProjectCommand(project, command, item))).sort(byService);
 }
 function historyFor(project: WorkspaceProject, command: ProjectCommand) {
   return retained.value.filter(item => matchesProjectCommand(project, command, item));
@@ -127,7 +136,7 @@ function historyFor(project: WorkspaceProject, command: ProjectCommand) {
 // Old failures on other ports should not displace the current interactive menu.
 function commandRuns(project: WorkspaceProject, command: ProjectCommand) {
   const items = historyFor(project, command);
-  const current = items.filter(item => active.has(item.status));
+  const current = items.filter(item => active.has(item.status)).sort(byService);
   const previous = items.filter(item => !active.has(item.status)).sort((a, b) => b.startedAt - a.startedAt);
   if (!current.length && previous.length) current.push(previous.shift()!);
   return { current, previous };
@@ -215,15 +224,17 @@ function scriptGroups(project: WorkspaceProject) {
   const tools: ScriptRow[] = [];
   for (const command of project.commands) {
     const runs = commandRuns(project, command);
-    const resident = canEditPort(project, command) || /^(dev|preview|serve|start|watch)(?:$|:)/i.test(command.name)
-      || runs.current.length || localFor(project, command).length;
+    // Runtime status changes the controls on a row, never its group or position.
+    const resident = canEditPort(project, command) || /^(dev|preview|serve|start|watch)(?:$|:)/i.test(command.name);
     (resident ? residentCommands : tools).push({ command, runs });
   }
   const previewSize = Math.max(1, 3 - residentCommands.length);
-  const shown = expandedScripts.value.includes(project.path) ? tools : tools.slice(0, previewSize);
+  const shown = expandedScripts.value.includes(project.path) ? tools
+    : tools.filter(({ command, runs }, index) => index < previewSize || runs.current.some(item => active.has(item.status))
+      || localFor(project, command).length || isStarting(project, command) || launchErrors.value.has(portKey(project, command)));
   return [
     { id: "services", commands: residentCommands, hidden: 0 },
-    { id: "tools", commands: shown, hidden: Math.max(0, tools.length - previewSize) },
+    { id: "tools", commands: shown, hidden: expandedScripts.value.includes(project.path) ? Math.max(0, tools.length - previewSize) : tools.length - shown.length },
   ].filter(group => group.commands.length);
 }
 function toggleScripts(path: string) { expandedScripts.value = expandedScripts.value.includes(path) ? expandedScripts.value.filter(item => item !== path) : [...expandedScripts.value, path]; }
@@ -405,11 +416,11 @@ function mainService(project: WorkspaceProject, command: ProjectCommand) {
   if (main.length || localPorts.length) return { main, localPorts };
 }
 async function launch(project: WorkspaceProject, command: ProjectCommand, choice?: LaunchChoice, decision?: "keep" | "stop") {
-  if (busy.value || !command.command) return;
+  if (working.value || isStarting(project, command) || !command.command) return;
   const key = portKey(project, command);
   const entered = String(portEdits.value[key] ?? "").trim();
   if (entered && !validPort(entered)) {
-    launchError.value = { key, message: t("workspaceManagement.portsInvalid") };
+    launchErrors.value.set(key, t("workspaceManagement.portsInvalid"));
     return;
   }
   const primary = mainService(project, command);
@@ -419,52 +430,55 @@ async function launch(project: WorkspaceProject, command: ProjectCommand, choice
   }
   const reviewed = review.value;
   review.value = null;
-  const request = ++launchVersion;
-  launchError.value = undefined;
-  starting.value = key;
-  if (decision === "stop" && primary) {
-    // Recheck the exact generation the user saw. Never stop a replacement or an unrelated listener.
-    const item = primary.main[0];
-    if (!item || primary.main.length !== 1 || primary.localPorts.length || !serviceCanStop(item) ||
-        reviewed?.main[0]?.id !== item.id || reviewed.main[0].startedAt !== item.startedAt ||
-        services.validationFor(item) || !await services.controlShared("stop", item)) {
+  const request = launchVersion;
+  launchErrors.value.delete(key);
+  starting.value.add(key);
+  try {
+    if (decision === "stop" && primary) {
+      // Recheck the exact generation the user saw. Never stop a replacement or an unrelated listener.
+      const item = primary.main[0];
+      if (!item || primary.main.length !== 1 || primary.localPorts.length || !serviceCanStop(item) ||
+          reviewed?.main[0]?.id !== item.id || reviewed.main[0].startedAt !== item.startedAt ||
+          services.validationFor(item) || !await services.controlShared("stop", item)) {
+        if (request !== launchVersion) return;
+        launchErrors.value.set(key, (item && services.actionErrors[item.id]) || t("workspaceManagement.primaryChanged"));
+        return;
+      }
       if (request !== launchVersion) return;
-      starting.value = "";
-      launchError.value = { key, message: services.error || t("workspaceManagement.primaryChanged") };
-      return;
+      if (mainService(project, command)) {
+        launchErrors.value.set(key, t("workspaceManagement.primaryChanged"));
+        return;
+      }
     }
+    const owner = checkoutView.value.owners.get(project.path);
+    const linked = owner && !projects.value.some(item => item.path === project.path);
+    let port = entered ? Number(entered) : undefined;
+    if (decision === "keep" && primary) {
+      const occupied = [...primary.main.flatMap(item => item.ports), ...primary.localPorts];
+      const preferred = port || command.port || occupied[0];
+      if (preferred && occupied.includes(preferred) && projectCommandOnPort(project, command, preferred)) {
+        choice = "new-port";
+        if (!command.port) port = preferred;
+      }
+    }
+    const result = await services.launchProject({
+      workspaceId: props.workspaceId, projectPath: linked ? owner : project.path, command: command.command,
+      ...(linked && { checkoutPath: project.path }), ...(choice && { choice }), ...(port && { portOverride: port }),
+    });
     if (request !== launchVersion) return;
-    if (mainService(project, command)) {
-      starting.value = "";
-      launchError.value = { key, message: t("workspaceManagement.primaryChanged") };
-      return;
+    if (!result.ok && result.code === "cancelled") return;
+    if (result.ok) {
+      const status = t(result.reused ? "workspaceManagement.serviceReused" : "workspaceManagement.serviceStarted");
+      toast.ok(`${project.name} · ${command.name} · ${status}`);
+    } else {
+      launchErrors.value.set(key, workspaceErrorMessage(result.error || t("workspaceManagement.actionFailed")));
+      const failed = retained.value.find(item => item.id === result.instanceId);
+      if (failed) openLogs.value.add(logKey(failed));
     }
-  }
-  const owner = checkoutView.value.owners.get(project.path);
-  const linked = owner && !projects.value.some(item => item.path === project.path);
-  let port = entered ? Number(entered) : undefined;
-  if (decision === "keep" && primary) {
-    const occupied = [...primary.main.flatMap(item => item.ports), ...primary.localPorts];
-    const preferred = port || command.port || occupied[0];
-    if (preferred && occupied.includes(preferred) && projectCommandOnPort(project, command, preferred)) {
-      choice = "new-port";
-      if (!command.port) port = preferred;
-    }
-  }
-  const result = await services.launchProject({
-    workspaceId: props.workspaceId, projectPath: linked ? owner : project.path, command: command.command,
-    ...(linked && { checkoutPath: project.path }), ...(choice && { choice }), ...(port && { portOverride: port }),
-  });
-  if (request !== launchVersion) return;
-  starting.value = "";
-  if (!result.ok && result.code === "cancelled") return;
-  if (result.ok) {
-    const status = t(result.reused ? "workspaceManagement.serviceReused" : "workspaceManagement.serviceStarted");
-    toast.ok(`${project.name} · ${command.name} · ${status}`);
-  } else {
-    launchError.value = { key, message: workspaceErrorMessage(result.error || t("workspaceManagement.actionFailed")), instanceId: result.instanceId };
-    const failed = retained.value.find(item => item.id === result.instanceId);
-    if (failed) openLogs.value.add(logKey(failed));
+  } catch (cause) {
+    if (request === launchVersion) launchErrors.value.set(key, workspaceErrorMessage(cause));
+  } finally {
+    if (request === launchVersion) starting.value.delete(key);
   }
 }
 async function install() {
@@ -505,31 +519,31 @@ async function remove(plugin: WorkspaceProjectPlugin) {
       <h4>{{ t(group.id === "services" ? "workspaceManagement.residentServices" : "workspaceManagement.buildTools") }}</h4>
       <div v-for="{ command, runs } in group.commands" :key="command.command || command.name" class="script" :class="{ 'script-active': runs.current.some(item => item.status === 'ready' && item.terminal !== 'waiting') || localFor(project, command).length }">
         <Button v-if="group.id === 'tools'" variant="outline" size="xs" class="task-command"
-          :disabled="busy || !command.command" :title="!command.command ? t('workspaceManagement.serviceNoCommand') : command.script || command.command"
+          :disabled="working || isStarting(project, command) || !command.command || !!instanceFor(project, command) || !!localFor(project, command).length" :title="!command.command ? t('workspaceManagement.serviceNoCommand') : command.script || command.command"
           @click="launch(project, command)"><Play class="size-3" aria-hidden="true" /><span>{{ command.name }}</span></Button>
         <template v-else>
           <div class="script-label"><Tag size="compact" variant="outline" class="command-tag">{{ command.name }}</Tag><span class="meta mono script-body" :title="command.script || command.command">{{ command.command || '手动添加启动命令' }}<span v-if="command.script"> · {{ command.script }}</span></span></div>
           <Input v-if="!instanceFor(project, command) && !localFor(project, command).length && canEditPort(project, command)"
             v-model="portEdits[portKey(project, command)]" class="port-input" inputmode="numeric"
-            :disabled="busy" :placeholder="command.port ? String(command.port) : t('workspaceManagement.optionalPort')"
+            :disabled="working || isStarting(project, command)" :placeholder="command.port ? String(command.port) : t('workspaceManagement.optionalPort')"
             :title="!projectCommandOnPort(project, command, command.port || 1) ? t('workspaceManagement.probeOnly') : undefined"
             :aria-label="`${project.name} ${command.name} ${t('workspaceManagement.servicePort')}`" />
-          <span v-if="starting === portKey(project, command) && !instanceFor(project, command)" class="meta" role="status">{{ runningStatus("starting") }}…</span>
+          <span v-if="isStarting(project, command) && !instanceFor(project, command)" class="meta" role="status">{{ runningStatus("starting") }}…</span>
           <Button v-else-if="!localFor(project, command).length && !instanceFor(project, command)" variant="outline" size="xs" class="script-start"
-            :disabled="busy || !command.command" :title="!command.command ? t('workspaceManagement.serviceNoCommand') : undefined"
+            :disabled="working || isStarting(project, command) || !command.command" :title="!command.command ? t('workspaceManagement.serviceNoCommand') : undefined"
             @click="launch(project, command)">{{ t(canEditPort(project, command) ? "workspaceManagement.serviceStart" : "workspaceManagement.serviceRun") }}</Button>
-          <Instance v-for="item in runs.current" :key="item.id" :item="item" />
-          <details v-if="runs.previous.length" class="previous-runs">
-            <summary>{{ t("workspaceManagement.previousRuns", { count: runs.previous.length }) }}</summary>
-            <div v-for="item in runs.previous" :key="item.id" class="script"><Instance :item="item" /></div>
-          </details>
-          <LocalServiceLogs v-for="item in localFor(project, command)" :key="[item.projectPath, ...item.pids, ...item.ports].join(',')" :workspace-id="workspaceId" :listener="item" />
-          <Button v-if="instanceFor(project, command)?.status === 'ready' && supportsNewPort(project, command)"
-            variant="ghost" size="xs" :disabled="busy" @click="launch(project, command, 'new-port')">{{ t("workspaceManagement.serviceAnother") }}</Button>
         </template>
-        <span v-if="group.id === 'tools' && starting === portKey(project, command)" class="meta" role="status">{{ runningStatus("starting") }}…</span>
-        <p v-if="launchError?.key === portKey(project, command)" class="error command-error" role="alert">
-          {{ launchError.message }}
+        <span v-if="group.id === 'tools' && isStarting(project, command) && !instanceFor(project, command)" class="meta" role="status">{{ runningStatus("starting") }}…</span>
+        <Instance v-for="item in runs.current" :key="item.id" :item="item" />
+        <details v-if="runs.previous.length" class="previous-runs">
+          <summary>{{ t("workspaceManagement.previousRuns", { count: runs.previous.length }) }}</summary>
+          <div v-for="item in runs.previous" :key="item.id" class="script"><Instance :item="item" /></div>
+        </details>
+        <LocalServiceLogs v-for="item in localFor(project, command)" :key="[item.projectPath, ...item.pids, ...item.ports].join(',')" :workspace-id="workspaceId" :listener="item" />
+        <Button v-if="instanceFor(project, command)?.status === 'ready' && supportsNewPort(project, command)"
+          variant="ghost" size="xs" :disabled="working || isStarting(project, command)" @click="launch(project, command, 'new-port')">{{ t("workspaceManagement.serviceAnother") }}</Button>
+        <p v-if="launchErrors.has(portKey(project, command))" class="error command-error" role="alert">
+          {{ launchErrors.get(portKey(project, command)) }}
         </p>
       </div>
       <Button v-if="group.hidden" variant="ghost" size="xs" class="more-scripts" :aria-expanded="expandedScripts.includes(project.path)" @click="toggleScripts(project.path)">{{ expandedScripts.includes(project.path) ? t("workspaceManagement.hideScripts") : t("workspaceManagement.moreScripts", { count: group.hidden }) }}<ChevronDown class="size-3" aria-hidden="true" /></Button>
@@ -641,9 +655,9 @@ async function remove(plugin: WorkspaceProjectPlugin) {
         </div>
         <div class="actions">
           <Button variant="ghost" size="sm" @click="review = null">{{ t("workspaceManagement.cancel") }}</Button>
-          <Button variant="outline" size="sm" :disabled="busy" @click="launch(review.project, review.command, review.choice, 'keep')">{{ t("workspaceManagement.keepMain") }}</Button>
+          <Button variant="outline" size="sm" :disabled="working || isStarting(review.project, review.command)" @click="launch(review.project, review.command, review.choice, 'keep')">{{ t("workspaceManagement.keepMain") }}</Button>
           <Button v-if="review.main.length === 1 && !review.localPorts.length && serviceCanStop(review.main[0]!)"
-            size="sm" :disabled="busy || !!services.validationFor(review.main[0]!)" @click="launch(review.project, review.command, review.choice, 'stop')">{{ t("workspaceManagement.stopMain") }}</Button>
+            size="sm" :disabled="working || isStarting(review.project, review.command) || !!services.validationFor(review.main[0]!)" @click="launch(review.project, review.command, review.choice, 'stop')">{{ t("workspaceManagement.stopMain") }}</Button>
         </div>
       </DialogContent>
     </Dialog>

@@ -47,6 +47,7 @@ import {
   readConversationMemoryState,
   readConversationPersona,
   readConversationSettings,
+  readFactContext,
   recallConversationMemory,
   renderRecallBlock,
   resetConversationMemoryRuntimeState,
@@ -379,6 +380,32 @@ describe("召回打分与提示词注入", () => {
       "ATS 调度",
     );
     expect(block).toBeUndefined();
+  });
+
+  it("跨类型合并后限制总条数，常驻事实不再占用召回名额", async () => {
+    expect(await recallConversationMemory("ATS 调度", 1)).toHaveLength(1);
+    const context = await readFactContext();
+    expect(context.block).toContain("ATS 调度平台");
+    const hits = await recallConversationMemory("ATS 调度", 3, context.remaining);
+    expect(hits.map((hit) => hit.id)).toEqual(["e-pinned", "e-plain"]);
+  });
+
+  it("排在常驻上限之后的事实仍可被召回", async () => {
+    writeJson("facts.json", [
+      ...Array.from({ length: 40 }, (_, index) => ({ ...facts[0], id: String(index), text: "常驻" + index, pinned: true })),
+      ...facts,
+    ]);
+    const { block, remaining } = await readFactContext();
+    expect(block).not.toContain("ATS 调度平台");
+    expect(await recallConversationMemory("ATS 调度", 3, remaining)).toContainEqual(expect.objectContaining({ id: "f-ats" }));
+  });
+
+  it("过滤格式词和孤立的摘要匹配，保留短主题和显式关键词", async () => {
+    writeJson("episodes.json", [{ ...episodes[1], summary: "使用工具修改缓存文件 123", keywords: ["Redis"] }]);
+    expect(await recallConversationMemory("使用工具 123")).toEqual([]);
+    expect(await recallConversationMemory("对比缓存策略")).toEqual([]);
+    expect(await recallConversationMemory("缓存")).toHaveLength(1);
+    expect(await recallConversationMemory("排查 Redis 延迟")).toHaveLength(1);
   });
 
   it("无命中返回 undefined", async () => {

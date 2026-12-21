@@ -59,14 +59,14 @@ async function stop() {
       <SquareTerminal aria-hidden="true" />
     </Button>
     <Button v-if="serviceCanStop(instance) && instance.status !== 'cleanup-unconfirmed'" variant="ghost" size="icon-xs" class="script-restart"
-      :disabled="store.pending || protectedRun" :title="t('workspaceManagement.restart')" :aria-label="t('workspaceManagement.restart') + ' ' + target"
+      :disabled="store.instancePending(instance) || protectedRun" :title="t('workspaceManagement.restart')" :aria-label="t('workspaceManagement.restart') + ' ' + target"
       @click="emit('control', 'restart', instance)"><RotateCw aria-hidden="true" /></Button>
     <Button v-if="serviceCanStop(instance) || cancel" variant="ghost" size="icon-xs" class="script-stop"
-      :disabled="protectedRun || (cancel ? !!store.cancelling : store.pending)"
+      :disabled="protectedRun || (cancel ? store.cancelling.has(instance.id) : store.instancePending(instance))"
       :title="t(cancel ? 'workspaceManagement.cancelStartup' : 'workspaceManagement.stop')"
       :aria-label="t(cancel ? 'workspaceManagement.cancelStartup' : 'workspaceManagement.stop') + ' ' + target"
       @click="stop"><Square aria-hidden="true" /></Button>
-    <Button v-if="instance.status === 'unknown' && instance.ownership !== 'external'" variant="ghost" size="xs" :disabled="store.pending"
+    <Button v-if="instance.status === 'unknown' && instance.ownership !== 'external'" variant="ghost" size="xs" :disabled="store.instancePending(instance)"
       @click="emit('control', 'acknowledge', instance)">{{ t('workspaceManagement.acknowledge') }}</Button>
   </div>
   <p v-if="protectedRun" class="instance-note">{{ t('workspaceManagement.protectedUntil', { time: new Date(instance.validation!.expiresAt).toLocaleTimeString() }) }}</p>

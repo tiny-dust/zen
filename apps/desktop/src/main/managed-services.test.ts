@@ -30,6 +30,44 @@ async function setup(overrides: Partial<ManagedServicesDependencies> = {}) {
   return { manager, root, definition, starts: () => starts, stops: () => stops };
 }
 
+describe("completed service history", () => {
+  it("removes only confirmed generations in one service directory and keeps snapshots on failed persistence", async () => {
+    const base = { id: "old", name: "Console", definitionId: "console", workspaceId: "workspace", repositoryPath: "/work",
+      cwd: "/work/ui", command: "pnpm dev", status: "failed" as const, pids: [], ports: [], consumers: [],
+      creatorSessionId: "one", output: "", configurationKey: "v1", startedAt: 1 };
+    const records = [
+      base, { ...base, id: "latest", status: "exited" as const, ownership: "external" as const, pids: [1234], startedAt: 2 },
+      { ...base, id: "other", cwd: "/work/other" }, { ...base, id: "foreign", workspaceId: "another" },
+      { ...base, id: "different", definitionId: "different" }, { ...base, id: "after-confirm", startedAt: 3 },
+    ].map(instance => ({ instance, leases: {} }));
+    const save = vi.fn();
+    const { manager, stops } = await setup({ store: { load: () => ({ definitions: [], records }), save } });
+    const request = { workspaceId: "workspace", instanceId: "latest", completedIds: ["old", "latest"] };
+    for (const id of ["other", "foreign", "different", "missing"]) {
+      expect(await manager.acknowledge({ ...request, completedIds: [...request.completedIds, id] })).toMatchObject({ ok: false });
+    }
+    save.mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect(await manager.acknowledge(request)).toMatchObject({ ok: false, error: "disk full" });
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: expect.arrayContaining([expect.objectContaining({ id: "old" }), expect.objectContaining({ id: "latest" })]) });
+    expect(await manager.acknowledge(request)).toMatchObject({ ok: true });
+    expect(save.mock.lastCall?.[0].records.map((row: typeof records[number]) => row.instance.id)).toEqual(["other", "foreign", "different", "after-confirm"]);
+    expect(stops()).toBe(0);
+  });
+  it("rejects deleting an active process together with a completed generation", async () => {
+    const { manager, definition, stops } = await setup();
+    await manager.save(definition("console"));
+    const first = await manager.acquire({ definitionId: "console", consumerId: "one" });
+    if (!first.ok) throw new Error(first.error);
+    await manager.stop({ instanceId: first.value.id, sessionId: "one" });
+    const active = await manager.acquire({ definitionId: "console", consumerId: "one" });
+    if (!active.ok) throw new Error(active.error);
+    expect(await manager.acknowledge({ workspaceId: "workspace", instanceId: first.value.id,
+      completedIds: [first.value.id, active.value.id] })).toMatchObject({ ok: false, code: "conflict" });
+    expect(stops()).toBe(1);
+    expect(await manager.list({ workspaceId: "workspace" })).toMatchObject({ value: [{ status: "exited" }, { status: "ready" }] });
+  });
+});
+
 describe("interactive workspace launches", () => {
   it("accepts input during a pending health check, credits time spent selecting and rejects stale generations", async () => {
     const write = vi.fn();
@@ -1323,3 +1361,98 @@ it.skipIf(process.platform === "win32")("keeps a real external listener's single
     expect(server.exitCode).toBeNull(); expect(starts()).toBe(0); expect(stops()).toBe(0); expect(restored.starts()).toBe(0); expect(restored.stops()).toBe(0);
   } finally { const exited = once(server, "exit"); server.kill(); await exited; }
 }, 10000);
+describe("parallel startup reservations", () => {
+  it("keeps scripts usable while a peer awaits input, preserving ports and sharing a ready dependency", async () => {
+    const ready = new Set(["db", "web"]);
+    const { manager, definition, starts, stops } = await setup({ probe: async def => ready.has(def.id) });
+    const panel = "workspace:workspace";
+    const launch = (definitionId: string) => manager.acquire({ definitionId, consumerId: panel }, "workspace");
+    const list = async () => {
+      const result = await manager.list({ workspaceId: "workspace" });
+      if (!result.ok) throw new Error(result.error);
+      return result.value;
+    };
+    await manager.save(definition("db"));
+    await manager.save({ ...definition("menu", ["db"]), ports: [9801] });
+    const slow = launch("menu");
+    await vi.waitFor(async () => expect((await list()).find(i => i.definitionId === "menu")?.status).toBe("starting"));
+    const menu = (await list()).find(i => i.definitionId === "menu")!;
+    await manager.save({ ...definition("conflict"), ports: [9801] });
+    expect(await launch("conflict")).toMatchObject({ ok: false, code: "port-conflict" });
+    await manager.save({ ...definition("web", ["db"]), ports: [9802] });
+    const web = await launch("web");
+    if (!web.ok) throw new Error(web.error);
+    expect(starts()).toBe(3);
+    expect((await list()).find(i => i.id === menu.id)?.status).toBe("starting");
+    expect(await manager.stop({ instanceId: menu.id, sessionId: panel, cancelStartupOnly: true })).toMatchObject({ ok: true });
+    expect(await slow).toMatchObject({ ok: false, code: "cancelled" });
+    expect(stops()).toBe(1);
+    expect((await list()).filter(i => i.status === "ready").map(i => i.definitionId)).toEqual(["db", "web"]);
+    await manager.stop({ instanceId: web.value.id, sessionId: panel });
+    expect(stops()).toBe(3);
+  });
+
+  it("cancels a warming replacement by ID while another launch awaits input and a third service starts", async () => {
+    const ready = new Set(["one", "three"]);
+    const { manager, definition, stops } = await setup({ probe: async def => ready.has(def.id) });
+    const launch = (definitionId: string) => manager.acquire({ definitionId, consumerId: "A" });
+    for (const id of ["one", "two", "three"]) await manager.save(definition(id));
+    const first = await launch("one");
+    if (!first.ok) throw new Error(first.error);
+    ready.delete("one");
+    const replacement = manager.restart({ instanceId: first.value.id, sessionId: "A" });
+    const second = launch("two");
+    const starting = async () => {
+      const listed = await manager.list({ workspaceId: "workspace" });
+      return listed.ok ? listed.value.filter(i => i.status === "starting") : [];
+    };
+    await vi.waitFor(async () => expect(await starting()).toHaveLength(2));
+    const warming = await starting();
+    const one = warming.find(i => i.definitionId === "one")!;
+    const two = warming.find(i => i.definitionId === "two")!;
+    expect(await launch("three")).toMatchObject({ ok: true });
+    expect(await manager.stop({ instanceId: one.id, sessionId: "A", cancelStartupOnly: true })).toMatchObject({ ok: true });
+    expect(await replacement).toMatchObject({ ok: false, code: "cancelled" });
+    expect((await starting()).map(i => i.id)).toEqual([two.id]);
+    expect(stops()).toBe(2);
+    ready.add("two");
+    expect(await second).toMatchObject({ ok: true, value: { id: two.id, status: "ready" } });
+  });
+
+  it("joins overlapping dependencies one node at a time even when requested in reverse order", async () => {
+    const ready = new Set(["a", "b"]);
+    const { manager, definition, starts } = await setup({ probe: async def => ready.has(def.id) });
+    for (const def of [definition("x"), definition("y"), definition("a", ["x", "y"]), definition("b", ["y", "x"])]) await manager.save(def);
+    const a = manager.acquire({ definitionId: "a", consumerId: "A" });
+    const b = manager.acquire({ definitionId: "b", consumerId: "B" });
+    await vi.waitFor(() => expect(starts()).toBe(2));
+    ready.add("x");
+    await vi.waitFor(async () => {
+      const state = await manager.list({ workspaceId: "workspace" });
+      expect(state.ok && state.value.find(i => i.definitionId === "x")?.status).toBe("ready");
+    });
+    ready.add("y");
+    expect(await Promise.all([a, b])).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(starts()).toBe(4);
+    await manager.releaseConsumer("A");
+    const list = await manager.list({ workspaceId: "workspace" });
+    expect(list.ok && list.value.filter(i => i.status === "ready").map(i => i.definitionId).sort()).toEqual(["b", "x", "y"]);
+  });
+
+  it("does not overwrite new dependency leases when a replacement finishes warming", async () => {
+    let waiting = false;
+    const { manager, definition, starts } = await setup({ probe: async def => def.id !== "menu" || !waiting });
+    for (const def of [definition("db"), definition("menu", ["db"]), definition("web", ["db"])]) await manager.save(def);
+    const first = await manager.acquire({ definitionId: "menu", consumerId: "A" });
+    if (!first.ok) throw new Error(first.error);
+    waiting = true;
+    const restarted = manager.restart({ instanceId: first.value.id, sessionId: "A" });
+    await vi.waitFor(() => expect(starts()).toBe(3));
+    expect(await manager.acquire({ definitionId: "web", consumerId: "B" })).toMatchObject({ ok: true });
+    waiting = false;
+    expect(await restarted).toMatchObject({ ok: true });
+    await manager.releaseConsumer("A");
+    const list = await manager.list({ workspaceId: "workspace" });
+    expect(list.ok && list.value.find(i => i.definitionId === "db")).toMatchObject({ status: "ready", consumers: ["B"] });
+  });
+});

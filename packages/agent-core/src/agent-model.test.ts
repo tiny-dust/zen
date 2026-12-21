@@ -217,7 +217,18 @@ describe("createLanguageModel", () => {
     }
   });
 
-  it("OpenAI Responses 请求经过会话注入的 fetch", async () => {
+  it.each([
+    ["普通供应商", "https://example.test/v1", false, "a", null],
+    ["其他 ChatGPT 端点", "https://api.openai.com/v1", true, "a", null],
+    ["仿冒路径", "https://example.test/backend-api/codex", true, "a", null],
+    ["非账号模式", "https://chatgpt.com/backend-api/codex", false, "a", null],
+    ["Codex 主会话", "https://chatgpt.com/backend-api/codex", true, "a", "a"],
+    ["Codex 另一主会话", "https://chatgpt.com/backend-api/codex", true, "b", "b"],
+    ["Codex 子会话", "https://chatgpt.com/backend-api/codex/", true, "a::child", "a::child"],
+    ["异常会话 ID", "https://chatgpt.com/backend-api/codex", true, "a\r\ninvalid", null],
+  ] as const)("Responses 通过注入的 fetch 发送，仅 Codex 账号携带会话头：%s", async (
+    _name, baseUrl, chatgptPlan, sessionId, expectedThread,
+  ) => {
     const event = (type: string, payload: Record<string, unknown>) =>
       `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`;
     const sse = [
@@ -239,18 +250,28 @@ describe("createLanguageModel", () => {
     const modelFetch = vi.fn<typeof globalThis.fetch>(async () =>
       new Response(sse, { headers: { "content-type": "text/event-stream" } }),
     );
-    const result = streamText({
-      model: createLanguageModel(config({
-        protocol: "openai-responses",
-        baseUrl: "https://example.test/v1",
-        modelFetch,
-      })),
-      prompt: "ping",
-    });
-
-    expect(await result.text).toBe("ok");
-    expect(modelFetch).toHaveBeenCalledTimes(1);
-    expect(modelFetch.mock.calls[0]?.[0]).toBe("https://example.test/v1/responses");
+    const authHeaders = { "ChatGPT-Account-ID": "test-account" };
+    const route = "a1".repeat(32);
+    for (const codexCacheSessionId of [undefined, route]) {
+      const model = createLanguageModel(config({
+        protocol: "openai-responses", baseUrl, chatgptPlan, sessionId, authHeaders, modelFetch,
+        codexCacheSessionId,
+      }));
+      for (const prompt of ["ping", "pong"]) {
+        expect(await streamText({ model, prompt }).text).toBe("ok");
+      }
+      expect(modelFetch).toHaveBeenCalledTimes(2);
+      for (const [url, init] of modelFetch.mock.calls) {
+        expect(url).toBe(`${baseUrl.replace(/\/$/, "")}/responses`);
+        const headers = new Headers(init?.headers);
+        expect(headers.get("thread-id")).toBe(expectedThread);
+        const shared = expectedThread === "a" || expectedThread === "b";
+        expect(headers.get("session-id")).toBe(shared && codexCacheSessionId ? route : expectedThread);
+        expect(headers.get("chatgpt-account-id")).toBe("test-account");
+      }
+      modelFetch.mockClear();
+    }
+    expect(authHeaders).toEqual({ "ChatGPT-Account-ID": "test-account" });
   });
 });
 

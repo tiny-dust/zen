@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { basename, join, relative, resolve, sep } from "node:path";
 
 import type { RepoWorktree, WorktreeListResult, WorktreeRemoveResult } from "@vela/shared";
@@ -95,15 +95,16 @@ function branchLabel(entry: ParsedWorktree): string {
   return `detached@${entry.head.slice(0, 7) || "unknown"}`;
 }
 
-function blockedReasonOf(entry: ParsedWorktree, index: number, missing: boolean): string | undefined {
-  if (index === 0) {
+function blockedReasonOf(entry: ParsedWorktree, index: number, managedRoot: string, sessionId: string | null): string | undefined {
+  if (index === 0 || entry.bare) {
     return "主工作树不能删除";
   }
   if (entry.locked) {
     return entry.lockReason ? `该工作树已锁定（${entry.lockReason}）` : "该工作树已锁定";
   }
-  if (missing) {
-    return "目录已丢失，仅可清理 Git 登记";
+  const container = relative(managedRoot, entry.path).split(sep)[0] ?? "";
+  if (sessionId || (inside(managedRoot, entry.path) && /^(automatic-|multi-)/.test(container))) {
+    return "工作树由会话管理，请先在对应会话中处理";
   }
   return undefined;
 }
@@ -127,13 +128,18 @@ export async function listRepoWorktrees(
     }
     const root = resolve(entries[0]!.path);
     const current = currentPath?.trim() ? resolve(currentPath) : null;
+    const managed = entries.length > 1 ? await canonical(zenWorktreesRoot()) : "";
     const worktrees: RepoWorktree[] = [];
     for (const [index, entry] of entries.entries()) {
       const entryPath = resolve(entry.path);
-      // stat 失败或不是目录即视为目录已丢失（Git 登记仍在）
-      const missing = !(await stat(entryPath).catch(() => null))?.isDirectory();
-      const sessionId = findSessionIdByWorktreePath(entryPath);
-      const blockedReason = blockedReasonOf(entry, index, missing);
+      // 权限错误、重定向与真实缺失分开，只有 Git 也认定可清理时才允许移除登记。
+      const info = await lstat(entryPath).catch((error: NodeJS.ErrnoException) =>
+        error.code === "ENOENT" ? null : undefined);
+      const missing = info === null;
+      const sessionId = index === 0 ? null : findSessionIdByWorktreePath(entryPath);
+      const blockedReason = blockedReasonOf(entry, index, managed, sessionId)
+        ?? (missing ? (entry.prunable ? undefined : "Git 未确认该工作树登记可清理，请检查仓库状态")
+          : !info?.isDirectory() || entry.prunable ? "工作树目录与 Git 登记不符，请先检查" : undefined);
       worktrees.push({
         path: entryPath,
         branch: branchLabel(entry),
@@ -146,8 +152,8 @@ export async function listRepoWorktrees(
         prunable: entry.prunable,
         missing,
         ...(sessionId ? { sessionId } : {}),
-        current: !!current && entryPath === current,
-        operable: !entry.bare && !missing,
+        current: !!current && inside(entryPath, current),
+        operable: !entry.bare && !!info?.isDirectory() && !entry.prunable,
         ...(blockedReason ? { blockedReason } : {}),
       });
     }
@@ -185,6 +191,7 @@ export async function createWorktree(
 export async function removeWorktree(
   repoPath: string,
   worktreePath: string,
+  pruneOnly = false,
 ): Promise<WorktreeRemoveResult> {
   try {
     const label = "仓库路径与工作树路径";
@@ -194,21 +201,15 @@ export async function removeWorktree(
     const index = entries.findIndex((entry) => resolve(entry.path) === target);
     const entry = entries[index];
     if (!entry) return { ok: false, error: "该目录不是这个仓库登记的工作树" };
-    const blocked = blockedReasonOf(entry, index, false);
-    if (blocked || entry.bare) return { ok: false, error: blocked || "主工作树不能删除" };
-
-    // 会话绑定及自动、多仓副本须通过对应的会话流程回迁并解除绑定。
-    const managed = await canonical(zenWorktreesRoot());
-    const container = relative(managed, target).split(sep)[0] ?? "";
-    if (findSessionIdByWorktreePath(target) || (inside(managed, target) && /^(automatic-|multi-)/.test(container))) {
-      return { ok: false, error: "工作树由会话管理，请先在对应会话中处理" };
-    }
+    const blocked = blockedReasonOf(entry, index, await canonical(zenWorktreesRoot()), findSessionIdByWorktreePath(target));
+    if (blocked) return { ok: false, error: blocked };
 
     const info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
       return null;
     });
     if (info) {
+      if (pruneOnly) return { ok: false, error: "工作树目录已恢复，未清理登记。请刷新后重新确认" };
       if (!info.isDirectory() || entry.prunable || await realpath(target) !== target) {
         return { ok: false, error: "工作树目录与 Git 登记不符，请先检查" };
       }

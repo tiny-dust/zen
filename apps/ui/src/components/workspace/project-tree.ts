@@ -62,10 +62,11 @@ export function projectTree(
         branch.runningChildren += child.runningChildren + Number(child.running);
       }
     }
+    // 状态轮询只更新高亮和计数，避免启动子项目时父仓与同级服务一起跳位。
     items.sort((a, b) => Number(b.pinned) - Number(a.pinned)
-      || Number(!!(b.running || b.runningChildren)) - Number(!!(a.running || a.runningChildren))
       || Number(a.project.kind === "managed") - Number(b.project.kind === "managed")
-      || a.project.relativePath.localeCompare(b.project.relativePath));
+      || a.project.relativePath.localeCompare(b.project.relativePath)
+      || a.project.path.localeCompare(b.project.path));
   }
   order(roots);
   return roots;

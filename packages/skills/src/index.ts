@@ -27,6 +27,8 @@ export interface LoadedSkill {
   dir: string;
   /** 兼容 Claude 技能的手动调用标志。 */
   manualOnly?: boolean;
+  /** skill-router 可在 auto-skills 中按名称指定自动技能及短描述，空描述沿用原文。 */
+  autoSkills?: Map<string, string>;
   /** SKILL.md 正文（frontmatter 之外），按需读取 */
   body: string;
 }
@@ -110,6 +112,10 @@ async function tryLoadSkill(dir: string): Promise<LoadedSkill | null> {
     const description =
       typeof parsed.data.description === "string" ? parsed.data.description.trim() : "";
     const manual = parsed.data["disable-model-invocation"];
+    const catalog = parsed.data["auto-skills"];
+    const autoSkills = catalog && typeof catalog === "object" && !Array.isArray(catalog)
+      && Object.values(catalog).every((value) => typeof value === "string")
+      ? new Map(Object.entries<string>(catalog)) : undefined;
     return {
       // id 用稳定路径派生，同一技能跨会话稳定
       id: dir,
@@ -117,6 +123,7 @@ async function tryLoadSkill(dir: string): Promise<LoadedSkill | null> {
       description,
       dir,
       ...(manual === true || manual === "true" ? { manualOnly: true } : {}),
+      ...(autoSkills ? { autoSkills } : {}),
       body: parsed.content.trim(),
     };
   } catch {
@@ -158,12 +165,14 @@ export function explicitSkillNames(text: string): string[] {
 /** 会话启动时从同一次扫描生成可自动调用的清单和路由，不把手动技能注入系统提示。 */
 export async function prepareSkillContext(extraPaths: string[], userText = "") {
   const byName = await collectSkills(extraPaths);
-  const router = findSkill(byName, "skill-router");
+  const candidate = findSkill(byName, "skill-router");
+  const router = candidate?.manualOnly ? undefined : candidate;
+  const catalog = router?.autoSkills;
   return {
     skills: [...byName.values()]
-      .filter((skill) => !skill.manualOnly)
-      .map(({ id, name, description }) => ({ id, name, description })),
-    skillRouter: router && !router.manualOnly ? router.body : "",
+      .filter((skill) => !skill.manualOnly && (!catalog || catalog.has(skill.name)))
+      .map(({ id, name, description }) => ({ id, name, description: catalog?.get(name)?.trim() || description })),
+    skillRouter: router?.body ?? "",
     explicitSkillNames: explicitSkillNames(userText),
   };
 }
@@ -191,7 +200,7 @@ export async function readSkillById(
   extraPaths: string[],
   /** 模型工具必须传入本轮用户点名集合。设置页面等非模型调用不受此限制。 */
   explicitNames?: ReadonlySet<string>,
-): Promise<{ name: string; body: string } | null> {
+): Promise<{ name: string; dir: string; body: string } | null> {
   const key = idOrName.trim();
   if (!key) {
     return null;
@@ -207,7 +216,8 @@ export async function readSkillById(
     skill = findSkill(await collectSkills(extraPaths), key);
   }
   if (skill?.manualOnly && explicitNames && !explicitNames.has(skill.name)) return null;
-  return skill ? { name: skill.name, body: skill.body } : null;
+  // 仅实际加载时提供相对脚本和子文档的解析根目录。
+  return skill ? { name: skill.name, dir: skill.dir, body: skill.body } : null;
 }
 
 /** 技能目录文件枚举上限：技能目录一般 < 50 个文件，200 已是宽松护栏 */

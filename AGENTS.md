@@ -33,7 +33,7 @@ Vela：Electron + Vue3 + better-sqlite3 的 AI 编程桌面端。
 - `apps/desktop`：主进程（IPC、模型 DB、Agent）
 - `apps/ui`：渲染层（shadcn-vue / Pinia）
 - `packages/shared`：跨端类型
-- UI 以 `DESIGN.md` 和 `apps/ui/src/styles.css` 的语义令牌为准。桌面沿用图标菜单、会话列表、正文和检查面板四栏。组件复用语义变量，禁止写死色值。
+- UI 以 `DESIGN.md` 和 `apps/ui/src/styles.css` 的语义令牌为准。组件分层和操作约定见 `docs/design/UI_STYLE.md`，禁止在组件内写死色值。
 
 ## 模型配置相关约定
 
@@ -45,8 +45,8 @@ Vela：Electron + Vue3 + better-sqlite3 的 AI 编程桌面端。
 
 <!-- atlas-policy:v1 -->
 <!-- spec: DESIGN.md -->
-<!-- sha256: 21c12744d97171c0564eb9064273eb0e304d2702bb42b55d40f0075cd7f84fb8 -->
-<!-- decision: b422019ba88039ceaa9f673060ae2e0c8ba384dc056cb8253e53b3f9322c9c5b -->
+<!-- sha256: 8244e1e9aae581d4ae2ce6f8e7230c69b547ee3042be0bcfc17149fec66d0edf -->
+<!-- decision: 53f8238d6075056fba2f81152ba865ca7fb800d0597a47634ce10629f00d695a -->
 ### Web 设计约束
 本应用每次开发先使用 coder，Web 界面任务再使用 design-atlas。先读[设计定稿](<DESIGN.md>)并核对实际实现，再编码。
 即使当前模型没有这两个技能，也须先查已有组件、调用方、服务和工具。优先复用与兼容扩展，新增须说明缺口。

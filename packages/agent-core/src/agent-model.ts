@@ -1,6 +1,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { CODEX_API_BASE_URL } from "@vela/shared";
 import {
   generateText,
   InvalidToolInputError,
@@ -63,10 +64,18 @@ export function createLanguageModel(config: AgentSessionConfig): LanguageModel {
   }
 
   if (config.protocol === "openai-responses") {
+    const baseURL = withResponsesBaseUrl(config.baseUrl);
+    // thread-id 始终标识真实会话。仅项目主会话通过 session-id 复用工作区前缀。
+    const useSessionHeader = config.chatgptPlan && baseURL === CODEX_API_BASE_URL &&
+      /^[a-zA-Z0-9._:-]{1,128}$/.test(config.sessionId);
+    const cacheSessionId = !config.sessionId.includes("::") && config.codexCacheSessionId &&
+      /^[a-f0-9]{64}$/.test(config.codexCacheSessionId) ? config.codexCacheSessionId : config.sessionId;
     const openai = createOpenAI({
       apiKey: config.apiKey,
-      baseURL: withResponsesBaseUrl(config.baseUrl),
-      headers: config.authHeaders,
+      baseURL,
+      headers: useSessionHeader
+        ? { ...config.authHeaders, "session-id": cacheSessionId, "thread-id": config.sessionId }
+        : config.authHeaders,
       fetch: config.modelFetch,
     });
     return openai.responses(config.model);

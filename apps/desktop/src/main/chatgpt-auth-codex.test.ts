@@ -17,6 +17,7 @@ vi.mock("./secret", () => ({
 import {
   CODEX_API_BASE_URL,
   CODEX_CLIENT_ID,
+  codexCacheSessionId,
   codexLoginCancel,
   codexLoginComplete,
   codexLoginStart,
@@ -70,6 +71,27 @@ afterEach(async () => {
   conn.close();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("Codex 工作区缓存路由", () => {
+  const scope = {
+    userId: "local-user", accountKey: "account:test", providerId: "provider",
+    model: "gpt-6.3-astra", workspaceRoot: "workspace",
+  };
+
+  it("同一组生成稳定的匿名标识，各隔离维度独立生效", () => {
+    const id = codexCacheSessionId(scope);
+    expect(id).toMatch(/^[a-f0-9]{64}$/);
+    expect(codexCacheSessionId({ ...scope })).toBe(id);
+    for (const key of Object.keys(scope)) {
+      expect(codexCacheSessionId({ ...scope, [key]: "other" })).not.toBe(id);
+    }
+  });
+
+  it("缺少账号或项目时不跨会话复用", () => {
+    expect(codexCacheSessionId({ ...scope, accountKey: null })).toBeUndefined();
+    expect(codexCacheSessionId({ ...scope, workspaceRoot: undefined })).toBeUndefined();
+  });
 });
 
 describe("parseCodexCallbackInput", () => {

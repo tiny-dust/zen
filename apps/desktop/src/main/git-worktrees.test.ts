@@ -187,8 +187,8 @@ describe("仓库工作树列表", () => {
       missing: true,
       prunable: true,
       operable: false,
-      blockedReason: "目录已丢失，仅可清理 Git 登记",
     });
+    expect(goneEntry?.blockedReason).toBeUndefined();
   });
 
   it("不是 Git 仓库时返回错误而不抛异常", async () => {
@@ -307,6 +307,19 @@ describe("删除工作树", () => {
 });
 
 describe("工作树写入 IPC", () => {
+  it("允许移除旧版干净的 detached 缓存，保留仍在使用的迁移前隔离目录", async () => {
+    const cached = join(base, ".zen", "cache", "release", "develop");
+    const isolated = join(base, ".zen", "worktrees", "automatic-old", "checkout", "repo");
+    for (const target of [cached, isolated]) runGit(repo, "worktree", "add", "-q", "--detach", target, "HEAD");
+    conn.exec("CREATE TABLE automatic_workspace_routes (id TEXT PRIMARY KEY, route_json TEXT NOT NULL)");
+    conn.prepare("INSERT INTO automatic_workspace_routes VALUES (?,?)").run("old", JSON.stringify({ ownerId: "s1", target: isolated }));
+    expect(await findByPath(isolated)).toMatchObject({ sessionId: "s1", blockedReason: expect.stringContaining("会话") });
+    await expect(invoke("git:worktree-remove", repo, isolated)).resolves.toMatchObject({ ok: false });
+    await expect(invoke("git:worktree-remove", repo, cached)).resolves.toEqual({ ok: true });
+    expect(await findByPath(cached)).toBeUndefined();
+    expect(await findByPath(isolated)).toBeDefined();
+  });
+
   it("原仓有会话、修改和服务时只锁定目标工作树，且不释放原仓占用", async () => {
     const linked = join(base, "linked");
     addWorktree(linked, "feat/remove");
@@ -354,9 +367,18 @@ describe("工作树写入 IPC", () => {
     addWorktree(other, "feat/other");
     await rm(target, { recursive: true });
     await rm(other, { recursive: true });
-    await expect(invoke("git:worktree-remove", repo, target)).resolves.toEqual({ ok: true, pruned: true });
+    await expect(invoke("git:worktree-remove", repo, target, true)).resolves.toEqual({ ok: true, pruned: true });
     expect(await findByPath(target)).toBeUndefined();
     expect(await findByPath(other)).toMatchObject({ missing: true });
+  });
+
+  it("仅清理登记的确认不能移除已恢复的工作树目录", async () => {
+    const target = join(base, "restored");
+    addWorktree(target, "feat/restored");
+    await expect(invoke("git:worktree-remove", repo, target, true)).resolves.toMatchObject({
+      ok: false, error: expect.stringContaining("已恢复"),
+    });
+    expect(await findByPath(target)).toMatchObject({ missing: false, operable: true });
   });
 
   it("从选定工作树的 HEAD 创建分支，安全目录与分支名无关，不切换原工作树", async () => {

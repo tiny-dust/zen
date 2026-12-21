@@ -694,13 +694,15 @@ export function buildToolSet(
       inputSchema: z.object({
         skillId: z
           .string()
-          .describe('Skill name (e.g. "coder") or skill directory id from the available-skills list.'),
+          .describe('Skill name (e.g. "coder").'),
       }),
       execute: async ({ skillId }) => {
         // 已列出的技能按目录直接读取，避免每次按名称调用都重扫全部技能。
-        const listed = config.skills?.find((skill) => skill.name === skillId.trim());
+        const key = skillId.trim();
+        const listed = config.skills?.find((skill) => skill.name === key || skill.id === key);
         const found = await readSkillById(listed?.id ?? skillId, config.skillExtraPaths ?? [], requestedSkills);
-        if (!found) {
+        // 本轮清单外只允许用户点名，目录别名和绝对路径也按解析后的技能名判断。
+        if (!found || (config.skills && found.name !== listed?.name && !requestedSkills.has(found.name))) {
           throw new Error(`skill not found or not allowed: ${skillId}`);
         }
         return found;

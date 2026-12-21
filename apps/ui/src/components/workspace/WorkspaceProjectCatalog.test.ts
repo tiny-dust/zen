@@ -217,13 +217,14 @@ it("creates a shared workspace group, assigns a project, and pins it without sen
   wrapper.unmount();
 });
 
-async function launchCatalog(launchProjectCommand: ReturnType<typeof vi.fn>) {
+async function launchCatalog(launchProjectCommand: ReturnType<typeof vi.fn>, withPreview = false) {
   pinia = createPinia();
   setActivePinia(pinia);
   const project = {
     path: "/workspace/web", repositoryPath: "/workspace/web", relativePath: "web", name: "web",
     pluginId: "vue-vite", language: "TypeScript", framework: "Vite", icon: "vue",
-    commands: [{ name: "dev", command: "pnpm run dev", script: "vite", port: 5173 }],
+    commands: [{ name: "dev", command: "pnpm run dev", script: "vite", port: 5173 },
+      ...(withPreview ? [{ name: "preview", command: "pnpm run preview", port: 4173 }] : [])],
   };
   vi.stubGlobal("vela", {
     workspaceManagement: {
@@ -310,7 +311,7 @@ it("keeps pins first, highlights local apps in place and remembers collapsing th
   } });
   const render = () => mount(WorkspaceProjectCatalog, { props: { workspaceId: "workspace" }, global: { plugins: [pinia] } });
   const wrapper = render(); await flushPromises();
-  expect(wrapper.findAll(".project-heading strong").map(name => name.text())).toEqual(["docs", "z-console", "auth"]);
+  expect(wrapper.findAll(".project-heading strong").map(name => name.text())).toEqual(["docs", "auth", "z-console"]);
   expect(wrapper.get(".project-active .project-toggle").text()).toContain("本机运行");
   expect(wrapper.get(".project-active .port-tag").text()).toBe(":10003");
   await wrapper.get('[aria-label="折叠 其他项目"]').trigger("click");
@@ -505,7 +506,12 @@ it.each(["workspace:w", "agent-session"])("启动锁期间自动展开一次终�
   const wrapper = mount(WorkspaceProjectCatalog, { props: { workspaceId: "w" }, global: { plugins: [pinia], stubs: { ServiceTerminal: true } } });
   await services.load("w");
   await flushPromises();
-  services.pending = true;
+  let finish!: () => void;
+  window.vela!.workspaceManagement.launchProjectCommand = () => new Promise(resolve => {
+    finish = () => resolve({ ok: true, instanceId: service.id, ports: [], reused: false });
+  });
+  const launching = services.launchProject({ workspaceId: "w", projectPath: service.cwd, command: service.command });
+  expect(services.pending).toBe(true);
   expect(wrapper.get(".project-toggle").text()).toContain("等待输入");
   expect(wrapper.get(".previous-runs").attributes("open")).toBeUndefined();
   expect(wrapper.get(".previous-runs").text()).toContain("10011");
@@ -526,6 +532,8 @@ it.each(["workspace:w", "agent-session"])("启动锁期间自动展开一次终�
   service = { ...service, terminal: "available", status: "ready" };
   await services.load("w", { select: false });
   await flushPromises();
+  finish();
+  await launching;
   expect(wrapper.get(".instance-tag[data-status=process]").text()).toContain("进程已启动");
   expect(wrapper.text()).not.toContain("就绪");
   service = { ...service, listeners: { pids: [12, 13], ports: [5173, 8787] } };
@@ -539,5 +547,31 @@ it.each(["workspace:w", "agent-session"])("启动锁期间自动展开一次终�
   await flushPromises();
   expect(wrapper.get(".instance-tag[data-status=waiting]").text()).toContain("等待输入");
   expect(wrapper.text()).not.toContain(":5173");
+  wrapper.unmount();
+});
+
+it("同仓脚本可并行启动，先完成的请求不会清除另一行的启动状态或错误", async () => {
+  let doneDev!: (value: unknown) => void;
+  let donePreview!: (value: unknown) => void;
+  const launch = vi.fn().mockReturnValueOnce(new Promise(resolve => { doneDev = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { donePreview = resolve; }));
+  const wrapper = await launchCatalog(launch, true);
+  const rows = wrapper.findAll(".script");
+  await rows[0]!.get(".script-start").trigger("click");
+  expect(rows[1]!.get(".port-input").attributes("disabled")).toBeUndefined();
+  await rows[1]!.get(".port-input").setValue("4199");
+  await rows[1]!.get(".script-start").trigger("click");
+  expect(launch).toHaveBeenCalledTimes(2);
+  expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ command: "pnpm run preview", portOverride: 4199 }));
+  expect(wrapper.findAll(".script [role=status]")).toHaveLength(2);
+  donePreview({ ok: false, code: "conflict", error: "preview port unavailable" });
+  await flushPromises();
+  expect(rows[1]!.get("[role=alert]").text()).toBe("preview port unavailable");
+  expect(rows[0]!.get("[role=status]").text()).toContain("启动中");
+  doneDev({ ok: false, code: "conflict", error: "dev failed" });
+  await flushPromises();
+  expect(rows[0]!.get("[role=alert]").text()).toBe("dev failed");
+  expect(rows[1]!.get("[role=alert]").text()).toBe("preview port unavailable");
+  for (const row of rows) expect(row.get(".script-start").attributes("disabled")).toBeUndefined();
   wrapper.unmount();
 });

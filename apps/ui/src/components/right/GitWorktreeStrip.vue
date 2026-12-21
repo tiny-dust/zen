@@ -22,6 +22,23 @@ const error = ref("");
 const busy = computed(() => git.mutationBusy || git.treesLoading || pending.value);
 const branch = (tree: RepoWorktree) => (tree.path === git.cwd() && git.branch ? git.branch : tree.branch || tree.head);
 
+// 两个 detached 指向相同提交时，末级目录仍可区分；完整路径保留在提示和确认框。
+function shortPath(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : path;
+}
+
+function removeLabel(tree: RepoWorktree) {
+  return t(tree.missing && tree.prunable ? "worktree.prune" : "worktree.remove");
+}
+
+function requestRemove(tree: RepoWorktree) {
+  if (busy.value || !git.canRemoveTree(tree)) return;
+  error.value = "";
+  reopening.value = false;
+  target.value = tree;
+}
+
 watch(() => git.repoKey, () => {
   target.value = undefined;
   adding.value = reopening.value = false;
@@ -34,7 +51,7 @@ async function mutate(remove: boolean) {
   pending.value = true;
   try {
     if (remove && target.value) {
-      await git.removeTree(target.value.path);
+      await git.removeTree(target.value.path, target.value.missing);
     } else if (!remove && name.value.trim()) {
       await git.createTree(name.value.trim());
       name.value = "";
@@ -66,13 +83,21 @@ async function mutate(remove: boolean) {
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" class="max-h-64 w-64 overflow-y-auto p-1">
-        <button v-for="tree in closed" :key="tree.path" type="button"
-          class="flex w-full flex-col items-start gap-0.5 rounded-[var(--radius-sm)] p-2 hover:bg-[var(--color-menu-hover)] disabled:opacity-50"
-          :disabled="busy || !tree.operable" :title="tree.blockedReason || tree.path"
-          @click="git.selectTree(tree.path); reopening = false">
-          <span class="max-w-full truncate">{{ branch(tree) }}</span>
-          <span class="max-w-full truncate text-xs text-[var(--color-mut)]">{{ tree.path }}</span>
-        </button>
+        <div v-for="tree in closed" :key="tree.path" class="flex items-center gap-1">
+          <button type="button"
+            class="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-[var(--radius-sm)] p-2 hover:bg-[var(--color-menu-hover)] disabled:opacity-50"
+            :disabled="busy || !tree.operable" :title="tree.path"
+            @click="git.selectTree(tree.path); reopening = false">
+            <span class="max-w-full truncate">{{ branch(tree) }}</span>
+            <span class="max-w-full truncate text-xs text-[var(--color-mut)]">{{ shortPath(tree.path) }}</span>
+          </button>
+          <button type="button" class="wt-op-btn danger"
+            :title="git.treeRemovalBlock(tree) || removeLabel(tree)"
+            :aria-label="removeLabel(tree)" :disabled="busy || !git.canRemoveTree(tree)"
+            @click="requestRemove(tree)">
+            <IconTrash class="size-3" />
+          </button>
+        </div>
       </PopoverContent>
     </Popover>
 
@@ -82,7 +107,7 @@ async function mutate(remove: boolean) {
         :key="tree.path"
         class="wt-card"
         :class="{ active: tree.path === git.cwd() }"
-        :title="tree.blockedReason || tree.path"
+        :title="tree.path"
       >
         <button
           type="button"
@@ -96,12 +121,11 @@ async function mutate(remove: boolean) {
             <span v-if="tree.path === git.cwd()" class="wt-status-tag">{{ gp("currentBranch") }}</span>
             <span v-else-if="git.summaries[tree.path]?.dirty" class="badge-dirty tabular">+{{ git.summaries[tree.path]?.dirty }}</span>
           </div>
-          <span class="wt-path-line mono">{{ tree.path }}</span>
+          <span class="wt-path-line mono">{{ shortPath(tree.path) }}</span>
         </button>
 
-        <div class="wt-ops">
+        <div v-if="tree.kind === 'linked'" class="wt-ops">
           <button
-            v-if="tree.kind === 'linked'"
             type="button"
             class="wt-op-btn"
             :title="gp('closeTree')"
@@ -112,13 +136,12 @@ async function mutate(remove: boolean) {
             <IconX class="size-3" />
           </button>
           <button
-            v-if="tree.kind === 'linked'"
             type="button"
             class="wt-op-btn danger"
-            :title="tree.blockedReason || t('worktree.remove')"
-            :aria-label="t('worktree.remove')"
+            :title="git.treeRemovalBlock(tree) || removeLabel(tree)"
+            :aria-label="removeLabel(tree)"
             :disabled="busy || !git.canRemoveTree(tree)"
-            @click.stop="target = tree"
+            @click.stop="requestRemove(tree)"
           >
             <IconTrash class="size-3" />
           </button>
@@ -156,10 +179,10 @@ async function mutate(remove: boolean) {
     </p>
     <ConfirmDialog
       :open="!!target"
-      :title="t('worktree.remove')"
-      :confirm-label="t('worktree.remove')"
+      :title="target ? removeLabel(target) : t('worktree.remove')"
+      :confirm-label="target && removeLabel(target)"
       :pending="pending"
-      :description="target ? t('worktree.removeTarget', { path: target.path, branch: target.branch }) : ''"
+      :description="target ? t(target.missing ? 'worktree.pruneTarget' : 'worktree.removeTarget', { path: target.path, branch: target.branch }) : ''"
       @update:open="(open) => { if (!open && !pending) target = undefined; }"
       @confirm="mutate(true)"
     />
@@ -214,7 +237,8 @@ async function mutate(remove: boolean) {
 }
 
 .wt-card {
-  max-width: 100%;
+  width: max-content;
+  max-width: min(100%, 260px);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -224,6 +248,9 @@ async function mutate(remove: boolean) {
   border: 1px solid var(--color-line);
   flex-shrink: 0;
   transition: border-color 0.12s ease, background 0.12s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wt-card { transition: none; }
 }
 .wt-card.active {
   border-color: color-mix(in srgb, var(--color-ok) 45%, transparent);
@@ -274,13 +301,15 @@ async function mutate(remove: boolean) {
 .wt-path-line {
   font-size: 11px;
   color: var(--color-dim);
-  max-width: min(140px, 100%);
+  max-width: 148px;
+  align-self: stretch;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .wt-ops {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -298,11 +327,12 @@ async function mutate(remove: boolean) {
   background: none;
   border: none;
 }
-.wt-op-btn:hover {
+.wt-op-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.wt-op-btn:not(:disabled):hover {
   background: var(--color-menu-hover);
   color: var(--color-txt);
 }
-.wt-op-btn.danger:hover {
+.wt-op-btn.danger:not(:disabled):hover {
   background: color-mix(in srgb, var(--color-err) 14%, transparent);
   color: var(--color-err);
 }

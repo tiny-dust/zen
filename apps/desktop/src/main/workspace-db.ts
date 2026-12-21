@@ -67,6 +67,10 @@ export function setCurrentUserId(userId: string | null): void {
   currentUserId = userId?.trim() || null;
 }
 
+export function getCurrentUserId(): string | null {
+  return currentUserId;
+}
+
 function ownerSql(): string {
   return currentUserId ? "user_id = ?" : "user_id = ''";
 }

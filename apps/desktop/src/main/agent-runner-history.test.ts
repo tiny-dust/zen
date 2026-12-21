@@ -46,7 +46,12 @@ vi.mock("@vela/agent-core", () => ({
 }));
 vi.mock("@vela/skills", () => ({ prepareSkillContext: vi.fn(async () => ({ skills: [], skillRouter: "" })) }));
 vi.mock("./user-ipc", () => ({ loadAppSettings: vi.fn(async () => ({})) }));
-vi.mock("./memory-conversations", () => ({ readConversationSettings: vi.fn(async () => ({ enabled: false })) }));
+vi.mock("./memory-conversations", () => ({
+  readConversationSettings: vi.fn(async () => ({ enabled: false })),
+  readPersonaBlock: vi.fn(async () => "用户档案"),
+  readFactContext: vi.fn(async () => ({ block: "常驻事实", remaining: [] })),
+  renderRecallBlock: vi.fn(async () => "相关对话"),
+}));
 vi.mock("./agent-images", () => ({
   loadImageAttachments: vi.fn(),
   isImagePath: vi.fn(() => false),
@@ -101,6 +106,7 @@ import { prepareSkillContext } from "@vela/skills";
 import { isImagePath, loadImageAttachments, withImageAnalysisText } from "./agent-images";
 import { runAgentRequest } from "./agent-runner";
 import { collectMcpReadiness } from "./mcp-ipc";
+import { readConversationSettings, renderRecallBlock } from "./memory-conversations";
 import { listProviders, loadProviderApiKey } from "./model-db";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { loadSessionModelHistory } from "./workspace-db";
@@ -160,6 +166,19 @@ describe("runAgentRequest 跨模型历史回放", () => {
       state.history,
     ]);
     expect(state.history).toEqual(expect.objectContaining({ instructions: "[上下文已压缩] 上轮摘要" }));
+  });
+
+  it("只按本轮正文召回，召回失败也保留常驻记忆", async () => {
+    const settings = { enabled: true, recall: true, autoSummarize: false, autoExtractFacts: false, topK: 3, model: null };
+    vi.mocked(readConversationSettings).mockResolvedValueOnce(settings).mockResolvedValueOnce(settings);
+    const request = { sessionId: "s1", workspaceId: "w1", workspaceRoot: "", userMessage: "正文 加附件",
+      display: { content: "正文" }, autoPlan: false };
+    await runAgentRequest(request, { sessions: new Map() });
+    expect(renderRecallBlock).toHaveBeenCalledExactlyOnceWith(settings, "正文", []);
+    expect(state.configs[0]).toMatchObject({ memoryContext: "用户档案\n\n常驻事实", memoryRecall: "相关对话" });
+    vi.mocked(renderRecallBlock).mockRejectedValueOnce(new Error("unavailable"));
+    await runAgentRequest(request, { sessions: new Map() });
+    expect(state.configs[1]).toMatchObject({ memoryContext: "用户档案\n\n常驻事实", memoryRecall: undefined });
   });
 
   it("每轮只扫描一次技能，将同一份列表和路由传给会话，读取失败时仍可继续", async () => {

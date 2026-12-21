@@ -8,6 +8,9 @@ export type ProviderProtocol = "openai-chat" | "openai-responses" | "anthropic-m
  */
 export type ProviderAuthMode = "api-key" | "chatgpt-oauth";
 
+/** Codex 账号的 Responses 端点前缀，供主进程鉴权和 Agent 会话路由共同使用。 */
+export const CODEX_API_BASE_URL = "https://chatgpt.com/backend-api/codex";
+
 export const ProviderProtocolEnum = enumOf({
   OpenAiChat: { value: "openai-chat" as ProviderProtocol, label: "OpenAI Chat Completions" },
   OpenAiResponses: {

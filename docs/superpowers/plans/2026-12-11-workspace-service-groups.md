@@ -14,7 +14,7 @@
 
 - Keep existing service conflict, reuse, validation protection, and launch behavior.
 - Support macOS, Windows, and Linux; store relative project paths and use no platform-specific shell commands.
-- Use UI tokens from `DESIGN.md`.
+- Use UI tokens from `docs/design/UI_STYLE.md`.
 - Preserve the pre-existing `apps/desktop/package.json` modification.
 
 ## Review Focus

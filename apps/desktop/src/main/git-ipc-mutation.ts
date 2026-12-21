@@ -31,7 +31,7 @@ export const registerMutation: typeof ipcMain.handle = (channel, listener) => {
       return await withWorkspaceMutation({ ownerId: "manual", workspaceRoot: root, paths: [root], kind }, () => {
         // 登记路径如果被换成指向另一棵树的符号链接，不能把删除请求转移过去。
         if (removing && target !== root) return { ok: false, error: "工作树路径已重定向，请核对 Git 登记" };
-        return removing ? listener(event, repo, root) : listener(event, root, ...args);
+        return removing ? listener(event, repo, root, args[1] === true) : listener(event, root, ...args);
       });
     } catch (error) {
       const failure = { ok: false, error: describeGitError(error, "Git 写入失败") };

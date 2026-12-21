@@ -134,7 +134,7 @@ it("caches a late chat snapshot without replacing the board's selected workspace
   expect(store.workspaceId).toBe("board");
 });
 
-it("blocks competing commands and preserves the selected board when a project launch finishes elsewhere", async () => {
+it("blocks duplicate launches and preserves the selected board when a project launch finishes elsewhere", async () => {
   let complete!: (value: unknown) => void;
   const launchProjectCommand = vi.fn(() => new Promise(resolve => { complete = resolve; }));
   const list = vi.fn(async ({ workspaceId }: { workspaceId: string }) => ok([instance(workspaceId)]));
@@ -142,7 +142,7 @@ it("blocks competing commands and preserves the selected board when a project la
   vi.stubGlobal("vela", { workspaceManagement: { launchProjectCommand }, managedServices: { definitions: async () => ok([]), list, stop } });
   const store = useManagedServicesStore();
   await store.load("old");
-  const request = { workspaceId: "old", sessionId: "one", projectPath: "/auth", command: "npm run dev" };
+  const request = { workspaceId: "old", sessionId: "one", projectPath: "/auth", command: "node auth.js" };
   const launching = store.launchProject(request);
   expect(store.pending).toBe(true);
   expect((await store.launchProject(request)).ok).toBe(false);
@@ -163,7 +163,7 @@ it("refreshes a failed project launch so its last process output remains availab
   const list = vi.fn(async () => ok([{ ...instance("old"), status: "failed", error: "Process failed" }]));
   vi.stubGlobal("vela", { workspaceManagement: { launchProjectCommand }, managedServices: { definitions: async () => ok([]), list } });
   const store = useManagedServicesStore();
-  await store.launchProject({ workspaceId: "old", sessionId: "one", projectPath: "/auth", command: "npm run dev" });
+  await store.launchProject({ workspaceId: "old", sessionId: "one", projectPath: "/auth", command: "node auth.js" });
   expect(store.instancesForWorkspace("old")[0]).toMatchObject({ status: "failed", output: "Listening" });
 });
 
@@ -181,4 +181,60 @@ it("does not show a background workspace's refresh failure on the active board",
   expect(store.error).toBe("");
   expect(store.loading).toBe(false);
   expect(store.instances.map(item => item.id)).toEqual(["active"]);
+});
+
+it("启动按实际工作树去重，互不占用其他目录的命令或运行实例", async () => {
+  let finish!: () => void;
+  const launchProjectCommand = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: false, code: "cancelled" }); }))
+    .mockResolvedValue({ ok: true, reused: false, instanceId: "copy", ports: [3001] });
+  const stop = vi.fn(async () => ok(undefined));
+  vi.stubGlobal("vela", {
+    workspaceManagement: { launchProjectCommand },
+    managedServices: { definitions: async () => ok([]), list: async () => ok([instance("ws")]), stop },
+  });
+  const store = useManagedServicesStore();
+  await store.load("ws");
+  const base = { workspaceId: "ws", projectPath: "/web", command: "pnpm run dev" };
+  const first = store.launchProject(base);
+  expect((await store.launchProject({ ...base, portOverride: 3100 })).ok).toBe(false);
+  expect((await store.launchProject({ ...base, checkoutPath: "/copy/web" })).ok).toBe(true);
+  expect((await store.launchProject({ ...base, projectPath: "/other" })).ok).toBe(true);
+  expect(launchProjectCommand).toHaveBeenCalledTimes(3);
+  expect(store.isLaunching("ws", "/web", base.command)).toBe(true);
+  expect(store.isLaunching("ws", "/copy/web", base.command)).toBe(false);
+  expect(await store.stop("ws", "one")).toBe(true);
+  expect(stop).toHaveBeenCalledTimes(1);
+  finish();
+  await first;
+  expect(store.pending).toBe(false);
+});
+
+it("手动服务的启动和取消均按目标去重，不会拦截另一实例", async () => {
+  let finish!: () => void;
+  let cancelled!: () => void;
+  const acquire = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ok(instance("ws"))); }))
+    .mockResolvedValue(ok(instance("ws")));
+  const stop = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { cancelled = () => resolve(ok(undefined)); }))
+    .mockResolvedValue(ok(undefined));
+  vi.stubGlobal("vela", { managedServices: { definitions: async () => ok([]), list: async () => ok([]), acquire, stop } });
+  const store = useManagedServicesStore();
+  await store.load("ws");
+  const first = store.acquire("web", "one");
+  expect(await store.acquire("web", "one")).toBe(false);
+  expect(await store.acquire("api", "one")).toBe(true);
+  expect(acquire).toHaveBeenCalledTimes(2);
+  const starting = { ...instance("ws"), id: "web-1", status: "starting" as const };
+  const pending = store.cancelStartup(starting);
+  await store.cancelStartup(starting);
+  await store.cancelStartup({ ...starting, id: "api-1" });
+  expect(stop.mock.calls.map(args => args[0].instanceId)).toEqual(["web-1", "api-1"]);
+  expect(store.cancelling.has("web-1")).toBe(true);
+  cancelled();
+  finish();
+  await Promise.all([first, pending]);
+  expect(store.cancelling.size).toBe(0);
+  expect(store.pending).toBe(false);
 });

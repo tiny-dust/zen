@@ -174,6 +174,19 @@ describe("listSkills", () => {
 });
 
 describe("prepareSkillContext", () => {
+  it("路由可精简自动清单和描述，不能开启手动技能或隐藏选择器中的其他技能", async () => {
+    const root = join(extraRoot, "catalog");
+    writeSkill(join(root, "router"), "name: skill-router\nauto-skills:\n  alpha: 短提示\n  beta: ''\n  missing: 不存在\n  private: 手动", "先查项目");
+    writeSkill(join(root, "private"), "name: private\ndisable-model-invocation: true");
+    const result = await prepareSkillContext([root], "/skill:delta");
+    expect(result.skills.map(({ name, description }) => [name, description])).toEqual([
+      ["alpha", "短提示"], ["beta", "来自 agents"],
+    ]);
+    expect(result.skillRouter).toBe("先查项目");
+    expect(result.explicitSkillNames).toEqual(["delta"]);
+    expect((await listSkills([root])).find((skill) => skill.name === "delta")).toBeDefined();
+  });
+
   it("按明确的技能名匹配路由，目录别名不能抢占它", async () => {
     const root = join(fakeHome.path, "router-test");
     writeSkill(join(root, "skill-router"), "name: another", "目录别名");
@@ -215,6 +228,7 @@ describe("readSkillById", () => {
     const allowed = join(extraRoot, "extra-gamma");
     await expect(readSkillById(allowed, [extraRoot])).resolves.toEqual({
       name: "gamma",
+      dir: allowed,
       body: "技能正文",
     });
 
@@ -226,10 +240,12 @@ describe("readSkillById", () => {
   it("按技能名与目录名解析，读取正文", async () => {
     await expect(readSkillById("gamma", [extraRoot])).resolves.toEqual({
       name: "gamma",
+      dir: join(extraRoot, "extra-gamma"),
       body: "技能正文",
     });
     await expect(readSkillById("dir-name-skill", [extraRoot])).resolves.toEqual({
       name: "dir-name-skill",
+      dir: join(extraRoot, "dir-name-skill"),
       body: "技能正文",
     });
   });

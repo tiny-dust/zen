@@ -93,7 +93,24 @@ export interface ManagedServiceStopRequest {
   /** Only a user-confirmed retry after stop-timeout for this same generation. */
   force?: boolean;
 }
-export interface ManagedServiceAcknowledgeRequest { instanceId: string; workspaceId?: string; sessionId?: string }
+/** A single visible service row represents these generations, never another checkout. */
+export function managedServiceHistoryKey(instance: ManagedServiceInstance): string {
+  return JSON.stringify([instance.workspaceId, instance.definitionId, instance.cwd]);
+}
+
+/** Older external observations retained the last listener PIDs even after detaching. */
+export function isCompletedServiceRecord(instance: ManagedServiceInstance): boolean {
+  return (instance.status === "exited" || instance.status === "failed")
+    && (instance.ownership === "external" || instance.pids.length === 0);
+}
+
+export interface ManagedServiceAcknowledgeRequest {
+  instanceId: string;
+  workspaceId?: string;
+  sessionId?: string;
+  /** Only the completed records shown in the deletion confirmation. Omit for legacy single-instance recovery. */
+  completedIds?: string[];
+}
 export type ManagedServiceErrorCode = "invalid-definition" | "not-found" | "dependency-cycle"
   | "port-conflict" | "cancelled" | "health-timeout" | "startup-failed" | "stop-timeout" | "cleanup-unconfirmed" | "conflict" | "validation-protected" | "internal";
 export type ManagedServiceResult<T> = { ok: true; value: T }

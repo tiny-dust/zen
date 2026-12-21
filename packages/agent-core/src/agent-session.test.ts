@@ -784,6 +784,31 @@ afterAll(async () => {
 });
 
 describe("AgentSession 消息组装", () => {
+  it("动态记忆只随本轮请求发送，工具续步位置固定，不改系统前缀和持久化历史", async () => {
+    requestBodies.length = 0;
+    const stored: string[] = [];
+    const session = createSession([], "recall", "tasks", {
+      memoryContext: "稳定偏好",
+      memoryRecall: "临时摘录 /skill:private",
+      modelHistoryStore: {
+        append: (messages) => { stored.push(JSON.stringify(messages)); },
+        rewrite: (history) => { stored.push(JSON.stringify(history)); },
+      },
+    });
+    await session.start("本轮任务", [{ role: "assistant", content: "历史回答" }]);
+    expect(requestBodies.length).toBeGreaterThan(1);
+    for (const body of requestBodies) {
+      const { messages } = JSON.parse(body);
+      expect(messages[0].content).toContain("稳定偏好");
+      expect(messages[1].content).toBe("历史回答");
+      expect(messages[2].content).toContain("临时摘录");
+      expect(messages[3].content).toBe("本轮任务");
+      expect(body.match(/临时摘录/g)).toHaveLength(1);
+    }
+    expect(stored.join("")).toContain("本轮任务");
+    expect(stored.join("")).not.toContain("临时摘录");
+  });
+
   it("history 的 system 轮并入 instructions，图片作为多模态 part 随用户消息发出", async () => {
     const events: AgentStreamEvent[] = [];
     requestBodies.length = 0;

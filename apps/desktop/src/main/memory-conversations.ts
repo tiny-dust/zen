@@ -35,6 +35,7 @@ import { zenMemoryDir } from "./zen-dir";
 
 const EPISODES_LIMIT = 300;
 const FACTS_LIMIT = 200;
+const PROMPT_FACTS_LIMIT = 40;
 const SUMMARY_LIMIT = 1600;
 const FACT_TEXT_LIMIT = 200;
 const TITLE_LIMIT = 120;
@@ -531,16 +532,14 @@ export async function readPersonaBlock(): Promise<string | undefined> {
  * 「关于我」事实 → 系统提示词块：长期有效、可执行的偏好与约束。
  * 只取前 40 条（置顶优先），单条截断，避免挤占上下文。
  */
-export async function readFactsBlock(): Promise<string | undefined> {
-  const facts = (await readFacts())
-    .slice()
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
-    .slice(0, 40);
-  if (!facts.length) {
-    return undefined;
-  }
-  const lines = facts.map((fact) => `- [${fact.kind}]${fact.pinned ? "📌 " : " "}${fact.text.slice(0, 300)}`);
-  return `关于我（用户长期事实与偏好，按类型标注；「仅此设备」表示只在这台机器成立）：\n${lines.join("\n")}`;
+export async function readFactContext() {
+  // readFacts 已按置顶优先、更新时间倒序排列。一次读取同时划分常驻和候选事实。
+  const facts = await readFacts();
+  const lines = facts.slice(0, PROMPT_FACTS_LIMIT).map((fact) => `- [${fact.kind}]${fact.pinned ? "📌 " : " "}${fact.text}`);
+  const block = lines.length
+    ? `关于我（用户长期事实与偏好，按类型标注；「仅此设备」表示只在这台机器成立）：\n${lines.join("\n")}`
+    : undefined;
+  return { block, remaining: facts.slice(PROMPT_FACTS_LIMIT) };
 }
 
 export async function readConversationPersona(): Promise<string> {
@@ -980,34 +979,37 @@ export function tokenizeForRecall(text: string): string[] {
   return [...tokens];
 }
 
-/** score = 命中词数 / sqrt(候选词数)，pinned 再加 0.5；0 命中不参与召回 */
-function scoreTokens(queryTokens: string[], candidateText: string, pinned: boolean): number {
-  const candidateTokens = new Set(tokenizeForRecall(candidateText));
-  if (!candidateTokens.size) {
-    return 0;
-  }
-  let hits = 0;
-  for (const token of queryTokens) {
-    if (candidateTokens.has(token)) {
-      hits += 1;
-    }
-  }
-  if (!hits) {
-    return 0;
-  }
-  return hits / Math.sqrt(candidateTokens.size) + (pinned ? 0.5 : 0);
+// 请求措辞、格式要求和裸数字不代表用户想查的主题。
+const RECALL_STOP_WORDS = new Set([
+  "工具", "文件", "代码", "其他", "一条", "true", "false", "null",
+  "the", "and", "for", "to", "of", "in", "is", "it", "on", "with", "this", "please", "use", "only", "return",
+]);
+
+function scoreTokens(query: ReadonlySet<string>, text: string, pinned: boolean, subject = ""): number {
+  const keywords = tokenizeForRecall(subject);
+  const candidate = new Set([...keywords, ...tokenizeForRecall(text)]);
+  const hits = [...candidate].filter((token) => query.has(token));
+  if (!hits.length) return 0;
+  // 二值词集的余弦相似度，避免长问题/长摘要因偶然重合被召回。置顶只影响通过筛选后的排序。
+  const similarity = hits.length / Math.sqrt(candidate.size * query.size);
+  const named = keywords.some((word) => query.has(word) && (word.length >= 3 || query.size <= 4));
+  if (query.size > 1 && !named && (hits.length < 2 || similarity < 0.08)) return 0;
+  return similarity + (pinned ? 0.5 : 0);
 }
 
 export async function recallConversationMemory(
   query: string,
   topK = DEFAULT_CONVERSATION_MEMORY_SETTINGS.topK,
+  candidateFacts?: MemoryFact[],
 ): Promise<MemoryRecallHit[]> {
-  const queryTokens = tokenizeForRecall(query);
-  if (!queryTokens.length) {
+  // 先移除语气和操作词再切二元词，避免“使用工具”留下跨词的“用工”。
+  const topic = query.replace(/请帮我|帮我|一下|需要|这个|那个|如何|怎么|当前|不要|请勿|使用|调用|任何|读取|回复|回答|直接|输出|只要|只有|解释|修改/g, " ");
+  const queryTokens = new Set(tokenizeForRecall(topic).filter((word) => !RECALL_STOP_WORDS.has(word) && !/^\d+$/.test(word)));
+  if (!queryTokens.size) {
     return [];
   }
   const limit = clampTopK(topK);
-  const [episodes, facts] = await Promise.all([readEpisodes(), readFacts()]);
+  const [episodes, facts] = await Promise.all([readEpisodes(), candidateFacts ?? readFacts()]);
   const episodeHits: MemoryRecallHit[] = episodes
     .map((episode) => ({
       kind: "episode" as const,
@@ -1016,13 +1018,11 @@ export async function recallConversationMemory(
       text: episode.summary,
       score: scoreTokens(
         queryTokens,
-        `${episode.title} ${episode.summary} ${episode.keywords.join(" ")}`,
+        episode.summary,
         episode.pinned,
+        `${episode.title} ${episode.keywords.join(" ")}`,
       ),
-    }))
-    .filter((hit) => hit.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+    }));
   const factHits: MemoryRecallHit[] = facts
     .map((fact) => ({
       kind: "fact" as const,
@@ -1030,25 +1030,26 @@ export async function recallConversationMemory(
       title: fact.kind,
       text: fact.text,
       score: scoreTokens(queryTokens, fact.text, fact.pinned),
-    }))
+    }));
+  return [...episodeHits, ...factHits]
     .filter((hit) => hit.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
-  return [...episodeHits, ...factHits].sort((a, b) => b.score - a.score);
 }
 
 /**
- * 召回 → 注入系统提示词的文本块；总长 ≤ 1200 字。
+ * 召回 → 本轮历史参考文本块；总长 ≤ 1200 字。
  * recall 关闭或无命中返回 undefined（不注入）。
  */
 export async function renderRecallBlock(
   settings: ConversationMemorySettings,
   query: string,
+  candidateFacts?: MemoryFact[],
 ): Promise<string | undefined> {
   if (!settings?.enabled || !settings.recall) {
     return undefined;
   }
-  const hits = await recallConversationMemory(query, clampTopK(settings.topK));
+  const hits = await recallConversationMemory(query, settings.topK, candidateFacts);
   if (!hits.length) {
     return undefined;
   }

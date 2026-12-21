@@ -14,7 +14,7 @@
 
 - macOS、Windows、Linux 可运行；只在本机实测的能力不得宣称三平台已实测。
 - 不迁移 Rust、不更换模型协议、不自动重放副作用、不删除已有工作流/目标数据。
-- UI 沿用 DESIGN.md；无新增组件内硬编码色值。
+- UI 沿用 docs/design/UI_STYLE.md；无新增组件内硬编码色值。
 
 ## Review Focus
 

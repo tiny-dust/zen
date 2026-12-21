@@ -18,7 +18,7 @@ import { CliApprovals } from "./cli-approvals";
 import { getCuaService } from "./abilities/cua";
 import { detectCliRuntimes, startCliRun } from "./cli-runtime";
 import { createScopeBrowserBridge } from "./browser/service";
-import { createCodexResponseFetch, getChatGptAuthStatus, resolveChatGptCredentials } from "./chatgpt-auth";
+import { codexCacheSessionId, createCodexResponseFetch, getChatGptAuthStatus, resolveChatGptCredentials } from "./chatgpt-auth";
 import { chatGptRequestTarget } from "./model-api";
 import { notifyLarkEvent } from "./lark/ipc";
 import { notifyTaskEvent } from "./tasks/runtime";
@@ -31,7 +31,7 @@ import {
 import {
   maybeAutoIngest,
   readConversationSettings,
-  readFactsBlock,
+  readFactContext,
   readPersonaBlock,
   renderRecallBlock,
 } from "./memory-conversations";
@@ -64,6 +64,7 @@ import {
   createSession,
   createWorkspace,
   ensureSessionTitle,
+  getCurrentUserId,
   getSession as loadSessionRecord,
   getSessionCliBinding,
   getWorkspace,
@@ -150,36 +151,24 @@ function persistAssistant(sessionId: string, message: ChatMessage): void {
   });
 }
 
-/**
- * 系统提示词里的记忆块：既有设备/习惯记忆 + 本轮召回（对话记忆启用且开了 recall 时）。
- * 记忆任何环节失败都不阻塞聊天：召回抛错吞掉，只注入已有部分。
- */
-async function buildMemoryContext(query: string): Promise<string | undefined> {
-  const base = await readMemorySnapshot()
-    .then(renderMemoryContext)
-    .catch(() => undefined);
-  let recall: string | undefined;
-  let persona: string | undefined;
-  try {
-    const settings = await readConversationSettings();
-    if (settings.enabled && settings.recall) {
-      recall = await renderRecallBlock(settings, query);
-    }
-    if (settings.enabled) {
-      persona = await readPersonaBlock();
-      const facts = await readFactsBlock();
-      if (facts) {
-        persona = [persona, facts].filter(Boolean).join("\n\n");
-      }
-    }
-  } catch {
-    // 召回/档案失败（文件损坏 / 读取异常）直接跳过，不影响本轮对话
-    recall = undefined;
-    persona = undefined;
-  }
-  return [base, persona, recall]
-    .filter((part): part is string => Boolean(part))
-    .join("\n\n") || undefined;
+/** 常驻偏好与逐轮召回分开组装，各来源失败时保留其他可用记忆。 */
+async function buildMemoryContext(query: string) {
+  const [base, settings] = await Promise.all([
+    readMemorySnapshot().then(renderMemoryContext).catch(() => undefined),
+    readConversationSettings().catch(() => undefined),
+  ]);
+  if (!settings?.enabled) return { memoryContext: base, memoryRecall: undefined };
+  const [persona, facts] = await Promise.all([
+    readPersonaBlock().catch(() => undefined),
+    readFactContext().catch(() => undefined),
+  ]);
+  const memoryRecall = settings.recall
+    ? await renderRecallBlock(settings, query, facts?.remaining).catch(() => undefined)
+    : undefined;
+  return {
+    memoryContext: [base, persona, facts?.block].filter(Boolean).join("\n\n") || undefined,
+    memoryRecall,
+  };
 }
 
 /**
@@ -1183,7 +1172,7 @@ async function runAgentSinglePhase(
     // 计划文本由编排层注入：计划段是独立的只读 run
     const planContext = phase.planContext ?? "";
 
-    const memoryContext = await preparation.wait(() => buildMemoryContext(request.userMessage).catch(() => undefined));
+    const memory = await preparation.wait(() => buildMemoryContext(request.display?.content ?? request.userMessage).catch(() => undefined));
     const webSearchApiKeys = await preparation.wait(() => getWebSearchApiKeys().catch(() => ({})));
     preparation.assertCurrent();
     automaticMutation = createAutomaticMutationBridge(request.sessionId, workspaceRoot);
@@ -1198,6 +1187,12 @@ async function runAgentSinglePhase(
     let cuaSession: AgentSession | null = null;
     const session = new ProcessAgentSession({
       sessionId: request.sessionId,
+      codexCacheSessionId: chatgptCredentials?.profile === "codex"
+        ? codexCacheSessionId({
+            userId: getCurrentUserId(), accountKey: usageAccountKey, providerId: provider.id,
+            model: modelId, workspaceRoot: projectPath ? workspaceRoot : undefined,
+          })
+        : undefined,
       workspaceRoot,
       ...(projectPath && projectPath !== workspaceRoot ? { sourceWorkspaceRoot: projectPath } : {}),
       protocol,
@@ -1236,8 +1231,8 @@ async function runAgentSinglePhase(
       ),
       // 任务清单：版本号接着会话已落库的最大版本，新一轮 startNew 才真正开新版
       taskListSeed,
-      // 设备环境 + 用户习惯记忆（+ 对话记忆召回，开启时）：注入系统提示词
-      memoryContext,
+      memoryContext: memory?.memoryContext,
+      memoryRecall: memory?.memoryRecall,
       memoryBridge: {
         appendNote: async (scope, text, category) => {
           await appendMemoryNote(scope, text, category);

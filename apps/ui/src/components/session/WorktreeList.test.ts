@@ -76,8 +76,6 @@ beforeEach(() => {
       path: "/tmp/demo-wt",
       branch: "feature/agent",
       kind: "linked",
-      sessionId: "session-1",
-      current: true,
     }),
   ]);
 });
@@ -173,6 +171,23 @@ describe("WorktreeList", () => {
 
     expect(gitStoreMock.selectRepository).toHaveBeenCalledWith("/tmp/demo-wt");
     expect(gitStoreMock.openGitPanel).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("保护当前会话的工作树，缺失目录只允许按目标清理失效登记", async () => {
+    stubWorktrees([
+      wt({ path: "/tmp/in-use", kind: "linked", sessionId: "session-1", current: true }),
+      wt({ path: "/tmp/gone", kind: "linked", missing: true, prunable: true, operable: false }),
+    ]);
+    const wrapper = mountList();
+    await expand(wrapper);
+    expect(row(wrapper, "/tmp/in-use").get('button[aria-label="移除工作树"]').attributes("disabled")).toBeDefined();
+    await row(wrapper, "/tmp/gone").get('button[aria-label="清理工作树登记"]').trigger("click");
+    const dialog = wrapper.findComponent(ConfirmDialog);
+    expect(dialog.props("description")).toContain("仅清理这条 Git 登记");
+    dialog.vm.$emit("confirm");
+    await flushPromises();
+    expect(git.removeWorktree).toHaveBeenCalledWith(repoPath, "/tmp/gone", true);
     wrapper.unmount();
   });
 

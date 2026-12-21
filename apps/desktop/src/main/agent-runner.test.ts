@@ -121,9 +121,11 @@ vi.mock("./model-db", () => ({
 vi.mock("./chatgpt-auth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chatgpt-auth")>()),
   resolveChatGptCredentials: vi.fn(async () => ({ accessToken: "tok", accountId: "acc", profile: "codex" as const })),
+  getChatGptAuthStatus: vi.fn(async () => ({ loggedIn: true, accountId: "acc" })),
 }));
 vi.mock("./prompt-presets", () => ({ resolvePromptText: vi.fn(() => "") }));
 vi.mock("./sandbox", () => ({ resolveWorkspaceDir: vi.fn() }));
+vi.mock("./session-worktree", () => ({ resolveSessionWorktreeRoot: vi.fn(async () => null) }));
 vi.mock("./zen-dir", () => ({
   loadAgentSettings: vi.fn(async () => ({
     sandboxMode: "off",
@@ -145,6 +147,7 @@ vi.mock("./workspace-db", () => ({
   createWorkspace: vi.fn(),
   ensureSessionTitle: vi.fn(),
   getSession: vi.fn(() => state.sessionRecord),
+  getCurrentUserId: vi.fn(() => "local-user"),
   getWorkspace: vi.fn(() => null),
   listWorkspaceGroups: vi.fn(() => []),
   loadSessionModelHistory: vi.fn(() => null),
@@ -156,13 +159,14 @@ vi.mock("./workspace-db", () => ({
 
 import { cancelAgentPreparation, isAgentPreparing, runAgentRequest } from "./agent-runner";
 import { runMockAgent } from "@vela/agent-core";
-import { resolveChatGptCredentials } from "./chatgpt-auth";
+import { codexCacheSessionId, resolveChatGptCredentials } from "./chatgpt-auth";
+import { resolveSessionWorktreeRoot } from "./session-worktree";
 import { getSelection, listProviders, isChatGptAuthProvider, loadProviderApiKey } from "./model-db";
 import { readMemorySnapshot } from "./memory";
 import { loadTeams } from "./team-store";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { replySuggestions } from "./reply-suggestion";
-import { appendMessage, recordGoalUsage, setSessionMode } from "./workspace-db";
+import { appendMessage, getWorkspace, recordGoalUsage, setSessionMode } from "./workspace-db";
 
 import type { AgentStreamEvent, ProviderSummary } from "@vela/shared";
 
@@ -1057,6 +1061,33 @@ describe("专家团队注入", () => {
     vi.mocked(listProviders).mockResolvedValue([]);
     vi.mocked(loadProviderApiKey).mockResolvedValue("");
     state.experts = [];
+  });
+
+  it("Codex 项目主会话按实际工作树派生缓存路由，公共区仍按会话隔离", async () => {
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p1", "m1")]);
+    vi.mocked(isChatGptAuthProvider).mockReturnValue(true);
+    vi.mocked(getWorkspace).mockReturnValueOnce({
+      id: "project", name: "project", path: "project", kind: "workspace", pinned: false, archived: false, createdAt: 1,
+    });
+    vi.mocked(resolveSessionWorktreeRoot).mockResolvedValueOnce("worktree");
+    try {
+      for (const workspaceId of ["project", "common"]) {
+        const sessionId = `test-${workspaceId}`;
+        state.sessionRecord = { session: { id: sessionId }, messages: [], taskLists: [] };
+        const result = await runAgentRequest({
+          sessionId, workspaceId, workspaceRoot: "", userMessage: "ping", history: [], providerId: "p1", model: "m1",
+        }, { sessions: new Map() });
+        expect(result.ok).toBe(true);
+        const config = state.sessionConfigs.at(-1)!;
+        expect(config.sessionId).toBe(sessionId);
+        expect(config.codexCacheSessionId).toBe(workspaceId === "project" ? codexCacheSessionId({
+          userId: "local-user", accountKey: "account:acc", providerId: "p1", model: "m1", workspaceRoot: "worktree",
+        }) : undefined);
+      }
+    } finally {
+      vi.mocked(isChatGptAuthProvider).mockReturnValue(false);
+      vi.mocked(listProviders).mockResolvedValue([]);
+    }
   });
 
   it("专家供应商为 ChatGPT 登录：providerOverrides 按 chatgpt-oauth 模式解析", async () => {

@@ -21,10 +21,10 @@ const own = computed(() => !!props.sessionId && validation.value?.ownerSessionId
     <p v-else-if="instance.validation" class="validation-note" role="status">{{ t('workspaceManagement.validationExpired') }}</p>
     <div v-if="instance.ownership !== 'external' || instance.controllable" class="flex flex-wrap gap-1">
       <template v-if="own && validation">
-        <Button variant="ghost" size="xs" :disabled="store.pending" @click="store.renewValidation(instance.id, validation.id, sessionId)">{{ t('workspaceManagement.extendValidation') }}</Button>
-        <Button variant="ghost" size="xs" :disabled="store.pending" @click="store.releaseValidation(instance.id, validation.id, sessionId)">{{ t('workspaceManagement.endValidation') }}</Button>
+        <Button variant="ghost" size="xs" :disabled="store.instancePending(instance)" @click="store.renewValidation(instance.id, validation.id, sessionId)">{{ t('workspaceManagement.extendValidation') }}</Button>
+        <Button variant="ghost" size="xs" :disabled="store.instancePending(instance)" @click="store.releaseValidation(instance.id, validation.id, sessionId)">{{ t('workspaceManagement.endValidation') }}</Button>
       </template>
-      <Button v-else-if="!validation" variant="ghost" size="xs" :disabled="store.pending || !sessionId || !['ready', 'unhealthy'].includes(instance.status)" @click="store.protect(instance.id, sessionId)">{{ t('workspaceManagement.protectValidation') }}</Button>
+      <Button v-else-if="!validation" variant="ghost" size="xs" :disabled="store.instancePending(instance) || !sessionId || !['ready', 'unhealthy'].includes(instance.status)" @click="store.protect(instance.id, sessionId)">{{ t('workspaceManagement.protectValidation') }}</Button>
     </div>
     <p v-if="store.actionErrors[instance.id]" class="validation-note" role="status">{{ store.actionErrors[instance.id] }}</p>
   </div>

@@ -136,13 +136,14 @@ export function registerGitQueryIpc(): void {
         "for-each-ref",
         "refs/heads",
         "refs/remotes",
-        "--format=%(HEAD)\t%(refname:short)\t%(refname)\t%(symref)\t%(upstream:short)",
+        "--format=%(HEAD)\t%(refname)\t%(symref)\t%(upstream:short)",
       ]);
       const local: GitBranchInfo[] = [];
       const remote: GitBranchInfo[] = [];
       for (const line of out.split("\n")) {
-        const [head = "", short = "", refname = "", symref = "", upstream = ""] = line.split("\t");
-        const name = short.trim();
+        const [head = "", refname = "", symref = "", upstream = ""] = line.split("\t");
+        // refname:short 遇到同名标签或远端分支会额外带上 heads/ 或 remotes/。
+        const name = refname.replace(/^refs\/(heads|remotes)\//, "");
         if (!name || symref.trim()) {
           continue;
         }

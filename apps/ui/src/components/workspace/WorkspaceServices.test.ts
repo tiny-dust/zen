@@ -211,10 +211,16 @@ it("cancels the workspace startup while the launch lock is held", async () => {
   });
   const wrapper = mount(WorkspaceServices, { props: { workspaceId: "w", workspaceRoot: "/tars" }, global: { plugins: [pinia] } });
   await flushPromises();
-  store.pending = true;
+  let finish!: () => void;
+  window.vela!.workspaceManagement.launchProjectCommand = () => new Promise(resolve => {
+    finish = () => resolve({ ok: false, code: "cancelled", error: "cancelled" });
+  });
+  const launching = store.launchProject({ workspaceId: "w", projectPath: path, command: item.command });
   expect(wrapper.text()).not.toContain("取消启动");
   await wrapper.get(".script-stop").trigger("click");
   expect(stop).toHaveBeenCalledWith({ instanceId: "start", workspaceId: "w", cancelStartupOnly: true });
   expect(store.pending).toBe(true);
+  finish();
+  await launching;
   wrapper.unmount();
 });

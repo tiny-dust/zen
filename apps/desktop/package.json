@@ -1,6 +1,6 @@
 {
   "name": "@vela/desktop",
-  "version": "0.7.21",
+  "version": "0.7.24",
   "private": true,
   "productName": "Vela",
   "desktopName": "vela.desktop",

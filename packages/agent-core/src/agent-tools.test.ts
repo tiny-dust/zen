@@ -866,6 +866,7 @@ describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
     try {
       await expect(execTool(tools.loadSkill, { skillId: skillDir })).resolves.toEqual({
         name: "demo",
+        dir: skillDir,
         body: "技能正文",
       });
       const listed = build({
@@ -874,8 +875,15 @@ describe("askUser / updateTasks / webSearch / loadSkill / updateMemory", () => {
       });
       await expect(execTool(listed.loadSkill, { skillId: "demo" })).resolves.toEqual({
         name: "demo",
+        dir: skillDir,
         body: "技能正文",
       });
+      const filtered = build({ skills: [], skillExtraPaths: [skillRoot] });
+      for (const skillId of ["demo", "demo-skill", skillDir]) {
+        await expect(execTool(filtered.loadSkill, { skillId })).rejects.toThrow(/not allowed/);
+      }
+      const manual = build({ skills: [], skillExtraPaths: [skillRoot], explicitSkillNames: ["demo"] });
+      await expect(execTool(manual.loadSkill, { skillId: "demo" })).resolves.toMatchObject({ body: "技能正文" });
       await expect(execTool(tools.loadSkill, { skillId: "no-such-skill-xyz" })).rejects.toThrow(
         /skill not found or not allowed/,
       );
