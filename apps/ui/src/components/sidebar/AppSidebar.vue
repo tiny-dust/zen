@@ -3,6 +3,7 @@ import { Tag } from "@/components/ui/tag";
   import {
     IconArchive as Archive,
     IconChevronDown as ChevronDown,
+    IconDownload as Download,
     IconPlugConnected as Server,
     IconTrash as Trash2,
   } from "@tabler/icons-vue";
@@ -55,7 +56,7 @@ import { Separator } from "@/components/ui/separator";
 
   const pendingSessionDelete = ref<SessionRecord | null>(null);
   /** 导出目标会话：侧栏任意会话都可直接导出，不用先切换过去 */
-  const exportTarget = ref<SessionRecord | null>(null);
+  const exportTarget = ref<{ id: string; title?: string } | null>(null);
   /** 批量删除确认：所选会话一次性确认后逐个删除 */
   const pendingBatchDelete = ref<SessionRecord[] | null>(null);
   /** 工作区右键：重命名弹窗与删除确认 */
@@ -793,6 +794,19 @@ import { Separator } from "@/components/ui/separator";
           </div>
         </section>
       </template>
+    </div>
+    <div v-if="sessionId" class="flex-none border-t border-[var(--color-line-soft)] p-2">
+      <Button
+        variant="ghost"
+        size="sm"
+        class="h-8 w-full justify-start gap-2 px-2 text-[12px] font-normal text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
+        data-testid="sidebar-export-session"
+        :title="t('features.exportSessionTitle')"
+        @click="exportTarget = { id: sessionId, title: chatStore.sessionName }"
+      >
+        <Download class="size-3.5 flex-none" aria-hidden="true" />
+        <span class="min-w-0 truncate">{{ t("features.exportSession") }}</span>
+      </Button>
     </div>
   </aside>
 

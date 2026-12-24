@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { IconRoute as RouteIcon, IconChevronRight } from "@tabler/icons-vue";
+import { IconFolderCog as FolderCog, IconRoute as RouteIcon, IconChevronRight } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
 import AgentsSection from "@/components/session/AgentsSection.vue";
-import EnvInfoSection from "@/components/session/EnvInfoSection.vue";
 import ReferencesSection from "@/components/session/ReferencesSection.vue";
 import SessionChangesSection from "@/components/session/SessionChangesSection.vue";
 import ServicesSection from "@/components/session/ServicesSection.vue";
@@ -16,6 +15,7 @@ import { countSessionTrace } from "@/lib/trace/document";
 import { useChatStore } from "@/stores/chat";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useLayoutStore } from "@/stores/layout";
+import { useWorkbenchPageStore } from "@/stores/workbench-page";
 
 withDefaults(
   defineProps<{
@@ -38,6 +38,11 @@ function openTrace() {
   rightPanel.ensureTab("trace");
   useLayoutStore().infoOpen = false;
 }
+
+function openWorkspaceManagement() {
+  useWorkbenchPageStore().openWorkspace(chatStore.sessionWorkspaceId || "");
+  useLayoutStore().infoOpen = false;
+}
 </script>
 
 <template>
@@ -49,6 +54,16 @@ function openTrace() {
   >
     <div class="rail-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
       <section class="flex flex-col gap-1">
+        <Button
+          type="button" variant="ghost" size="sm"
+          class="min-w-0 justify-start gap-1.5 px-1 text-[var(--color-mut)]"
+          data-testid="environment-workspace-management"
+          @click="openWorkspaceManagement"
+        >
+          <FolderCog class="size-3.5" aria-hidden="true" />
+          <span class="min-w-0 flex-1 truncate text-left text-[12px] font-medium">{{ t("workspaceManagement.title") }}</span>
+          <IconChevronRight class="size-3" aria-hidden="true" />
+        </Button>
         <SessionChangesSection />
         <Button
           type="button" variant="ghost" size="sm"
@@ -67,7 +82,6 @@ function openTrace() {
       <AgentsSection />
       <TeamDiscussionSection />
     </div>
-    <EnvInfoSection />
   </aside>
 </template>
 
@@ -92,13 +106,7 @@ function openTrace() {
   gap: 6px;
 }
 
-.rail-scroll > :deep(section + section),
-.docked-rail > :deep([data-environment-section="actions"]) {
+.rail-scroll > :deep(section + section) {
   border-top: 1px solid var(--color-line-soft);
-}
-
-.docked-rail > :deep([data-environment-section="actions"]) {
-  flex: none;
-  padding: 10px 12px;
 }
 </style>

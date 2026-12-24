@@ -480,7 +480,7 @@ watch(
               ref="urlInputEl"
               v-model="urlInput"
               variant="ghost"
-              class="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 font-[family-name:var(--font-mono)] text-[12px] md:text-[12px] text-[var(--color-txt)] outline-none placeholder:text-[var(--color-dim)] focus-visible:border-[var(--ring)] [-webkit-app-region:no-drag]"
+              class="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 font-[family-name:var(--font-mono)] text-[12px] md:text-[12px] text-[var(--color-txt)] outline-none placeholder:text-[var(--color-dim)] focus-visible:border-transparent focus-visible:outline-none focus-visible:ring-0 [-webkit-app-region:no-drag]"
               :placeholder="t('panels.urlPlaceholder')"
               spellcheck="false"
               autocomplete="off"
@@ -918,14 +918,34 @@ watch(
 
 <style scoped>
 .browser-controls {
-  min-height: 40px;
-  padding-block: 4px;
+  height: 40px !important;
+  min-height: 40px !important;
+  padding-block: 0 !important;
+  margin-bottom: 4px !important;
   gap: 6px;
+  align-items: center;
+  flex-wrap: nowrap;
 }
 .browser-controls .address-field {
-  flex: 1 1 200px;
-  max-width: 400px;
-  margin-right: auto;
+  flex: 1 1 auto !important;
+  max-width: none !important;
+  min-width: 0;
+  order: 0 !important;
+  margin-right: 0 !important;
+}
+.browser-controls .address-field > div:focus-within {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.browser-controls .address-field input,
+.browser-controls .address-field input:focus,
+.browser-controls .address-field input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+}
+.browser-controls :deep(button:focus-visible) {
+  outline: none !important;
 }
 .browser-actions :deep(button) {
   width: 32px;

@@ -178,7 +178,7 @@ function isActive(target: WorkbenchPage) {
       :title="t('sidebar.user.settings')"
       @click="isActive('settings') ? settingsStore.closeSettings() : settingsStore.openSettings('general')"
     >
-      <Settings :size="22" class="size-[22px]" aria-hidden="true" />
+      <Settings :size="26" class="size-[26px]" aria-hidden="true" />
     </Button>
   </nav>
 </template>
