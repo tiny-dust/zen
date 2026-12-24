@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, readdir } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 
-import type { LocalPlugin, McpServerConfig } from "@vela/shared";
+import type { LocalPlugin, McpServerConfig, PluginExtensions, PluginPanelExtension, PluginThemeExtension } from "@vela/shared";
 import { extractServerMap, isRecord, toConfig, toEntryList } from "./mcp-scan-parse";
 import { settingsWriteQueue, writeSettingsJson } from "./settings-storage";
 import { zenRoot } from "./user-paths";
@@ -12,6 +12,7 @@ type Plugin = { item: LocalPlugin; roots: string[]; servers: McpServerConfig[] }
 const safeName = /^[a-z0-9][a-z0-9_.-]{0,120}$/i;
 const save = settingsWriteQueue();
 const approvalsFile = () => join(zenRoot(), "plugins.json");
+const velaPluginsRoot = () => join(zenRoot(), "plugins");
 const cacheHome = () => process.env.CODEX_HOME || join(homedir(), ".codex");
 
 async function directories(root: string) {
@@ -95,11 +96,16 @@ function standardServer(id: string, name: string, entry: Record<string, unknown>
   return server;
 }
 
-async function readPlugin(root: string, marketplace: string, name: string, version: string): Promise<Plugin | undefined> {
+async function readPlugin(root: string, marketplace: string, name: string, version: string, origin: "codex" | "vela" = "codex"): Promise<Plugin | undefined> {
   const portable = await jsonFile(root, "plugin.json");
-  const manifest = portable ?? await jsonFile(root, ".codex-plugin/plugin.json");
-  if (!manifest || manifest.name !== name) return;
-  const ext = isRecord(manifest.extensions) && manifest.extensions["com.openai"];
+  const manifest = origin === "vela" ? portable : (portable ?? await jsonFile(root, ".codex-plugin/plugin.json"));
+  if (!manifest) return;
+  if (origin === "vela") {
+    if (typeof manifest.id === "string" && manifest.id.trim() && manifest.id.trim() !== name) return;
+  } else if (manifest.name !== name) {
+    return;
+  }
+  const ext = origin === "vela" ? undefined : (isRecord(manifest.extensions) && manifest.extensions["com.openai"]);
   const meta = isRecord(ext) ? ext : manifest;
   const ui = isRecord(meta.interface) ? meta.interface : {};
   const id = name + "@" + marketplace;
@@ -136,8 +142,8 @@ async function readPlugin(root: string, marketplace: string, name: string, versi
     }
   }
   const hostOnly = [meta.apps && "Apps", meta.hooks && "Hooks"].filter(Boolean) as string[];
-  const source = manifest.mcpServers ?? (portable ? "mcp.json" : ".mcp.json");
-  const mcp = typeof source === "string" ? await jsonFile(root, source) : source;
+  const mcpSource = manifest.mcpServers ?? (portable ? "mcp.json" : ".mcp.json");
+  const mcp = typeof mcpSource === "string" ? await jsonFile(root, mcpSource) : mcpSource;
   const servers: McpServerConfig[] = [];
   const labels: string[] = [];
   if (mcp) {
@@ -149,25 +155,123 @@ async function readPlugin(root: string, marketplace: string, name: string, versi
       labels.push(key + " · " + (server.url ? new URL(server.url).host : "stdio"));
     }
   }
+  const extensions = origin === "vela"
+    ? await readVelaExtensions(root, manifest, fingerprint).catch(() => undefined)
+    : undefined;
   return {
     item: {
-      id, name: shortText(ui.displayName) || name, marketplace,
-      version: shortText(manifest.version) || version,
+      id, name: shortText(ui.displayName) || (typeof manifest.name === "string" ? shortText(manifest.name) : "") || name,
+      marketplace, version: shortText(manifest.version) || version,
       description: shortText(ui.shortDescription) || shortText(manifest.description),
       revision: fingerprint.digest("hex"), enabled: false, skills, servers: labels, hostOnly,
+      ...(origin === "vela" ? { source: "vela" as const } : {}),
+      ...(extensions ? { extensions } : {}),
     },
     roots, servers,
   };
 }
 
+/** 清洗并读取 Vela 插件扩展：主题令牌、图标映射、代码高亮主题、右栏面板。 */
+async function readVelaExtensions(
+  root: string,
+  manifest: Record<string, unknown>,
+  fingerprint: { update(value: string): unknown },
+): Promise<PluginExtensions | undefined> {
+  const raw = isRecord(manifest.vela) ? manifest.vela : isRecord(manifest.extensions) ? manifest.extensions.vela : undefined;
+  if (!isRecord(raw)) return undefined;
+  const extensions: PluginExtensions = {};
+  const tokens = (value: unknown): Record<string, string> | undefined => {
+    if (!isRecord(value)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (!/^--[A-Za-z0-9-]{1,60}$/.test(key) || typeof val !== "string" || val.length > 160 || /[;{}]/.test(val)) continue;
+      out[key] = val;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  if (isRecord(raw.theme)) {
+    const id = shortText(raw.theme.id);
+    const name = shortText(raw.theme.name);
+    const light = tokens(raw.theme.light);
+    const dark = tokens(raw.theme.dark);
+    if (id && name && (light || dark)) {
+      const theme: PluginThemeExtension = { id, name, ...(light ? { light } : {}), ...(dark ? { dark } : {}) };
+      extensions.theme = theme;
+      fingerprint.update(JSON.stringify(theme));
+    }
+  }
+  const icons: Record<string, string> = {};
+  if (isRecord(raw.icons)) {
+    for (const [pattern, value] of Object.entries(raw.icons)) {
+      if (pattern.length > 80 || typeof value !== "string" || value.length > 65536) continue;
+      const trimmed = value.trim();
+      if (!trimmed.startsWith("<svg") && !/^data:image\/(svg\+xml|png|webp);/i.test(trimmed)) continue;
+      icons[pattern] = trimmed;
+    }
+    if (Object.keys(icons).length) extensions.icons = icons;
+  }
+  if (Array.isArray(raw.codeThemes)) {
+    const themes = (raw.codeThemes as unknown[]).flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const id = shortText(entry.id);
+      const label = shortText(entry.label);
+      const light = shortText(entry.light);
+      const dark = shortText(entry.dark);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/.test(id) || !label || !light || !dark) return [];
+      return [{ id: `plugin-${id}`, label, light, dark }];
+    }).slice(0, 12);
+    if (themes.length) extensions.codeThemes = themes;
+  }
+  if (Array.isArray(raw.panels)) {
+    const panels: PluginPanelExtension[] = [];
+    for (const entry of (raw.panels as unknown[]).slice(0, 8)) {
+      if (!isRecord(entry)) continue;
+      const panelId = shortText(entry.id);
+      const title = shortText(entry.title);
+      const htmlPath = shortText(entry.html);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/.test(panelId) || !title || !htmlPath) continue;
+      const file = await child(root, htmlPath);
+      if (!file) continue;
+      const info = await stat(file).catch(() => null);
+      if (!info?.isFile() || info.size > 512 * 1024) continue;
+      const html = await readFile(file, "utf8");
+      fingerprint.update(html);
+      panels.push({ id: panelId, title, icon: shortText(entry.icon) || undefined, html });
+    }
+    if (panels.length) extensions.panels = panels;
+  }
+  return Object.keys(extensions).length ? extensions : undefined;
+}
+
+function hasExtensions(item: LocalPlugin): boolean {
+  const ext = item.extensions;
+  return !!(ext && (ext.theme || ext.icons || ext.codeThemes?.length || ext.panels?.length));
+}
+
+/** 扫描 Vela 自管插件目录：~/.zen/plugins/<id>/plugin.json */
+async function scanVela(activeOnly = false): Promise<Plugin[]> {
+  const approved = await approvals();
+  const base = velaPluginsRoot();
+  const plugins: Plugin[] = [];
+  for (const name of await directories(base)) {
+    if (activeOnly && !approved[name + "@vela"]) continue;
+    const plugin = await readPlugin(join(base, name), "vela", name, "local", "vela").catch(() => undefined);
+    if (!plugin) continue;
+    plugin.item.enabled = approved[plugin.item.id] === plugin.item.revision;
+    if (!activeOnly || plugin.item.enabled) plugins.push(plugin);
+  }
+  return plugins;
+}
+
 async function scan(activeOnly = false) {
   const approved = await approvals();
+  const vela = await scanVela(activeOnly);
   if (activeOnly && !Object.keys(approved).length) return [];
   const home = cacheHome();
   const cache = await child(home, "plugins/cache", true);
-  if (!cache) return [];
+  const plugins: Plugin[] = [...vela];
+  if (cache) {
   const states = activeOnly ? new Map<string, boolean>() : await flags(home).catch(() => new Map<string, boolean>());
-  const plugins: Plugin[] = [];
   for (const market of await directories(cache)) {
     const base = join(cache, market);
     for (const name of await directories(base)) {
@@ -186,6 +290,7 @@ async function scan(activeOnly = false) {
       }
     }
   }
+  }
   return plugins.sort((a, b) => a.item.id.localeCompare(b.item.id));
 }
 
@@ -198,7 +303,7 @@ export function setPluginEnabled(id: string, revision: string, enabled: boolean)
     const items = await listPlugins();
     const item = items.find(row => row.id === id);
     if (!item || item.revision !== revision || typeof enabled !== "boolean" ||
-        (!item.skills.length && !item.servers.length)) throw new Error("Plugin unavailable or changed");
+        (!item.skills.length && !item.servers.length && !hasExtensions(item))) throw new Error("Plugin unavailable or changed");
     const stored = await approvals(true);
     if (enabled) stored[id] = revision;
     else delete stored[id];
@@ -214,4 +319,55 @@ export async function pluginSkillPaths(paths: string[]) {
 
 export async function pluginServers() {
   return (await scan(true)).flatMap(p => p.servers);
+}
+
+
+/** 安装本地 Vela 插件（选择包含 plugin.json 的目录），原子替换同 id 旧版本 */
+export async function installPlugin(sourceDir: string) {
+  return save(async () => {
+    const source = resolve(sourceDir);
+    const manifest = await jsonFile(source, "plugin.json").catch(() => undefined);
+    const id = isRecord(manifest) && typeof manifest.id === "string" ? manifest.id.trim() : "";
+    if (!manifest || !safeName.test(id)) throw new Error("Invalid Vela plugin manifest");
+    const base = velaPluginsRoot();
+    const target = join(base, id);
+    if (resolve(source) === resolve(target)) throw new Error("Plugin already installed");
+    await mkdir(base, { recursive: true });
+    const staging = join(base, `.install-${id}-${Date.now()}`);
+    const backup = join(base, `.backup-${id}-${Date.now()}`);
+    let movedBackup = false;
+    try {
+      await cp(source, staging, { recursive: true, dereference: false });
+      const existing = await stat(target).catch(() => null);
+      if (existing) {
+        await rename(target, backup);
+        movedBackup = true;
+      }
+      await rename(staging, target);
+      if (movedBackup) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      if (movedBackup) await rename(backup, target).catch(() => undefined);
+      throw error;
+    }
+    return listPlugins();
+  });
+}
+
+/** 卸载 Vela 自管插件；Codex 缓存里的插件只允许停用，不删除其文件 */
+export async function uninstallPlugin(id: string, revision: string) {
+  return save(async () => {
+    const suffix = "@vela";
+    if (typeof id !== "string" || !id.endsWith(suffix)) throw new Error("Plugin is not managed by Vela");
+    const name = id.slice(0, -suffix.length);
+    if (!safeName.test(name)) throw new Error("Invalid plugin id");
+    const items = await listPlugins();
+    const item = items.find(row => row.id === id);
+    if (!item || item.revision !== revision) throw new Error("Plugin unavailable or changed");
+    await rm(join(velaPluginsRoot(), name), { recursive: true, force: true });
+    const stored = await approvals(true);
+    delete stored[id];
+    await writeSettingsJson(approvalsFile(), stored);
+    return listPlugins();
+  });
 }

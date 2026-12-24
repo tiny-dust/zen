@@ -8,6 +8,12 @@ export const skillsApi = {
     setEnabled(id: string, revision: string, enabled: boolean) {
       return ipcRenderer.invoke("plugins:set-enabled", id, revision, enabled);
     },
+    install(sourceDir: string) {
+      return ipcRenderer.invoke("plugins:install", sourceDir);
+    },
+    uninstall(id: string, revision: string) {
+      return ipcRenderer.invoke("plugins:uninstall", id, revision);
+    },
   },
   skills: {
     marketSearch(query: string) {

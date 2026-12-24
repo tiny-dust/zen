@@ -145,6 +145,14 @@ export default {
       openSource: "查看来源",
       kindLabel: "任务分类",
       version: "开发版本 {version}",
+      planVersion: "计划版本 {version}",
+      planDate: "约定日期",
+      planDateState: {
+        overdue: "已逾期",
+        today: "今天到期",
+        soon: "7 天内",
+        upcoming: "计划中",
+      },
     },
     delete: {
       title: "删除这条任务？",
@@ -451,6 +459,14 @@ export default {
       openSource: "View source",
       kindLabel: "Task type",
       version: "Dev version {version}",
+      planVersion: "Plan {version}",
+      planDate: "Agreed date",
+      planDateState: {
+        overdue: "Overdue",
+        today: "Due today",
+        soon: "Within 7 days",
+        upcoming: "Planned",
+      },
     },
     delete: {
       title: "Delete this item?",

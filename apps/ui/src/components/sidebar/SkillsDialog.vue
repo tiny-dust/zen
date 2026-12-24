@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAgentStore } from "@/stores/agent";
@@ -194,30 +195,35 @@ async function refreshAll() {
   }
 }
 
+let marketSeq = 0;
+
 async function searchMarket() {
   const zen = window.vela;
   if (!zen?.skills) {
     marketError.value = t("sidebar.skillsDialog.marketIpcUnavailable");
     return;
   }
+  const seq = ++marketSeq;
   marketLoading.value = true;
   marketError.value = "";
   try {
     const result = await zen.skills.marketSearch(marketQuery.value.trim() || "skills");
+    if (seq !== marketSeq) return;
     marketItems.value = result.items;
     if (!result.ok) {
       marketError.value = result.error || t("sidebar.skillsDialog.searchFailed");
     }
   } catch (error) {
+    if (seq !== marketSeq) return;
     marketError.value = error instanceof Error ? error.message : String(error);
   } finally {
-    marketLoading.value = false;
+    if (seq === marketSeq) marketLoading.value = false;
   }
 }
 
 async function installSkill(hit: SkillMarketHit) {
   const zen = window.vela;
-  if (!zen?.skills) {
+  if (!zen?.skills || busyId.value || batchRunning.value) {
     return;
   }
   busyId.value = hit.id;
@@ -312,7 +318,7 @@ async function updateAll() {
 
 async function uninstallSkill(skill: SkillSummary) {
   const zen = window.vela;
-  if (!zen?.skills) {
+  if (!zen?.skills || busyId.value || batchRunning.value) {
     return;
   }
   busyId.value = skill.id;
@@ -472,55 +478,63 @@ const tabCls = (id: Tab) =>
             </Button>
           </div>
 
-          <div v-if="filteredSkills.length" class="resource-list">
-            <div
+          <div v-if="filteredSkills.length" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-2.5">
+            <Card
               v-for="skill in filteredSkills"
               :key="skill.id"
-              class="resource-row"
+              size="sm"
+              class="skill-card min-w-0 gap-0 py-0"
+              :data-skill-id="skill.id"
             >
-              <IconSparkles class="resource-icon" aria-hidden="true" />
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="text-[13px] font-semibold text-[var(--color-txt-strong)] [overflow-wrap:anywhere]">{{ skill.name }}</span>
-                  <Tag size="compact" variant="secondary">
-                    {{ skillSourceLabel(skill) }}
-                  </Tag>
-                  <Tag
-                size="compact"
-                    v-if="updateOf(skill)?.hasUpdate"
-                    class="border-transparent bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]! text-[var(--color-accent)]!"
-                  >
-                    {{ t("sidebar.skillsDialog.updatable") }}
-                  </Tag>
+              <CardContent class="flex min-w-0 flex-1 flex-col gap-2 p-3 pb-2">
+                <div class="flex min-w-0 items-start gap-2">
+                  <span class="grid size-8 flex-none place-items-center rounded-[var(--radius-sm)] bg-[var(--color-sunken)] text-[var(--color-accent)]" aria-hidden="true">
+                    <IconSparkles class="size-4" />
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="min-w-0 truncate text-[13px] font-semibold text-[var(--color-txt-strong)]" :title="skill.name">{{ skill.name }}</span>
+                      <Tag
+                        v-if="updateOf(skill)?.hasUpdate"
+                        size="compact"
+                        class="flex-none border-transparent bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]! text-[var(--color-accent)]!"
+                      >
+                        {{ t("sidebar.skillsDialog.updatable") }}
+                      </Tag>
+                    </div>
+                    <Tag size="compact" variant="secondary" class="mt-1">{{ skillSourceLabel(skill) }}</Tag>
+                  </div>
                 </div>
-                <p v-if="skill.description" :title="skill.description" class="m-0 mt-0.5 line-clamp-2 text-[12px] [overflow-wrap:anywhere] text-[var(--color-mut)]">
+                <p
+                  v-if="skill.description"
+                  :title="skill.description"
+                  class="m-0 line-clamp-3 min-h-9 text-[12px] leading-[1.5] [overflow-wrap:anywhere] text-[var(--color-mut)]"
+                >
                   {{ skill.description }}
                 </p>
-                <p :title="skill.dir" class="m-0 mt-0.5 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]">
+                <p v-else class="m-0 min-h-9 text-[12px] text-[var(--color-dim)]">—</p>
+                <p :title="skill.dir" class="m-0 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]">
                   {{ skill.dir }}
                 </p>
                 <p
                   v-if="resultOf(skill)"
-                  class="m-0 mt-0.5 truncate text-[10px]"
+                  class="m-0 truncate text-[10px]"
                   :class="resultCls(skill)"
                   :title="resultOf(skill)?.state === 'error' ? resultOf(skill)?.message : undefined"
                 >
                   {{ resultText(skill) }}
                 </p>
-                <p
-                  v-else-if="updateOf(skill)?.note"
-                  class="m-0 mt-0.5 text-[10px] text-[var(--color-dim)]"
-                >
+                <p v-else-if="updateOf(skill)?.note" class="m-0 text-[10px] text-[var(--color-dim)]">
                   {{ updateOf(skill)?.note }}
                 </p>
-              </div>
-              <div class="flex flex-none items-center gap-1">
+              </CardContent>
+              <CardFooter class="justify-end gap-1 border-t-0 bg-transparent px-3 pb-3 pt-0">
                 <Button
                   v-if="updateOf(skill)?.hasUpdate"
                   size="sm"
                   variant="outline"
                   class="h-7 text-[12px]"
-                  :disabled="batchRunning || busyId === skill.id"
+                  :disabled="batchRunning || !!busyId"
                   @click="updateSkill(skill)"
                 >
                   <Loader2 v-if="busyId === skill.id" class="size-3.5 animate-spin" />
@@ -532,7 +546,7 @@ const tabCls = (id: Tab) =>
                   variant="ghost"
                   size="icon-sm"
                   class="text-[var(--color-mut)] hover:text-[var(--color-danger-fg)]"
-                  :disabled="busyId === skill.id"
+                  :disabled="batchRunning || !!busyId"
                   :aria-label="t('sidebar.skillsDialog.uninstallAria', { name: skill.name })"
                   :title="t('sidebar.skillsDialog.uninstall')"
                   @click="uninstallSkill(skill)"
@@ -540,8 +554,8 @@ const tabCls = (id: Tab) =>
                   <Loader2 v-if="busyId === skill.id" class="size-3.5 animate-spin" />
                   <Trash2 v-else class="size-3.5" />
                 </Button>
-              </div>
-            </div>
+              </CardFooter>
+            </Card>
           </div>
           <ResourceNotice v-else :icon="IconSparkles"
             :title="installedQuery.trim() ? t('sidebar.skillsDialog.noMatch', { query: installedQuery.trim() }) : t('sidebar.skillsDialog.noSkills')" />
@@ -570,50 +584,56 @@ const tabCls = (id: Tab) =>
         </div>
         <p v-if="marketError" class="m-0 mb-2 text-[12px] text-[var(--color-danger-fg)]">{{ marketError }}</p>
         <div class="flex flex-col gap-3">
-          <div v-if="displayMarketItems.length" class="resource-list">
-            <div
+          <div v-if="displayMarketItems.length" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-2.5">
+            <Card
               v-for="hit in displayMarketItems"
               :key="hit.id"
-              class="resource-row"
+              size="sm"
+              class="min-w-0 gap-0 py-0"
+              :data-market-id="hit.id"
             >
-              <IconSparkles class="resource-icon" aria-hidden="true" />
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
-                  <span class="truncate text-[12px] font-medium text-[var(--color-txt-strong)]">{{ hit.name }}</span>
-                  <span class="truncate text-[10px] text-[var(--color-dim)]">{{ hit.source }}</span>
+              <CardContent class="flex min-w-0 flex-1 flex-col gap-2 p-3 pb-2">
+                <div class="flex min-w-0 items-start gap-2">
+                  <span class="grid size-8 flex-none place-items-center rounded-[var(--radius-sm)] bg-[var(--color-sunken)] text-[var(--color-accent)]" aria-hidden="true">
+                    <IconSparkles class="size-4" />
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <span class="block truncate text-[13px] font-semibold text-[var(--color-txt-strong)]" :title="hit.name">{{ hit.name }}</span>
+                    <span class="block truncate text-[11px] text-[var(--color-dim)]" :title="hit.source">{{ hit.source }}</span>
+                  </div>
                 </div>
-                <p class="m-0 mt-0.5 text-[11px] text-[var(--color-mut)]">
+                <p class="m-0 text-[11px] text-[var(--color-mut)]">
                   {{ t("sidebar.skillsDialog.installsCount", { count: hit.installs.toLocaleString() }) }}
                 </p>
-              </div>
-              <a
-                :href="`https://skills.sh/${hit.source}/${hit.skillId}`"
-                target="_blank"
-                rel="noreferrer"
-                class="text-[var(--color-dim)] hover:text-[var(--color-txt)]"
-                :aria-label="t('sidebar.skillsDialog.openOnMarket')"
-              >
-                <ExternalLink class="size-3.5" />
-              </a>
-              <Tag
-                size="compact"
-                v-if="isInstalledHit(hit)"
-                variant="secondary"
-              >
-                {{ t("sidebar.skillsDialog.installed") }}
-              </Tag>
-              <Button
-                v-else
-                size="sm"
-                variant="outline"
-                :disabled="busyId === hit.id"
-                @click="installSkill(hit)"
-              >
-                <Loader2 v-if="busyId === hit.id" class="size-3.5 animate-spin" />
-                <PackagePlus v-else class="size-3.5" />
-                {{ t("sidebar.skillsDialog.install") }}
-              </Button>
-            </div>
+              </CardContent>
+              <CardFooter class="justify-between gap-1 border-t-0 bg-transparent px-3 pb-3 pt-0">
+                <a
+                  :href="`https://skills.sh/${hit.source}/${hit.skillId}`"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="inline-flex items-center gap-1 text-[11px] text-[var(--color-dim)] hover:text-[var(--color-txt)]"
+                  :aria-label="t('sidebar.skillsDialog.openOnMarket')"
+                >
+                  <ExternalLink class="size-3.5" />
+                  skills.sh
+                </a>
+                <Tag v-if="isInstalledHit(hit)" size="compact" variant="secondary">
+                  {{ t("sidebar.skillsDialog.installed") }}
+                </Tag>
+                <Button
+                  v-else
+                  size="sm"
+                  variant="outline"
+                  class="h-7 text-[12px]"
+                  :disabled="batchRunning || !!busyId"
+                  @click="installSkill(hit)"
+                >
+                  <Loader2 v-if="busyId === hit.id" class="size-3.5 animate-spin" />
+                  <PackagePlus v-else class="size-3.5" />
+                  {{ t("sidebar.skillsDialog.install") }}
+                </Button>
+              </CardFooter>
+            </Card>
           </div>
           <div class="flex items-start gap-3 rounded-lg border border-[var(--color-line-soft)] bg-[var(--color-sunken)] px-3.5 py-3">
             <div class="flex-none text-[12px] font-medium text-[var(--color-txt-strong)]">skills.sh</div>

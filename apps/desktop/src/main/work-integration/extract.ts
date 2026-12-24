@@ -102,6 +102,10 @@ export interface RawProjectItem {
   status: string | null;
   /** 工单关联版本（计划版本/实际版本/影响版本等）；没有或认不出为 null */
   version: string | null;
+  /** 计划版本（优先展示） */
+  planVersion?: string | null;
+  /** 计划版本中约定的日期 */
+  planDates?: Array<{ label: string; at: number }>;
   /** 「负责」/「参与」/「负责+参与」 */
   relation: string;
   ownerSummary: string | null;
@@ -232,13 +236,19 @@ export function buildExtractPrompt(input: ExtractInput): string {
       item.kind === "defect" ? "缺陷" : item.kind === "task" ? "任务" : "需求";
     const status = item.status ? sanitizeBlockField(item.status, 40) : "未知";
     const version = item.version ? sanitizeBlockField(item.version, 120) : "未知";
+    const planMeta = [
+      item.planVersion ? `计划版本：${sanitizeBlockField(item.planVersion, 120)}` : "",
+      item.planDates?.length
+        ? `约定日期：${item.planDates.map((entry) => `${sanitizeBlockField(entry.label, 40)}=${(() => { const d = new Date(entry.at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })()}`).join("、")}`
+        : "",
+    ].filter(Boolean).join("，");
     const owner = item.ownerSummary ? sanitizeBlockField(item.ownerSummary, 120) : "未知";
     blocks.push({
       index,
       at: item.updatedAt ?? 0,
       block:
         `[${index}] 飞书项目·${kindLabel}「${title}」` +
-        `（空间：${project}，状态：${status}，版本：${version}，关联：${item.relation}，负责人：${owner}，` +
+        `（空间：${project}，状态：${status}，版本：${version}${planMeta ? "，" + planMeta : ""}，关联：${item.relation}，负责人：${owner}，` +
         `链接：${sanitizeBlockField(item.url, 200)}）`,
     });
     index += 1;

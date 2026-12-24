@@ -6,6 +6,7 @@ import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import DiffView from "@/components/right/DiffView.vue";
+import FileIcon from "@/components/files/FileIcon.vue";
 import { useGitStore } from "@/stores/git";
 import type { GitFileChange } from "@vela/shared";
 
@@ -95,6 +96,14 @@ function splitPath(fullPath: string) {
   return { name, dir };
 }
 
+/** 文件状态 → 文件名语义色：新增/未跟踪、修改、删除/冲突 */
+function statusTone(status: string): "add" | "mod" | "del" | "neutral" {
+  if (status === "A" || status === "?") return "add";
+  if (status === "M" || status === "R" || status === "C") return "mod";
+  if (status === "D" || status === "U") return "del";
+  return "neutral";
+}
+
 async function toggleFileDiff(path: string, id: Group) {
   const key = id + ":" + path;
   const side = id === "conflicts" ? undefined : id;
@@ -155,9 +164,9 @@ async function confirmDiscard() {
           <Button variant="bare" type="button" class="file-left file-name" :title="f.path" :aria-label="f.path"
             :aria-expanded="expandedFiles.has(f.key)" @click="toggleFileDiff(f.path, g.id)">
             <ChevronRight class="size-3 shrink-0 text-[var(--color-dim)]" :class="{ 'rotate-90': expandedFiles.has(f.key) }" />
-            <span class="status-char" :class="'status-' + f.status">{{ f.status }}</span>
+            <FileIcon :path="f.path" class="size-3.5 shrink-0" />
             <span class="file-path-wrap mono">
-              <span class="truncate">{{ f.name }}</span>
+              <span class="truncate file-name-text" :class="`tone-${statusTone(f.status)}`" :data-status-tone="statusTone(f.status)">{{ f.name }}</span>
               <span v-if="f.dir" class="file-dir mono">{{ f.dir }}</span>
             </span>
           </Button>
@@ -280,22 +289,16 @@ async function confirmDiscard() {
   min-width: 0;
 }
 
-.status-char {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  font-family: var(--font-mono);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+.file-name .file-label__icon {
+  width: 14px;
+  height: 14px;
+  opacity: 0.9;
 }
-.status-M { background: color-mix(in srgb, var(--agent-approval) 14%, transparent); color: var(--agent-approval); }
-.status-A { background: color-mix(in srgb, var(--color-ok) 14%, transparent); color: var(--color-ok); }
-.status-D, .status-U { background: color-mix(in srgb, var(--color-err) 14%, transparent); color: var(--color-err); }
-.status-\? { background: var(--color-menu-active); color: var(--color-mut); }
+.file-name-text { min-width: 0; }
+.tone-add { color: var(--color-ok); }
+.tone-mod { color: var(--agent-approval); }
+.tone-del { color: var(--color-err); }
+.tone-neutral { color: var(--color-txt); }
 
 .file-path-wrap {
   display: flex;

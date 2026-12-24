@@ -9,6 +9,7 @@ import ExternalSessionsPanel from "@/components/right/ExternalSessionsPanel.vue"
 import FilePanel from "@/components/right/FilePanel.vue";
 import GitPanel from "@/components/right/GitPanel.vue";
 import PanelHome from "@/components/right/PanelHome.vue";
+import PluginPanel from "@/components/right/PluginPanel.vue";
 import RightTerminalsPanel from "@/components/right/RightTerminalsPanel.vue";
 import ServicesPanel from "@/components/right/ServicesPanel.vue";
 import SideChatPanel from "@/components/right/SideChatPanel.vue";
@@ -63,6 +64,11 @@ const { activeId, activeTab } = storeToRefs(rightPanel);
         v-else-if="activeTab?.kind === 'side-chat'"
         :key="activeTab.id"
         :chat-id="sideChatRecordId(activeTab.id)"
+      />
+      <PluginPanel
+        v-else-if="activeTab?.kind?.startsWith('plugin:')"
+        :key="activeTab.kind"
+        :panel-id="activeTab.kind.slice('plugin:'.length)"
       />
       <WorkflowPanel v-show="activeTab?.kind === 'workflow'" :active="activeTab?.kind === 'workflow'" />
     </div>

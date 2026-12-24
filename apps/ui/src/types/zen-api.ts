@@ -553,6 +553,8 @@ export interface VelaApi {
   plugins: {
     list(): Promise<import("@vela/shared").LocalPlugin[]>;
     setEnabled(id: string, revision: string, enabled: boolean): Promise<import("@vela/shared").LocalPlugin[]>;
+    install(sourceDir: string): Promise<import("@vela/shared").LocalPlugin[]>;
+    uninstall(id: string, revision: string): Promise<import("@vela/shared").LocalPlugin[]>;
   };
   skills: {
     marketSearch(query: string): Promise<{

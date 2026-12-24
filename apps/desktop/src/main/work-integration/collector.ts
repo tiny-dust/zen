@@ -422,6 +422,8 @@ function toRawProjectItem(item: ProjectWorkItem, projectName: string | null): Ra
     title: item.title,
     status: item.status,
     version: item.version ?? null,
+    planVersion: item.planVersion ?? null,
+    planDates: item.planDates ?? [],
     relation: relationLabel(item.relations),
     ownerSummary: item.ownerSummary,
     updatedAt: item.updatedAt,
@@ -821,8 +823,13 @@ async function persistMaterials(args: {
       authorName: entry.ownerSummary,
       sentAt: entry.updatedAt,
       excerpt: sanitizeOutbound(
-        `状态：${entry.status ?? "未知"}；类型：${kindLabel}；版本：${entry.version ?? "未知"}；关联：${entry.relation}；链接：${entry.url}`,
-        200,
+        `状态：${entry.status ?? "未知"}；类型：${kindLabel}；版本：${entry.version ?? "未知"}` +
+          (entry.planVersion ? `；计划版本：${entry.planVersion}` : "") +
+          (entry.planDates?.length
+            ? `；约定日期：${entry.planDates.map((date) => `${date.label}=${(() => { const d = new Date(date.at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })()}`).join("、")}`
+            : "") +
+          `；关联：${entry.relation}；链接：${entry.url}`,
+        320,
       ),
       url: entry.url,
     };

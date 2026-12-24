@@ -7,7 +7,7 @@ const user = vi.hoisted(() => ({ home: "" }));
 vi.mock("node:os", async load => ({ ...await load<typeof import("node:os")>(), homedir: () => user.home }));
 
 import { prepareSkillContext, readSkillById } from "@vela/skills";
-import { listPlugins, pluginServers, pluginSkillPaths, setPluginEnabled } from "./codex-plugins";
+import { installPlugin, listPlugins, pluginServers, pluginSkillPaths, setPluginEnabled, uninstallPlugin } from "./codex-plugins";
 
 let codex: string;
 let cache: string;
@@ -83,5 +83,43 @@ describe("Local Codex plugin bridge", () => {
     await add("3.0.0", false, "linked");
     await symlink(join(dir, "skills"), join(dir, "linked"), "junction");
     expect((await listPlugins())[0]?.skills).toEqual([]);
+  });
+});
+
+
+describe("Vela managed plugin extensions", () => {
+  it("installs a local plugin with theme/icon/code-theme/panel extensions and uninstalls it", async () => {
+    const source = join(user.home, "my-plugin");
+    await mkdir(join(source, "pages"), { recursive: true });
+    await writeFile(join(source, "plugin.json"), JSON.stringify({
+      id: "my-plugin", name: "My Plugin", version: "1.2.3", description: "Ext demo",
+      vela: {
+        theme: { id: "ocean", name: "Ocean", light: { "--color-accent": "#0a84ff" }, dark: { "--color-accent": "#64d2ff" } },
+        icons: { "*.proto": "<svg viewBox='0 0 16 16'><path d='M2 2h12v12H2z'/></svg>" },
+        codeThemes: [{ id: "ocean", label: "Ocean Code", light: "github-light", dark: "github-dark" }],
+        panels: [{ id: "notes", title: "Notes", html: "pages/notes.html" }],
+      },
+    }));
+    await writeFile(join(source, "pages/notes.html"), "<!doctype html><p>Notes panel</p>");
+
+    const installed = await installPlugin(source);
+    const item = installed.find((row) => row.id === "my-plugin@vela");
+    expect(item).toMatchObject({ source: "vela", name: "My Plugin", version: "1.2.3", enabled: false });
+    expect(item?.extensions?.theme?.name).toBe("Ocean");
+    expect(item?.extensions?.icons?.["*.proto"]).toContain("<svg");
+    expect(item?.extensions?.codeThemes?.[0]).toMatchObject({ id: "plugin-ocean", label: "Ocean Code" });
+    expect(item?.extensions?.panels?.[0]).toMatchObject({ id: "notes", title: "Notes", html: "<!doctype html><p>Notes panel</p>" });
+
+    await setPluginEnabled(item!.id, item!.revision, true);
+    expect((await listPlugins()).find((row) => row.id === item!.id)?.enabled).toBe(true);
+
+    const after = await uninstallPlugin(item!.id, item!.revision);
+    expect(after.some((row) => row.id === item!.id)).toBe(false);
+  });
+
+  it("rejects installing a directory without a valid plugin.json", async () => {
+    const source = join(user.home, "broken");
+    await mkdir(source, { recursive: true });
+    await expect(installPlugin(source)).rejects.toThrow();
   });
 });

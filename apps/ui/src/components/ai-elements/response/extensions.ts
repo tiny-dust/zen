@@ -6,20 +6,20 @@ import type { BuiltinTheme, BundledLanguage, BundledTheme, CodeToTokensOptions }
 import type { ExtensionOverrides } from "vue-stream-markdown";
 
 import { codeLines } from "@/components/ui/code-block/lines";
-import { CODE_THEMES } from "@/lib/code-themes";
-export { CODE_THEMES, type CodeThemeOption } from "@/lib/code-themes";
+import { CODE_THEMES, codeThemeOptions } from "@/lib/code-themes";
+export { CODE_THEMES, codeThemeOptions, type CodeThemeOption } from "@/lib/code-themes";
 
 /** 当前选中的主题 id（设置页切换后由 settings store 同步） */
 export const codeThemeId = ref("github");
 
 export function setCodeThemeId(id: string) {
-  if (CODE_THEMES.some((theme) => theme.id === id) && id !== codeThemeId.value) {
+  if (codeThemeOptions.value.some((theme) => theme.id === id) && id !== codeThemeId.value) {
     codeThemeId.value = id;
   }
 }
 
 export function codeThemePair(id: string = codeThemeId.value): [BuiltinTheme, BuiltinTheme] {
-  const theme = CODE_THEMES.find((item) => item.id === id) ?? CODE_THEMES[0]!;
+  const theme = codeThemeOptions.value.find((item) => item.id === id) ?? CODE_THEMES[0]!;
   return [theme.light, theme.dark];
 }
 

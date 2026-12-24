@@ -442,7 +442,7 @@ function onSearchKeydown(event: KeyboardEvent) {
           @click="updateKind(chip.value)"
         >
           <span>{{ chip.label }}</span>
-          <Tag v-if="chip.count !== undefined" size="compact" variant="ghost" class="bg-transparent px-1 font-[family-name:var(--font-mono)] tabular-nums opacity-70">{{ chip.count }}</Tag>
+          <Tag v-if="chip.count !== undefined" size="compact" variant="ghost" class="bg-transparent font-[family-name:var(--font-mono)] tabular-nums opacity-70">{{ chip.count }}</Tag>
         </Button>
       </div>
     </div>

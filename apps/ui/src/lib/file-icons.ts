@@ -1,3 +1,4 @@
+import { ref } from "vue";
 import associations from "@/assets/charmed-icons/associations.json";
 
 export interface FileIconSpec {
@@ -50,10 +51,38 @@ function matchesExtension(path: string, base: string, rule: string): boolean {
   return base === rule || base.endsWith(`.${rule}`);
 }
 
+/** 插件文件图标覆盖：`*.ext` 或精确文件名/路径尾段 → inline SVG / data URL */
+export const pluginIconOverrides = ref<Record<string, string>>({});
+
+export function setPluginIconOverrides(overrides: Record<string, string>): void {
+  pluginIconOverrides.value = overrides;
+}
+
+function pluginIconSrc(value: string): string {
+  return value.trim().startsWith("<svg")
+    ? `data:image/svg+xml;utf8,${encodeURIComponent(value.trim())}`
+    : value.trim();
+}
+
+function pluginIconOf(clean: string, base: string): string | undefined {
+  for (const [pattern, value] of Object.entries(pluginIconOverrides.value)) {
+    const key = pattern.trim().toLowerCase();
+    if (!key) continue;
+    if (key.startsWith("*.")) {
+      if (base.endsWith(key.slice(1))) return value;
+    } else if (base === key || clean.endsWith(`/${key}`)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 /** Exact file names take precedence over the longest matching compound extension. */
 export function fileIcon(path: string): FileIconSpec {
   const clean = cleanFilePath(path).toLowerCase();
   const base = clean.slice(clean.lastIndexOf("/") + 1);
+  const pluginIcon = pluginIconOf(clean, base);
+  if (pluginIcon) return { id: "plugin", src: pluginIconSrc(pluginIcon) };
   const named = namedFiles.get(base);
   if (named) return iconSpec(named);
 

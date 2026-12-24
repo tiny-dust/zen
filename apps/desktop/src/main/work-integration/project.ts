@@ -55,6 +55,10 @@ export interface ProjectWorkItem {
   status: string | null;
   /** 工单关联的版本（计划版本/实际版本/影响版本等），未知或没有版本字段为 null */
   version?: string | null;
+  /** 计划版本（优先于实际/影响版本的独立展示） */
+  planVersion?: string | null;
+  /** 计划版本中约定的日期（来自工单日期字段或版本名称内嵌日期） */
+  planDates?: Array<{ label: string; at: number }>;
   /** 本人与该工单的关系（可能同时是负责+参与） */
   relations: ProjectWorkItemRelation[];
   /** 当前负责人摘要（`current_status_operator` 的姓名，未知为 null） */
@@ -565,6 +569,8 @@ export function mergeProjectWorkItems(
         // 非空字段优先保留已有值，缺失时用后来的补上
         status: existing.status ?? item.status,
         version: existing.version ?? item.version,
+        planVersion: existing.planVersion ?? item.planVersion,
+        planDates: existing.planDates?.length ? existing.planDates : item.planDates,
         ownerSummary: existing.ownerSummary ?? item.ownerSummary,
         updatedAt: existing.updatedAt ?? item.updatedAt,
         title: existing.title || item.title,
@@ -700,6 +706,7 @@ interface VersionField {
 interface TypeFieldMeta {
   stateOptions: string[] | null;
   versionFields: VersionField[];
+  planDateFields: VersionField[];
 }
 
 const fieldMetaCache = new Map<string, MetaCacheEntry<TypeFieldMeta>>();
@@ -799,6 +806,7 @@ async function fieldMetaOf(
   const list = Array.isArray(body["list"]) ? (body["list"] as unknown[]) : [];
   let stateOptions: string[] | null = null;
   const versionFields: VersionField[] = [];
+  const planDateFields: VersionField[] = [];
   for (const entry of list) {
     const record = entry as {
       field_key?: unknown;
@@ -831,11 +839,21 @@ async function fieldMetaOf(
     if (isVersionField) {
       versionFields.push({ key, name });
     }
+    const isPlanDateField =
+      /(计划版本|约定|计划.*(日期|时间|开始|结束|完成|交付|发布|提测|上线)|(发布|提测|上线|交付|截止)(日期|时间))/.test(name) &&
+      !name.includes("流程") &&
+      key !== "template_version" &&
+      /^[A-Za-z0-9_]+$/.test(key) &&
+      (typeName.includes("date") || typeName.includes("time") || typeName.includes("text") || typeName.includes("select"));
+    if (isPlanDateField) {
+      planDateFields.push({ key, name });
+    }
   }
   versionFields.sort((left, right) => versionPriority(left.name) - versionPriority(right.name));
   const value: TypeFieldMeta = {
     stateOptions,
     versionFields: versionFields.slice(0, 6),
+    planDateFields: planDateFields.slice(0, 8),
   };
   fieldMetaCache.set(cacheKey, { at: now, value });
   return value;
@@ -902,6 +920,81 @@ function versionOf(
     }
   }
   return labels.length ? labels.slice(0, 4).join("、") : null;
+}
+
+/** 计划版本独立字段：优先取字段名含「计划版本」的值，缺失时回退合并版本中的第一段 */
+function planVersionOf(
+  fields: Map<string, unknown>,
+  versionFields: readonly VersionField[],
+  version: string | null,
+): string | null {
+  for (const field of versionFields) {
+    if (!field.name.includes("计划版本")) continue;
+    const labels = labelsOfFieldValue(fields.get(field.key));
+    if (labels.length) return labels.join("、");
+  }
+  return version ? version.split("、")[0]!.trim() || null : null;
+}
+
+function parseDateText(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const match = /(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?/.exec(trimmed);
+  if (match) {
+    const at = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
+    return Number.isFinite(at) ? at : null;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** 日期字段值：兼容毫秒/秒时间戳、date_value 与文本日期 */
+function dateOfValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? value : value > 1e9 ? value * 1000 : null;
+  }
+  if (typeof value === "string") return parseDateText(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const key of ["date_value", "timestamp", "time_value", "long_value", "value"]) {
+    const raw = record[key];
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return raw > 1e12 ? raw : raw > 1e9 ? raw * 1000 : null;
+    }
+    if (typeof raw === "string") {
+      const parsed = parseDateText(raw);
+      if (parsed != null) return parsed;
+    }
+  }
+  for (const key of ["string_value", "text_value"]) {
+    const raw = record[key];
+    if (typeof raw === "string") {
+      const parsed = parseDateText(raw);
+      if (parsed != null) return parsed;
+    }
+  }
+  return null;
+}
+
+/** 计划版本约定日期：字段值或计划版本名称中的日期 */
+function planDatesOf(
+  fields: Map<string, unknown>,
+  planDateFields: readonly VersionField[],
+  planVersion: string | null,
+): Array<{ label: string; at: number }> {
+  const result: Array<{ label: string; at: number }> = [];
+  const push = (label: string, at: number | null) => {
+    if (at == null || result.some((item) => item.label === label && item.at === at)) return;
+    result.push({ label, at });
+  };
+  for (const field of planDateFields) {
+    push(field.name, dateOfValue(fields.get(field.key)));
+  }
+  if (planVersion) {
+    const embedded = parseDateText(planVersion);
+    if (embedded != null) push("计划版本", embedded);
+  }
+  return result.sort((a, b) => a.at - b.at).slice(0, 6);
 }
 
 /* ---------------- 对外入口 ---------------- */
@@ -983,7 +1076,7 @@ export async function readProjectWorkItems(input: {
       typeKey: type.typeKey,
       relation: "owner",
       includeStateLabels,
-      selectFields: fieldMeta.versionFields.map((field) => field.key),
+      selectFields: [...fieldMeta.versionFields, ...fieldMeta.planDateFields].map((field) => field.key),
     });
   }
 
@@ -991,6 +1084,7 @@ export async function readProjectWorkItems(input: {
   for (const type of types) {
     const plan = planByType.get(type.typeKey)!;
     const versionFields = metaByType.get(type.typeKey)?.versionFields ?? [];
+    const planDateFields = metaByType.get(type.typeKey)?.planDateFields ?? [];
     for (const relation of ["owner", "participant"] as const) {
       const rows = await queryAllPages(exec, { ...plan, relation });
       const items: ProjectWorkItem[] = [];
@@ -1002,6 +1096,8 @@ export async function readProjectWorkItems(input: {
           // 缺 ID 的行无法去重也无法链接，直接跳过（不当成有效工单）
           continue;
         }
+        const version = versionOf(fields, versionFields);
+        const planVersion = planVersionOf(fields, versionFields, version);
         items.push({
           projectKey,
           typeKey: type.typeKey,
@@ -1009,7 +1105,9 @@ export async function readProjectWorkItems(input: {
           title: title.trim().slice(0, 200),
           kind: type.kind,
           status: statusOf(fields.get("work_item_status")),
-          version: versionOf(fields, versionFields),
+          version,
+          planVersion,
+          planDates: planDatesOf(fields, planDateFields, planVersion),
           relations: [relation],
           ownerSummary: ownerSummaryOf(fields.get("current_status_operator")),
           updatedAt: updatedAtOf(fields.get("updated_at")),

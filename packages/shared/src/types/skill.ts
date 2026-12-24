@@ -93,6 +93,36 @@ export interface SkillPanelMetrics {
   cacheHitRate: number | null;
 }
 
+/** Plugin extension: theme tokens (CSS custom properties), icons, Shiki themes, right-panel pages. */
+export interface PluginThemeExtension {
+  id: string;
+  name: string;
+  light?: Record<string, string>;
+  dark?: Record<string, string>;
+}
+
+export interface PluginCodeThemeExtension {
+  id: string;
+  label: string;
+  light: string;
+  dark: string;
+}
+
+export interface PluginPanelExtension {
+  id: string;
+  title: string;
+  icon?: string;
+  html: string;
+}
+
+export interface PluginExtensions {
+  theme?: PluginThemeExtension;
+  /** File name/extension pattern (e.g. `*.proto`, `Dockerfile`) → inline SVG or data URL */
+  icons?: Record<string, string>;
+  codeThemes?: PluginCodeThemeExtension[];
+  panels?: PluginPanelExtension[];
+}
+
 /** Local plugin metadata only. Commands, headers and environment stay in the desktop process. */
 export interface LocalPlugin {
   id: string;
@@ -106,4 +136,7 @@ export interface LocalPlugin {
   skills: string[];
   servers: string[];
   hostOnly: string[];
+  /** vela = installed in Vela managed plugin dir; codex = discovered in Codex cache */
+  source?: "codex" | "vela";
+  extensions?: PluginExtensions;
 }

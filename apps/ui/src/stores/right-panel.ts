@@ -7,7 +7,7 @@ import type { BrowserStatus } from "@vela/shared";
 import { siteHost } from "@/lib/site-url";
 import { i18n } from "@/locales";
 
-export type RightPanelKind =
+export type BuiltinPanelKind =
   | "home"
   | "files"
   | "browser"
@@ -24,8 +24,15 @@ export type RightPanelKind =
   | "discussion"
   | "side-chat";
 
+/** 插件可向右侧面板注册 `plugin:<panelId>` 类型面板 */
+export type RightPanelKind = BuiltinPanelKind | `plugin:${string}`;
+
 /** 工具面板单例，浏览器按原生标签多开；侧边对话按记录多开，走 ensureSideChat */
 export type ManagedPanelKind = Exclude<RightPanelKind, "side-chat">;
+
+export function pluginPanelId(kind: RightPanelKind): string {
+  return kind.startsWith("plugin:") ? kind.slice("plugin:".length) : "";
+}
 
 export interface RightPanelTab {
   id: string;
@@ -56,7 +63,7 @@ export function sideChatRecordId(tabId: string): string {
 }
 
 /** 面板类型 → 标题：tab 与新标签页共用，同一文案只写一次（getter 延迟翻译，随语言切换刷新） */
-export const PANEL_TITLES: Record<RightPanelKind, string> = {
+export const PANEL_TITLES: Record<string, string> = {
   get home() {
     return i18n.global.t("panels.newTab");
   },
@@ -272,6 +279,19 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
   }
 
   /** 打开（或创建）某类面板并切到它；已存在则只激活 */
+  function ensurePluginTab(panelId: string, title: string): RightPanelTab {
+    const id = `plugin:${panelId}`;
+    const existing = tabs.value.find((item) => item.kind === id);
+    if (existing) {
+      activeId.value = existing.id;
+      return existing;
+    }
+    const tab: RightPanelTab = { id, kind: id as RightPanelKind, title };
+    tabs.value.push(tab);
+    activeId.value = id;
+    return tab;
+  }
+
   function ensureTab(kind: ManagedPanelKind) {
     layout.ensureRightOpen();
     const existing = tabs.value.find((item) => item.kind === kind);
@@ -376,6 +396,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     hasKind,
     activate,
     ensureTab,
+    ensurePluginTab,
     openHome,
     syncBrowserTabs,
     ensureSideChat,

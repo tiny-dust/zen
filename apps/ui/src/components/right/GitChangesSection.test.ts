@@ -151,7 +151,9 @@ it("筛选整个工作区，批量暂存匹配项包括未加载行，筛选后�
 
 it("折叠组与筛选在切仓时重置，部分暂存文件分别显示索引和工作区状态", async () => {
   const { wrapper, store } = mountSection([change({ path: "partial.ts", x: "A", y: "M" })]);
-  expect(wrapper.findAll(".status-char").map(status => status.text())).toEqual(["A", "M"]);
+  expect(wrapper.findAll("[data-status-tone]").map(node => node.attributes("data-status-tone"))).toEqual(["add", "mod"]);
+  expect(wrapper.findAll(".status-char")).toHaveLength(0);
+  expect(wrapper.findAll(".file-name [data-file-icon]")).toHaveLength(2);
   const input = wrapper.get(".changes-toolbar input");
   await input.setValue("partial");
   await wrapper.get("header button").trigger("click");

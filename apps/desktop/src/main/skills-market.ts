@@ -731,6 +731,13 @@ async function uninstallSkill(skill: SkillSummary): Promise<{ ok: boolean; error
 }
 
 export function registerSkillsMarketIpc(): void {
+  // 安装/更新/卸载共享同一把串行锁：避免并发 IPC 同时改写同一技能目录
+  let mutationQueue: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = mutationQueue.then(run, run);
+    mutationQueue = next.then(() => undefined, () => undefined);
+    return next;
+  };
   ipcMain.handle("skills:market-search", async (_e, query: string) => {
     try {
       const items = await searchMarketplace(typeof query === "string" ? query : "");
@@ -748,7 +755,7 @@ export function registerSkillsMarketIpc(): void {
     if (typeof hit?.id !== "string" || !hit.id || typeof hit.skillId !== "string" || !hit.skillId || typeof hit.source !== "string" || !hit.source) {
       return { ok: false, error: mainT(await currentLocale(), "skills.invalidHit") };
     }
-    return installMarketSkill(hit);
+    return serialize(() => installMarketSkill(hit));
   });
 
   ipcMain.handle("skills:market-check-updates", async (_e, skills: SkillSummary[]) => {
@@ -759,14 +766,14 @@ export function registerSkillsMarketIpc(): void {
     if (typeof skill?.dir !== "string" || !skill.dir) {
       return { ok: false, error: mainT(await currentLocale(), "skills.invalidSkill") };
     }
-    return marketUpdateSkill(skill);
+    return serialize(() => marketUpdateSkill(skill));
   });
 
   ipcMain.handle("skills:uninstall", async (_e, skill: SkillSummary) => {
     if (typeof skill?.dir !== "string" || !skill.dir) {
       return { ok: false, error: mainT(await currentLocale(), "skills.invalidSkill") };
     }
-    return uninstallSkill(skill);
+    return serialize(() => uninstallSkill(skill));
   });
 
   ipcMain.handle("skills:user-root", () => zenSkillsRoot());

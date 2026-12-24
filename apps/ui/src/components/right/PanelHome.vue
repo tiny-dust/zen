@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useBrowserStore } from "@/stores/browser";
 import { PANEL_TITLES, useRightPanelStore, type ManagedPanelKind } from "@/stores/right-panel";
+import { pluginPanels } from "@/lib/plugin-extensions";
 
 const tools = [
   "files", "git", "terminals", "browser", "services", "workspace",
@@ -14,6 +15,7 @@ const tools = [
 ] as const satisfies readonly ManagedPanelKind[];
 const { t } = useI18n();
 const panel = useRightPanelStore();
+const extraPanels = computed(() => pluginPanels.value);
 const browser = useBrowserStore();
 // 草稿只跟随临时标签，切换工具时保留，关闭后随标签释放。
 const home = panel.activeTab!;
@@ -32,6 +34,12 @@ onMounted(() => {
     if (document.activeElement === document.body) input.value?.focus();
   }).catch(() => undefined);
 });
+
+function launchPlugin(id: string, title: string) {
+  if (pending.value) return;
+  panel.ensurePluginTab(id, title);
+  panel.closeTab("home");
+}
 
 async function launch(kind: typeof tools[number], url = "") {
   if (pending.value) return;
@@ -71,6 +79,13 @@ async function launch(kind: typeof tools[number], url = "") {
         <PanelToolIcon :kind="kind" class="size-6" />
         <span>{{ PANEL_TITLES[kind] }}</span>
         <IconCheck v-if="kind !== 'browser' && panel.hasKind(kind)"
+          class="absolute right-1.5 top-1.5 size-3.5 text-[var(--color-accent)]" :aria-label="t('panels.alreadyOpen')" />
+      </Button>
+      <Button v-for="item in extraPanels" :key="item.pluginId + ':' + item.id" :data-launch="`plugin:${item.id}`" variant="ghost"
+        class="tool-card" :disabled="pending" :title="item.title" @click="launchPlugin(item.id, item.title)">
+        <PanelToolIcon kind="plugin:p" class="size-6" />
+        <span>{{ item.title }}</span>
+        <IconCheck v-if="panel.hasKind(`plugin:${item.id}`)"
           class="absolute right-1.5 top-1.5 size-3.5 text-[var(--color-accent)]" :aria-label="t('panels.alreadyOpen')" />
       </Button>
     </section>

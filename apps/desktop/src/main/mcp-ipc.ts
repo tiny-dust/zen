@@ -5,7 +5,7 @@ import { createMcpClient, runBrowserAuthorization } from "@vela/mcp-client";
 import type { McpDiscoveredServer, McpServerConfig, McpServerStatus, McpToolInfo } from "@vela/shared";
 import type { McpClient } from "@vela/mcp-client";
 import { clearMcpAuthExcept, getValidAccessToken, saveMcpAuthEntry } from "./mcp-auth-store";
-import { listPlugins, pluginServers, setPluginEnabled } from "./codex-plugins";
+import { installPlugin, listPlugins, pluginServers, setPluginEnabled, uninstallPlugin } from "./codex-plugins";
 import { scanMcpSources } from "./mcp-scan";
 import { currentLocale, mainT } from "./i18n";
 import { readMcpConfig, writeMcpConfig } from "./zen-dir";
@@ -198,6 +198,19 @@ export function registerMcpIpc(host?: () => Electron.WebContents | undefined): v
   ipcMain.handle("plugins:set-enabled", async (event, id: string, revision: string, enabled: boolean) => {
     checkSender(event);
     const plugins = await setPluginEnabled(id, revision, enabled);
+    await runtimeServers();
+    return plugins;
+  });
+  ipcMain.handle("plugins:install", async (event, sourceDir: string) => {
+    checkSender(event);
+    if (typeof sourceDir !== "string" || !sourceDir.trim()) throw new Error("Invalid plugin directory");
+    const plugins = await installPlugin(sourceDir);
+    await runtimeServers();
+    return plugins;
+  });
+  ipcMain.handle("plugins:uninstall", async (event, id: string, revision: string) => {
+    checkSender(event);
+    const plugins = await uninstallPlugin(id, revision);
     await runtimeServers();
     return plugins;
   });

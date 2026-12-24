@@ -99,6 +99,76 @@ function projectBadgesOf(item: WorkItem): ProjectBadge[] {
 
 const projectBadges = computed(() => projectBadgesOf(props.item));
 
+interface PlanDateInfo {
+  label: string;
+  day: string;
+  at: number;
+  state: "overdue" | "today" | "soon" | "upcoming";
+}
+
+interface PlanMeta {
+  version: string | null;
+  dates: PlanDateInfo[];
+}
+
+function parseDay(text: string): number | null {
+  const match = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text);
+  if (!match) return null;
+  const at = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
+  return Number.isFinite(at) ? at : null;
+}
+
+function dayText(at: number): string {
+  const date = new Date(at);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/** 从来源摘录解析计划版本与约定日期，并按当前日期给出到期状态。 */
+function planMetaOf(item: WorkItem): PlanMeta {
+  let version: string | null = null;
+  const dates: PlanDateInfo[] = [];
+  const today = new Date();
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  for (const source of item.sources) {
+    if (source.kind !== "project") continue;
+    const planVersion = /计划版本：([^；;]+)/.exec(source.excerpt)?.[1]?.trim();
+    if (planVersion && !version) version = planVersion;
+    const datesText = /约定日期：([^；;]+)/.exec(source.excerpt)?.[1]?.trim();
+    if (!datesText) continue;
+    for (const part of datesText.split("、")) {
+      const [rawLabel, rawDay] = part.includes("=") ? part.split("=", 2) : ["约定日期", part];
+      const at = parseDay(rawDay ?? "");
+      if (at == null || dates.some((entry) => entry.at === at && entry.label === (rawLabel ?? "").trim())) continue;
+      const diffDays = Math.floor((at - todayStart) / 86_400_000);
+      const state: PlanDateInfo["state"] = at < todayStart ? "overdue" : at === todayStart ? "today" : diffDays <= 7 ? "soon" : "upcoming";
+      dates.push({ label: (rawLabel ?? "").trim() || t("workIntegration.item.planDate"), day: dayText(at), at, state });
+    }
+  }
+  dates.sort((a, b) => a.at - b.at);
+  return { version, dates };
+}
+
+const planMeta = computed(() => planMetaOf(props.item));
+const planUrgency = computed<PlanDateInfo["state"] | null>(() => {
+  const states = planMeta.value.dates.map((entry) => entry.state);
+  if (states.includes("overdue")) return "overdue";
+  if (states.includes("today")) return "today";
+  if (states.includes("soon")) return "soon";
+  return states.length ? "upcoming" : null;
+});
+
+function planDateClass(state: PlanDateInfo["state"]): string {
+  if (state === "overdue") return "border-transparent bg-[var(--color-danger-bg)] text-[var(--color-danger-fg)]";
+  if (state === "today") return "border-transparent bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)] text-[var(--color-accent)]";
+  if (state === "soon") return "border-transparent bg-[color-mix(in_srgb,var(--agent-approval)_16%,transparent)] text-[var(--agent-approval)]";
+  return "border-[var(--color-line)] text-[var(--color-mut)]";
+}
+
+function planDateStateLabel(state: PlanDateInfo["state"]): string {
+  return t(`workIntegration.item.planDateState.${state}`);
+}
+
+
 /** 与分类徽标同一套视觉：描边 + 图标 + 文字，颜色取现有令牌 */
 function projectIcon(badge: ProjectBadge) {
   return badge.kind === "defect"
@@ -170,8 +240,13 @@ function onKindChange(value: unknown) {
 <template>
   <article
     class="rounded-[var(--radius-md)] border border-[var(--color-line-soft)] p-3"
+    :class="{
+      'border-[color-mix(in_srgb,var(--color-danger-fg)_42%,var(--color-line))]': planUrgency === 'overdue',
+      'border-[color-mix(in_srgb,var(--agent-approval)_42%,var(--color-line))]': planUrgency === 'today' || planUrgency === 'soon',
+    }"
     :data-item-id="item.id"
     :data-kind="item.kind ?? 'unclassified'"
+    :data-plan-urgency="planUrgency ?? undefined"
   >
     <div class="flex items-start gap-2">
       <div class="min-w-0 flex-1">
@@ -209,7 +284,32 @@ function onKindChange(value: unknown) {
               · {{ badge.version }}
             </span>
           </Tag>
-          <p class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
+          <Tag
+            v-if="planMeta.version"
+            size="compact"
+            variant="secondary"
+            data-plan-version
+            class="shrink-0 border-[var(--color-line)] font-[family-name:var(--font-mono)] text-[var(--color-mut)]"
+          >
+            {{ t("workIntegration.item.planVersion", { version: planMeta.version }) }}
+          </Tag>
+          <Tag
+            v-for="date in planMeta.dates"
+            :key="`${date.label}:${date.day}`"
+            size="compact"
+            variant="secondary"
+            data-plan-date
+            :data-plan-date-value="date.day"
+            :data-plan-date-state="date.state"
+            class="shrink-0 border font-[family-name:var(--font-mono)]"
+            :class="planDateClass(date.state)"
+            :title="`${date.label} · ${planDateStateLabel(date.state)}`"
+          >
+            <template #icon><CalendarClockIcon /></template>
+            {{ date.label }} · {{ date.day }}
+            <span class="ml-1 opacity-80">{{ planDateStateLabel(date.state) }}</span>
+          </Tag>
+          <p class="truncate text-[13px] font-medium text-[var(--color-txt-strong)]" :title="item.title">
             {{ item.title }}
           </p>
           <!-- 上游状态：读到工单状态才显示；离开允许状态只换颜色，不写成失败/完成 -->

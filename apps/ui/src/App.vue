@@ -29,6 +29,7 @@ import { useChatStore } from "@/stores/chat";
 import { useGitStore } from "@/stores/git";
 import { NAV_RAIL_W, WIDE_BREAKPOINT, useLayoutStore } from "@/stores/layout";
 import { useModelsStore } from "@/stores/models";
+import { usePluginsStore } from "@/stores/plugins";
 import { useRightPanelStore } from "@/stores/right-panel";
 import { useSchedulerStore } from "@/stores/scheduler";
 import { useSessionStatusStore } from "@/stores/session-status";
@@ -177,6 +178,7 @@ async function openSessionFromCli(sessionId: string): Promise<void> {
 
 let disposeLegacyTarget: (() => void) | undefined;
 onMounted(() => {
+  void usePluginsStore().refresh();
   disposeLegacyTarget = window.vela?.app?.onLegacyTarget?.((target) => {
     if (target === "lark") settingsStore.openSettings("lark");
     else pageStore.open(target === "workIntegration" ? "workIntegration" : "chat");

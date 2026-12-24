@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconBug, IconLayoutGrid, IconRoute } from "@tabler/icons-vue";
+import { IconBug, IconLayoutGrid, IconPuzzle, IconRoute } from "@tabler/icons-vue";
 import FeatureIcon, { type FeatureIconName } from "@/components/icon/FeatureIcon.vue";
 import type { RightPanelKind } from "@/stores/right-panel";
 
@@ -13,8 +13,9 @@ const features = {
 </script>
 
 <template>
-  <IconBug v-if="kind === 'errors'" class="text-[var(--color-err)]" aria-hidden="true" />
+  <IconPuzzle v-if="kind.startsWith('plugin:')" aria-hidden="true" />
+  <IconBug v-else-if="kind === 'errors'" class="text-[var(--color-err)]" aria-hidden="true" />
   <IconLayoutGrid v-else-if="kind === 'home'" aria-hidden="true" />
   <IconRoute v-else-if="kind === 'workflow'" class="text-[var(--color-accent)]" aria-hidden="true" />
-  <FeatureIcon v-else :name="features[kind]" />
+  <FeatureIcon v-else :name="features[kind as keyof typeof features] ?? 'tool'" />
 </template>

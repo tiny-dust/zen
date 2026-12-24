@@ -3,7 +3,7 @@ import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 
 import { Response } from "@/components/ai-elements/response";
-import { CODE_THEMES } from "@/components/ai-elements/response/extensions";
+import { codeThemeOptions } from "@/components/ai-elements/response/extensions";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSettingsStore } from "@/stores/settings";
@@ -35,7 +35,7 @@ const PREVIEW_SNIPPET = `function greet() {
           <SelectContent>
             <SelectGroup>
               <SelectItem
-                v-for="theme in CODE_THEMES"
+                v-for="theme in codeThemeOptions"
                 :key="theme.id"
                 :value="theme.id"
               >
