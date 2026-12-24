@@ -84,16 +84,16 @@ async function launch(kind: typeof tools[number], url = "") {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 clamp(2px, 2cqi, 16px) clamp(8px, 4cqi, 28px);
+  gap: 12px;
+  padding: 12px clamp(2px, 2cqi, 16px) 16px;
 }
 .launch-area {
   width: min(100%, 520px);
-  flex: 1 0 auto;
+  flex: none;
   display: flex;
   flex-direction: column;
-  justify-content: center;
   margin-inline: auto;
-  padding-block: clamp(72px, 30cqi, 160px) 32px;
+  padding-block: 0;
 }
 .launch-bar {
   display: flex;
@@ -108,7 +108,7 @@ async function launch(kind: typeof tools[number], url = "") {
 .launch-bar:focus-within { border-color: var(--ring); outline: 1px solid var(--ring); }
 .launch-bar :deep(input[data-slot=input]:focus-visible) { outline: none; }
 .tool-grid {
-  width: min(100%, 580px);
+  width: min(100%, 520px);
   margin-inline: auto;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

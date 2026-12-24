@@ -519,3 +519,13 @@
   border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
   background: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
+
+/* Glass: active panel tab paints once on its wrapper; inner tab button stays transparent. */
+:root[data-theme-style=glass] .vela-workbench .tool-tab:has([role=tab][aria-selected=true]) {
+  background: color-mix(in srgb, var(--color-raise) 74%, transparent);
+  box-shadow: var(--surface-lift);
+}
+:root[data-theme-style=glass] .vela-workbench .tool-tab [role=tab][aria-selected=true] {
+  background: transparent;
+  box-shadow: none;
+}

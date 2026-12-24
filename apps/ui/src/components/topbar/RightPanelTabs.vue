@@ -291,6 +291,13 @@ async function closeTab(id: string) {
   .tool-tab:not(:hover, :focus-within) [aria-selected=false] + .tab-close { opacity: 0; }
 }
 .tool-tab [aria-selected=true] { font-weight: 500; }
+/* 选中/悬停底色只由外层 .tool-tab 提供，避免玻璃/新拟态主题下内外双层背景 */
+.tool-tab [role="tab"],
+.tool-tab [role="tab"]:hover,
+.tool-tab [role="tab"][aria-selected="true"] {
+  background: transparent !important;
+  box-shadow: none !important;
+}
 .tool-tab .tab-close:hover { color: var(--color-txt-strong); }
 /* Windows 原生窗口键占用右侧空间时，只压缩标签内的文字，不挤占会话区。 */
 @container title-tools (max-width: 174px) {
