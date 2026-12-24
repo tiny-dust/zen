@@ -60,6 +60,7 @@ async function launch(kind: typeof tools[number], url = "") {
 
 <template>
   <div class="panel-home" @keydown.esc.stop="panel.closeTab('home')">
+    <div class="panel-home-inner">
     <div class="launch-area">
       <form class="launch-bar" @submit.prevent="address.trim() && launch('browser', address.trim())">
         <IconWorld class="size-5 shrink-0 text-[var(--color-mut)]" aria-hidden="true" />
@@ -89,18 +90,27 @@ async function launch(kind: typeof tools[number], url = "") {
           class="absolute right-1.5 top-1.5 size-3.5 text-[var(--color-accent)]" :aria-label="t('panels.alreadyOpen')" />
       </Button>
     </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .panel-home {
   display: flex;
-  flex-direction: column;
   flex: 1;
   min-height: 0;
+  align-items: center;
+  justify-content: center;
   overflow: auto;
-  gap: 12px;
-  padding: 12px clamp(2px, 2cqi, 16px) 16px;
+  padding: 16px clamp(2px, 2cqi, 16px);
+}
+.panel-home-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(12px, 2.5vh, 18px);
+  width: 100%;
+  margin-block: auto;
 }
 .launch-area {
   width: min(100%, 520px);

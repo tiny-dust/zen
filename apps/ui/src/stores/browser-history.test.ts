@@ -206,10 +206,10 @@ describe("suggestions 联想", () => {
     pushHistory("https://other.com/c", "无关");
 
     urlInput.value = "github";
-    // pushHistory 置顶：后 push 的在前
+    // 与原生浏览器一致：主机/URL 前缀命中优先于标题命中
     expect(suggestions.value.map((item) => item.url)).toEqual([
-      "https://example.com/b",
       "https://GitHub.com/a",
+      "https://example.com/b",
     ]);
 
     urlInput.value = "无关";

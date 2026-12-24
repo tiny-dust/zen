@@ -40,18 +40,12 @@ const {
   navigationFailure,
   busy,
   isRunning,
-  kernelLabel,
   consoleEntries,
   isPip,
   isPipHidden,
   visibility,
   browserSettings,
 } = storeToRefs(browserStore);
-
-const navigationStatus = computed(() => {
-  if (opening.value) return t("app.browser.openingUrl", { url: opening.value });
-  return panelNote.value === navigationFailure.value?.message ? "" : panelNote.value;
-});
 
 let disposed = false;
 const viewHost = ref<HTMLElement | null>(null);
@@ -233,6 +227,19 @@ function onSubmitUrl() {
   void browserStore.openUrl();
 }
 
+/** 输入时像原生浏览器一样持续匹配历史：非空输入自动高亮首条匹配 */
+function onUrlInput() {
+  suggestOpen.value = true;
+  suggestSelected.value = false;
+  suggestIndex.value = -1;
+  void nextTick(() => {
+    if (suggestOpen.value && urlInput.value.trim() && suggestions.value.length) {
+      suggestSelected.value = true;
+      suggestIndex.value = 0;
+    }
+  });
+}
+
 /**
  * 打开联想列表。地址栏一旦拿过 DOM 焦点就不会再触发 focus：
  * 之后键盘焦点被原生 WebContentsView 抢走时，点击输入框既不会重开列表、
@@ -297,14 +304,24 @@ function onUrlKeydown(event: KeyboardEvent) {
 
   if (event.key === "Enter") {
     event.preventDefault();
-    // 仅在用户用 ↑↓ 明确选过联想项时才采用联想 URL；否则始终用输入框内容
+    // 输入时自动选中首条历史；↑↓ 可切换。空输入只展示最近历史，不劫持直接输入
     if (hasSuggest && suggestSelected.value) {
-      const hit = suggestions.value[suggestIndex.value];
+      const hit = suggestions.value[suggestIndex.value] ?? suggestions.value[0];
       if (hit) {
         urlInput.value = hit.url;
       }
     }
     void onSubmitUrl();
+    return;
+  }
+  if (event.key === "Tab" && hasSuggest) {
+    const hit = suggestions.value[suggestIndex.value >= 0 ? suggestIndex.value : 0];
+    if (hit) {
+      event.preventDefault();
+      urlInput.value = hit.url;
+      suggestSelected.value = false;
+      suggestIndex.value = -1;
+    }
     return;
   }
   if (!hasSuggest) {
@@ -351,6 +368,15 @@ async function restoreBrowser() {
   await browserStore.reconcileView();
   if (target && !disposed && showHome.value && !urlInput.value && !browserStore.opening) urlInputEl.value?.focus();
 }
+
+/** 切换工作区 / 浏览器原生标签后重新对齐当前工作区视图，避免整块面板重建导致黑屏 */
+watch(
+  () => [rightPanel.activeTab?.kind, rightPanel.activeTab?.browserId, rightPanel.workspaceScope] as const,
+  ([kind]) => {
+    if (kind !== "browser") return;
+    void restoreBrowser();
+  },
+);
 
 onMounted(() => {
   unbind = browserStore.bindEvents();
@@ -446,7 +472,7 @@ watch(
         <form class="contents" @submit.prevent="onSubmitUrl">
           <div
             ref="urlBarContainer"
-            class="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-composer-surface)] px-2 [-webkit-app-region:no-drag]"
+            class="flex h-9 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-composer-surface)] px-2.5 [-webkit-app-region:no-drag]"
             :class="suggestOpen && suggestions.length ? 'rounded-b-none border-b-0' : ''"
           >
             <Globe class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
@@ -454,7 +480,7 @@ watch(
               ref="urlInputEl"
               v-model="urlInput"
               variant="ghost"
-              class="h-7 min-w-0 flex-1 border-0 bg-transparent px-0 font-[family-name:var(--font-mono)] text-[12px] md:text-[12px] text-[var(--color-txt)] outline-none placeholder:text-[var(--color-dim)] focus-visible:border-[var(--ring)] [-webkit-app-region:no-drag]"
+              class="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 font-[family-name:var(--font-mono)] text-[12px] md:text-[12px] text-[var(--color-txt)] outline-none placeholder:text-[var(--color-dim)] focus-visible:border-[var(--ring)] [-webkit-app-region:no-drag]"
               :placeholder="t('panels.urlPlaceholder')"
               spellcheck="false"
               autocomplete="off"
@@ -462,6 +488,7 @@ watch(
               @pointerdown="onPointerDownUrl"
               @focus="onFocusUrl"
               @blur="onBlurUrl"
+              @update:model-value="onUrlInput"
               @keydown="onUrlKeydown"
             />
             <Button
@@ -509,7 +536,7 @@ watch(
         </div>
       </div>
 
-      <div class="flex flex-none items-center gap-0.5">
+      <div class="browser-actions flex flex-none items-center gap-1">
         <Button
           variant="ghost"
           size="icon-xs"
@@ -645,17 +672,6 @@ watch(
       </div>
     </div>
 
-    <div class="flex flex-none items-center gap-2 text-[11px] text-[var(--color-dim)]">
-      <span
-        class="truncate font-[family-name:var(--font-mono)]"
-        :class="{ 'max-w-[42%]': navigationStatus || annotating }"
-        :title="kernelLabel"
-      >{{ kernelLabel }}</span>
-      <span v-if="annotating && !browserStore.annotationFrame" class="flex-none text-[var(--color-accent)]">
-        {{ t("panels.annotating") }}
-      </span>
-      <span class="min-w-0 flex-1 truncate" role="status" :title="navigationStatus">{{ navigationStatus }}</span>
-    </div>
 
 
     <div v-if="navigationFailure" class="flex flex-none items-start gap-2 text-[11px] text-[var(--color-err)]">
@@ -899,3 +915,24 @@ watch(
     </div>
   </div>
 </template>
+
+<style scoped>
+.browser-controls {
+  min-height: 40px;
+  padding-block: 4px;
+  gap: 6px;
+}
+.browser-controls .address-field {
+  flex: 1 1 200px;
+  max-width: 400px;
+  margin-right: auto;
+}
+.browser-actions :deep(button) {
+  width: 32px;
+  height: 32px;
+}
+.browser-actions :deep(svg) {
+  width: 17px;
+  height: 17px;
+}
+</style>

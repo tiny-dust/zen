@@ -87,12 +87,23 @@ export function createBrowserHistory(options: BrowserHistoryOptions) {
     if (!q) {
       return history.value.slice(0, 8);
     }
+    const bare = q.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
     return history.value
-      .filter(
-        (item) =>
-          item.url.toLowerCase().includes(q) || (item.title || "").toLowerCase().includes(q),
-      )
-      .slice(0, 8);
+      .map((item, index) => {
+        const url = item.url.toLowerCase();
+        const host = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+        const title = (item.title || "").toLowerCase();
+        let score = -1;
+        if (url.startsWith(q) || host.startsWith(bare)) score = 0;
+        else if (title.startsWith(q) || title.startsWith(bare)) score = 1;
+        else if (host.includes(bare) || url.includes(q)) score = 2;
+        else if (title.includes(q)) score = 3;
+        return { item, index, score };
+      })
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => a.score - b.score || a.index - b.index)
+      .slice(0, 8)
+      .map((entry) => entry.item);
   });
 
   function pushHistory(url: string, title: string) {

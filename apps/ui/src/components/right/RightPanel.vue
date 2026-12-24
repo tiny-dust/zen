@@ -39,7 +39,6 @@ const { activeId, activeTab } = storeToRefs(rightPanel);
   -->
   <aside class="inspector flex h-full w-full min-w-0 flex-col overflow-hidden" :aria-label="t('panels.panelAria')">
     <div
-      :key="rightPanel.workspaceScope"
       class="inspector-content flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       :data-tool="activeTab?.kind"
       role="tabpanel"
@@ -47,14 +46,17 @@ const { activeId, activeTab } = storeToRefs(rightPanel);
       :aria-labelledby="`panel-tab-${activeId}`"
       tabindex="0"
     >
+      <div v-show="activeTab?.kind === 'browser'" class="flex min-h-0 min-w-0 flex-1 flex-col">
+        <BrowserPanel />
+      </div>
+      <template v-if="activeTab?.kind !== 'browser'">
       <FilePanel v-if="activeTab?.kind === 'files'" />
       <PanelHome v-else-if="activeTab?.kind === 'home'" />
-      <BrowserPanel v-else-if="activeTab?.kind === 'browser'" />
       <GitPanel v-else-if="activeTab?.kind === 'git'" />
       <AgentsPanel v-else-if="activeTab?.kind === 'agents'" />
       <RightTerminalsPanel v-else-if="activeTab?.kind === 'terminals'" />
       <ServicesPanel v-else-if="activeTab?.kind === 'services'" />
-      <WorkspaceManagementPanel v-else-if="activeTab?.kind === 'workspace'" :workspace-id="rightPanel.workspaceTargetId || chatStore.sessionWorkspaceId || ''" />
+      <WorkspaceManagementPanel v-else-if="activeTab?.kind === 'workspace'" :key="rightPanel.workspaceScope" :workspace-id="rightPanel.workspaceTargetId || chatStore.sessionWorkspaceId || ''" />
       <SkillPanel v-else-if="activeTab?.kind === 'skill'" />
       <ErrorsPanel v-else-if="activeTab?.kind === 'errors'" />
       <ExternalSessionsPanel v-else-if="activeTab?.kind === 'external'" />
@@ -70,6 +72,7 @@ const { activeId, activeTab } = storeToRefs(rightPanel);
         :key="activeTab.kind"
         :panel-id="activeTab.kind.slice('plugin:'.length)"
       />
+      </template>
       <WorkflowPanel v-show="activeTab?.kind === 'workflow'" :active="activeTab?.kind === 'workflow'" />
     </div>
   </aside>

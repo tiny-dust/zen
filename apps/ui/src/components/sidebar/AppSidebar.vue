@@ -610,7 +610,7 @@ import { Separator } from "@/components/ui/separator";
     </div>
 
     <!-- 会话分区：公共区 / 工作区（单层滚动容器，区块头可折叠）；有搜索词时整块切换为搜索结果 -->
-    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-0 pt-1 pb-2">
+    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-x-hidden overflow-y-auto px-0 pt-1 pb-2 [&>*]:min-w-0">
       <!-- 搜索结果：平铺列表（标题 + 所属组名小字），点击直接打开该会话 -->
       <template v-if="searchActive">
         <p v-if="searching" role="status" class="px-2.5 pt-1 text-[12px] text-[var(--color-dim)]">
