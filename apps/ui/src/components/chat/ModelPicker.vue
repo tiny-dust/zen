@@ -868,14 +868,14 @@ defineExpose({
                   : t("chat.model.cliBindingInvalid")
             }}
           </span>
-          <button
+          <Button variant="bare"
             v-if="cliBinding.state !== 'active'"
             type="button"
             class="shrink-0 cursor-pointer rounded border-0 bg-transparent p-0 text-[11px] text-[var(--color-accent)] underline"
             @click="resetCliBinding"
           >
             {{ t("chat.model.cliBindingReset") }}
-          </button>
+          </Button>
         </div>
         <p class="m-0 px-3 py-3 text-[11px] leading-relaxed text-[var(--color-mut)]">
           {{ t("chat.model.cliHint") }}

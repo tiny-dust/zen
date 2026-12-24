@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import {
   IconArchive as Archive,
   IconArrowsSplit2 as Split,
@@ -98,37 +99,37 @@ const itemCls =
     <div ref="root" role="menu" :aria-label="t('sidebar.moreActions')"
       class="fixed z-[3000] w-[200px] rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-popover)] p-1 shadow-[var(--shadow-pop)]"
       :style="style">
-      <button type="button" role="menuitem" :class="itemCls" @click="act(() => emit('rename'))">
+      <Button variant="bare" type="button" role="menuitem" :class="itemCls" @click="act(() => emit('rename'))">
         <Pencil class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         {{ t("sidebar.renameSession") }}
-      </button>
-      <button type="button" role="menuitem" :class="itemCls" :disabled="!canFork"
+      </Button>
+      <Button variant="bare" type="button" role="menuitem" :class="itemCls" :disabled="!canFork"
         :title="canFork ? undefined : t('sidebar.forkRunning')"
         @click="act(() => emit('fork'))">
         <Split class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         {{ t("sidebar.forkSession") }}
-      </button>
-      <button type="button" role="menuitem" :class="itemCls" @click="act(() => emit('pin'))">
+      </Button>
+      <Button variant="bare" type="button" role="menuitem" :class="itemCls" @click="act(() => emit('pin'))">
         <PinOff v-if="session.pinned" class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         <Pin v-else class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         {{ session.pinned ? t("sidebar.unpin") : t("sidebar.pin") }}
-      </button>
+      </Button>
 
       <div class="my-1 h-px bg-[var(--color-line-soft)]" role="separator" />
 
-      <button type="button" role="menuitem" :class="itemCls" @click="act(() => emit('export'))">
+      <Button variant="bare" type="button" role="menuitem" :class="itemCls" @click="act(() => emit('export'))">
         <Download class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         {{ t("features.exportSession") }}
-      </button>
-      <button type="button" role="menuitem" :class="itemCls" @click="act(() => emit('archive', !session.archived))">
+      </Button>
+      <Button variant="bare" type="button" role="menuitem" :class="itemCls" @click="act(() => emit('archive', !session.archived))">
         <Archive class="size-3.5 flex-none text-[var(--color-mut)]" aria-hidden="true" />
         {{ session.archived ? t("sidebar.unarchive") : t("sidebar.archive") }}
-      </button>
-      <button type="button" role="menuitem" :class="[itemCls, 'text-[var(--color-del)]']"
+      </Button>
+      <Button variant="bare" type="button" role="menuitem" :class="[itemCls, 'text-[var(--color-del)]']"
         @click="act(() => emit('remove'))">
         <Trash2 class="size-3.5 flex-none" aria-hidden="true" />
         {{ t("sidebar.deleteSession") }}
-      </button>
+      </Button>
     </div>
   </Teleport>
 </template>

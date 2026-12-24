@@ -3,10 +3,10 @@ import { localFilePathFromHref } from '@/lib/path-ref'
 
 /**
  * 本地图片在 markdown src 里的载体：harden 拦截 file:// 与裸路径，
- * 但放行 data:image/*。把本地引用编码进一个 data:image/svg+xml 标记，
+ * markdown-it 只接受位图格式标记。此处不包含图片数据，
  * 由 ResponseImage 组件解码后经 workspace:preview-file 换取真实内容。
  */
-export const LOCAL_IMAGE_MARKER = 'data:image/svg+xml;charset=utf-8,zen-local-image:'
+export const LOCAL_IMAGE_MARKER = 'data:image/png;vela-local,'
 
 /** 反解标记 → 原始本地引用（file:// 已还原为路径）；非标记返回 null */
 export function localPathFromMarker(src: string | undefined): string | null {
@@ -21,7 +21,7 @@ export function localPathFromMarker(src: string | undefined): string | null {
   }
 }
 
-function localImageMarker(rawRef: string): string {
+export function localImageMarker(rawRef: string): string {
   return `${LOCAL_IMAGE_MARKER}${encodeURIComponent(rawRef)}`
 }
 

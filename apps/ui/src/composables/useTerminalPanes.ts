@@ -16,22 +16,40 @@ interface TerminalPanesOptions {
   visibleIds?: () => string[];
 }
 
-/**
- * 终端配色统一取全局 Token：xterm 只接受具体色值，无法解析 var()/color-mix()，
- * 因此读计算值并校验格式，读不到时回退到与 Token 等价的内联默认值。
- */
-function cssColor(name: string, fallback: string): string {
-  const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return /^(#|rgb|hsl)/i.test(raw) ? raw : fallback;
+// 自定义属性会保留 light-dark() / color-mix() 表达式。先在当前色彩模式下
+// 求实际颜色，再将 Chromium 返回的 color(srgb …) 转成 xterm 能读的 sRGB。
+function terminalColor(value: string, fallback: string): string {
+  if (/^rgba?\(/.test(value)) return value;
+  if (!value || !globalThis.CSS?.supports("color", value)) return fallback;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d");
+  if (!context) return fallback;
+  context.fillStyle = value;
+  context.fillRect(0, 0, 1, 1);
+  const [r, g, b, a = 255] = context.getImageData(0, 0, 1, 1).data;
+  return `rgba(${r}, ${g}, ${b}, ${a / 255})`;
 }
 
 export function terminalTheme() {
-  return {
-    background: cssColor("--term-bg", "#141414"),
-    foreground: cssColor("--term-fg", "#d8d8d4"),
-    cursor: cssColor("--term-cursor", "#ff6a2b"),
-    selectionBackground: cssColor("--term-selection", "#3a3a3a"),
-  };
+  const probe = document.createElement("span");
+  probe.hidden = true;
+  probe.style.color = "var(--term-fg, #d8d8d4)";
+  probe.style.backgroundColor = "var(--term-bg, #141414)";
+  probe.style.outlineColor = "var(--term-cursor, #ff6a2b)";
+  probe.style.borderTopColor = "var(--term-selection, #3a3a3a)";
+  document.body.append(probe);
+  try {
+    const style = getComputedStyle(probe);
+    return {
+      background: terminalColor(style.backgroundColor, "#141414"),
+      foreground: terminalColor(style.color, "#d8d8d4"),
+      cursor: terminalColor(style.outlineColor, "#ff6a2b"),
+      selectionBackground: terminalColor(style.borderTopColor, "#3a3a3a"),
+    };
+  } finally {
+    probe.remove();
+  }
 }
 
 /** 终端 pane 的 xterm 实例生命周期：按可见分屏挂载、适配尺寸、回放缓冲、销毁 */
@@ -65,13 +83,13 @@ export function useTerminalPanes(options: TerminalPanesOptions = {}) {
   }
 
   // 主题切换就地更新已挂终端配色（xterm options 支持运行时改）
-  const { isDark } = useAppTheme();
-  watch(isDark, () => {
+  const { activePreset, activeCustom, themeStyle, accentColor } = useAppTheme();
+  watch([activePreset, activeCustom, themeStyle, accentColor], () => {
     const theme = terminalTheme();
     for (const entry of entries.values()) {
       entry.term.options.theme = theme;
     }
-  });
+  }, { flush: "post" });
 
   /** 优先系统终端字体（仅内部使用，不在 UI 展示） */
   function fontStack(): string {

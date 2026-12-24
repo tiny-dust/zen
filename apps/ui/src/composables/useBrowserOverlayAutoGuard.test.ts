@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia, type Pinia } from "pinia";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h } from "vue";
 
 import {
@@ -96,6 +96,13 @@ describe("useBrowserOverlayAutoGuard", () => {
   let pinia: Pinia;
 
   beforeEach(() => {
+    // happy-dom 的 MutationObserverListener 只用 WeakRef 保存通知函数，
+    // GC 可能在两次 DOM 变动之间回收它。仅在本组测试中保留回调到卸载。
+    vi.stubGlobal("WeakRef", class TestWeakRef<T extends object> extends WeakRef<T> {
+      constructor(readonly target: T) {
+        super(target);
+      }
+    });
     pinia = createPinia();
     setActivePinia(pinia);
   });
@@ -103,7 +110,35 @@ describe("useBrowserOverlayAutoGuard", () => {
   afterEach(() => {
     unmount?.();
     unmount = undefined;
+    vi.unstubAllGlobals();
     document.body.innerHTML = "";
+  });
+
+  it("没有嵌入网页时，滚动不会重新扫描整个工作台", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const app = createApp(defineComponent({ setup() {
+      useBrowserOverlayAutoGuard();
+      return () => h("div");
+    } }));
+    app.use(pinia);
+    app.mount(host);
+    unmount = () => app.unmount();
+    await flushFrames();
+    const scan = vi.spyOn(document, "querySelectorAll");
+    try {
+      window.dispatchEvent(new Event("scroll"));
+      await flushFrames();
+      expect(scan).not.toHaveBeenCalled();
+      useBrowserStore().viewRect = { x: 2, y: 2, width: 200, height: 200 };
+      await flushFrames();
+      scan.mockClear();
+      window.dispatchEvent(new Event("scroll"));
+      await flushFrames();
+      expect(scan).toHaveBeenCalledOnce();
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   it("弹层出现 → 压制原生视图；全部关闭 → 恢复", async () => {

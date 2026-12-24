@@ -1,5 +1,5 @@
 import { MessagesSquare, UsersRound } from "@lucide/vue";
-import { IconAppWindow as AppWindow, IconRobot as Bot, IconCamera as Camera, IconFilePencil as FilePen, IconFileSearch as FileSearch, IconFileText as FileText, IconFoldDown as FoldVertical, IconFolderOpen as FolderOpen, IconGauge as Gauge, IconWorld as Globe, IconHelpCircle as HelpCircle, IconHourglass as Hourglass, IconInbox as Inbox, IconListDetails as ListTodo, IconPointer as MousePointerClick, IconPlug as Plug, IconZoomScan as ScanSearch, IconScan as ScanText, IconSparkles as Sparkles, IconCode as SquareCode, IconTerminal2 as SquareTerminal, IconTerminal2 as Terminal, IconForms as TextCursorInput, IconTool as Wrench } from "@tabler/icons-vue";
+import { IconAppWindow as AppWindow, IconRobot as Bot, IconCamera as Camera, IconFilePencil as FilePen, IconFileSearch as FileSearch, IconFileText as FileText, IconFoldDown as FoldVertical, IconFolderOpen as FolderOpen, IconGauge as Gauge, IconWorld as Globe, IconHelpCircle as HelpCircle, IconHourglass as Hourglass, IconInbox as Inbox, IconListDetails as ListTodo, IconPointer as MousePointerClick, IconPlug as Plug, IconZoomScan as ScanSearch, IconScan as ScanText, IconSparkles as Sparkles, IconCode as SquareCode, IconTerminal2 as SquareTerminal, IconTerminal2 as Terminal, IconForms as TextCursorInput, IconTool as Wrench, IconMoon as Moon, IconEye as Eye, IconArrowsExchange as ArrowLeftRight } from "@tabler/icons-vue";
 import type { Component } from "vue";
 
 import { i18n } from "@/locales";
@@ -40,6 +40,7 @@ function argText(args: unknown, keys: string[]): string {
 export function toolDisplay(toolName: string, args: unknown): ToolDisplay {
   switch (toolName) {
     case "runTerminal":
+    case "commandExecution":
       return {
         icon: SquareTerminal,
         label: i18n.global.t("chat.tool.runTerminal"),
@@ -55,6 +56,12 @@ export function toolDisplay(toolName: string, args: unknown): ToolDisplay {
       return {
         icon: FilePen,
         label: i18n.global.t("chat.tool.editFile"),
+        target: { kind: "file", text: argText(args, ["path", "file_path"]) },
+      };
+    case "fileChange":
+      return {
+        icon: FilePen,
+        label: i18n.global.t("chat.tool.fileChange", "变更文件"),
         target: { kind: "file", text: argText(args, ["path", "file_path"]) },
       };
     case "readFile":
@@ -131,10 +138,12 @@ export function toolDisplay(toolName: string, args: unknown): ToolDisplay {
         target: { kind: "text", text: argText(args, ["skillId", "skill_id"]) },
       };
     case "updateTasks":
+    case "plan":
       return { icon: ListTodo, label: i18n.global.t("chat.tool.updateTasks") };
     case "askUser":
       return { icon: HelpCircle, label: i18n.global.t("chat.tool.askUser") };
     case "contextCompact":
+    case "contextCompaction":
       // 时间线由 ContextCompactCard 专用渲染（不走 ToolCallRow）；此处仅兜底图标文案
       return { icon: FoldVertical, label: i18n.global.t("chat.tool.contextCompact") };
     case "createTeam":
@@ -143,8 +152,10 @@ export function toolDisplay(toolName: string, args: unknown): ToolDisplay {
       return { icon: ListTodo, label: i18n.global.t("chat.tool.listTeams") };
     case "discuss":
       return { icon: MessagesSquare, label: i18n.global.t("chat.tool.discuss") };
-    // 多 Agent 协作工具（multi-agent buildTools）
+    // 多 Agent 协作工具（multi-agent buildTools / Codex collabAgentToolCall）
     case "spawnAgent":
+    case "collabAgentToolCall":
+    case "subAgentActivity":
       return { icon: Bot, label: i18n.global.t("chat.tool.spawnAgent") };
     case "listAgents":
       return { icon: ListTodo, label: i18n.global.t("chat.tool.listAgents") };
@@ -152,6 +163,45 @@ export function toolDisplay(toolName: string, args: unknown): ToolDisplay {
       return { icon: Hourglass, label: i18n.global.t("chat.tool.waitForAgents") };
     case "collectAgentResults":
       return { icon: Inbox, label: i18n.global.t("chat.tool.collectAgentResults") };
+    // 协议新增条目：sleep, reviewMode, imageView, imageGeneration
+    case "sleep":
+      return { icon: Moon, label: i18n.global.t("chat.tool.sleep", "等待") };
+    case "imageView":
+      return {
+        icon: Eye,
+        label: i18n.global.t("chat.tool.imageView", "查看图片"),
+        target: { kind: "file", text: argText(args, ["path"]) },
+      };
+    case "imageGeneration":
+      return {
+        icon: Camera,
+        label: i18n.global.t("chat.tool.imageGeneration", "生成图像"),
+        target: { kind: "text", text: argText(args, ["prompt", "revisedPrompt"]) },
+      };
+    case "enteredReviewMode":
+    case "exitedReviewMode":
+      return {
+        icon: ArrowLeftRight,
+        label: toolName === "enteredReviewMode"
+          ? i18n.global.t("chat.tool.enteredReviewMode", "进入代码审查模式")
+          : i18n.global.t("chat.tool.exitedReviewMode", "退出代码审查模式"),
+      };
+    case "mcpToolCall": {
+      const server = argText(args, ["server"]);
+      const tool = argText(args, ["tool"]);
+      return {
+        icon: Plug,
+        label: server && tool ? `${server}.${tool}` : i18n.global.t("chat.tool.genericTool"),
+      };
+    }
+    case "dynamicToolCall": {
+      const ns = argText(args, ["namespace"]);
+      const tool = argText(args, ["tool"]);
+      return {
+        icon: Wrench,
+        label: ns && tool ? `${ns} · ${tool}` : tool || i18n.global.t("chat.tool.genericTool"),
+      };
+    }
     default: {
       const mcp = parseMcpToolName(toolName);
       if (mcp) {

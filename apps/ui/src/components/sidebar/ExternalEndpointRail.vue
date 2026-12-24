@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { storeToRefs } from "pinia";
 import { onMounted } from "vue";
 import { useI18n } from "vue-i18n";
@@ -60,7 +61,7 @@ onMounted(() => {
 
 <template>
   <div class="mt-1 flex flex-col items-center gap-0.5" role="group" :aria-label="t('shell.externalEndpoints')" data-testid="external-endpoint-rail">
-    <button
+    <Button variant="bare"
       v-for="client in CLIENTS"
       :key="client"
       type="button"
@@ -80,6 +81,6 @@ onMounted(() => {
         :size="20"
         class="ring-1 ring-[var(--color-line-soft)]"
       />
-    </button>
+    </Button>
   </div>
 </template>

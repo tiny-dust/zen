@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { IconSparkles } from "@tabler/icons-vue";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -8,7 +10,7 @@ import { useGitStore } from "@/stores/git";
 const git = useGitStore();
 const { t } = useI18n();
 const gp = (key: string) => t(`git-panel.gitPanel.${key}`);
-const inputRef = ref<HTMLInputElement>();
+const inputRef = ref<InstanceType<typeof Input>>();
 const generating = ref(false);
 const submitting = ref(false);
 const candidate = ref("");
@@ -75,7 +77,7 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 
 <template>
   <div class="commit-box" :aria-label="gp('quickCommit')">
-    <input
+    <Input variant="bare"
       ref="inputRef"
       v-model="git.draft"
       type="text"
@@ -89,19 +91,19 @@ defineExpose({ focus: () => inputRef.value?.focus() });
 
     <p v-if="candidate" role="status" class="candidate-text mono">
       {{ candidate }}
-      <button type="button" class="adopt-link" @click="git.draft = candidate; invalidate(); inputRef?.focus()">{{ gp('adopt') }}</button>
-      <button type="button" class="adopt-link" @click="invalidate(); inputRef?.focus()">{{ gp('dismissCandidate') }}</button>
+      <Button variant="bare" type="button" class="adopt-link" @click="git.draft = candidate; invalidate(); inputRef?.focus()">{{ gp('adopt') }}</Button>
+      <Button variant="bare" type="button" class="adopt-link" @click="invalidate(); inputRef?.focus()">{{ gp('dismissCandidate') }}</Button>
     </p>
 
     <p v-if="error" role="alert" class="error-text">{{ error }}</p>
 
     <div class="commit-box-actions">
       <span class="commit-hint">
-        {{ !git.stagedFiles.length ? gp('nothingStagedHint') : `${gp('stagedBadge')} ${git.stagedFiles.length}` }}
+        {{ git.conflictFiles.length ? gp('conflictsGroup') + ' · ' + git.conflictFiles.length : !git.stagedFiles.length ? gp('nothingStagedHint') : t('git-panel.gitPanel.commitScope', { count: git.stagedFiles.length }) }}
       </span>
 
       <div class="flex flex-wrap items-center gap-1.5">
-        <button
+        <Button variant="bare"
           type="button"
           class="ai-btn"
           :title="gp('aiNotice')"
@@ -111,9 +113,9 @@ defineExpose({ focus: () => inputRef.value?.focus() });
         >
           <IconSparkles class="size-3" />
           <span>{{ generating ? gp('generatingMessage') : action }}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button variant="bare"
           type="button"
           class="commit-submit-btn"
           :disabled="!canCommit"
@@ -123,7 +125,7 @@ defineExpose({ focus: () => inputRef.value?.focus() });
             <circle cx="8" cy="8" r="2.75"/><path d="M2 8h3.25M10.75 8H14"/>
           </svg>
           <span>{{ gp('commit') }}</span>
-        </button>
+        </Button>
       </div>
     </div>
   </div>

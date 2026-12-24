@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { IconChevronRight, IconGitFork } from "@tabler/icons-vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -68,33 +69,25 @@ async function showChanges() {
   changesPanel.value?.focus();
 }
 
-const quickCommitRef = ref<InstanceType<typeof GitQuickCommit>>();
-
-async function focusCommitInput() {
-  view.value = "changes";
-  await nextTick();
-  quickCommitRef.value?.focus();
-}
-
 </script>
 
 <template>
   <div class="git-card" :data-view="currentView" :class="{ 'no-repo': !gitStore.cwd() }">
     <div class="git-views" role="group" :aria-label="t('panels.gitRepositories')">
-      <button type="button" :aria-pressed="currentView === 'repos'" @click="view = 'repos'">{{ gp('repos') }}</button>
-      <button type="button" :aria-pressed="currentView === 'changes'" @click="view = 'changes'">{{ t('panels.changesSection') }}</button>
-      <button type="button" :aria-pressed="currentView === 'graph'" @click="view = 'graph'">{{ t('panels.graphTab') }}</button>
+      <Button variant="bare" type="button" :aria-pressed="currentView === 'repos'" @click="view = 'repos'">{{ gp('repos') }}</Button>
+      <Button variant="bare" type="button" :aria-pressed="currentView === 'changes'" @click="view = 'changes'">{{ t('panels.changesSection') }} <span v-if="gitStore.files.length" class="tabular">{{ gitStore.files.length }}</span></Button>
+      <Button variant="bare" type="button" :aria-pressed="currentView === 'graph'" @click="view = 'graph'">{{ t('panels.graphTab') }}</Button>
     </div>
     <GitRepositoryPicker @refresh="gitStore.refreshRepositories()" @selected="showChanges" />
 
     <!-- RIGHT MAIN WORKSPACE -->
     <section class="main-workspace">
-      <!-- 顶栏：仓库信息 + 同步与提交操作 -->
+      <!-- 仓库信息与远程同步 -->
       <header class="repo-command-header">
         <GitBranchCard @show-changes="showChanges" />
 
         <div class="git-actions">
-          <button
+          <Button variant="bare"
             type="button"
             class="action-btn"
             :disabled="syncDisabled"
@@ -105,9 +98,9 @@ async function focusCommitInput() {
               <path d="M8 2.5v8M4.75 7.5 8 10.75 11.25 7.5M3 13.5h10"/>
             </svg>
             <span>{{ syncBusy === 'Fetch' ? 'Fetch…' : 'Fetch' }}</span>
-          </button>
+          </Button>
 
-          <button
+          <Button variant="bare"
             type="button"
             class="action-btn"
             :disabled="syncDisabled"
@@ -118,9 +111,9 @@ async function focusCommitInput() {
               <path d="M8 3v9M4.5 8.5 8 12l3.5-3.5"/>
             </svg>
             <span>{{ syncBusy === 'Pull' ? 'Pull…' : 'Pull' }}</span>
-          </button>
+          </Button>
 
-          <button
+          <Button variant="bare"
             type="button"
             class="action-btn"
             :disabled="syncDisabled"
@@ -131,19 +124,8 @@ async function focusCommitInput() {
               <path d="M8 13V4M4.5 7.5 8 4l3.5 3.5"/>
             </svg>
             <span>{{ syncBusy === 'Push' ? 'Push…' : 'Push' }}</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
-            class="action-btn primary"
-            :disabled="!gitStore.cwd()"
-            @click="focusCommitInput"
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="2.75"/><path d="M2 8h3.25M10.75 8H14"/>
-            </svg>
-            <span>{{ gp('commit') }} <template v-if="gitStore.files.length">({{ gitStore.files.length }})</template></span>
-          </button>
         </div>
       </header>
 
@@ -154,17 +136,9 @@ async function focusCommitInput() {
       <div class="split-body" :class="{ 'graph-collapsed': graphCollapsed }">
         <!-- 变更面板（左侧为主，支持展开查看文件 Diff） -->
         <aside ref="changesPanel" class="changes-pane" tabindex="-1" :aria-label="t('panels.changesSection')">
-          <div class="changes-header">
-            <div class="changes-title-wrap">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--color-mut)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5.5A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7Z"/>
-              </svg>
-              <span class="changes-title">{{ t('panels.changesSection') }}</span>
-              <span class="count-pill tabular">{{ gitStore.files.length }}</span>
-            </div>
-
+          <GitChangesSection :open="true" :collapsible="false">
             <!-- 折叠态时提供快速展开图谱按钮 -->
-            <button
+            <Button variant="bare"
               v-if="graphCollapsed"
               type="button"
               class="graph-toggle-btn"
@@ -174,18 +148,15 @@ async function focusCommitInput() {
             >
               <IconGitFork class="size-3.5" />
               <span>{{ t('panels.graphTab') }}</span>
-            </button>
-          </div>
-
-          <GitChangesSection :open="true" :collapsible="false" />
-
-          <GitQuickCommit ref="quickCommitRef" />
+            </Button>
+          </GitChangesSection>
+          <GitQuickCommit />
         </aside>
 
         <!-- 图谱面板（右侧，支持折叠与搜索） -->
         <div class="graph-wrapper">
           <div class="graph-collapse-bar">
-            <button
+            <Button variant="bare"
               type="button"
               class="collapse-trigger-btn"
               :title="t('panels.collapse') + ' ' + t('panels.graphTab')"
@@ -193,7 +164,7 @@ async function focusCommitInput() {
               @click="graphCollapsed = true"
             >
               <IconChevronRight class="size-3.5" />
-            </button>
+            </Button>
           </div>
           <GitCommitsSection class="flex-1 min-w-0" />
         </div>
@@ -267,14 +238,6 @@ async function focusCommitInput() {
 .action-btn:hover:not(:disabled) {
   background: var(--color-menu-hover);
   border-color: var(--color-line-strong);
-}
-.action-btn.primary {
-  background: var(--color-send);
-  border-color: var(--color-send);
-  color: var(--color-send-fg);
-}
-.action-btn.primary:hover:not(:disabled) {
-  opacity: .86;
 }
 .action-btn:disabled {
   opacity: 0.5;
@@ -354,42 +317,6 @@ async function focusCommitInput() {
   color: var(--color-txt);
 }
 
-.changes-header {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-line);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-shrink: 0;
-  height: 43px;
-}
-
-.changes-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.changes-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-txt);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.count-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 99px;
-  background: var(--color-menu-hover);
-  color: var(--color-mut);
-}
-
 .git-views, .graph-collapsed .graph-wrapper, .no-repo .main-workspace { display: none; }
 .no-repo { grid-template-columns: minmax(0, 1fr); }
 .changes-pane:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
@@ -437,6 +364,7 @@ async function focusCommitInput() {
 }
 @container inspector (max-width: 370px) {
   .git-actions { width: 100%; }
+  .git-actions > :last-child { grid-column: auto; }
   .action-btn { padding: 0 4px; justify-content: center; flex: 1 0 auto; }
   .action-btn svg { display: none; }
   .git-views button { font-size: 11px; }

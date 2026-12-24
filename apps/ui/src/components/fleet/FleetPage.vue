@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceNotice from "@/components/base/ResourceNotice.vue";
 import { IconArrowLeft as ArrowLeft, IconLoader2 as LoaderCircle, IconRobot as Bot } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
@@ -106,35 +107,34 @@ onMounted(() => {
           <p class="resource-subtitle">{{ t("shell.fleetSubtitle") }}</p>
         </div>
       </div>
-      <Input v-model="query" type="search" class="resource-search" :placeholder="t('shell.fleetSearch')" :aria-label="t('shell.fleetSearch')" />
+      <Input v-model="query" @keydown.esc.stop="query = ''" type="search" class="resource-search" :placeholder="t('shell.fleetSearch')" :aria-label="t('shell.fleetSearch')" />
     </header>
 
     <div class="resource-switch flex flex-none flex-wrap items-center gap-1" role="group" :aria-label="t('shell.fleetBoard')">
-      <button
+      <Button
         v-for="key in (['all', 'zen', 'external'] as Filter[])"
         :key="key"
-        type="button"
-        class="flex h-6 items-center gap-1 rounded-full px-2 text-[length:var(--font-size-xs)] transition-colors"
-        :class="filter === key ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)]'"
+        variant="toolbar"
+        size="sm"
+        class="gap-1 text-[12px]"
         :aria-pressed="filter === key"
         :data-testid="`fleet-filter-${key}`"
         @click="filter = key"
       >
         {{ key === "all" ? t("shell.fleetAll") : key === "zen" ? t("shell.fleetZen") : t("shell.fleetExternal") }}
         <span class="tabular-nums text-[var(--color-dim)]">{{ counts[key] }}</span>
-      </button>
+      </Button>
       <span v-if="externalLoading" class="ml-2 flex items-center gap-1 text-[12px] text-[var(--color-dim)]">
         <LoaderCircle class="size-3 animate-spin" aria-hidden="true" />
       </span>
     </div>
 
     <div class="min-h-0 flex-1 resource-scroll overflow-auto">
-      <p v-if="!visibleZen.length && !visibleExternal.length" role="status" class="m-0 py-6 text-center text-[12px] text-[var(--color-dim)]">
-        {{ t(externalLoading && filter !== "zen" ? "common.loading" : "shell.fleetEmpty") }}
-      </p>
+      <ResourceNotice v-if="!visibleZen.length && !visibleExternal.length" :icon="Bot"
+        :title="t(externalLoading && filter !== 'zen' ? 'common.loading' : query.trim() ? 'shell.fleetNoMatch' : 'shell.fleetEmpty')" />
       <ul v-else class="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-2 p-0">
         <li v-for="card in visibleZen" :key="`zen-${card.id}`">
-          <button
+          <Button variant="bare"
             type="button"
             class="flex h-full w-full flex-col gap-1 rounded-[var(--radius-md)] border border-[var(--color-line-soft)] bg-[var(--color-side)] p-2.5 text-left transition-colors hover:border-[var(--color-line)]"
             :data-testid="`fleet-card-zen-${card.id}`"
@@ -146,10 +146,10 @@ onMounted(() => {
               <span class="flex-none text-[12px] text-[var(--color-dim)]">{{ card.status }}</span>
             </span>
             <span class="wrap-anywhere line-clamp-2 text-[12px] text-[var(--color-mut)]">{{ card.task }}</span>
-          </button>
+          </Button>
         </li>
         <li v-for="card in visibleExternal" :key="card.id">
-          <button
+          <Button variant="bare"
             type="button"
             class="flex h-full w-full flex-col gap-1 rounded-[var(--radius-md)] border border-[var(--color-line-soft)] bg-[var(--color-side)] p-2.5 text-left transition-colors hover:border-[var(--color-line)]"
             :data-testid="`fleet-card-external-${card.sessionId}`"
@@ -168,7 +168,7 @@ onMounted(() => {
               </span>
               <span class="ml-auto">{{ t("panels.externalOpenSession") }}</span>
             </span>
-          </button>
+          </Button>
         </li>
       </ul>
     </div>

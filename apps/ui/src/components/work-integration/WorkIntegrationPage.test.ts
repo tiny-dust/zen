@@ -17,6 +17,7 @@ import type {
 
 import { useModelsStore } from "@/stores/models";
 
+import TimePicker from "@/components/scheduler/TimePicker.vue";
 import WorkIntegrationPage from "./WorkIntegrationPage.vue";
 
 type WorkApi = NonNullable<Window["vela"]>["workIntegration"];
@@ -176,10 +177,6 @@ function seedModels() {
   useModelsStore().providers = providers;
 }
 
-function extractKey(providerId: string, modelId: string): string {
-  return JSON.stringify([providerId, modelId]);
-}
-
 /** 等一个微任务，让挂载时的异步 refresh 落定 */
 async function flush(): Promise<void> {
   await flushPromises();
@@ -203,6 +200,20 @@ function runButton(wrapper: Wrapper) {
     throw new Error("找不到「立即收集」按钮");
   }
   return button;
+}
+
+async function chooseOption(wrapper: Wrapper, selector: string, label: string) {
+  const field = wrapper.get(selector);
+  await field.trigger("keydown", { key: "ArrowDown" });
+  await flushPromises();
+  const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+  const labels = options.map((option) => option.textContent?.trim());
+  const choice = options[labels.indexOf(label)];
+  expect(choice, `Missing ${label} in ${labels.join(", ")}`).toBeDefined();
+  choice!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await flushPromises();
+  expect(field.attributes("aria-expanded")).toBe("false");
+  return labels;
 }
 
 async function openTab(wrapper: Wrapper, tab: "items" | "memory" | "runs" | "settings") {
@@ -663,7 +674,7 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await expandSections(wrapper);
 
-    await wrapper.find('[data-action="kind"]').setValue("daily");
+    await chooseOption(wrapper, '[data-action="kind"]', "日常");
     await flushPromises();
 
     expect(api.setItemKind).toHaveBeenCalledWith("i1", "daily");
@@ -880,7 +891,7 @@ describe("WorkIntegrationPage", () => {
     expect(wrapper.findAll("[data-link-id]")).toHaveLength(1);
 
     // 已保存的文档改启停 / 间隔，仍走 setDocSources
-    await wrapper.find("[data-link-id] [data-link-field='enabled']").setValue(false);
+    await wrapper.find("[data-link-id] [data-link-field='enabled']").trigger("click");
     await flushPromises();
     const toggled = api.setDocSources.mock.calls.at(-1)?.[0] as Array<{ enabled: boolean }>;
     expect(toggled[0]?.enabled).toBe(false);
@@ -952,10 +963,10 @@ describe("WorkIntegrationPage", () => {
     await openTab(wrapper, "settings");
 
     expect(api.listProjects).toHaveBeenCalledTimes(1);
-    const options = wrapper.findAll("[data-project-select] option").map((entry) => entry.text());
+    const options = await chooseOption(wrapper, "[data-project-select]", "安波福 BI（ips_project）");
     expect(options).toEqual(["选择项目空间", "安波福 BI（ips_project）", "TARS（tars_ai）"]);
 
-    await wrapper.find("[data-project-select]").setValue("ips_project");
+    expect(wrapper.get("[data-project-select]").text()).toBe("安波福 BI（ips_project）");
     await flushPromises();
     await wrapper.find('[data-action="save-project"]').trigger("click");
     await flushPromises();
@@ -1408,8 +1419,14 @@ describe("WorkIntegrationPage", () => {
     await openTab(wrapper, "settings");
 
     const select = wrapper.find('[data-schedule-field="frequency"]');
-    expect((select.element as HTMLSelectElement).value).toBe("daily");
-    expect(select.findAll("option").map((option) => option.text())).toEqual([
+    expect(select.text()).toBe("每天");
+    // 起止时间按已保存值回填
+    expect(wrapper.get('[data-schedule-field="start"]').text()).toBe("09:00");
+    expect(wrapper.get('[data-schedule-field="end"]').text()).toBe("18:00");
+    expect(wrapper.find("[data-schedule-weekdays]").exists()).toBe(false);
+    expect(wrapper.find("[data-schedule-monthdays]").exists()).toBe(false);
+    const options = await chooseOption(wrapper, '[data-schedule-field="frequency"]', "每周");
+    expect(options).toEqual([
       "每天",
       "每周",
       "每月",
@@ -1418,15 +1435,7 @@ describe("WorkIntegrationPage", () => {
       "法定休息日",
       "自然休息日（周六日）",
     ]);
-    // 起止时间按已保存值回填
-    expect((wrapper.find('[data-schedule-field="start"]').element as HTMLInputElement).value).toBe("09:00");
-    expect((wrapper.find('[data-schedule-field="end"]').element as HTMLInputElement).value).toBe("18:00");
-    // 每天：不显示星期 / 日期多选
-    expect(wrapper.find("[data-schedule-weekdays]").exists()).toBe(false);
-    expect(wrapper.find("[data-schedule-monthdays]").exists()).toBe(false);
 
-    // 每周：7 个星期复选框
-    await select.setValue("weekly");
     await flushPromises();
     expect(wrapper.findAll("[data-schedule-weekday]").map((entry) => entry.attributes("data-schedule-weekday"))).toEqual([
       "1",
@@ -1440,7 +1449,7 @@ describe("WorkIntegrationPage", () => {
     expect(wrapper.find("[data-schedule-monthdays]").exists()).toBe(false);
 
     // 每月：1-31 个日期复选框，并注明短月按月末执行
-    await wrapper.find('[data-schedule-field="frequency"]').setValue("monthly");
+    await chooseOption(wrapper, '[data-schedule-field="frequency"]', "每月");
     await flushPromises();
     expect(wrapper.findAll("[data-schedule-monthday]")).toHaveLength(31);
     expect(wrapper.text()).toContain("短月按当月最后一天执行");
@@ -1457,14 +1466,14 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    await wrapper.find('[data-schedule-field="frequency"]').setValue("weekly");
+    await chooseOption(wrapper, '[data-schedule-field="frequency"]', "每周");
     await flushPromises();
     // 默认周一到周五已选：取消周三，再勾上周六
-    await wrapper.find('[data-schedule-weekday="3"]').setValue(false);
-    await wrapper.find('[data-schedule-weekday="6"]').setValue(true);
-    await wrapper.find('[data-schedule-field="start"]').setValue("09:00");
-    await wrapper.find('[data-schedule-field="end"]').setValue("18:00");
-    await wrapper.find('[data-schedule-field="interval"]').setValue("30");
+    await wrapper.find('[data-schedule-weekday="3"]').trigger("click");
+    await wrapper.find('[data-schedule-weekday="6"]').trigger("click");
+    wrapper.get('[data-schedule-field="start"]').getComponent(TimePicker).vm.$emit("update:modelValue", "09:00");
+    wrapper.get('[data-schedule-field="end"]').getComponent(TimePicker).vm.$emit("update:modelValue", "18:00");
+    await chooseOption(wrapper, '[data-schedule-field="interval"]', "30 min");
     await flushPromises();
 
     await wrapper.find('[data-action="save-schedule"]').trigger("click");
@@ -1489,10 +1498,10 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    await wrapper.find('[data-schedule-field="frequency"]').setValue("monthly");
+    await chooseOption(wrapper, '[data-schedule-field="frequency"]', "每月");
     await flushPromises();
-    await wrapper.find('[data-schedule-monthday="1"]').setValue(false);
-    await wrapper.find('[data-schedule-monthday="15"]').setValue(true);
+    await wrapper.find('[data-schedule-monthday="1"]').trigger("click");
+    await wrapper.find('[data-schedule-monthday="15"]').trigger("click");
     await flushPromises();
     await wrapper.find('[data-action="save-schedule"]').trigger("click");
     await flushPromises();
@@ -1503,7 +1512,7 @@ describe("WorkIntegrationPage", () => {
     );
 
     // 切回每天：保存对象里不再有 weekdays / monthDays
-    await wrapper.find('[data-schedule-field="frequency"]').setValue("daily");
+    await chooseOption(wrapper, '[data-schedule-field="frequency"]', "每天");
     await flushPromises();
     await wrapper.find('[data-action="save-schedule"]').trigger("click");
     await flushPromises();
@@ -1521,8 +1530,8 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    await wrapper.find('[data-schedule-field="start"]').setValue("18:00");
-    await wrapper.find('[data-schedule-field="end"]').setValue("09:00");
+    wrapper.get('[data-schedule-field="start"]').getComponent(TimePicker).vm.$emit("update:modelValue", "18:00");
+    wrapper.get('[data-schedule-field="end"]').getComponent(TimePicker).vm.$emit("update:modelValue", "09:00");
     await flushPromises();
 
     expect(wrapper.find("[data-schedule-error]").text()).toContain("结束时间必须晚于开始时间");
@@ -1540,10 +1549,10 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await openTab(wrapper, "settings");
 
-    await wrapper.find('[data-schedule-field="frequency"]').setValue("weekly");
+    await chooseOption(wrapper, '[data-schedule-field="frequency"]', "每周");
     await flushPromises();
     for (const day of [1, 2, 3, 4, 5]) {
-      await wrapper.find(`[data-schedule-weekday="${day}"]`).setValue(false);
+      await wrapper.find(`[data-schedule-weekday="${day}"]`).trigger("click");
     }
     await flushPromises();
 
@@ -1657,22 +1666,21 @@ describe("WorkIntegrationPage", () => {
     await openTab(wrapper, "settings");
 
     // 默认：跟随全局默认，未改动时保存禁用
-    const globalRadio = wrapper.find('[data-extract-model-mode="global"]');
-    expect((globalRadio.element as HTMLInputElement).checked).toBe(true);
+    expect(wrapper.get('[data-extract-model-mode="global"]').attributes("aria-selected")).toBe("true");
     expect(wrapper.find("[data-extract-model-select]").exists()).toBe(false);
     expect(wrapper.find('[data-action="save-extract-model"]').attributes("disabled")).toBeDefined();
 
     // 切到「指定模型」：下拉只列已启用模型
-    await wrapper.find('[data-extract-model-mode="custom"]').setValue();
+    await wrapper.find('[data-extract-model-mode="custom"]').trigger("mousedown");
     await flush();
-    const options = wrapper.findAll("[data-extract-model-select] option").map((entry) => entry.text());
+    const options = await chooseOption(wrapper, "[data-extract-model-select]", "tars / claude-fable-5-2");
     expect(options).toEqual([
       "选择一个模型",
       "tars / claude-fable-5-2",
       "tars / gpt-6.1-sol",
     ]);
 
-    await wrapper.find("[data-extract-model-select]").setValue(extractKey("tars", "C3KFV3DW/claude-fable-5-2"));
+    expect(wrapper.get("[data-extract-model-select]").text()).toBe("tars / claude-fable-5-2");
     await flush();
     await wrapper.find('[data-action="save-extract-model"]').trigger("click");
     await flush();
@@ -1681,7 +1689,7 @@ describe("WorkIntegrationPage", () => {
     });
 
     // 切回默认：保存发 null（清除覆盖，回到全局默认）
-    await wrapper.find('[data-extract-model-mode="global"]').setValue();
+    await wrapper.find('[data-extract-model-mode="global"]').trigger("mousedown");
     await flush();
     await wrapper.find('[data-action="save-extract-model"]').trigger("click");
     await flush();
@@ -1703,10 +1711,8 @@ describe("WorkIntegrationPage", () => {
     await flush();
     await openTab(wrapper, "settings");
 
-    expect((wrapper.find('[data-extract-model-mode="custom"]').element as HTMLInputElement).checked).toBe(true);
-    expect((wrapper.find("[data-extract-model-select]").element as HTMLSelectElement).value).toBe(
-      extractKey("tars", "gpt-6.1-sol"),
-    );
+    expect(wrapper.get('[data-extract-model-mode="custom"]').attributes("aria-selected")).toBe("true");
+    expect(wrapper.get("[data-extract-model-select]").text()).toBe("tars / gpt-6.1-sol");
     // 没改动 → 保存禁用
     expect(wrapper.find('[data-action="save-extract-model"]').attributes("disabled")).toBeDefined();
 
@@ -1720,9 +1726,9 @@ describe("WorkIntegrationPage", () => {
     await flush();
     await openTab(wrapper, "settings");
 
-    await wrapper.find('[data-extract-model-mode="custom"]').setValue();
+    await wrapper.find('[data-extract-model-mode="custom"]').trigger("mousedown");
     await flush();
-    await wrapper.find("[data-extract-model-select]").setValue(extractKey("tars", "gpt-6.1-sol"));
+    await chooseOption(wrapper, "[data-extract-model-select]", "tars / gpt-6.1-sol");
     await flush();
     await wrapper.find('[data-action="test-extract-model"]').trigger("click");
     await flush();

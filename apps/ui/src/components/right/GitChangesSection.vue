@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { IconArrowBackUp as Undo2, IconChevronDown as ChevronDown, IconChevronRight as ChevronRight, IconMinus as Minus, IconPlus as Plus } from "@tabler/icons-vue";
+import { IconArrowBackUp as Undo2, IconSearch, IconX, IconChevronRight as ChevronRight, IconMinus as Minus, IconPlus as Plus } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import DiffView from "@/components/right/DiffView.vue";
 import { useGitStore } from "@/stores/git";
 import type { GitFileChange } from "@vela/shared";
@@ -14,9 +16,57 @@ const { t } = useI18n();
 const gp = (key: string) => t(`git-panel.gitPanel.${key}`);
 const gitStore = useGitStore();
 
-const staged = computed(() => gitStore.stagedFiles);
-const unstaged = computed(() => gitStore.unstagedFiles);
-const conflicts = computed(() => gitStore.conflictFiles);
+const query = ref("");
+const filter = computed(() => query.value.trim().toLowerCase().replaceAll("\\", "/"));
+const list = ref<HTMLElement>();
+const search = ref<InstanceType<typeof Input>>();
+const batch = 40;
+type Group = "conflicts" | "staged" | "unstaged";
+const collapsed = ref(new Set<Group>());
+const initialLimits = () => ({ conflicts: batch, staged: batch, unstaged: batch });
+const limits = ref(initialLimits());
+
+function resetList() {
+  limits.value = initialLimits();
+  collapsed.value.clear();
+  if (list.value) list.value.scrollTop = 0;
+}
+watch(filter, resetList);
+function clearFilter() {
+  query.value = "";
+  search.value?.focus();
+}
+
+function group(id: Group, files: GitFileChange[], title: string, single: string, all: string) {
+  // 搜索和批量操作覆盖整个组，只有 DOM 按需展开。
+  const matches = filter.value ? files.filter(file => file.path.toLowerCase().includes(filter.value)) : files;
+  const rows = collapsed.value.has(id) ? [] : matches.slice(0, limits.value[id]).map(f => ({
+    ...splitPath(f.path),
+    path: f.path,
+    key: id + ":" + f.path,
+    add: f.add, del: f.del,
+    status: id === "conflicts" ? "U" : f.untracked ? "?" : id === "staged" ? f.x : f.y,
+  }));
+  return { id, title, single, all, total: files.length, matches, rows };
+}
+
+const groups = computed(() => [
+  group("conflicts", gitStore.conflictFiles, "conflictsGroup", "resolveFile", filter.value ? "" : "resolveAll"),
+  group("staged", gitStore.stagedFiles, "stagedGroup", "unstageFile", filter.value ? "unstageMatches" : "unstageAll"),
+  group("unstaged", gitStore.unstagedFiles, "changesGroup", "stageFile", filter.value ? "stageMatches" : "stageAll"),
+].filter(item => item.matches.length));
+
+function applyGroup({ id, matches }: ReturnType<typeof group>) {
+  if (gitStore.mutationBusy) return;
+  if (filter.value) {
+    const paths = matches.map(file => file.path);
+    if (id === "staged") return gitStore.unstage(paths);
+    if (id === "unstaged") return gitStore.stage(paths);
+    return;
+  }
+  if (id === "conflicts") return gitStore.resolveConflicts();
+  return id === "staged" ? gitStore.unstageAll() : gitStore.stageAll();
+}
 
 const discardTarget = ref<string | null>(null);
 
@@ -29,6 +79,8 @@ const failedDiffs = ref(new Set<string>());
 let generation = 0;
 watch(() => gitStore.contextKey, () => {
   generation++;
+  query.value = "";
+  resetList();
   discardTarget.value = null;
   failedDiffs.value.clear();
   expandedFiles.value.clear();
@@ -43,14 +95,9 @@ function splitPath(fullPath: string) {
   return { name, dir };
 }
 
-function statusChar(c: GitFileChange): string {
-  if (c.untracked) return "?";
-  if (c.x !== " ") return c.x;
-  return c.y !== " " ? c.y : "M";
-}
-
-async function toggleFileDiff(path: string, side?: "staged" | "unstaged") {
-  const key = `${side === "staged" ? "s:" : "u:"}${path}`;
+async function toggleFileDiff(path: string, id: Group) {
+  const key = id + ":" + path;
+  const side = id === "conflicts" ? undefined : id;
   if (expandedFiles.value.delete(key)) {
     fileDiffs.value.delete(key);
     return;
@@ -78,181 +125,75 @@ async function confirmDiscard() {
 </script>
 
 <template>
-  <div class="changes-list">
+  <div class="changes-toolbar">
+    <IconSearch class="size-3.5 shrink-0 text-[var(--color-mut)]" />
+    <Input ref="search" v-model="query" variant="ghost" class="min-w-0 flex-1 px-0 text-xs"
+      :placeholder="gp('fileSearch')" :aria-label="gp('fileSearch')" @keydown.esc.stop="clearFilter" />
+    <Button v-if="query" type="button" variant="toolbar" size="icon-xs" :aria-label="gp('clearFilter')" @click="clearFilter">
+      <IconX class="size-3.5" />
+    </Button>
+    <slot />
+  </div>
+
+  <div ref="list" class="changes-list">
     <p v-if="gitStore.repositoryError" role="alert" class="break-all text-xs text-[var(--color-err)]">{{ gitStore.repositoryError }}</p>
-    <!-- 冲突文件 -->
-    <div v-if="conflicts.length" class="change-group">
+    <div v-for="g in groups" :key="g.id" class="change-group">
       <header class="change-group-head">
-        <span>{{ gp('conflictsGroup') }} ({{ conflicts.length }})</span>
-        <button
-          type="button"
-          class="group-action-link"
-          :aria-label="gp('resolveAll')"
-          @click="gitStore.resolveConflicts()"
-        >
-          {{ gp('resolveAll') }}
-        </button>
+        <Button type="button" size="xs" variant="toolbar" :aria-expanded="!collapsed.has(g.id)"
+          @click="collapsed.delete(g.id) || collapsed.add(g.id)">
+          <ChevronRight class="size-3" :class="{ 'rotate-90': !collapsed.has(g.id) }" />
+          {{ gp(g.title) }}
+          <span class="tabular">{{ g.matches.length }}<template v-if="filter">/{{ g.total }}</template></span>
+        </Button>
+        <Button v-if="g.all" type="button" variant="toolbar" size="xs" class="group-action-link"
+          :disabled="gitStore.mutationBusy" :aria-label="gp(g.all)" @click="applyGroup(g)">
+          {{ gp(g.all) }}
+        </Button>
       </header>
-      <div v-for="f in conflicts" :key="f.path" class="file-item-wrap">
-        <div class="file-row" @click="toggleFileDiff(f.path)">
-          <div class="file-left">
-            <ChevronRight
-              class="size-3 text-[var(--color-dim)] transition-transform duration-100"
-              :class="{ 'rotate-90': expandedFiles.has(`u:${f.path}`) }"
-            />
-            <span class="status-char status-D">U</span>
-            <div class="file-path-wrap">
-              <button type="button" class="file-name mono text-left" :title="f.path" :aria-expanded="expandedFiles.has(`u:${f.path}`)">{{ splitPath(f.path).name }}</button>
-              <span v-if="splitPath(f.path).dir" class="file-dir mono">{{ splitPath(f.path).dir }}</span>
-            </div>
-          </div>
+      <div v-for="f in g.rows" :key="f.path" class="file-item-wrap">
+        <div class="file-row">
+          <Button variant="bare" type="button" class="file-left file-name" :title="f.path" :aria-label="f.path"
+            :aria-expanded="expandedFiles.has(f.key)" @click="toggleFileDiff(f.path, g.id)">
+            <ChevronRight class="size-3 shrink-0 text-[var(--color-dim)]" :class="{ 'rotate-90': expandedFiles.has(f.key) }" />
+            <span class="status-char" :class="'status-' + f.status">{{ f.status }}</span>
+            <span class="file-path-wrap mono">
+              <span class="truncate">{{ f.name }}</span>
+              <span v-if="f.dir" class="file-dir mono">{{ f.dir }}</span>
+            </span>
+          </Button>
           <div class="file-right">
-            <button
-              type="button"
-              class="stage-btn"
-              :title="gp('resolveFile')"
-              :aria-label="gp('resolveFile')"
-              @click.stop="gitStore.stage([f.path])"
-            >
-              <Plus class="size-3" />
-            </button>
-          </div>
-        </div>
-        <div v-if="expandedFiles.has(`u:${f.path}`)" class="inline-diff-pane">
-          <div v-if="loadingDiffs.has(`u:${f.path}`)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
-          <div v-else-if="failedDiffs.has(`u:${f.path}`)" role="alert" class="diff-hint">{{ gp("historyDiffFailed") }}</div>
-          <DiffView
-            v-else-if="fileDiffs.get(`u:${f.path}`)"
-            :diff="fileDiffs.get(`u:${f.path}`)!"
-            :path="f.path"
-          />
-          <div v-else class="diff-hint">{{ t('panels.noDiffContent') }}</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 已暂存文件 -->
-    <div v-if="staged.length" class="change-group">
-      <header class="change-group-head">
-        <span>{{ gp('stagedGroup') }} ({{ staged.length }})</span>
-        <button
-          type="button"
-          class="group-action-link"
-          :aria-label="gp('unstageAll')"
-          @click="gitStore.unstageAll()"
-        >
-          {{ gp('unstageAll') }}
-        </button>
-      </header>
-      <div v-for="f in staged" :key="f.path" class="file-item-wrap">
-        <div class="file-row" @click="toggleFileDiff(f.path, 'staged')">
-          <div class="file-left">
-            <ChevronRight
-              class="size-3 text-[var(--color-dim)] transition-transform duration-100"
-              :class="{ 'rotate-90': expandedFiles.has(`s:${f.path}`) }"
-            />
-            <span class="status-char" :class="`status-${statusChar(f)}`">{{ statusChar(f) }}</span>
-            <div class="file-path-wrap">
-              <button type="button" class="file-name mono text-left" :title="f.path" :aria-expanded="expandedFiles.has(`s:${f.path}`)">{{ splitPath(f.path).name }}</button>
-              <span v-if="splitPath(f.path).dir" class="file-dir mono">{{ splitPath(f.path).dir }}</span>
-            </div>
-          </div>
-          <div class="file-right">
-            <span class="diff-stat">
+            <span v-if="g.id !== 'conflicts'" class="diff-stat">
               <span v-if="f.add" class="diff-add">+{{ f.add }}</span>
               <span v-if="f.del" class="diff-del">-{{ f.del }}</span>
             </span>
-            <button
-              type="button"
-              class="stage-btn"
-              :title="gp('unstageFile')"
-              :aria-label="gp('unstageFile')"
-              @click.stop="gitStore.unstage([f.path])"
-            >
-              <Minus class="size-3" />
-            </button>
+            <Button v-if="g.id === 'unstaged'" type="button" variant="toolbar" size="icon-xs"
+              :disabled="gitStore.mutationBusy" :title="t('panels.discard')" :aria-label="t('panels.discard')"
+              @click="discardTarget = f.path">
+              <Undo2 class="size-3.5" />
+            </Button>
+            <Button type="button" variant="toolbar" size="icon-xs" class="stage-btn"
+              :disabled="gitStore.mutationBusy" :title="gp(g.single)" :aria-label="gp(g.single)"
+              @click="g.id === 'staged' ? gitStore.unstage([f.path]) : gitStore.stage([f.path])">
+              <Minus v-if="g.id === 'staged'" class="size-3.5" />
+              <Plus v-else class="size-3.5" />
+            </Button>
           </div>
         </div>
-        <div v-if="expandedFiles.has(`s:${f.path}`)" class="inline-diff-pane">
-          <div v-if="loadingDiffs.has(`s:${f.path}`)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
-          <div v-else-if="failedDiffs.has(`s:${f.path}`)" role="alert" class="diff-hint">{{ gp("historyDiffFailed") }}</div>
-          <DiffView
-            v-else-if="fileDiffs.get(`s:${f.path}`)"
-            :diff="fileDiffs.get(`s:${f.path}`)!"
-            :path="f.path"
-            staged
-          />
+        <div v-if="expandedFiles.has(f.key)" class="inline-diff-pane">
+          <div v-if="loadingDiffs.has(f.key)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
+          <div v-else-if="failedDiffs.has(f.key)" role="alert" class="diff-hint">{{ gp('historyDiffFailed') }}</div>
+          <DiffView v-else-if="fileDiffs.get(f.key)" :diff="fileDiffs.get(f.key)!" :path="f.path" :staged="g.id === 'staged'" />
           <div v-else class="diff-hint">{{ t('panels.noDiffContent') }}</div>
         </div>
       </div>
+      <Button v-if="g.rows.length && g.rows.length < g.matches.length" type="button" size="xs" variant="toolbar"
+        class="load-more" @click="limits[g.id] += batch">
+        {{ gp('loadMore') }} · {{ g.rows.length }}/{{ g.matches.length }}
+      </Button>
     </div>
 
-    <!-- 更改 (未暂存) 文件 -->
-    <div v-if="unstaged.length" class="change-group">
-      <header class="change-group-head">
-        <span>{{ gp('changesGroup') }} ({{ unstaged.length }})</span>
-        <button
-          type="button"
-          class="group-action-link"
-          :aria-label="gp('stageAll')"
-          @click="gitStore.stageAll()"
-        >
-          {{ gp('stageAll') }}
-        </button>
-      </header>
-      <div v-for="f in unstaged" :key="f.path" class="file-item-wrap">
-        <div class="file-row" @click="toggleFileDiff(f.path, 'unstaged')">
-          <div class="file-left">
-            <ChevronRight
-              class="size-3 text-[var(--color-dim)] transition-transform duration-100"
-              :class="{ 'rotate-90': expandedFiles.has(`u:${f.path}`) }"
-            />
-            <span class="status-char" :class="`status-${statusChar(f)}`">{{ statusChar(f) }}</span>
-            <div class="file-path-wrap">
-              <button type="button" class="file-name mono text-left" :title="f.path" :aria-expanded="expandedFiles.has(`u:${f.path}`)">{{ splitPath(f.path).name }}</button>
-              <span v-if="splitPath(f.path).dir" class="file-dir mono">{{ splitPath(f.path).dir }}</span>
-            </div>
-          </div>
-          <div class="file-right">
-            <span class="diff-stat">
-              <span v-if="f.add" class="diff-add">+{{ f.add }}</span>
-              <span v-if="f.del" class="diff-del">-{{ f.del }}</span>
-            </span>
-            <button
-              type="button"
-              class="stage-btn"
-              :title="t('panels.discard')"
-              :aria-label="t('panels.discard')"
-              @click.stop="discardTarget = f.path"
-            >
-              <Undo2 class="size-3" />
-            </button>
-            <button
-              type="button"
-              class="stage-btn"
-              :title="gp('stageFile')"
-              :aria-label="gp('stageFile')"
-              @click.stop="gitStore.stage([f.path])"
-            >
-              <Plus class="size-3" />
-            </button>
-          </div>
-        </div>
-        <div v-if="expandedFiles.has(`u:${f.path}`)" class="inline-diff-pane">
-          <div v-if="loadingDiffs.has(`u:${f.path}`)" class="diff-hint">{{ t('panels.loadingDiff') }}</div>
-          <div v-else-if="failedDiffs.has(`u:${f.path}`)" role="alert" class="diff-hint">{{ gp("historyDiffFailed") }}</div>
-          <DiffView
-            v-else-if="fileDiffs.get(`u:${f.path}`)"
-            :diff="fileDiffs.get(`u:${f.path}`)!"
-            :path="f.path"
-          />
-          <div v-else class="diff-hint">{{ t('panels.noDiffContent') }}</div>
-        </div>
-      </div>
-    </div>
-
-    <p v-if="!gitStore.repositoryError && !conflicts.length && !staged.length && !unstaged.length" role="status" class="empty-hint">
-      {{ gitStore.loading ? t('panels.loading') : t('panels.noChanges') }}
+    <p v-if="!gitStore.repositoryError && !groups.length" role="status" class="empty-hint">
+      {{ gitStore.loading ? t('panels.loading') : filter ? gp('noMatchingFiles') : t('panels.noChanges') }}
     </p>
 
     <ConfirmDialog
@@ -267,11 +208,22 @@ async function confirmDiscard() {
 </template>
 
 <style scoped>
+.changes-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-panel);
+}
+.changes-toolbar :deep(input[data-slot=input]:focus-visible) { outline: none; }
+.changes-toolbar:focus-within { box-shadow: inset 0 -1px var(--ring); }
 .changes-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  scroll-padding-top: var(--control-h-sm);
+  padding: 0 6px 6px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -285,30 +237,19 @@ async function confirmDiscard() {
 }
 
 .change-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
-  padding: 0 4px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--color-dim);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  align-items: center;
+  min-height: var(--control-h-sm);
+  padding-block: 3px;
+  background: var(--color-side);
+  border-bottom: 1px solid var(--color-line);
 }
-
-.group-action-link {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--color-mut);
-  text-transform: none;
-  letter-spacing: 0;
-  background: none;
-  border: none;
-  cursor: pointer;
-}
-.group-action-link:hover {
-  color: var(--color-txt);
-}
+.group-action-link { color: var(--color-accent); }
 
 .file-item-wrap {
   display: flex;
@@ -330,6 +271,9 @@ async function confirmDiscard() {
 }
 
 .file-left {
+  text-align: left;
+  flex: 1;
+  min-height: var(--control-h-xs);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -350,7 +294,7 @@ async function confirmDiscard() {
 }
 .status-M { background: color-mix(in srgb, var(--agent-approval) 14%, transparent); color: var(--agent-approval); }
 .status-A { background: color-mix(in srgb, var(--color-ok) 14%, transparent); color: var(--color-ok); }
-.status-D { background: color-mix(in srgb, var(--color-err) 14%, transparent); color: var(--color-err); }
+.status-D, .status-U { background: color-mix(in srgb, var(--color-err) 14%, transparent); color: var(--color-err); }
 .status-\? { background: var(--color-menu-active); color: var(--color-mut); }
 
 .file-path-wrap {
@@ -394,25 +338,6 @@ async function confirmDiscard() {
 }
 .diff-add { color: var(--color-ok); }
 .diff-del { color: var(--color-err); }
-
-.stage-btn {
-  width: var(--control-h-xs);
-  height: var(--control-h-xs);
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-mut);
-  opacity: 0.7;
-  background: none;
-  border: none;
-  cursor: pointer;
-}
-.file-row:hover .stage-btn {
-  opacity: 1;
-  background: var(--color-menu-active);
-  color: var(--color-txt);
-}
 
 .inline-diff-pane {
   margin: 4px 0 8px 18px;

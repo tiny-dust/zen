@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Textarea } from "@/components/ui/textarea";
+import { Button } from "@/components/ui/button";
 import {
   IconAdjustmentsHorizontal, IconCheck, IconEye, IconEyeOff, IconFocusCentered, IconGripVertical,
   IconLayoutSidebarRight, IconMicrophone, IconRefresh, IconSquare, IconTrash, IconX,
@@ -16,7 +18,7 @@ const browser = useBrowserStore();
 const { t } = useI18n();
 const frame = computed(() => browser.annotationFrame);
 const surface = ref<HTMLElement>();
-const input = ref<HTMLTextAreaElement>();
+const input = ref<InstanceType<typeof Textarea>>();
 const bar = ref<HTMLElement>();
 const { width, height } = useElementSize(surface);
 const size = useElementSize(bar, { width: 342, height: 40 }, { box: "border-box" });
@@ -221,56 +223,56 @@ function move(event: PointerEvent) {
       left: outline.x*100+'%', top: outline.y*100+'%', width: outline.width*100+'%', height: outline.height*100+'%',
     }" />
     <template v-for="{item,index,pos} in pins" :key="item.id">
-      <button v-if="pos && (!hidden || item === editing)" class="pin" :style="{ left: pos.x+'px', top: pos.y+'px' }"
+      <Button variant="bare" v-if="pos && (!hidden || item === editing)" class="pin" :style="{ left: pos.x+'px', top: pos.y+'px' }"
         :title="item.note || elementLabel(item.ref)" :aria-label="elementLabel(item.ref)" @click="edit(item.id)">
         {{ item === editing ? '' : index + 1 }}
-      </button>
+      </Button>
     </template>
     <div v-if="editing" ref="editor" class="editor float" :style="editorStyle">
-      <button :title="t('app.browser.notesDetails')" :aria-label="t('app.browser.notesDetails')" :aria-expanded="details" @click="details = !details">
+      <Button variant="bare" :title="t('app.browser.notesDetails')" :aria-label="t('app.browser.notesDetails')" :aria-expanded="details" @click="details = !details">
         <IconAdjustmentsHorizontal />
-      </button>
-      <textarea ref="input" v-model="editing.note" rows="1" maxlength="2000" :readonly="active"
+      </Button>
+      <Textarea variant="bare" ref="input" v-model="editing.note" rows="1" maxlength="2000" :readonly="active"
         :aria-label="t('app.browser.notesPlaceholder')" :placeholder="t('app.browser.notesPlaceholder')"
         @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), save())" />
       <span v-if="active" class="recording">{{ partialText || duration }}</span>
-      <button v-if="supported" :aria-pressed="active" :disabled="active && phase !== 'recording'"
+      <Button variant="bare" v-if="supported" :aria-pressed="active" :disabled="active && phase !== 'recording'"
         :aria-label="t(active ? 'system-abilities.voice.stop' : 'system-abilities.voice.start')"
         :title="t(active ? 'system-abilities.voice.stop' : 'system-abilities.voice.start')" @click="active ? finish() : start()">
         <IconSquare v-if="active" /><IconMicrophone v-else />
-      </button>
-      <button class="save" :disabled="active || !editing.note.trim()" :aria-label="t('app.browser.notesSave')"
-        :title="t('app.browser.notesSave')" @click="save"><IconCheck /></button>
+      </Button>
+      <Button variant="bare" class="save" :disabled="active || !editing.note.trim()" :aria-label="t('app.browser.notesSave')"
+        :title="t('app.browser.notesSave')" @click="save"><IconCheck /></Button>
       <div v-if="details || message" class="float info" :class="{ above: parseFloat(editorStyle.top) > height / 2 }">
         <span v-if="message" role="alert">{{ message }}</span>
         <template v-if="details">
           <span class="truncate" :title="formatElementDetail(editing.ref)">{{ elementLabel(editing.ref) }} · {{ editing.ref.selector }}</span>
-          <button :aria-label="t('app.browser.notesRemove', { n: browser.annotations.indexOf(editing)+1 })" @click="remove(editing.id)"><IconTrash /></button>
+          <Button variant="bare" :aria-label="t('app.browser.notesRemove', { n: browser.annotations.indexOf(editing)+1 })" @click="remove(editing.id)"><IconTrash /></Button>
         </template>
       </div>
     </div>
     <div v-if="stale" class="float warning" role="alert">
       {{ t('app.browser.notesStale') }}
-      <button :aria-label="t('app.browser.notesRefresh')" @click="refresh()"><IconRefresh /></button>
+      <Button variant="bare" :aria-label="t('app.browser.notesRefresh')" @click="refresh()"><IconRefresh /></Button>
     </div>
     <div v-show="!editing" ref="bar" class="float toolbar" :style="{ left: position.x+'px', top: position.y+'px' }">
-      <button class="grip" :title="t('app.browser.notesMove')" :aria-label="t('app.browser.notesMove')"
-        @pointerdown="startDrag" @pointermove="move" @lostpointercapture="drag = undefined" @dblclick="offset = undefined"><IconGripVertical /></button>
+      <Button variant="bare" class="grip" :title="t('app.browser.notesMove')" :aria-label="t('app.browser.notesMove')"
+        @pointerdown="startDrag" @pointermove="move" @lostpointercapture="drag = undefined" @dblclick="offset = undefined"><IconGripVertical /></Button>
       <span class="counter" aria-live="polite">{{ t('app.browser.notesCount', { n: savedCount }) }}</span>
-      <button :title="t('app.browser.notesAdd')" :aria-label="t('app.browser.notesAdd')" @click="resumePicking"><IconFocusCentered /></button>
-      <button :title="t(hidden ? 'app.browser.notesShow' : 'app.browser.notesHide')" :aria-label="t(hidden ? 'app.browser.notesShow' : 'app.browser.notesHide')" @click="hidden = !hidden"><IconEye v-if="hidden" /><IconEyeOff v-else /></button>
-      <button :disabled="!browser.annotations.length" :aria-expanded="review" :aria-label="t('app.browser.notesReview')" :title="t('app.browser.notesReview')" @click="review = !review; clearing = false"><IconLayoutSidebarRight /></button>
-      <button :disabled="!browser.annotations.length" :aria-label="t('app.browser.notesClear')" :title="t('app.browser.notesClear')" @click="clear"><IconTrash /></button>
-      <button class="send" :disabled="!ready" @click="browser.submitAnnotations()">{{ t('app.browser.notesSend') }}</button>
-      <button :aria-label="t('common.close')" :title="t('common.close')" @click="close"><IconX /></button>
+      <Button variant="bare" :title="t('app.browser.notesAdd')" :aria-label="t('app.browser.notesAdd')" @click="resumePicking"><IconFocusCentered /></Button>
+      <Button variant="bare" :title="t(hidden ? 'app.browser.notesShow' : 'app.browser.notesHide')" :aria-label="t(hidden ? 'app.browser.notesShow' : 'app.browser.notesHide')" @click="hidden = !hidden"><IconEye v-if="hidden" /><IconEyeOff v-else /></Button>
+      <Button variant="bare" :disabled="!browser.annotations.length" :aria-expanded="review" :aria-label="t('app.browser.notesReview')" :title="t('app.browser.notesReview')" @click="review = !review; clearing = false"><IconLayoutSidebarRight /></Button>
+      <Button variant="bare" :disabled="!browser.annotations.length" :aria-label="t('app.browser.notesClear')" :title="t('app.browser.notesClear')" @click="clear"><IconTrash /></Button>
+      <Button variant="bare" class="send" :disabled="!ready" @click="browser.submitAnnotations()">{{ t('app.browser.notesSend') }}</Button>
+      <Button variant="bare" :aria-label="t('common.close')" :title="t('common.close')" @click="close"><IconX /></Button>
       <div v-if="review || clearing" class="float pop" :class="{ above: position.y > height/2 }" :style="{ maxHeight: Math.max(55, height/2-52)+'px' }">
-        <button v-if="clearing" class="confirm" @click="clear">{{ t('app.browser.notesConfirm') }}</button>
+        <Button variant="bare" v-if="clearing" class="confirm" @click="clear">{{ t('app.browser.notesConfirm') }}</Button>
         <ol v-else>
           <li v-for="(item,index) in browser.annotations" :key="item.id" class="flex items-center">
-            <button class="row" :title="formatElementDetail(item.ref)" @click="edit(item.id)">
+            <Button variant="bare" class="row" :title="formatElementDetail(item.ref)" @click="edit(item.id)">
               <span class="truncate">{{ index + 1 }}. {{ elementLabel(item.ref) }} · {{ item.note }}</span>
-            </button>
-            <button :aria-label="t('app.browser.notesRemove', { n: index+1 })" @click="remove(item.id)"><IconX /></button>
+            </Button>
+            <Button variant="bare" :aria-label="t('app.browser.notesRemove', { n: index+1 })" @click="remove(item.id)"><IconX /></Button>
           </li>
         </ol>
       </div>

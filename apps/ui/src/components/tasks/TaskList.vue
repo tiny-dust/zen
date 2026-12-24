@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceNotice from "@/components/base/ResourceNotice.vue";
+import { IconChecklist } from "@tabler/icons-vue";
 import TaskCard from "./TaskCard.vue";
 
 import type { Task, TaskPlanState } from "@vela/shared";
@@ -42,5 +44,5 @@ const emit = defineEmits<{
       @approve-plan="emit('approvePlan', task)"
     />
   </div>
-  <p v-else class="m-0 py-10 text-center text-[12px] text-[var(--color-mut)]">{{ emptyText }}</p>
+  <ResourceNotice v-else :icon="IconChecklist" :title="emptyText" />
 </template>

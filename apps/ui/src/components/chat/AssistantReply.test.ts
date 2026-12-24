@@ -15,6 +15,26 @@ function reply(): ChatMessage {
 const ask = { askId: "q", toolCallId: "ask", question: "选择哪个目录？", options: [], allowFreeText: true };
 
 describe("助手回复与过程摘要", () => {
+  it("工具运行完成后显示网页结果，折叠历史、流式结束和旧版工具行回放均不丢失或重复", async () => {
+    const message = reactive(reply());
+    const call = { sessionId: "s", toolName: "browserOpen", toolCallId: "open" };
+    const output = { ok: true, url: "http://localhost:5173/", title: "工作台" };
+    applyStreamToMessage(message, { type: "tool_start", ...call, args: { url: output.url } });
+    const w = mount(AssistantReply, { props: { message, streaming: true } });
+    expect(w.find(".page-open").exists()).toBe(false);
+    applyStreamToMessage(message, { type: "tool_end", ...call, ok: true, summary: "完成", output });
+    await nextTick();
+    expect(w.get(".page-open").text()).toContain("工作台");
+    await w.setProps({ streaming: false });
+    expect(w.get(".activity-toggle").attributes("aria-expanded")).toBe("false");
+    expect(w.get(".page-open").text()).toContain("localhost:5173");
+    await w.get(".activity-toggle").trigger("click");
+    expect(w.findAll(".page-open")).toHaveLength(1);
+    await w.setProps({ message: reply(), beforeTools: [{ type: "tool", ...call, state: "ok", output }] });
+    expect(w.findAll(".page-open")).toHaveLength(1);
+    w.unmount();
+  });
+
   it("实时阶段手动收起后，流式进度变化不会重开详情", async () => {
     const message = reactive(reply());
     applyStreamToMessage(message, { type: "reasoning_delta", sessionId: "s", text: "progress" });

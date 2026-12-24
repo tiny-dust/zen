@@ -5,6 +5,8 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
+import ThemeStylePicker from "@/components/settings/ThemeStylePicker.vue";
+import ThemePalettePicker from "@/components/settings/ThemePalettePicker.vue";
 import CustomThemeEditor from "@/components/settings/CustomThemeEditor.vue";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SliderRange } from "@/components/ui/slider";
@@ -12,29 +14,13 @@ import { Switch } from "@/components/ui/switch";
 import { Card, CardContent } from "@/components/ui/card";
 import { useSettingsStore } from "@/stores/settings";
 
-import { ACCENT_COLORS, THEME_PRESET_INFO, customThemeSwatch } from "@vela/shared";
-import type { AppLocale, CustomTheme, ThemeMode } from "@vela/shared";
+import { ACCENT_COLORS, normalizeThemeStyle, customThemeSwatch } from "@vela/shared";
+import type { AppLocale, CustomTheme } from "@vela/shared";
 
-/** 外观与语言：七套主题预设 + 跟随系统（色卡预览）、强调色、界面语言 */
+/** 外观与语言：材质、明暗与配色、强调色、界面语言 */
 const { t } = useI18n();
 const settingsStore = useSettingsStore();
 const { settings } = storeToRefs(settingsStore);
-
-interface ThemeOption {
-  value: ThemeMode;
-  labelKey: string;
-  /** 色卡：背景 / 表面 / 文字 / 强调；system 用明暗对半预览 */
-  swatch: readonly [string, string, string, string] | null;
-}
-
-const THEME_OPTIONS: ThemeOption[] = [
-  ...THEME_PRESET_INFO.map((info) => ({
-    value: info.id as ThemeMode,
-    labelKey: `settings.general.themePresets.${info.id}`,
-    swatch: info.swatch,
-  })),
-  { value: "system", labelKey: "settings.general.themeSystem", swatch: null },
-];
 
 /** 图片背景：选中的图只在内存里，设置文件只留文件名与参数 */
 const imageEnabled = computed(() => settings.value.themeImage.enabled && Boolean(settingsStore.themeImageUrl));
@@ -117,15 +103,6 @@ async function removeTheme(id: string): Promise<void> {
   await settingsStore.deleteCustomTheme(id);
 }
 
-/** 预览块内的小气泡：保持与 nomi 主题卡同样的构图，纯装饰 */
-function swatchStyle(swatch: readonly [string, string, string, string]) {
-  return {
-    backgroundColor: swatch[0],
-    "--preview-surface": swatch[1],
-    "--preview-text": swatch[2],
-    "--preview-accent": swatch[3],
-  } as Record<string, string>;
-}
 const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
   { value: "zh-CN", labelKey: "settings.general.localeZh" },
   { value: "en-US", labelKey: "settings.general.localeEn" },
@@ -138,47 +115,10 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
     <Card size="sm" class="settings-card">
       <CardContent class="flex flex-col gap-3 p-4">
         <div class="flex flex-col gap-2">
-          <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.general.theme") }}</span>
-          <div class="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2" role="radiogroup" :aria-label="t('settings.general.theme')" data-testid="theme-presets">
-            <button
-              v-for="item in THEME_OPTIONS"
-              :key="item.value"
-              type="button"
-              role="radio"
-              :aria-checked="settings.theme === item.value"
-              :aria-label="t(item.labelKey)"
-              :title="t(item.labelKey)"
-              class="flex flex-col gap-1.5 rounded-[var(--radius-md)] border p-1.5 text-left transition-colors"
-              :class="settings.theme === item.value
-                ? 'border-[var(--color-accent)] bg-[var(--color-menu-active)]'
-                : 'border-[var(--color-line)] hover:border-[var(--color-line-strong)]'"
-              :data-testid="`theme-preset-${item.value}`"
-              @click="settingsStore.setTheme(item.value)"
-            >
-              <span
-                v-if="item.swatch"
-                class="flex h-9 w-full items-end gap-1 overflow-hidden rounded-[var(--radius-xs)] px-1.5 pb-1"
-                :style="swatchStyle(item.swatch)"
-                aria-hidden="true"
-              >
-                <span class="h-3 w-4 rounded-t-[3px]" :style="{ backgroundColor: 'var(--preview-accent)' }" />
-                <span class="h-2 w-6 rounded-t-[3px]" :style="{ backgroundColor: 'var(--preview-text)', opacity: 0.5 }" />
-              </span>
-              <span
-                v-else
-                class="flex h-9 w-full overflow-hidden rounded-[var(--radius-xs)]"
-                aria-hidden="true"
-              >
-                <span class="h-full w-1/2 bg-[var(--theme-preview-light)]" />
-                <span class="h-full w-1/2 bg-[var(--theme-preview-dark)]" />
-              </span>
-              <span class="flex items-center gap-1 text-[12px] text-[var(--color-txt)]">
-                <Check v-if="settings.theme === item.value" class="size-3 text-[var(--color-accent)]" aria-hidden="true" />
-                {{ t(item.labelKey) }}
-              </span>
-            </button>
-          </div>
+          <span class="text-[13px] font-medium text-[var(--color-txt)]">{{ t("settings.general.themeStyle") }}</span>
+          <ThemeStylePicker :model-value="normalizeThemeStyle(settings.themeStyle)" @update:model-value="settingsStore.setThemeStyle" />
         </div>
+        <ThemePalettePicker :model-value="settings.theme" @update:model-value="settingsStore.setTheme" />
         <div class="flex flex-col gap-2" data-testid="custom-themes">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[12px] text-[var(--color-mut)]">{{ t("settings.general.customThemes") }}</span>
@@ -204,7 +144,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
               :class="settings.theme === `custom:${theme.id}` ? 'border-[var(--color-accent)] bg-[var(--color-menu-active)]' : 'border-[var(--color-line)]'"
               :data-testid="`custom-theme-${theme.id}`"
             >
-              <button
+              <Button variant="bare"
                 type="button"
                 role="radio"
                 :aria-checked="settings.theme === `custom:${theme.id}`"
@@ -218,7 +158,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
                   <span class="h-full w-1/4" :style="{ backgroundColor: customThemeSwatch(theme)[3] }" />
                 </span>
                 <span class="truncate text-[12px] text-[var(--color-txt-strong)]">{{ nameOf(theme) }}</span>
-              </button>
+              </Button>
               <div class="flex flex-wrap items-center gap-1">
                 <Button variant="ghost" size="sm" type="button" @click="openEditor(theme)">{{ t("settings.general.customEdit") }}</Button>
                 <Button variant="ghost" size="sm" type="button" :disabled="customBusy" @click="exportTheme(theme.id)">{{ t("settings.general.customExport") }}</Button>
@@ -329,7 +269,7 @@ const LOCALE_OPTIONS: Array<{ value: AppLocale; labelKey: string }> = [
                 :title="t(`settings.general.accent.${color}`)"
                 @click="settingsStore.setAccentColor(color)"
               >
-                <span class="flex size-7 items-center justify-center rounded-full text-[var(--color-bg)]" :style="{ backgroundColor: `var(--accent-preview-${color})` }">
+                <span class="flex size-7 items-center justify-center rounded-full text-[var(--color-bg)]" :style="{ backgroundColor: color === 'nomi' ? 'var(--style-accent)' : `var(--accent-preview-${color})` }">
                   <Check v-if="settings.accentColor === color" class="size-4" aria-hidden="true" />
                 </span>
               </Button>

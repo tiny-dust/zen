@@ -18,7 +18,7 @@ import type {
   SessionMode,
   SessionRecord,
 } from "@vela/shared";
-import { restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@vela/shared";
+import { unpackHistoryMessage, restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@vela/shared";
 import { annotationMessage, type BrowserAnnotation, expandBrowserElementTokens } from "@/lib/browser-element";
 import { formatTokens } from "@/lib/format-tokens";
 import { parseSessionDraft } from "@/lib/session-draft";
@@ -1866,10 +1866,17 @@ export const useChatStore = defineStore("chat", () => {
     let found: Awaited<ReturnType<typeof zen.session.open>> | null = null;
     const deadline = Date.now() + SWITCH_TIMEOUT_MS;
     try {
-      found = await withTimeout(
-        zen.session.snapshot ? zen.session.snapshot(record.id) : zen.session.open(record.id),
-        SWITCH_TIMEOUT_MS,
-      );
+      if (zen.session.history) {
+        const history = await withTimeout(zen.session.history(record.id), SWITCH_TIMEOUT_MS);
+        // 快速切换时，过时的数 MB 工具结果不必再解析。
+        if (!history || seq !== switchSeq) return;
+        found = { session: history.session, messages: history.messages.map(unpackHistoryMessage) };
+      } else {
+        found = await withTimeout(
+          zen.session.snapshot ? zen.session.snapshot(record.id) : zen.session.open(record.id),
+          SWITCH_TIMEOUT_MS,
+        );
+      }
       if (!found || seq !== switchSeq) return;
       trackGoalText(record.id, found.session.goal?.text ?? null);
       // 快照、工作树和目标读取共用同一个超时预算，避免任一 IPC 卡住后锁死发送。

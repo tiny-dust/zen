@@ -8,6 +8,7 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
+        toolbar: 'rounded-[var(--radius-sm)] text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)] aria-expanded:bg-[var(--color-menu-active)] aria-pressed:bg-[var(--color-menu-active)] aria-[current=page]:bg-[var(--color-menu-active)] aria-[current=page]:text-[var(--color-accent)]',
         default: 'bg-primary text-primary-foreground hover:bg-primary/90 aria-expanded:bg-primary/90',
         outline: 'border-border bg-[var(--color-np-btn-bg)] text-foreground hover:bg-[var(--color-menu-hover)] hover:text-foreground aria-expanded:bg-[var(--color-menu-hover)] aria-expanded:text-foreground',
         secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
@@ -29,6 +30,7 @@ export const buttonVariants = cva(
     compoundVariants: [
       {
         // 图标按钮：hover 只高亮图标，不出现底色（! 用于压过各 variant 的 hover 底色）
+        variant: ['default', 'outline', 'secondary', 'ghost', 'destructive', 'link'],
         size: ['icon', 'icon-xs', 'icon-sm', 'icon-lg'],
         class: 'hover:bg-transparent! dark:hover:bg-transparent! hover:text-foreground',
       },

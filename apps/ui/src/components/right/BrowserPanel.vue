@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Tag } from "@/components/ui/tag";
-import { IconBookmark as Bookmark, IconCamera as Camera, IconChevronLeft as ChevronLeft, IconChevronRight as ChevronRight, IconFocusCentered as Crosshair, IconExternalLink as ExternalLink, IconWorld as Globe, IconPlus as Plus, IconPictureInPictureOn as PictureInPicture2, IconRotateClockwise as RotateCw, IconSearch as Search, IconAdjustments as Settings2, IconX as X } from "@tabler/icons-vue";
+import { IconBookmark as Bookmark, IconCamera as Camera, IconChevronLeft as ChevronLeft, IconChevronRight as ChevronRight, IconFocusCentered as Crosshair, IconExternalLink as ExternalLink, IconWorld as Globe, IconPictureInPictureOn as PictureInPicture2, IconRotateClockwise as RotateCw, IconSearch as Search, IconAdjustments as Settings2, IconX as X } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -9,6 +9,7 @@ import SiteFavicon from "@/components/brand/SiteFavicon.vue";
 import BrowserAnnotations from "@/components/right/BrowserAnnotations.vue";
 import BrowserImportDialog from "@/components/right/BrowserImportDialog.vue";
 import { Button } from "@/components/ui/button";
+import { FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { siteHost, siteInitial } from "@/lib/site-url";
@@ -27,7 +28,6 @@ const settingsStore = useSettingsStore();
 const { t } = useI18n();
 const {
   status,
-  tabs,
   activeTabId,
   urlInput,
   history,
@@ -48,7 +48,11 @@ const {
   browserSettings,
 } = storeToRefs(browserStore);
 
-const tabList = ref<HTMLElement | null>(null);
+const navigationStatus = computed(() => {
+  if (opening.value) return t("app.browser.openingUrl", { url: opening.value });
+  return panelNote.value === navigationFailure.value?.message ? "" : panelNote.value;
+});
+
 let disposed = false;
 const viewHost = ref<HTMLElement | null>(null);
 const urlInputEl = ref<InstanceType<typeof Input> | null>(null);
@@ -335,44 +339,17 @@ const suggestLayerOpen = computed(() => suggestOpen.value && suggestions.value.l
 // 地址建议是 HTML 弹层，而原生 WebContentsView 层级更高，必须临时隐藏视图。
 useBrowserOverlayGuard(suggestLayerOpen);
 
-function tabLabel(tab: { title: string; url: string }) {
-  return tab.title || (tab.url !== "about:blank" && siteHost(tab.url)) || t("panels.newTab");
-}
-
-function activeTabButton() {
-  return tabList.value?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-}
-
 watch(activeTabId, () => {
   suggestOpen.value = false;
-  activeTabButton()?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-}, { flush: "post" });
+});
 
-async function newTab() {
-  if (await browserStore.openNewTab()) {
-    await nextTick();
-    urlInputEl.value?.focus();
-  }
-}
-
-async function onTabKey(event: KeyboardEvent, index: number) {
-  if (event.altKey || event.metaKey || event.ctrlKey) return;
-  const count = tabs.value.length;
-  const next = {
-    ArrowLeft: (index + count - 1) % count,
-    ArrowRight: (index + 1) % count,
-    Home: 0,
-    End: count - 1,
-    Delete: index,
-  }[event.key];
-  if (next === undefined) return;
-  event.preventDefault();
-  const tab = tabs.value[next];
-  if (!tab) return;
-  if (event.key === "Delete") await browserStore.closeTab(tab.id);
-  else await browserStore.selectTab(tab.id);
-  await nextTick();
-  activeTabButton()?.focus();
+async function restoreBrowser() {
+  // 关闭相邻的工具标签也可能回到一个非当前的网页。
+  const target = rightPanel.activeTab?.browserId;
+  if (target && target !== activeTabId.value) await browserStore.selectTab(target);
+  if (disposed) return;
+  await browserStore.reconcileView();
+  if (target && !disposed && showHome.value && !urlInput.value && !browserStore.opening) urlInputEl.value?.focus();
 }
 
 onMounted(() => {
@@ -380,7 +357,7 @@ onMounted(() => {
   browserStore.setBoundsPusher(pushBounds);
   window.addEventListener("resize", pushBounds);
   window.addEventListener("zen:browser-bounds-sync", onBoundsEvent);
-  void browserStore.reconcileView();
+  void restoreBrowser();
 });
 
 watch(viewHost, (host) => {
@@ -430,59 +407,6 @@ watch(
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-    <div class="flex min-w-0 shrink-0 items-center gap-1">
-      <div
-        ref="tabList"
-        role="tablist"
-        :aria-label="t('panels.browserTabs')"
-        class="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:thin]"
-      >
-        <div
-          v-for="(tab, index) in tabs"
-          :key="tab.id"
-          role="presentation"
-          class="group flex h-8 min-w-28 max-w-48 flex-1 items-center gap-0.5 rounded-[var(--radius-sm)] border pr-0.5"
-          :class="tab.id === activeTabId
-            ? 'border-[var(--color-line)] bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
-            : 'border-transparent text-[var(--color-dim)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]'"
-          @auxclick.middle.prevent="browserStore.closeTab(tab.id)"
-        >
-          <button
-            type="button"
-            role="tab"
-            class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-sm)] pl-2 text-[length:var(--font-size-sm)]"
-            :tabindex="tab.id === activeTabId ? 0 : -1"
-            :aria-selected="tab.id === activeTabId"
-            :title="tab.url && tab.url !== 'about:blank' ? [tabLabel(tab), tab.url].join('\n') : tabLabel(tab)"
-            @click="browserStore.selectTab(tab.id)"
-            @keydown="onTabKey($event, index)"
-          >
-            <SiteFavicon :url="tab.url" :size="14"><Globe class="size-3.5 shrink-0" aria-hidden="true" /></SiteFavicon>
-            <span class="truncate">{{ tabLabel(tab) }}</span>
-          </button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            class="shrink-0"
-            :aria-label="t('panels.closeBrowserTab', { title: tabLabel(tab) })"
-            :title="t('panels.closeTab')"
-            @click="browserStore.closeTab(tab.id)"
-          >
-            <X />
-          </Button>
-        </div>
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="shrink-0"
-        :title="t('panels.newTabTitle')"
-        :aria-label="t('panels.newTab')"
-        @click="newTab"
-      >
-        <Plus />
-      </Button>
-    </div>
     <!-- 浏览器地址栏壳：左 导航 · 中 地址 · 右 操作（relative 承载设置弹层） -->
     <div class="inspector-toolbar browser-controls relative">
       <div class="flex flex-none items-center gap-0.5">
@@ -662,7 +586,7 @@ watch(
         </div>
         <p v-if="settingsError" role="alert" class="mb-2 text-xs text-[var(--color-err)] [overflow-wrap:anywhere]">{{ settingsError }}</p>
         <p v-if="settingsPending" role="status" class="mb-2 text-xs">{{ t('panels.loading') }}</p>
-        <fieldset v-if="settingsReady" class="min-w-0" :disabled="settingsPending">
+        <FieldSet v-if="settingsReady" class="block min-w-0 gap-0" :disabled="settingsPending">
         <label class="mb-2 block">
           <span class="mb-0.5 block text-[11px] text-[var(--color-dim)]">
             {{ t("panels.uaLabel") }}
@@ -708,7 +632,7 @@ watch(
             </SelectContent>
           </Select>
         </label>
-        </fieldset>
+        </FieldSet>
         <div class="flex flex-wrap items-center justify-end gap-1">
           <Button variant="ghost" size="xs" class="font-normal text-[11px] md:text-[11px] text-[var(--color-dim)]" :disabled="settingsPending" @click="closeSettings">
             {{ t("panels.cancel") }}
@@ -722,14 +646,15 @@ watch(
     </div>
 
     <div class="flex flex-none items-center gap-2 text-[11px] text-[var(--color-dim)]">
-      <span class="truncate font-[family-name:var(--font-mono)]">{{ kernelLabel }}</span>
+      <span
+        class="truncate font-[family-name:var(--font-mono)]"
+        :class="{ 'max-w-[42%]': navigationStatus || annotating }"
+        :title="kernelLabel"
+      >{{ kernelLabel }}</span>
       <span v-if="annotating && !browserStore.annotationFrame" class="flex-none text-[var(--color-accent)]">
         {{ t("panels.annotating") }}
       </span>
-      <span class="min-w-0 flex-1 truncate" role="status">
-        <template v-if="opening">{{ t('app.browser.openingUrl', { url: opening }) }}</template>
-        <template v-else-if="panelNote !== navigationFailure?.message">{{ panelNote }}</template>
-      </span>
+      <span class="min-w-0 flex-1 truncate" role="status" :title="navigationStatus">{{ navigationStatus }}</span>
     </div>
 
 

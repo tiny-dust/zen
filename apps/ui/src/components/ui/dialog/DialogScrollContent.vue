@@ -42,7 +42,7 @@ useOverlayGeometry(contentEl)
         data-slot="dialog-content"
         :class="
           cn(
-            'relative z-50 my-8 grid w-full max-w-[calc(100%-2rem)] gap-4 rounded-lg border border-border bg-background p-6 shadow-lg duration-200 sm:max-w-lg',
+            'relative z-50 my-8 grid w-full max-w-[calc(100%-2rem)] gap-4 rounded-[var(--radius-lg)] border border-[var(--color-line)] bg-background p-6 shadow-[var(--shadow-pop)] duration-200 sm:max-w-lg',
             props.class,
           )
         "

@@ -16,12 +16,13 @@ describe("EffortSlider", () => {
     await trigger.trigger("click");
 
     const dialog = wrapper.get('[role="dialog"]');
-    const slider = dialog.get<HTMLInputElement>('input[type="range"]');
+    const slider = dialog.get('[role="slider"]');
     expect(dialog.findAll("span").slice(-3).map((item) => item.text())).toEqual(["低", "高", "极高"]);
-    expect(slider.attributes("max")).toBe("2");
-    expect(slider.element.value).toBe("1");
+    expect(slider.attributes("aria-valuemax")).toBe("2");
+    expect(slider.attributes("aria-valuetext")).toBe("高");
+    expect(slider.attributes("aria-valuenow")).toBe("1");
 
-    await slider.setValue("2");
+    await slider.trigger("keydown", { key: "End" });
     expect(wrapper.emitted("update:modelValue")).toEqual([["xhigh"]]);
   });
 
@@ -30,7 +31,7 @@ describe("EffortSlider", () => {
     const trigger = wrapper.get<HTMLButtonElement>("button");
     trigger.element.focus();
     await trigger.trigger("click");
-    const slider = wrapper.get("input[type=range]");
+    const slider = wrapper.get('[role="slider"]');
     expect(document.activeElement).toBe(slider.element);
     await slider.trigger("keydown", { key: "Escape" });
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
@@ -42,7 +43,7 @@ describe("EffortSlider", () => {
     const trigger = wrapper.get('button[aria-label="思考强度"]');
     expect(trigger.text()).toBe("低");
     await trigger.trigger("click");
-    expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe("0");
+    expect(wrapper.get('[role="slider"]').attributes("aria-valuenow")).toBe("0");
     expect(wrapper.emitted("update:modelValue")).toBeUndefined();
   });
 

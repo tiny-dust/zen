@@ -1,12 +1,5 @@
-<script setup lang="ts">
-import type { HTMLAttributes } from 'vue'
-import { cn } from '@/lib/utils'
-
-const props = defineProps<{ class?: HTMLAttributes['class'] }>()
+<script lang="ts">
+/** @deprecated New forms use SelectItem from ui/select. */
+import SelectItem from '../select/SelectItem.vue'
+export default SelectItem
 </script>
-
-<template>
-  <option data-slot="native-select-option" :class="cn('bg-[Canvas] text-[CanvasText]', props.class)">
-    <slot />
-  </option>
-</template>

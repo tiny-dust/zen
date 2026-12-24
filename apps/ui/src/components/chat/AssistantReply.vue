@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useChatStore } from "@/stores/chat";
 import type { ChatMessage } from "@vela/shared";
 import DelegationGroup from "./DelegationGroup.vue";
+import ReplyArtifacts from "./ReplyArtifacts.vue";
 import ReplyStage from "./ReplyStage.vue";
 import { useAskNavigation } from "./ask-navigation";
 import { delegateResults } from "./delegation-state";
@@ -103,16 +104,19 @@ function toggle(value: boolean) {
 
 <template>
   <div v-if="!streaming && sections.activity.length" class="reply-activity">
-    <button type="button" class="activity-toggle" :aria-expanded="open" @click="toggle(!open)">
+    <Button variant="bare" type="button" class="activity-toggle" :aria-expanded="open" @click="toggle(!open)">
       <span class="activity-title" :title="heading">{{ heading }}</span>
       <template v-if="!timing">
         <span v-if="tools.length && !summary.completed.length" class="activity-meta">{{ t('chat.bubble.toolCount', tools.length) }}</span>
         <span v-for="item in attention" :key="item.state" class="activity-state" :data-state="item.state">{{ item.label }}</span>
       </template>
       <ChevronRight class="activity-arrow size-3.5 shrink-0" aria-hidden="true" />
-    </button>
+    </Button>
   </div>
   <span v-else-if="timing" class="reply-activity">{{ timing }}</span>
+
+  <!-- 摘录可复访的实际结果，收起执行过程时也可直接打开。 -->
+  <ReplyArtifacts v-if="sections.calls.length" :calls="sections.calls" />
 
   <template v-for="item in visible" :key="item.key">
     <ReplyStage v-if="item.type === 'stage'" :stage="item" :open="expanded.has(item.key)" @toggle="toggleStage(item.key, $event)" />

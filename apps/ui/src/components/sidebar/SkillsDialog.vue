@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceNotice from "@/components/base/ResourceNotice.vue";
 import { IconSparkles, IconExternalLink as ExternalLink, IconFolderOpen as FolderOpen, IconLoader2 as Loader2, IconPackageImport as PackagePlus, IconRefresh as RefreshCw, IconSearch as Search, IconShieldCheck as ShieldCheck, IconTrash as Trash2, IconUpload as Upload } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
@@ -407,7 +408,7 @@ const tabCls = (id: Tab) =>
       </div>
     </header>
 
-    <div class="resource-switch flex flex-none flex-wrap items-center gap-1">
+    <div class="resource-switch flex flex-none flex-wrap items-center gap-1" role="group" :aria-label="t('sidebar.skillsDialog.title')">
       <Button
         variant="ghost"
         :aria-pressed="tab === 'installed'"
@@ -439,6 +440,8 @@ const tabCls = (id: Tab) =>
               />
               <Input
                 v-model="installedQuery"
+                type="search"
+                @keydown.esc.stop="installedQuery = ''"
                 class="h-8 pl-7 text-[13px]"
                 :placeholder="t('sidebar.skillsDialog.searchInstalledPlaceholder')"
                 :aria-label="t('sidebar.skillsDialog.searchInstalledLabel')"
@@ -540,13 +543,8 @@ const tabCls = (id: Tab) =>
               </div>
             </div>
           </div>
-          <p
-            v-else-if="installedQuery.trim()"
-            class="m-0 text-[12px] text-[var(--color-dim)]"
-          >
-            {{ t("sidebar.skillsDialog.noMatch", { query: installedQuery.trim() }) }}
-          </p>
-          <p v-else class="m-0 text-[12px] text-[var(--color-dim)]">{{ t("sidebar.skillsDialog.noSkills") }}</p>
+          <ResourceNotice v-else :icon="IconSparkles"
+            :title="installedQuery.trim() ? t('sidebar.skillsDialog.noMatch', { query: installedQuery.trim() }) : t('sidebar.skillsDialog.noSkills')" />
         </div>
       </template>
 

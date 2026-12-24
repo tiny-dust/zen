@@ -7,7 +7,7 @@ import type { LocaleModule } from "../index";
 export default {
   "zh-CN": {
     title: "任务",
-    subtitle: "把一件事交给 Agent，说清目标、何时做、能动哪些文件，剩下的它自己推进",
+    subtitle: "指定目标、执行时间和允许 Agent 修改的文件。",
     create: "新建任务",
     searchPlaceholder: "搜索标题与目标",
     emptyAll: "还没有任务。新建一个，或把对话里要做的事落成任务。",
@@ -284,7 +284,7 @@ export default {
   },
   "en-US": {
     title: "Tasks",
-    subtitle: "Hand a job to the Agent: state the goal, when to run, which files it may touch — it carries on from there",
+    subtitle: "Set the goal, schedule and files the agent may change.",
     create: "New Task",
     searchPlaceholder: "Search title and goal",
     emptyAll: "No tasks yet. Create one, or turn something from a conversation into a task.",

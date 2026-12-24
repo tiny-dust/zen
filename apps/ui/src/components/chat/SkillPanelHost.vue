@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { IconChevronDown as ChevronDown, IconChevronUp as ChevronUp, IconSparkles as Sparkles, IconX as X } from "@tabler/icons-vue";
 import { computed, onMounted, onUnmounted, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -106,14 +107,14 @@ function pushMetrics(name: string): void {
   );
 }
 
+// 没有 HTML 看板时无需订阅所有消息和工具参数。内置指标由 statLine 按需读取。
 watch(
-  metrics,
+  () => panels.value.some(panel => panel.info.html) ? metrics.value : null,
   () => {
     for (const name of frames.keys()) {
       pushMetrics(name);
     }
   },
-  { deep: true },
 );
 
 function onMessage(event: MessageEvent): void {
@@ -205,7 +206,7 @@ function statLine(info: SkillPanelInfo): string {
           <span v-if="!collapsed[panel.name]" class="min-w-0 flex-1 truncate">
             {{ statLine(panel.info) }}
           </span>
-          <button
+          <Button variant="bare"
             type="button"
             class="flex shrink-0 cursor-pointer items-center rounded-md p-0.5 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)]"
             :title="collapsed[panel.name] ? t('chat.band.expand') : t('chat.band.collapse')"
@@ -214,8 +215,8 @@ function statLine(info: SkillPanelInfo): string {
           >
             <ChevronDown v-if="collapsed[panel.name]" class="size-3" aria-hidden="true" />
             <ChevronUp v-else class="size-3" aria-hidden="true" />
-          </button>
-          <button
+          </Button>
+          <Button variant="bare"
             type="button"
             class="flex shrink-0 cursor-pointer items-center rounded-md p-0.5 text-[var(--color-dim)] hover:text-[var(--color-txt-strong)]"
             :title="t('chat.band.hide')"
@@ -223,7 +224,7 @@ function statLine(info: SkillPanelInfo): string {
             @click="panelsStore.setHidden(panel.name, true)"
           >
             <X class="size-3" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
       </template>
     </div>

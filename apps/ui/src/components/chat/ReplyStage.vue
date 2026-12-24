@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { ChevronRight, Sparkles } from "@lucide/vue";
 import { IconBrain as Brain } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
@@ -56,7 +57,7 @@ const thoughts = computed(() =>
     <CollapsibleContent v-if="stage" class="stage-details">
       <!-- 1. 思考内容：层层点击展开，默认先收拢隐藏长篇推理 -->
       <div v-if="thoughts.length" class="sub-collapsible-group">
-        <button
+        <Button variant="bare"
           type="button"
           class="sub-stage-toggle"
           :class="{ active: thoughtsExpanded }"
@@ -70,7 +71,7 @@ const thoughts = computed(() =>
             :class="{ 'rotate-90': thoughtsExpanded }"
             aria-hidden="true"
           />
-        </button>
+        </Button>
         <!-- 流式输出时自动呈现，完成后走用户受控折叠 -->
         <div v-show="thoughtsExpanded" class="thoughts-content pl-4 pt-1">
           <div v-for="(thought, idx) in thoughts" :key="'thought-' + idx" class="reasoning-dim">
@@ -119,10 +120,10 @@ button.stage-toggle:hover, .stage-toggle:focus-visible { color: var(--color-txt-
 .stage-details {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 4px 0 2px 6px;
-  padding-left: 14px;
-  border-left: 1px solid var(--color-line);
+  gap: 4px;
+  margin: 2px 0 2px 7px;
+  padding-left: 13px;
+  border-left: 1px solid var(--color-line-soft);
 }
 
 .sub-collapsible-group {
@@ -135,15 +136,15 @@ button.stage-toggle:hover, .stage-toggle:focus-visible { color: var(--color-txt-
   align-items: center;
   gap: 6px;
   height: var(--control-h-xs);
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: var(--radius-sm);
   font-size: var(--font-size-xs);
   color: var(--color-dim);
-  background: var(--color-side);
-  border: 1px solid var(--color-line-soft);
+  background: transparent;
+  border: 0;
   cursor: pointer;
   width: fit-content;
-  transition: color 0.12s ease, background 0.12s ease;
+  transition: color var(--motion-fast), background var(--motion-fast);
 }
 .sub-stage-toggle:hover {
   color: var(--color-txt-strong);
@@ -155,12 +156,17 @@ button.stage-toggle:hover, .stage-toggle:focus-visible { color: var(--color-txt-
 
 .sub-stage-title {
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .thoughts-content {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   border-left: 1px dashed var(--color-line-soft);
-  margin-left: 8px;
-  margin-top: 4px;
+  margin-left: 7px;
+  padding-left: 10px;
+  margin-top: 2px;
 }
 
 .reasoning-dim {

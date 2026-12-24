@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceNotice from "@/components/base/ResourceNotice.vue";
 import { IconPlug, IconChevronDown as ChevronDown, IconChevronRight as ChevronRight, IconDownload as Download, IconLoader2 as Loader2, IconLogin as LogIn, IconPencil as Pencil, IconPlus as Plus, IconRefresh as RefreshCw, IconZoomScan as ScanSearch, IconTrash as Trash2 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, ref } from "vue";
@@ -477,7 +478,7 @@ async function authorizeServer(id: string) {
       </div>
 
       <div class="min-w-0">
-        <div class="mb-2 text-[12px] font-medium text-[var(--color-mut)]">
+        <div v-if="mcpStatuses.length" class="mb-2 text-[12px] font-medium text-[var(--color-mut)]">
           {{ t("sidebar.mcp.configuredCount", { n: mcpStatuses.length }) }}
         </div>
         <div v-if="mcpStatuses.length" class="resource-list">
@@ -558,7 +559,7 @@ async function authorizeServer(id: string) {
                   {{ t("sidebar.mcp.noTools") }}
                 </p>
                 <div v-for="tool in item.tools" :key="tool.name" class="flex min-w-0 flex-col rounded-[var(--radius-sm)] bg-[var(--color-sunken)]">
-                  <button
+                  <Button variant="bare"
                     type="button"
                     class="flex min-h-8 min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-[var(--color-menu-hover)]"
                     :aria-expanded="expandedToolIds.has(`${item.config.id}:${tool.name}`)"
@@ -572,7 +573,7 @@ async function authorizeServer(id: string) {
                     <span :title="tool.name" class="truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-txt)]">
                       {{ tool.name }}
                     </span>
-                  </button>
+                  </Button>
                   <div
                     v-if="expandedToolIds.has(`${item.config.id}:${tool.name}`)"
                     class="flex flex-col gap-0.5 pb-0.5 pl-5 pr-1"
@@ -593,7 +594,7 @@ async function authorizeServer(id: string) {
             </div>
           </div>
         </div>
-        <p v-else-if="!refreshing && !refreshFailed" class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("sidebar.mcp.noServers") }}</p>
+        <ResourceNotice v-else-if="!refreshing && !refreshFailed" :icon="IconPlug" :title="t('sidebar.mcp.noServers')" />
         <p v-if="removeError" role="alert" class="m-0 mt-2 text-[11px] text-[var(--color-danger-fg)]">{{ removeError }}</p>
       </div>
     </div>

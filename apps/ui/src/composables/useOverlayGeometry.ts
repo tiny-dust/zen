@@ -29,6 +29,8 @@ function resolveElement(source: OverlayElementSource): HTMLElement | null {
  * 与手动 useBrowserOverlayGuard 共用 beginOverlay/endOverlay 计数制，可叠加。
  */
 export function useOverlayGeometry(source: OverlayElementSource): void {
+  // Mobile shares these shadcn components without the Electron browser store.
+  if (import.meta.env.MODE === "mobile") return;
   const browser = useBrowserStore();
   let active = false;
   let element: HTMLElement | null = null;

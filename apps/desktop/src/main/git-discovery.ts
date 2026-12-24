@@ -48,12 +48,13 @@ async function repositoryRootAt(directory: string): Promise<string | null> {
  * 发现工作区下的独立仓库与 Git worktree（.git 可以是文件）。
  * 扫描不跟随符号链接，避免越过所选目录或遇到循环；目录数和结果数设上限。
  */
-export async function discoverGitRepositories(root: string): Promise<GitRepository[]> {
+export async function discoverGitRepositories(root: string, signal?: AbortSignal): Promise<GitRepository[]> {
   const scanRoot = await realpath(resolve(root));
   if (!(await stat(scanRoot)).isDirectory()) {
     throw new Error("Git 扫描路径不是目录");
   }
 
+  signal?.throwIfAborted();
   const repositories = new Map<string, GitRepository>();
   // 工作区可指向仓库的子目录；保留原有“显示所属父仓库”的行为。
   try {
@@ -67,6 +68,7 @@ export async function discoverGitRepositories(root: string): Promise<GitReposito
   const pending = [scanRoot];
   let visited = 0;
   for (let index = 0; index < pending.length; index += 1) {
+    signal?.throwIfAborted();
     if (visited >= MAX_DIRECTORIES || repositories.size >= MAX_REPOSITORIES) break;
     const directory = pending[index]!;
     visited += 1;
@@ -82,7 +84,9 @@ export async function discoverGitRepositories(root: string): Promise<GitReposito
     const marker = entries.find(
       (entry) => entry.name === ".git" && (entry.isDirectory() || entry.isFile()),
     );
-    if (marker) {
+    // 已对扫描根运行过 rev-parse，不需要因 .git 标记再启动一次 Git。
+    if (marker && directory !== scanRoot) {
+      signal?.throwIfAborted();
       const repoPath = await repositoryRootAt(directory);
       if (repoPath) repositories.set(repoPath, describeRepository(scanRoot, repoPath));
     }

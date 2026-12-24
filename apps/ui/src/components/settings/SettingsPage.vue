@@ -198,9 +198,9 @@ onUnmounted(() => {
         data-layout-panel="settings-nav"
         @keydown="onSearchKey"
         :aria-label="t('settings.nav.title')"
-        class="flex min-h-0 flex-col gap-2.5 overflow-hidden border-r border-[var(--color-line)] bg-[var(--color-settings-nav)] p-3.5"
+        class="flex min-h-0 flex-col gap-2.5 overflow-hidden border-r border-[var(--color-line)] bg-[var(--color-settings-nav)] px-2 py-3"
       >
-        <h2 class="m-0 px-2.5 pb-0.5 text-[length:var(--font-size-md)] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.nav.title") }}</h2>
+        <h2 class="m-0 px-1.5 pb-1 text-[length:var(--font-size-md)] font-semibold text-[var(--color-txt-strong)]">{{ t("settings.nav.title") }}</h2>
         <div class="relative">
           <Search class="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--color-mut)]" aria-hidden="true" />
           <Input
@@ -253,7 +253,7 @@ onUnmounted(() => {
           <!-- 平时：分组导航 -->
           <div v-else class="flex flex-col gap-3.5 py-0.5 pb-3">
             <div v-for="group in navGroups" :key="group.title">
-              <div class="px-2.5 pb-1.5 text-[12px] font-medium text-[var(--color-mut)]">
+              <div class="px-2.5 pb-1.5 text-[12px] font-semibold text-[var(--color-mut)]">
                 {{ group.title }}
               </div>
               <Button
@@ -264,7 +264,7 @@ onUnmounted(() => {
                 class="flex min-h-8 w-full flex-row items-center justify-start gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] font-normal text-[var(--color-mut)] hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt)]"
                 :class="
                   activeTab === item.id
-                    ? 'bg-[var(--color-side-active)] font-medium text-[var(--color-txt-strong)]'
+                    ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]'
                     : ''
                 "
                 @click="selectTab(item.id)"
@@ -281,7 +281,7 @@ onUnmounted(() => {
         data-layout-panel="settings-content"
         class="@container/settings-body flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-settings-content)]"
       >
-        <header class="mx-auto flex w-full max-w-[960px] flex-none items-start justify-between gap-3 px-4 py-4 @[540px]/settings-body:px-6 @[540px]/settings-body:py-5">
+        <header class="mx-auto flex w-full max-w-[1048px] flex-none items-start justify-between gap-3 px-4 py-4 @[540px]/settings-body:px-6 @[540px]/settings-body:py-5">
           <div class="min-w-0">
             <h2 ref="heading" tabindex="-1"
               class="m-0 text-[length:var(--font-size-2xl)] leading-[1.4] font-semibold text-[var(--color-txt-strong)]">
@@ -321,7 +321,7 @@ onUnmounted(() => {
         <Separator />
 
         <div ref="paneScroll" :key="activeTab" class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-          <div class="@container/settings mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pb-10 pt-4 [overflow-wrap:anywhere] @[540px]/settings-body:px-6 @[540px]/settings-body:pt-5">
+          <div class="@container/settings mx-auto flex w-full max-w-[1048px] flex-col gap-4 px-4 pb-10 pt-4 [overflow-wrap:anywhere] @[540px]/settings-body:px-6 @[540px]/settings-body:pt-5">
             <SettingsGeneral v-if="activeTab === 'general'" />
             <SettingsAppearance v-else-if="activeTab === 'appearance'" />
             <SettingsShortcuts v-else-if="activeTab === 'shortcuts'" />

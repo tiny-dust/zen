@@ -328,6 +328,8 @@ export const useGitStore = defineStore("git", () => {
     // 只读分支摘要，避免对每个仓库运行昂贵的文件状态扫描。
     const workers = Array.from({ length: Math.min(4, found.length) }, async (_, index) => {
       for (let i = index; i < found.length; i += 4) {
+        // 切到其它会话后不要继续给旧列表派发分支查询。
+        if (scopeKey.value !== key || summaryGeneration !== generation) return;
         const repo = found[i];
         if (!repo) continue;
         try {

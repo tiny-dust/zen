@@ -98,6 +98,26 @@ describe("设置分组和搜索", () => {
     wrapper.unmount();
   });
 
+  it("外观页切换四种材质与明暗模式，两个选择互不覆盖", async () => {
+    vi.stubGlobal("vela", undefined);
+    const wrapper = mount(AppearanceSection);
+    try {
+      for (const style of ["glass", "nomi", "neumorphic", "codex"]) {
+        await wrapper.get(`[data-testid="theme-style-${style}"]`).trigger("click");
+        for (const mode of ["dark", "light", "system"]) {
+          await wrapper.get(`[data-testid="theme-preset-${mode}"]`).trigger("click");
+          await flushPromises();
+          expect(useSettingsStore().settings).toMatchObject({ themeStyle: style, theme: mode });
+          expect(document.documentElement.dataset.themeStyle).toBe(style);
+          if (mode !== "system") expect(document.documentElement.dataset.theme).toBe(mode);
+        }
+      }
+      expect(searchSettings("液态玻璃", key => i18n.global.t(key))[0]?.sectionId).toBe("set-general-appearance");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("外观页渲染实际的语言选择器并应用选中的语言", async () => {
     const change = vi.spyOn(useSettingsStore(), "setLocale").mockResolvedValue(undefined);
     const wrapper = mount(AppearanceSection);

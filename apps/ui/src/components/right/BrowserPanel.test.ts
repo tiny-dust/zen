@@ -71,6 +71,20 @@ async function mountWithStatus(status: BrowserStatus) {
 }
 
 describe("BrowserPanel 页面可见性提示", () => {
+  it("窄栏给导航结果留出宽度，同时可查看完整内核版本", async () => {
+    const { wrapper, store } = await mountWithStatus(diagStatus({ electronVersion: "44.3.0", chromeVersion: "152.0.0.0" }));
+    store.panelNote = "已打开本地页面";
+    await flushPromises();
+    const status = wrapper.get('[role="status"][title="已打开本地页面"]');
+    expect(status.text()).toBe("已打开本地页面");
+    const kernel = wrapper.get('[title^="Electron 44"]');
+    expect(kernel.classes()).toContain("max-w-[42%]");
+    store.panelNote = "";
+    await flushPromises();
+    expect(kernel.classes()).not.toContain("max-w-[42%]");
+    wrapper.unmount();
+  });
+
   it.each(["detached", "hidden", "no-window", "crashed", "pip-moved"] as const)(
     "hiddenReason=%s 时按原因显示提示条",
     async (reason) => {

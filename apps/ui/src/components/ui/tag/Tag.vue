@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { X } from "@lucide/vue";
 import { Primitive, type PrimitiveProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
@@ -51,14 +52,14 @@ const emit = defineEmits<{
         <span v-if="$slots.meta" class="zen-tag__meta"><slot name="meta" /></span>
       </Primitive>
       <slot name="trailing" />
-      <button
+      <Button variant="bare"
         v-if="removable"
         type="button"
         class="zen-tag__remove"
         :aria-label="removeLabel"
         :disabled="disabled"
         @click.stop="emit('remove', $event)"
-      ><X aria-hidden="true" /></button>
+      ><X aria-hidden="true" /></Button>
     </template>
   </Primitive>
 </template>

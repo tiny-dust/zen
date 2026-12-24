@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { RepoWorktree } from "@vela/shared";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useGitStore } from "@/stores/git";
@@ -12,8 +13,16 @@ const git = useGitStore();
 const { t } = useI18n();
 const gp = (key: string) => t(`git-panel.gitPanel.${key}`);
 const visible = computed(() => git.worktrees.filter((tree) => !git.isClosed(tree.path)));
-const closed = computed(() => git.worktrees.filter(tree => git.isClosed(tree.path)));
+const active = computed(() => git.worktrees.find(tree => tree.path === git.cwd()));
+const filter = ref("");
+const matching = computed(() => {
+  const search = filter.value.trim().toLowerCase().replaceAll("\\", "/");
+  return search ? git.worktrees.filter(tree =>
+    branch(tree).toLowerCase().includes(search) || tree.path.toLowerCase().replaceAll("\\", "/").includes(search),
+  ) : git.worktrees;
+});
 const reopening = ref(false);
+watch(reopening, () => { filter.value = ""; });
 const adding = ref(false);
 const name = ref("");
 const pending = ref(false);
@@ -68,35 +77,46 @@ async function mutate(remove: boolean) {
 
 <template>
   <div class="worktree-strip" :aria-label="t('worktree.listTitle')">
-    <div class="wt-label">
-      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M8 2v12M8 6l4-2.5M8 9.5l-4-2.5"/>
-      </svg>
-      <span>{{ t('worktree.listTitle') }}</span>
-      <span class="count-pill tabular">{{ git.treesLoading ? '…' : git.worktrees.length }}</span>
-    </div>
-
-    <Popover v-if="closed.length" v-model:open="reopening">
+    <Popover v-model:open="reopening">
       <PopoverTrigger as-child>
-        <button class="wt-op-btn" type="button" :title="gp('treeMenu')" :aria-label="gp('treeMenu')">
-          <IconChevronDown class="size-4" />
-        </button>
+        <Button variant="toolbar" size="sm" class="tree-picker" type="button"
+          :title="git.cwd() || gp('treeMenu')" :aria-label="gp('treeMenu')" :disabled="!git.worktrees.length">
+          <span>{{ t('worktree.listTitle') }}</span>
+          <span class="count-pill tabular">{{ git.treesLoading ? '…' : git.worktrees.length }}</span>
+          <span v-if="active" class="tree-current mono truncate">{{ branch(active) }}</span>
+          <IconChevronDown class="size-3.5" />
+        </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" class="max-h-64 w-64 overflow-y-auto p-1">
-        <div v-for="tree in closed" :key="tree.path" class="flex items-center gap-1">
-          <button type="button"
-            class="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-[var(--radius-sm)] p-2 hover:bg-[var(--color-menu-hover)] disabled:opacity-50"
-            :disabled="busy || !tree.operable" :title="tree.path"
-            @click="git.selectTree(tree.path); reopening = false">
-            <span class="max-w-full truncate">{{ branch(tree) }}</span>
-            <span class="max-w-full truncate text-xs text-[var(--color-mut)]">{{ shortPath(tree.path) }}</span>
-          </button>
-          <button type="button" class="wt-op-btn danger"
-            :title="git.treeRemovalBlock(tree) || removeLabel(tree)"
-            :aria-label="removeLabel(tree)" :disabled="busy || !git.canRemoveTree(tree)"
-            @click="requestRemove(tree)">
-            <IconTrash class="size-3" />
-          </button>
+      <PopoverContent align="start" class="w-72 max-w-[90vw] p-1">
+        <Input v-model="filter" :placeholder="gp('treeSearch')" :aria-label="gp('treeSearch')" class="h-7 text-xs" />
+        <div class="mt-1 max-h-60 overflow-y-auto">
+          <p v-if="!matching.length" role="status" class="p-2 text-xs text-muted-foreground">{{ gp('treeEmpty') }}</p>
+          <div v-for="tree in matching" :key="tree.path" class="flex items-center gap-1">
+            <Button variant="bare" type="button"
+              class="tree-choice flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-[var(--radius-sm)] p-2 hover:bg-[var(--color-menu-hover)] disabled:opacity-50"
+              :disabled="busy || !tree.operable" :title="tree.path" :aria-pressed="tree.path === git.cwd()"
+              @click="git.selectTree(tree.path); reopening = false">
+              <span class="wt-branch-line">
+                <span class="truncate">{{ branch(tree) }}</span>
+                <span v-if="tree.path === git.cwd()" class="wt-status-tag">{{ gp('currentBranch') }}</span>
+                <span v-else-if="git.isClosed(tree.path)" class="count-pill">{{ gp('treeClosed') }}</span>
+                <span v-else-if="git.summaries[tree.path]?.dirty" class="badge-dirty tabular">+{{ git.summaries[tree.path]?.dirty }}</span>
+              </span>
+              <span class="max-w-full truncate text-xs text-[var(--color-mut)]">{{ shortPath(tree.path) }}</span>
+            </Button>
+            <template v-if="tree.kind === 'linked'">
+              <Button v-if="!git.isClosed(tree.path)" type="button" variant="toolbar" size="icon-xs"
+                :title="gp('closeTree')" :aria-label="gp('closeTree')" :disabled="busy" @click="git.closeTree(tree.path)">
+                <IconX class="size-3.5" />
+              </Button>
+              <Button type="button" variant="toolbar" size="icon-xs" class="wt-op-btn danger"
+                :title="git.treeRemovalBlock(tree) || removeLabel(tree)"
+                :aria-label="removeLabel(tree)" :disabled="busy || !git.canRemoveTree(tree)"
+                @click="requestRemove(tree)">
+                <IconTrash class="size-3.5" />
+              </Button>
+            </template>
+          </div>
         </div>
       </PopoverContent>
     </Popover>
@@ -109,7 +129,7 @@ async function mutate(remove: boolean) {
         :class="{ active: tree.path === git.cwd() }"
         :title="tree.path"
       >
-        <button
+        <Button variant="bare"
           type="button"
           class="wt-info"
           :aria-pressed="tree.path === git.cwd()"
@@ -122,10 +142,10 @@ async function mutate(remove: boolean) {
             <span v-else-if="git.summaries[tree.path]?.dirty" class="badge-dirty tabular">+{{ git.summaries[tree.path]?.dirty }}</span>
           </div>
           <span class="wt-path-line mono">{{ shortPath(tree.path) }}</span>
-        </button>
+        </Button>
 
         <div v-if="tree.kind === 'linked'" class="wt-ops">
-          <button
+          <Button variant="bare"
             type="button"
             class="wt-op-btn"
             :title="gp('closeTree')"
@@ -134,8 +154,8 @@ async function mutate(remove: boolean) {
             @click.stop="git.closeTree(tree.path)"
           >
             <IconX class="size-3" />
-          </button>
-          <button
+          </Button>
+          <Button variant="bare"
             type="button"
             class="wt-op-btn danger"
             :title="git.treeRemovalBlock(tree) || removeLabel(tree)"
@@ -144,14 +164,14 @@ async function mutate(remove: boolean) {
             @click.stop="requestRemove(tree)"
           >
             <IconTrash class="size-3" />
-          </button>
+          </Button>
         </div>
       </div>
     </div>
 
     <Popover v-model:open="adding">
       <PopoverTrigger as-child>
-        <button
+        <Button variant="bare"
           type="button"
           class="wt-add-btn"
           :disabled="busy || !git.cwd()"
@@ -161,21 +181,21 @@ async function mutate(remove: boolean) {
         >
           <IconPlus class="size-3" />
           <span>{{ t('worktree.create') }}</span>
-        </button>
+        </Button>
       </PopoverTrigger>
       <PopoverContent align="end" class="w-64 p-3 break-all">
         <form class="flex flex-col gap-2" @submit.prevent="mutate(false)">
           <p class="m-0 text-xs text-muted-foreground">{{ t('git-panel.gitPanel.treeHint', { path: git.cwd() }) }}</p>
           <Input v-model="name" :disabled="pending" :placeholder="gp('treeName')" :aria-label="gp('treeName')" class="h-7 text-xs bg-[var(--color-input-bg)]" />
           <p v-if="error" role="alert" class="m-0 text-xs text-destructive">{{ error }}</p>
-          <button type="submit" class="action-btn primary justify-center" :disabled="busy || !name.trim()">{{ t('worktree.create') }}</button>
+          <Button variant="bare" type="submit" class="action-btn primary justify-center" :disabled="busy || !name.trim()">{{ t('worktree.create') }}</Button>
         </form>
       </PopoverContent>
     </Popover>
 
     <p v-if="git.treesError || (!adding && error)" role="alert" class="m-0 basis-full break-all text-xs text-[var(--color-err)]">
       {{ git.treesError || error }}
-      <button v-if="git.treesError" type="button" class="underline" :disabled="busy" @click="git.refreshTrees()">{{ t('panels.retry') }}</button>
+      <Button variant="bare" v-if="git.treesError" type="button" class="underline" :disabled="busy" @click="git.refreshTrees()">{{ t('panels.retry') }}</Button>
     </p>
     <ConfirmDialog
       :open="!!target"
@@ -202,15 +222,9 @@ async function mutate(remove: boolean) {
   font-family: var(--font-sans);
 }
 
-.wt-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-mut);
-  flex-shrink: 0;
-}
+.tree-picker { min-width: 0; padding-inline: 4px; }
+.tree-current { display: none; }
+.tree-choice[aria-pressed="true"] { background: var(--color-menu-active); }
 
 .count-pill {
   font-size: 11px;
@@ -366,9 +380,11 @@ async function mutate(remove: boolean) {
   font-weight: 500;
   border: none;
 }
-@container inspector (max-width: 530px) {
+@container inspector (max-width: 620px) {
   .worktree-strip { gap: 4px; padding: 6px 8px; }
   .wt-add-btn { margin-left: auto; padding-inline: 6px; }
-  .wt-cards { order: 1; flex-basis: 100%; }
+  .wt-cards { display: none; }
+  .tree-picker { flex: 1 1 0; justify-content: flex-start; }
+  .tree-current { display: inline; color: var(--color-txt); }
 }
 </style>

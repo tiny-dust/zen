@@ -259,7 +259,7 @@ function onInsert(record: GeneratedImageRecord) {
             class="grid max-h-[210px] grid-cols-3 gap-1.5 overflow-y-auto [scrollbar-width:thin]"
           >
             <div v-for="record in records" :key="record.id" class="group relative aspect-square">
-              <button
+              <Button variant="bare"
                 type="button"
                 class="size-full overflow-hidden rounded-[var(--radius-xs)] border transition-colors"
                 :class="
@@ -281,9 +281,9 @@ function onInsert(record: GeneratedImageRecord) {
                 <span v-else class="flex size-full items-center justify-center text-[11px] text-[var(--color-dim)]">
                   {{ t("chat.imageStudio.previewPending") }}
                 </span>
-              </button>
+              </Button>
               <!-- 删除是独立按钮：键盘可聚焦，二次确认期间常显 -->
-              <button
+              <Button variant="bare"
                 type="button"
                 class="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-[var(--color-main-bg)]/85 opacity-0 transition-opacity group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100"
                 :class="confirmingId === record.id ? 'opacity-100' : ''"
@@ -295,7 +295,7 @@ function onInsert(record: GeneratedImageRecord) {
                   :class="confirmingId === record.id ? 'text-[var(--color-del)]' : 'text-[var(--color-mut)]'"
                   aria-hidden="true"
                 />
-              </button>
+              </Button>
             </div>
           </div>
           <p v-else-if="!loading" class="m-0 py-6 text-center text-[12px] text-[var(--color-dim)]">

@@ -170,6 +170,10 @@ function migrate(conn: Database.Database) {
       FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
     );
 
+    -- SQLite 普通索引末尾隐含 rowid，同一毫秒的消息仍按插入顺序返回。
+    CREATE INDEX IF NOT EXISTS chat_messages_session_created
+      ON chat_messages(session_id, created_at);
+
     CREATE TABLE IF NOT EXISTS session_task_lists (
       session_id TEXT NOT NULL,
       version INTEGER NOT NULL,

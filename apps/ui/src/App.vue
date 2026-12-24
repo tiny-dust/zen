@@ -99,6 +99,11 @@ watch(settingsMode, (active, _, onCleanup) => {
   onCleanup(() => { leftCollapsed.value = previous; });
 }, { immediate: true, flush: "sync" });
 
+// 从窄窗进入停靠布局或离开对话时，不让原来的信息浮层覆盖新内容。
+watch([isWide, chatMode], ([wide, chat]) => {
+  if (wide || !chat) layoutStore.infoOpen = false;
+});
+
 const showSessionColumn = computed(() => chatMode.value && isWide.value && sessionOpen.value);
 
 /**
@@ -148,7 +153,8 @@ async function runWorkbenchCommand(command: string): Promise<void> {
       layoutStore.toggleLeft();
       break;
     case "workbench.action.toggleInfoPanel":
-      layoutStore.toggleSession();
+      if (isWide.value) layoutStore.toggleSession();
+      else layoutStore.toggleInfo();
       break;
     case "workbench.action.toggleRightPanel":
       layoutStore.toggleRight();
@@ -169,7 +175,12 @@ async function openSessionFromCli(sessionId: string): Promise<void> {
   await openSessionById(sessionId);
 }
 
+let disposeLegacyTarget: (() => void) | undefined;
 onMounted(() => {
+  disposeLegacyTarget = window.vela?.app?.onLegacyTarget?.((target) => {
+    if (target === "lark") settingsStore.openSettings("lark");
+    else pageStore.open(target === "workIntegration" ? "workIntegration" : "chat");
+  });
   disposeChat = chatStore.bootstrap();
   disposeUser = userStore.bootstrap();
   disposeSettings = settingsStore.bootstrap();
@@ -192,9 +203,8 @@ onMounted(() => {
   window.vela?.session.onOpenRequest((sessionId) => {
     void openSessionFromCli(sessionId);
   });
-  // 启动无条件落在对话页：清掉 hash 残留的设置入口，避免设置遮罩盖住主对话
-  settingsStore.closeSettings();
-  if (window.location.hash.startsWith("#settings")) {
+  // 消费一次显式设置深链，避免刷新时反复打开。常规启动仍停留在对话。
+  if (window.location.hash.split("/")[0] === "#settings") {
     history.replaceState(null, "", window.location.pathname + window.location.search);
   }
   void userStore.waitForReady().then(() => workspaceStore.refresh());
@@ -206,6 +216,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  disposeLegacyTarget?.();
   window.removeEventListener("resize", layoutStore.syncViewport);
   disposeChat?.();
   disposeUser?.();
@@ -225,13 +236,13 @@ watch(bottomCollapsed, (collapsed) => {
 </script>
 
 <template>
-  <div class="relative flex h-full min-w-0 flex-col bg-[var(--color-side)] text-[var(--color-txt)]">
+  <div class="vela-workbench relative flex h-full min-w-0 flex-col bg-[var(--color-side)] text-[var(--color-txt)]">
     <AppTitlebar :is-wide="isWide" />
     <div class="flex min-h-0 min-w-0 flex-1">
       <AppRail />
       <!-- One source of pixel sizes: no percentage conversion or delayed resize feedback. -->
-      <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-tl-[var(--radius-shell)] bg-[var(--color-panel)] shadow-[var(--shadow-edge-top)]">
-        <aside v-if="!settingsMode && !leftCollapsed" data-layout-panel="sidebar" class="h-full min-w-0 shrink-0 overflow-hidden" :style="{ width: `${panelWidth}px` }">
+      <div class="workbench-panes flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--color-panel)]">
+        <aside v-if="!settingsMode && !leftCollapsed" data-layout-panel="sidebar" class="h-full min-w-0 shrink-0 overflow-hidden bg-[var(--color-side)]" :style="{ width: `${panelWidth}px` }">
           <AppSidebar />
         </aside>
         <ResizeHandle v-if="!settingsMode && !leftCollapsed" axis="x" :value="panelWidth" :min="layoutStore.panelMin" :max="leftBounds.max - NAV_RAIL_W" :label="t('sidebar.sessions')" @resize="layoutStore.setLeftWidth(layoutStore.leftWidth + $event)" />
@@ -269,6 +280,10 @@ watch(bottomCollapsed, (collapsed) => {
 </template>
 
 <style scoped>
+/* 分隔条的 9px 命中区横跨面板边界，线左侧延续会话底色。 */
+[data-layout-panel=sidebar] + [data-resize-handle] {
+  background: linear-gradient(to right, var(--color-side) 50%, transparent 50%);
+}
 .conversation-pane { container: conversation / size; }
 /* 以工具栏、侧栏、终端都展开后的可用空间为准。输入框和消息共用同一条对齐线。 */
 @container conversation (max-width: 560px) {

@@ -68,7 +68,7 @@ function toggle() {
     return;
   }
   open.value = !open.value;
-  if (open.value) void nextTick(() => rootEl.value?.querySelector<HTMLInputElement>("input[type=range]")?.focus());
+  if (open.value) void nextTick(() => rootEl.value?.querySelector<HTMLElement>('[role="slider"]')?.focus());
 }
 
 function onDocClick(event: MouseEvent) {

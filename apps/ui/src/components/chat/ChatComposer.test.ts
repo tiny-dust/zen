@@ -206,6 +206,17 @@ describe("ChatComposer Fast", () => {
 });
 
 describe("ChatComposer 发送交互", () => {
+  it("起始提示只填入草稿，输入后保留布局并禁止覆盖", async () => {
+    const wrapper = composer();
+    const [first, second] = wrapper.findAll(".chat-starters button");
+    await first!.trigger("click");
+    expect(useChatStore().input).toBe(first!.attributes("title"));
+    expect(wrapper.get(".chat-starters").classes()).toContain("invisible");
+    await second!.trigger("click");
+    expect(useChatStore().input).toBe(first!.attributes("title"));
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
   it("加号菜单提供真实的文件、引用、技能与工具入口", async () => {
     const wrapper = composer();
     const plus = wrapper.get('button[aria-label="添加文件和更多"]');

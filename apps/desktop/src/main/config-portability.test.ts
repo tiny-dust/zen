@@ -39,14 +39,14 @@ describe("config portability", () => {
     const base = await loadAppSettings();
     for (const theme of [...THEME_MODES, "custom:studio"] as const) {
       vi.mocked(loadAppSettings).mockResolvedValueOnce({
-        ...base, theme, accentColor: DEFAULT_ACCENT_COLOR,
+        ...base, theme, themeStyle: "nomi", accentColor: DEFAULT_ACCENT_COLOR,
         customThemes: [{ id: "studio", name: { zh: "工作室" }, base: "dark", seeds: {} }],
       });
       const file = join(dir, theme.replace(":", "-") + ".zenbackup");
       await exportConfigFile(file, "strong-password-123");
       await importConfigFile(file, "strong-password-123", { groups: ["ui"], overwrite: true });
       expect(saveAppSettings).toHaveBeenLastCalledWith(expect.objectContaining({
-        theme: theme === "custom:studio" ? "dark" : theme, accentColor: DEFAULT_ACCENT_COLOR,
+        theme: theme === "custom:studio" ? "dark" : theme, themeStyle: "nomi", accentColor: DEFAULT_ACCENT_COLOR,
       }));
     }
   });

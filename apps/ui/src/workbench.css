@@ -1,0 +1,521 @@
+/* Material is independent of the palette. Imported theme tokens are applied inline. */
+:root[data-theme-style] {
+  --vela-sky: #00bcf5;
+  --vela-ocean: #0065c8;
+  --vela-mint: #00e9ce;
+  --style-accent: var(--accent-preview-nomi);
+  --starter-radius: 999px;
+  --surface-lift: none;
+  --surface-inset: none;
+  --surface-blur: none;
+  --window-tint: none;
+  --window-frame: var(--color-side);
+  --rail-face: var(--color-side);
+  --icon-stroke: 1.65;
+  --chat-content-w: 796px;
+  --chat-turn-gap: 22px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "MiSans", "Noto Sans CJK SC", sans-serif;
+  --ring: var(--color-accent);
+  --color-settings-content: var(--color-panel);
+  --color-settings-nav: var(--color-side);
+  --color-settings-line: var(--color-line-soft);
+  --color-composer-fg: var(--color-txt);
+  --color-composer-placeholder: var(--color-dim);
+  --color-np-btn-bg: var(--color-raise);
+  --color-input-border: var(--color-line);
+  --color-btn-border: var(--color-line);
+}
+:root[data-theme-style]:is([data-theme=light],[data-theme=dark]) {
+  --color-bg: var(--color-panel);
+  --color-main-bg: var(--color-panel);
+  --color-raise: light-dark(#fff, color-mix(in srgb, var(--color-panel) 92%, white));
+  --color-sunken: color-mix(in srgb, var(--color-side) 78%, var(--color-panel));
+  --color-set-card: var(--color-raise);
+  --color-settings-card: var(--color-set-card);
+  --color-input-bg: var(--color-raise);
+  --color-composer-surface: var(--color-raise);
+  --color-popover: var(--color-raise);
+  --color-line: color-mix(in srgb, var(--color-txt) 14%, var(--color-panel));
+  --color-line-soft: color-mix(in srgb, var(--color-txt) 8%, var(--color-panel));
+  --color-line-warm: var(--color-line);
+  --color-line-strong: color-mix(in srgb, var(--color-txt) 38%, var(--color-panel));
+  --color-side-glass: var(--color-side);
+  --color-side-item: var(--color-txt);
+  --color-side-chip: var(--color-sunken);
+  --color-side-hover: color-mix(in srgb, var(--color-txt) 6%, transparent);
+  --color-menu-hover: var(--color-side-hover);
+  --color-menu-active: color-mix(in srgb, var(--color-accent) var(--active-weight, 10%), var(--color-side));
+  --color-side-sel: var(--color-menu-active);
+  --color-side-active: var(--color-menu-active);
+  --color-side-chip-active: var(--color-menu-active);
+  --color-icon: var(--color-mut);
+  --color-topbar-icon: var(--color-mut);
+  --color-send: var(--color-txt-strong);
+  --color-send-fg: var(--color-panel);
+  --color-send-empty: color-mix(in srgb, var(--color-txt) 45%, var(--color-panel));
+  --term-bg: var(--color-sunken);
+  --term-fg: var(--color-txt);
+  --term-cursor: var(--color-accent);
+  --term-selection: var(--color-menu-active);
+}
+:root[data-theme-style].dark { --active-weight: 20%; }
+:root[data-theme-style=codex] {
+  --style-accent: var(--color-txt-strong);
+  --radius-xs: 5px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-shell: 14px;
+  --chat-composer-radius: 16px;
+  --chat-bubble-radius: 14px;
+  --chat-content-w: 760px;
+  --chat-turn-gap: 20px;
+  --icon-stroke: 1.6;
+  --panel-head-h: 36px;
+  --shadow-composer: 0 1px 2px #0000000a;
+  --shadow-menu: 0 6px 20px #00000014, 0 1px 2px #0000000a;
+  --shadow-pop: 0 8px 24px #0000001a;
+  --shadow-tip: 0 2px 8px #00000014;
+}
+:root[data-theme-style=codex]:is([data-theme=light],[data-theme=dark]) {
+  --color-bg: var(--color-panel);
+  --color-main-bg: var(--color-panel);
+  --color-panel: light-dark(#ffffff,#1f1f1f);
+  --color-side: light-dark(#f7f7f8,#171717);
+  --color-side-glass: var(--color-side);
+  --color-side-hover: light-dark(#ececee,#242424);
+  --color-side-active: light-dark(#e8e8ea,#2a2a2a);
+  --color-side-sel: var(--color-menu-active);
+  --color-side-item: var(--color-txt);
+  --color-side-chip: light-dark(#efeff0,#262626);
+  --color-side-chip-active: light-dark(#e8e8ea,#2f2f2f);
+  --color-raise: light-dark(#ffffff,#2a2a2a);
+  --color-sunken: light-dark(#f7f7f8,#191919);
+  --color-set-card: var(--color-panel);
+  --color-settings-nav: var(--color-side);
+  --color-settings-content: var(--color-panel);
+  --color-settings-card: var(--color-panel);
+  --color-settings-line: var(--color-line-soft);
+  --color-popover: light-dark(#ffffff,#252525);
+  --color-txt: light-dark(#1f1f1f,#ececec);
+  --color-txt-strong: light-dark(#0d0d0d,#fafafa);
+  --color-mut: light-dark(#5f5f5f,#b4b4b4);
+  --color-dim: light-dark(#787878,#8f8f8f);
+  --color-icon: var(--color-mut);
+  --color-topbar-icon: var(--color-mut);
+  --color-line: light-dark(#e6e6e6,#343434);
+  --color-line-soft: light-dark(#f0f0f0,#2b2b2b);
+  --color-line-warm: var(--color-line);
+  --color-line-strong: light-dark(#d0d0d0,#484848);
+  --color-input-bg: light-dark(#ffffff,#252525);
+  --color-input-border: var(--color-line);
+  --color-btn-border: var(--color-line);
+  --color-np-btn-bg: var(--color-raise);
+  --color-composer-surface: light-dark(#ffffff,#2a2a2a);
+  --color-composer-fg: var(--color-txt);
+  --color-composer-placeholder: var(--color-dim);
+  --color-menu-hover: light-dark(#f0f0f1,#242424);
+  --color-menu-active: light-dark(#ececee,#2e2e2e);
+  --color-chip-bg: light-dark(#f1f1f2,#292929);
+  --color-code-bg: light-dark(#f6f6f6,#2a2a2a);
+  --color-code-fg: var(--color-txt);
+  --color-send: var(--color-txt-strong);
+  --color-send-fg: var(--color-panel);
+  --color-send-empty: var(--color-dim);
+  --color-link: light-dark(#1264a3,#83beff);
+  --color-danger-bg: light-dark(#fdecec,#3a1f1f);
+  --color-danger-fg: light-dark(#c62828,#ff8a80);
+  --agent-thinking: light-dark(#475569,#94a3b8);
+  --agent-approval: light-dark(#9a6700,#d4a72c);
+  --agent-success: light-dark(#1a7f37,#4ac26b);
+  --agent-danger: light-dark(#cf222e,#ff7b72);
+  --color-ok: var(--agent-success);
+  --color-err: var(--agent-danger);
+  --color-add: var(--agent-success);
+  --color-del: var(--agent-danger);
+  --term-bg: var(--color-sunken);
+  --term-fg: var(--color-txt);
+  --term-cursor: var(--color-accent);
+  --term-selection: var(--color-menu-active);
+}
+:root[data-theme-style=codex][data-theme][data-accent-color=nomi] {
+  --color-accent: var(--style-accent);
+  --color-accent-fg: var(--color-panel);
+  --color-accent-2: var(--color-mut);
+}
+
+/* Nomi's warm continuous desktop with one rounded inset working surface. */
+:root[data-theme-style=nomi] {
+  --window-frame: color-mix(in srgb,var(--color-txt) 4%,var(--color-side));
+  --rail-face: var(--window-frame);
+  --chat-composer-radius: 20px;
+  --shadow-composer: none;
+  --font-sans: "MiSans", system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --starter-radius: var(--radius-lg);
+}
+:root[data-theme-style=nomi][data-theme=light] {
+  --color-panel: #fbf9f5;
+  --color-side: #faf8f4;
+  --color-txt: #34302a;
+  --color-txt-strong: #211f1a;
+  --color-mut: #625d55;
+  --color-dim: #756e66;
+  --color-line: #e3dfd7;
+  --color-line-soft: #eeeae4;
+  --color-sunken: #f1efe9;
+}
+:root[data-theme-style=nomi] .workbench-titlebar,
+:root[data-theme-style=nomi] .workbench-titlebar [data-zone=left] {
+  background: var(--window-frame);
+  box-shadow: none;
+  border-color: transparent;
+}
+/* 中/右段跟随下方工作区面板，避免右栏标签条与面板出现色块断层 */
+:root[data-theme-style=nomi] .workbench-titlebar :is([data-zone=center], [data-zone=right]) {
+  background: var(--color-panel);
+  box-shadow: none;
+  border-color: transparent;
+}
+:root[data-theme-style=nomi] .workbench-panes {
+  border-radius: var(--radius-shell) 0 var(--radius-shell) 0;
+  box-shadow: -2px 0 18px #1e180d10;
+}
+:root[data-theme-style=nomi] [data-layout-panel=sidebar] {
+  box-shadow: -1px 5px 16px #1716100a;
+}
+
+/* Frost lives on the actual work surfaces. The editor and text retain an opaque fallback. */
+:root[data-theme-style=glass] {
+  --style-accent: light-dark(#005fc8,#91caff);
+  --radius-sm: 11px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-shell: 24px;
+  --chat-composer-radius: 25px;
+  --chat-bubble-radius: 20px;
+  --glass-rim: light-dark(#ffffffdf,#ffffff29);
+  --glass-edge: inset 0 1px 1px var(--glass-rim), inset 0 -1px 2px #273e7217;
+  --surface-lift: var(--glass-edge), 0 4px 14px -6px #354d8630;
+  --shadow-composer: var(--glass-edge), 0 12px 32px -8px #2542712b, 0 1px 3px #132f4b13;
+  --surface-blur: saturate(155%) blur(26px);
+  --window-tint:
+    linear-gradient(118deg, transparent 12%, light-dark(#ffffff84,#a1d1ff16) 26%, transparent 44%),
+    radial-gradient(ellipse 64% 95% at 0% 0%, light-dark(#79beffca,#225198cf), transparent 76%),
+    radial-gradient(ellipse 70% 85% at 104% 24%, light-dark(#b5a2ffbf,#6d46a7c6),transparent 72%),
+    radial-gradient(ellipse 62% 85% at 44% 115%, light-dark(#86e2e5ad,#105064bf),transparent 78%);
+  --rail-face: transparent;
+}
+:root[data-theme-style=glass]:is([data-theme=light],[data-theme=dark]) {
+  --color-panel: light-dark(#f8fbff,#151f31);
+  --color-side: light-dark(#e4effb,#16253a);
+  --color-txt: light-dark(#142842,#e4edff);
+  --color-txt-strong: light-dark(#0c1b35,#f6f9ff);
+  --color-mut: light-dark(#374b65,#d3ddf0);
+  --color-dim: light-dark(#4c6179,#b4c3d9);
+  --color-raise: light-dark(#fff,#243550);
+  --color-line: light-dark(#c7d5e5,#3a4e67);
+}
+:root[data-theme-style=glass][data-theme][data-accent-color=nomi] {
+  --color-accent: var(--style-accent);
+  --color-accent-2: light-dark(#2373d8,#afd4ff);
+}
+:root[data-theme-style=glass] .vela-workbench {
+  background: var(--window-tint), var(--color-side);
+}
+:root[data-theme-style=glass] .workbench-panes,
+:root[data-theme-style=glass] .workbench-titlebar [data-zone],
+:root[data-theme-style=glass] .workbench-panes :is([data-layout-panel=sidebar] > aside,.inspector,[data-large-panel],.conversation-pane > section,.composer-dock) {
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-theme-style=glass] .workbench-titlebar {
+  background: color-mix(in srgb, var(--color-raise) 38%, transparent);
+  border-color: var(--glass-rim);
+}
+:root[data-theme-style=glass] .workbench-panes {
+  padding: 7px 0 9px;
+}
+:root[data-theme-style=glass] .workbench-panes > [data-layout-panel] {
+  background: color-mix(in srgb, var(--color-panel) 60%, transparent);
+  border-radius: var(--radius-shell);
+  box-shadow: var(--surface-lift);
+  backdrop-filter: var(--surface-blur);
+}
+:root[data-theme-style=glass] .workbench-panes > [data-layout-panel=sidebar] {
+  background: color-mix(in srgb, var(--color-side) 50%, transparent);
+}
+:root[data-theme-style=glass] .workbench-panes :is([data-layout-panel=settings-nav],[data-layout-panel=settings-content]) {
+  background: color-mix(in srgb, var(--color-panel) 45%, transparent);
+}
+:root[data-theme-style=glass] .workbench-panes :is(.composer-surface,.settings-card,.resource-list) {
+  backdrop-filter: var(--surface-blur);
+  background: linear-gradient(135deg,var(--glass-rim),transparent 45%), color-mix(in srgb,var(--color-raise) 65%,transparent);
+  border-color: var(--glass-rim);
+}
+:root[data-theme-style=glass] .workbench-panes > [data-resize-handle] {
+  background: transparent;
+}
+:root[data-theme-style=glass] [data-resize-handle]:not(:hover,:focus-visible,[data-dragging])::after { opacity:0; }
+:root[data-theme-style=glass] :is([data-slot=button][aria-current=page], [data-layout-panel=sidebar] [aria-current=true], [role=tab][aria-selected=true]) {
+  background: color-mix(in srgb,var(--color-raise) 74%,transparent);
+  box-shadow: var(--surface-lift);
+}
+
+/* A paired cast and rim distinguish tactile buttons from recessed fields. */
+:root[data-theme-style=neumorphic] {
+  --style-accent: light-dark(#4157bf,#b4bfff);
+  --radius-sm: 10px;
+  --radius-md: 13px;
+  --radius-lg: 18px;
+  --starter-radius: var(--radius-md);
+  --chat-composer-radius: 23px;
+  --relief-shadow: light-dark(#9daec784,#0b101bcc);
+  --relief-highlight: light-dark(#ffffffed,#ffffff12);
+  --surface-lift: 4px 5px 10px var(--relief-shadow), -4px -4px 10px var(--relief-highlight);
+  --surface-inset: inset 3px 3px 6px var(--relief-shadow), inset -3px -3px 6px var(--relief-highlight);
+  --shadow-composer: 7px 8px 20px var(--relief-shadow), -7px -7px 18px var(--relief-highlight);
+}
+:root[data-theme-style=neumorphic]:is([data-theme=light],[data-theme=dark]) {
+  --color-panel: light-dark(#e9eef5,#262f3c);
+  --color-side: light-dark(#e4eaf2,#222a36);
+  --color-txt: light-dark(#26364b,#e3ebf7);
+  --color-txt-strong: light-dark(#152237,#f8fbff);
+  --color-mut: light-dark(#475970,#c3cddd);
+  --color-dim: light-dark(#52637b,#b1bfd0);
+  --color-set-card: var(--color-panel);
+  --color-composer-surface: var(--color-panel);
+  --color-input-bg: var(--color-panel);
+  --color-line: light-dark(#ced8e4,#374453);
+}
+:root[data-theme-style=neumorphic][data-theme][data-accent-color=nomi] {
+  --color-accent: var(--style-accent);
+  --color-accent-2: light-dark(#3f55a7,#bdc4fd);
+}
+:root[data-theme-style=neumorphic] :is([data-slot=button][data-variant=outline],.resource-list,.settings-card) {
+  background: var(--color-panel);
+  border-color: transparent;
+  box-shadow: var(--surface-lift);
+}
+:root[data-theme-style=neumorphic] :is([data-slot=input], [aria-current=page], [data-layout-panel=sidebar] [aria-current=true], [data-slot=button][aria-pressed=true], [role=tab][aria-selected=true], [data-slot=button][data-variant=outline]:active) {
+  box-shadow: var(--surface-inset);
+  background-color: var(--color-side);
+}
+:root[data-theme-style=neumorphic] .composer-surface { border-color: transparent; }
+
+/* Shared control hierarchy for every desktop surface. */
+.vela-workbench [data-testid=app-rail] {
+  background: var(--rail-face);
+  border-color: transparent;
+  gap: 4px;
+}
+.vela-workbench [data-testid=app-rail] button[data-variant=toolbar] {
+  color: var(--color-mut);
+  transition: background-color var(--motion-base), box-shadow var(--motion-base), color var(--motion-fast);
+}
+.vela-workbench [data-testid=app-rail] button[data-variant=toolbar]:is([aria-current=page],[aria-pressed=true]) {
+  color: var(--color-accent);
+}
+.vela-workbench [data-testid=app-rail] button[data-variant=toolbar] > svg { width:20px; height:20px; }
+.vela-workbench [data-layout-panel=sidebar] button[data-section-action] { width:28px; height:28px; }
+.vela-workbench [data-layout-panel=sidebar] [data-session-id] { min-height:32px; border-radius:var(--radius-sm); }
+.vela-workbench [data-layout-panel=sidebar] [data-session-id][aria-current=true] [data-session-title] {
+  font-weight:550;
+  color:var(--color-txt-strong);
+}
+.vela-workbench [data-layout-panel=sidebar] [data-level=zone] { margin-top: 4px; }
+.vela-workbench :is([data-layout-panel=settings-nav], [data-layout-panel=sidebar]) [data-slot=input] {
+  border-radius:var(--radius-md);
+  border-color:var(--color-line-soft);
+  background-color:color-mix(in srgb,var(--color-input-bg) 76%,transparent);
+}
+.vela-workbench :is(button, [role=tab], [data-slot=input], [role=radio]):focus-visible {
+  outline:2px solid var(--ring);
+  outline-offset:-2px;
+}
+.vela-workbench .composer-surface { transition: background-color var(--motion-base), box-shadow var(--motion-base), border-color var(--motion-fast); }
+.vela-workbench .composer-surface:focus-within {
+  box-shadow:var(--shadow-composer),0 0 0 2px color-mix(in srgb,var(--color-accent) 22%,transparent);
+}
+.vela-workbench .conversation-pane :is(.composer-dock, [data-chat-scroll]) { padding-right:var(--chat-gutter); }
+.vela-workbench .conversation-pane:has([data-testid=chat-background]) > :is(section,.composer-dock) { background:transparent; }
+.vela-workbench .conversation-pane:has([data-testid=chat-background]) .composer-dock { position:relative; }
+.vela-workbench .resource-page {
+  --resource-width: 980px;
+  --resource-gutter: clamp(18px, 3vw, 48px);
+  color:var(--color-txt);
+}
+.vela-workbench .resource-heading {
+  border-bottom-color:var(--color-line-soft);
+  padding-block:clamp(18px, 3.5vh, 32px) 18px;
+  gap: 12px;
+}
+.vela-workbench :is(.resource-heading,[data-layout-panel=settings-content] > header) :is(h1,h2) {
+  font-size:22px;
+  line-height:1.35;
+  font-weight:620;
+  letter-spacing:-.02em;
+}
+.vela-workbench .resource-subtitle {
+  margin-top:6px;
+  max-width: 62ch;
+  color:var(--color-mut);
+}
+.vela-workbench .resource-switch { gap:5px; padding-block:16px 4px; }
+.vela-workbench .resource-switch [aria-pressed] {
+  border-radius:var(--radius-sm);
+  height:30px;
+  padding-inline:10px;
+}
+.vela-workbench .resource-switch [aria-pressed=true] { font-weight:600; }
+.vela-workbench .resource-row { align-items:flex-start; padding:18px; }
+.vela-workbench .inbox-sections > section {
+  padding:16px;
+  border:1px solid var(--color-line-soft);
+  border-radius:var(--radius-lg);
+  background:var(--color-set-card);
+  box-shadow:var(--surface-lift);
+}
+.vela-workbench .resource-row > :is(svg,.resource-icon) { align-self:flex-start; }
+.vela-workbench .resource-row:hover { background-color:var(--color-menu-hover); }
+.vela-workbench .resource-row:first-child { border-start-start-radius:inherit; border-start-end-radius:inherit; }
+.vela-workbench .resource-row:last-child { border-end-start-radius:inherit; border-end-end-radius:inherit; }
+.vela-workbench .resource-page .resource-scroll > [role=alert] {
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:14px 16px;
+  font-size:var(--font-size-sm); color:var(--color-danger-fg);
+  border-radius:var(--radius-md);
+}
+.vela-workbench [data-layout-panel=settings-content] > header {
+  padding-block:clamp(18px,3.5vh,32px) 18px;
+}
+.vela-workbench .settings-section-title { font-size:var(--font-size-md); margin-bottom:12px; }
+.vela-workbench .settings-card { border-radius:var(--radius-lg); }
+.vela-workbench .settings-row { padding-block:14px; }
+.vela-workbench [data-layout-panel=terminal] { container: terminal-panel / inline-size; }
+.vela-workbench .inspector-toolbar { padding-block:4px 12px; margin-bottom:4px; }
+.vela-workbench .inspector-content:not([data-tool=workspace],[data-tool=discussion]) { padding-top:12px; }
+@container resources (width < 620px) {
+  .vela-workbench .resource-heading { padding-block:14px 12px; gap:8px; }
+  .vela-workbench .resource-heading :is(h1,h2) { font-size:19px; }
+  .vela-workbench .resource-row { padding:12px; }
+  .vela-workbench .resource-switch { gap:4px; }
+  .vela-workbench .resource-switch [aria-pressed] { padding-inline:6px; }
+}
+@media (height < 690px) {
+  .vela-workbench .resource-heading { padding-block:10px; }
+  .vela-workbench .resource-switch { padding-block:8px 0; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .vela-workbench .composer-surface, .vela-workbench [data-testid=app-rail] button[data-variant=toolbar] { transition:none; }
+}
+@media (prefers-reduced-transparency:reduce), (forced-colors:active) {
+  :root[data-theme-style=glass] {
+  --style-accent: light-dark(#005fc8,#91caff); --window-tint:none; --surface-blur:none; --surface-lift:none; }
+  :root[data-theme-style=glass] .workbench-panes > [data-layout-panel],
+  :root[data-theme-style=glass] .workbench-panes :is(.composer-surface,.settings-card,.resource-list) {
+    background:var(--color-panel);
+    border:1px solid var(--color-line);
+  }
+}
+
+/* Codex workspace: flat graphite surfaces, hairline borders, compact typography. */
+:root[data-theme-style=codex] .vela-workbench .workbench-titlebar {
+  background: var(--color-panel);
+  border-bottom-color: var(--color-line);
+}
+:root[data-theme-style=codex] .vela-workbench .workbench-panes { background: var(--color-panel); }
+:root[data-theme-style=codex] .vela-workbench [data-testid=app-rail] { border-right: 1px solid var(--color-line); }
+:root[data-theme-style=codex] .vela-workbench [data-layout-panel=sidebar] > aside { border-right: 1px solid var(--color-line); }
+:root[data-theme-style=codex] .vela-workbench .inspector { background: var(--color-panel); }
+:root[data-theme-style=codex] .vela-workbench .resource-heading {
+  padding-block: 16px 12px;
+  border-bottom-color: var(--color-line);
+}
+:root[data-theme-style=codex] .vela-workbench :is(.resource-heading, [data-layout-panel=settings-content] > header) :is(h1, h2) {
+  font-size: 18px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+}
+:root[data-theme-style=codex] .vela-workbench .resource-subtitle {
+  margin-top: 4px;
+  font-size: 13px;
+}
+:root[data-theme-style=codex] .vela-workbench .resource-list {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel);
+  box-shadow: none;
+}
+:root[data-theme-style=codex] .vela-workbench .resource-row { padding: 12px 14px; gap: 10px; }
+:root[data-theme-style=codex] .vela-workbench .resource-row + .resource-row { border-top-color: var(--color-line-soft); }
+:root[data-theme-style=codex] .vela-workbench .resource-icon {
+  width: 30px;
+  height: 30px;
+  padding: 7px;
+  color: var(--color-mut);
+  background: var(--color-sunken);
+  border-radius: var(--radius-sm);
+}
+:root[data-theme-style=codex] .vela-workbench .inbox-sections > section {
+  border-radius: var(--radius-lg);
+  border-color: var(--color-line);
+  background: var(--color-panel);
+  box-shadow: none;
+}
+:root[data-theme-style=codex] .vela-workbench .settings-card {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel);
+  box-shadow: none;
+}
+:root[data-theme-style=codex] .vela-workbench .settings-row { padding-block: 12px; }
+:root[data-theme-style=codex] .vela-workbench .inspector-toolbar {
+  min-height: 32px;
+  padding-block: 2px 8px;
+  border-bottom-color: var(--color-line-soft);
+}
+:root[data-theme-style=codex] .vela-workbench .inspector-content { font-size: 13px; }
+:root[data-theme-style=codex] .vela-workbench .chat-ruler-tip {
+  border: 1px solid var(--color-line);
+  background: var(--color-popover);
+  box-shadow: var(--shadow-tip);
+}
+:root[data-theme-style=codex] .vela-workbench .chat-item { gap: 12px; }
+:root[data-theme-style=codex] .vela-workbench .reply-stage { gap: 4px; }
+:root[data-theme-style=codex] .vela-workbench .tool-row {
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--motion-fast);
+}
+:root[data-theme-style=codex] .vela-workbench .tool-row:hover { background: var(--color-menu-hover); }
+:root[data-theme-style=codex] .vela-workbench .tool-row:has(.tool-action[aria-expanded=true]) { background: var(--color-sunken); }
+
+/* Glass: keep docked session info and trace chips on the frosted surface instead of opaque slabs. */
+:root[data-theme-style=glass] .vela-workbench .docked-rail {
+  --color-sunken: color-mix(in srgb, var(--color-raise) 34%, transparent);
+  --color-side-hover: color-mix(in srgb, var(--color-raise) 38%, transparent);
+  --color-chip-bg: color-mix(in srgb, var(--color-raise) 42%, transparent);
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-theme-style=glass] .vela-workbench .docked-rail:not(.is-embedded) {
+  border-left: 1px solid var(--glass-rim);
+}
+:root[data-theme-style=glass] .vela-workbench .docked-rail.is-embedded {
+  background: color-mix(in srgb, var(--color-raise) 72%, transparent);
+  backdrop-filter: var(--surface-blur);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--surface-lift);
+}
+:root[data-theme-style=glass] .vela-workbench .docked-rail .rail-scroll > section + section,
+:root[data-theme-style=glass] .vela-workbench .docked-rail > [data-environment-section=actions] {
+  border-top-color: var(--glass-rim);
+}
+:root[data-theme-style=glass] .vela-workbench :is(.group-chip, .filter-chip) {
+  border-color: var(--glass-rim);
+  background: color-mix(in srgb, var(--color-raise) 42%, transparent);
+  backdrop-filter: var(--surface-blur);
+}
+:root[data-theme-style=glass] .vela-workbench :is(.group-chip, .filter-chip)[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+}

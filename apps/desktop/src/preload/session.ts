@@ -2,6 +2,7 @@ import { ipcRenderer } from "electron";
 
 import type {
   ChatMessage,
+  HistoryMessage,
   CliRuntimeId,
   SessionExportFormat,
   SessionExportOptions,
@@ -79,6 +80,9 @@ export const sessionApi = {
       id: string,
     ): Promise<{ session: SessionRecord; messages: ChatMessage[] } | null> {
       return ipcRenderer.invoke("session:open", id);
+    },
+    history(id: string): Promise<{ session: SessionRecord; messages: HistoryMessage[] } | null> {
+      return ipcRenderer.invoke("session:history", id);
     },
     /** 后台任务只读会话内容，不改变当前可见浏览器的工作区。 */
     snapshot(id: string): Promise<{ session: SessionRecord; messages: ChatMessage[] } | null> {

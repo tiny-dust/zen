@@ -306,13 +306,7 @@ export async function exportThemePack(
   if (target.canceled || !target.filePath) {
     return { ok: false, canceled: true };
   }
-  const base: CustomThemePack = {
-    name: theme.name,
-    base: theme.base,
-    seeds: theme.seeds,
-    ...(theme.tokens ? { tokens: theme.tokens } : {}),
-    ...(theme.variants ? { variants: theme.variants } : {}),
-  };
+  // packToNomi 统一按白名单序列化主题字段，排除本机 id 和图片路径。
   try {
     if (theme.background) {
       const image = await readFile(join(themeImageDir(), theme.background.id));
@@ -321,10 +315,7 @@ export async function exportThemePack(
         return { ok: false, error: "background-invalid" };
       }
       // 导出成 nomi 的字段名：token 用 --cd-*，背景用 image/opacity
-      const withBg = packToNomi(
-        { ...base, background: { id: "", blur: theme.background.blur, dim: theme.background.dim } },
-        `background.${ext}`,
-      );
+      const withBg = packToNomi(theme, `background.${ext}`);
       await writeFile(
         target.filePath,
         writeZip([
@@ -334,7 +325,7 @@ export async function exportThemePack(
       );
       return { ok: true };
     }
-    await writeFile(target.filePath, `${JSON.stringify(packToNomi(base), null, 2)}\n`, "utf8");
+    await writeFile(target.filePath, `${JSON.stringify(packToNomi(theme), null, 2)}\n`, "utf8");
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "export-failed" };

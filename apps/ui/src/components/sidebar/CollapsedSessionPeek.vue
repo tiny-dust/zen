@@ -74,7 +74,7 @@ const panelStyle = ref<Record<string, string>>({});
 function togglePeek(): void {
   if (!peekOpen.value && rootRef.value) {
     const rect = rootRef.value.getBoundingClientRect();
-    // 至少贴到轨道右缘：按钮本身居中在 52px 轨道里，直接用 rect.right 会压住图标
+    // 至少贴到轨道右缘：按钮本身居中在 56px 轨道里，直接用 rect.right 会压住图标
     panelStyle.value = { top: `${Math.round(rect.top)}px`, left: `${Math.max(Math.round(rect.right + 4), 56)}px` };
   }
   peekOpen.value = !peekOpen.value;
@@ -132,7 +132,7 @@ async function open(record: SessionRecord): Promise<void> {
       </p>
       <ul v-else class="m-0 flex max-h-[60vh] list-none flex-col gap-px overflow-auto p-0">
         <li v-for="row in rows" :key="row.session.id">
-          <button
+          <Button variant="bare"
             type="button"
             class="flex w-full flex-col items-start gap-0.5 rounded-[var(--radius-sm)] px-1.5 py-1 text-left transition-colors"
             :class="row.session.id === sessionId
@@ -143,7 +143,7 @@ async function open(record: SessionRecord): Promise<void> {
           >
             <span class="w-full truncate text-[12px] text-[var(--color-txt-strong)]">{{ row.session.title }}</span>
             <span class="w-full truncate text-[11px] text-[var(--color-dim)]">{{ row.groupName }}</span>
-          </button>
+          </Button>
         </li>
       </ul>
       </div>

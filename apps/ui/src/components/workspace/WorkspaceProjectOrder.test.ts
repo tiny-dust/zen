@@ -63,6 +63,7 @@ it("工作树服务启动、就绪和退出只更新状态，保留置顶、父�
   const { wrapper, services, dispose } = await render(["repo/web", "auth", "repo/api", "zoo"]);
   try {
     await wrapper.get('[aria-label="展开 web"]').trigger("click");
+    await wrapper.get(".checkout-list .disclosure-trigger").trigger("click");
     const cards = () => wrapper.findAll(".project-heading strong").map(item => item.text());
     const copies = () => wrapper.findAll(".checkout-identity strong").map(item => item.text());
     expect(cards()).toEqual(["zoo", "auth", "repo", "api", "web"]);

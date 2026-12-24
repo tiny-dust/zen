@@ -26,7 +26,7 @@ defineEmits<{ toggle: [] }>();
 <template>
   <section class="flex min-h-0 flex-col" :class="open ? 'flex-1' : 'flex-none'">
     <header class="flex min-h-8 min-w-0 flex-none flex-wrap items-center gap-0.5 border-b border-[var(--color-line-soft)] select-none">
-      <button
+      <Button variant="bare"
         v-if="collapsible"
         type="button"
         class="flex h-7 min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left hover:bg-[var(--color-menu-hover)]"
@@ -44,7 +44,7 @@ defineEmits<{ toggle: [] }>();
         <span v-if="count" class="flex-none text-[10px] tabular-nums text-[var(--color-dim)]">
           {{ count }}
         </span>
-      </button>
+      </Button>
       <!-- 独占视图（不可折叠）：标题行不带 chevron，避免出现无效的折叠操作 -->
       <div v-else class="flex h-7 min-w-0 flex-1 items-center gap-1 px-1">
         <span class="min-w-0 truncate text-[12px] font-semibold text-[var(--color-txt-strong)]">

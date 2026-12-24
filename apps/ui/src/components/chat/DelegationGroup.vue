@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
+import { Tag } from "@/components/ui/tag";
 import { Bot, ChevronRight, UsersRound } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -81,7 +83,7 @@ function openAgent(id: string, key: string) {
       <ChevronRight class="delegation-arrow size-3.5 shrink-0" aria-hidden="true" />
     </CollapsibleTrigger>
     <CollapsibleContent class="delegation-members">
-      <button
+      <Button variant="bare"
         v-for="member in members"
         :key="member.key"
         type="button"
@@ -93,9 +95,9 @@ function openAgent(id: string, key: string) {
         @click="openAgent(member.id, member.key)"
       >
         <Bot class="size-3.5 shrink-0" aria-hidden="true" />
-        <span class="truncate">{{ member.name }}</span>
-        <span class="shrink-0">{{ statusLabel(member.state) }}</span>
-      </button>
+        <span class="min-w-0 flex-1 truncate text-[var(--color-txt)]">{{ member.name }}</span>
+        <Tag size="compact" variant="outline" class="delegation-status shrink-0 border-transparent" :data-state="member.state">{{ statusLabel(member.state) }}</Tag>
+      </Button>
       <p v-if="detail" class="delegation-detail">{{ detail }}</p>
       <p v-for="reason in reasons" :key="reason" class="delegation-detail">{{ reason }}</p>
     </CollapsibleContent>
@@ -118,12 +120,42 @@ function openAgent(id: string, key: string) {
   text-align: left;
   cursor: pointer;
 }
+.delegation-item {
+  width: 100%;
+  padding: 2px 4px;
+}
+.delegation-status {
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  background: var(--color-chip-bg);
+  color: var(--color-dim);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.delegation-status[data-state="running"] {
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+.delegation-status[data-state="error"] {
+  color: var(--agent-danger);
+  background: color-mix(in srgb, var(--agent-danger) 12%, transparent);
+}
+.delegation-status:is([data-state="waitingUser"], [data-state="approval"]) {
+  color: var(--agent-approval);
+  background: color-mix(in srgb, var(--agent-approval) 14%, transparent);
+}
 .delegation-detail {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 16em;
   overflow: auto;
-  padding-block: 4px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--color-code-bg);
+  color: var(--color-mut);
+  font-size: 12px;
+  line-height: 1.55;
   user-select: text;
 }
 .delegation-item:disabled { cursor: default; }

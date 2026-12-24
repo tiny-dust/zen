@@ -7,7 +7,7 @@ import { Tag } from "@/components/ui/tag";
     IconTrash as Trash2,
   } from "@tabler/icons-vue";
   import { storeToRefs } from "pinia";
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -27,6 +27,7 @@ import { Tag } from "@/components/ui/tag";
     DialogTitle,
   } from "@/components/ui/dialog";
   import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
   import { toast } from "@/components/ui/toast";
   import { useChatStore } from "@/stores/chat";
   import { useAgentServicesStore } from "@/stores/agent-services";
@@ -91,7 +92,8 @@ import { Tag } from "@/components/ui/tag";
 
   /** 会话搜索：防抖 200ms 查询；有词时会话区切换为结果列表（搜索结果行 = 标题 + 所属组名小字） */
   const searchQuery = ref("");
-  const searchResults = ref<SessionRecord[]>([]);
+  const searchMatches = ref<SessionRecord[]>([]);
+  const searchResults = computed(() => searchMatches.value.filter(matchesFilter));
   /** 搜索响应序号：快速连续输入时丢弃过期响应 */
   let searchSeq = 0;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -112,7 +114,7 @@ import { Tag } from "@/components/ui/tag";
     const trimmed = value.trim();
     searching.value = !!trimmed;
     searchFailed.value = false;
-    searchResults.value = [];
+    searchMatches.value = [];
     if (trimmed) searchTimer = setTimeout(() => void runSearch(trimmed, seq), 200);
   });
 
@@ -122,7 +124,7 @@ import { Tag } from "@/components/ui/tag";
     try {
       const results = await window.vela?.session.search(query, SEARCH_LIMIT);
       if (seq !== searchSeq) return;
-      if (results) searchResults.value = results;
+      if (results) searchMatches.value = results;
       else searchFailed.value = true;
     } catch {
       if (seq === searchSeq) searchFailed.value = true;
@@ -167,20 +169,6 @@ import { Tag } from "@/components/ui/tag";
     clearTimeout(searchTimer);
     searchSeq += 1;
   });
-
-  // ---------- 会话分区头：搜索 / 筛选 / 新建三个常显入口 ----------
-  /** 搜索框默认展开（保持原有「进来就能搜」），图标按钮只负责收起/展开 */
-  const searchOpen = ref(true);
-
-  function toggleSearch() {
-    searchOpen.value = !searchOpen.value;
-    // 收起时清空关键词，否则结果列表会顶掉会话分区却看不到搜索框
-    if (!searchOpen.value) {
-      searchQuery.value = "";
-    } else {
-      void nextTick(() => searchInput.value?.focus());
-    }
-  }
 
   /** 会话筛选：只按真实运行态过滤（进行中 / 待确认 / 已完成 / 失败），没有状态数据的会话在「全部」里 */
   type SessionFilter = "all" | "running" | "needs_action" | "done" | "error";
@@ -231,15 +219,11 @@ import { Tag } from "@/components/ui/tag";
   }
 
   async function openSession(record: SessionRecord) {
-    for (const group of groups.value) {
-      if (group.sessions.some((item) => item.id === record.id)) {
-        workspaceStore.setActive(group.id);
-        break;
-      }
-    }
-    // 切会话即回到对话页（与 nomi 一致：选会话离开整页）
-    pageStore.close();
+    const origin = pageStore.page;
     await chatStore.loadSession(record);
+    if (chatStore.sessionId !== record.id) return;
+    workspaceStore.setActive(chatStore.sessionWorkspaceId || "common");
+    if (pageStore.page === origin) pageStore.close();
   }
 
   async function onNewSessionIn(workspaceId: string) {
@@ -578,26 +562,19 @@ import { Tag } from "@/components/ui/tag";
 </script>
 
 <template>
-  <aside class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" :aria-label="t('sidebar.sidebar')">
-    <!-- 会话分区头（对齐 Antumi）：标题 + 搜索 / 筛选 / 新建三个常显图标入口 -->
-    <div class="flex h-9 flex-none items-center gap-0.5 px-2">
-      <h2 class="min-w-0 flex-1 truncate px-1 text-[12px] font-semibold text-[var(--color-txt-strong)]">
+  <aside class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-side)]" :aria-label="t('sidebar.sidebar')">
+    <div class="flex h-12 flex-none items-center gap-0.5 px-2">
+      <h2 class="min-w-0 flex-1 truncate px-1 text-[14px] font-semibold text-[var(--color-txt-strong)]">
         {{ t("sidebar.sessions") }}
       </h2>
-      <Button variant="ghost" size="icon-sm" data-section-action="search"
-        class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
-        :aria-label="t('sidebar.searchSessions')" :title="t('sidebar.searchSessions')" :aria-expanded="searchOpen"
-        aria-controls="sidebar-session-search" @click="toggleSearch">
-        <SidebarActionIcon name="search" />
-      </Button>
-      <Button variant="ghost" size="icon-sm" data-section-action="filter"
+      <Button variant="toolbar" size="icon-sm" data-section-action="filter"
         class="size-6 flex-none hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :class="filterActive ? 'text-[var(--color-accent)]' : 'text-[var(--color-mut)]'"
         :aria-label="t('sidebar.filter')" :title="t('sidebar.filter')" :aria-expanded="filterOpen"
         aria-controls="sidebar-session-filter" @click="filterOpen = !filterOpen">
         <SidebarActionIcon name="filter" />
       </Button>
-      <Button variant="ghost" size="icon-sm" data-section-action="new-session"
+      <Button variant="toolbar" size="icon-sm" data-section-action="new-session"
         class="size-6 flex-none text-[var(--color-mut)] hover:text-[var(--color-txt-strong)] dark:hover:text-[var(--color-txt-strong)]"
         :aria-label="t('sidebar.newSession')" :title="t('sidebar.newSession')" @click="onNewSessionHeader">
         <SidebarActionIcon name="add" />
@@ -617,12 +594,16 @@ import { Tag } from "@/components/ui/tag";
       </Button>
     </div>
 
-    <!-- 搜索框：默认展开；收起后由分区头的搜索图标重新打开 -->
-    <div v-if="searchOpen" class="flex flex-none items-center px-2 pb-1">
+    <div v-else-if="filterActive" class="flex px-2 pb-1">
+      <Button variant="secondary" size="xs" :aria-label="t('sidebar.filterAll')" @click="setFilter('all')">
+        {{ filterOptions.find(item => item.value === statusFilter)?.label }} ×
+      </Button>
+    </div>
+    <div class="flex flex-none items-center px-2 pb-1">
       <div class="relative min-w-0 flex-1">
         <SidebarActionIcon name="search"
           class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--color-mut)]" />
-        <Input ref="searchInput" type="search" id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
+        <Input ref="searchInput" data-section-action="search" type="search" id="sidebar-session-search" v-model="searchQuery" class="h-8 pl-8 text-[13px]"
           :aria-label="t('sidebar.searchSessions')" :placeholder="t('sidebar.searchSessions')"
           @keydown="onSearchKey" />
       </div>
@@ -644,7 +625,7 @@ import { Tag } from "@/components/ui/tag";
         </p>
         <ul v-else ref="resultsList" @keydown="onSearchKey" class="flex flex-col gap-0.5 px-2" :aria-label="t('sidebar.searchResults')">
           <li v-for="session in searchResults" :key="session.id">
-            <button type="button"
+            <Button variant="bare" type="button"
               class="flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-[13px] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)] focus-visible:bg-[var(--color-side-hover)]"
               :class="session.id === sessionId
                 ? 'bg-[var(--color-side-sel)] font-medium text-[var(--color-txt-strong)]'
@@ -662,7 +643,7 @@ import { Tag } from "@/components/ui/tag";
               <span class="max-w-[45%] min-w-0 flex-none truncate text-[12px] text-[var(--color-dim)]">
                 {{ groupNameOf(session) }}
               </span>
-            </button>
+            </Button>
           </li>
         </ul>
       </template>
@@ -682,7 +663,7 @@ import { Tag } from "@/components/ui/tag";
           @batch="onBatchSessions"
           @more="openSessionMenuAt" @menu="openSessionMenu" @peek="onPeekSession" />
 
-        <div class="mx-2.5 h-px flex-none bg-[var(--color-line-soft)]" aria-hidden="true" />
+        <Separator class="mx-2.5 w-auto flex-none bg-[var(--color-line)]" />
 
         <!-- 工作区：区块头（可折叠）+ 各项目目录（几何与公共区区块头对齐：h-8 / hover 面同缩进） -->
         <section class="flex flex-col">
@@ -696,7 +677,7 @@ import { Tag } from "@/components/ui/tag";
                   aria-hidden="true">
                   <FeatureIcon name="workspace" class="size-4" />
                 </span>
-                <span class="min-w-0 flex-1 truncate font-semibold text-[var(--color-txt-strong)]">
+                <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
                   {{ t("sidebar.workspaces") }}
                 </span>
               </Button>
@@ -753,9 +734,9 @@ import { Tag } from "@/components/ui/tag";
         </section>
 
         <!-- 已归档：归档会话与归档工作区都在这里找回（隐藏不等于删除） -->
-        <div class="mx-2.5 h-px flex-none bg-[var(--color-line-soft)]" aria-hidden="true" />
+        <div v-if="archivedCount" class="mx-2.5 h-px flex-none bg-[var(--color-line)]" aria-hidden="true" />
 
-        <section class="flex flex-col">
+        <section v-if="archivedCount" class="flex flex-col">
           <div class="px-2">
             <div data-level="zone"
               class="group/zone flex h-8 items-center gap-2 rounded-sm pr-1 transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)]">
@@ -766,10 +747,10 @@ import { Tag } from "@/components/ui/tag";
                   aria-hidden="true">
                   <Archive class="size-4 text-[var(--color-mut)]" />
                 </span>
-                <span class="min-w-0 flex-1 truncate font-semibold text-[var(--color-txt-strong)]">
+                <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--color-txt-strong)]">
                   {{ t("sidebar.archivedZone") }}
                 </span>
-                <span v-if="archivedCount" class="text-[11px] font-normal text-[var(--color-dim)]">{{ archivedCount }}</span>
+                <span class="text-[11px] font-normal text-[var(--color-dim)]">{{ archivedCount }}</span>
               </Button>
               <ChevronDown class="mr-1 size-3 flex-none text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
                 :class="archivedZoneOpen ? '' : '-rotate-90'" aria-hidden="true" />
@@ -777,28 +758,24 @@ import { Tag } from "@/components/ui/tag";
           </div>
 
           <div v-if="archivedZoneOpen" class="mt-0.5 ml-2 flex flex-col gap-0.5 pl-1">
-            <p v-if="!archivedCount" class="px-2 py-1 text-[12px] text-[var(--color-dim)]">
-              {{ t("sidebar.archivedEmpty") }}
-            </p>
-
             <div v-for="entry in archivedSessions" :key="entry.session.id"
               class="group/archived flex h-8 items-center gap-2 rounded-sm pr-1 pl-2 text-[13px] text-[var(--color-side-item)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)]">
-              <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left"
+              <Button variant="bare" type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left"
                 :title="entry.groupName" @click="openSession(entry.session)">
                 <span class="min-w-0 flex-1 truncate">{{ entry.session.title }}</span>
                 <span class="max-w-[45%] min-w-0 flex-none truncate text-[11px] text-[var(--color-dim)]">{{ entry.groupName }}</span>
-              </button>
+              </Button>
               <Button variant="ghost" size="xs"
                 class="h-6 flex-none px-1.5 text-[11px] text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"
                 :aria-label="t('sidebar.restore')" :title="t('sidebar.restore')" @click.stop="restoreSession(entry.session)">
                 {{ t("sidebar.restore") }}
               </Button>
-              <button type="button"
+              <Button variant="bare" type="button"
                 class="flex size-5 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-mut)] opacity-0 transition-opacity duration-[var(--motion-fast)] hover:text-[var(--color-del)] focus-visible:opacity-100 group-hover/archived:opacity-100"
                 :aria-label="t('sidebar.deleteSession')" :title="t('sidebar.deleteSession')"
                 @click.stop="pendingSessionDelete = entry.session">
                 <Trash2 class="size-3.5 shrink-0" aria-hidden="true" />
-              </button>
+              </Button>
             </div>
 
             <div v-for="group in archivedWorkspaces" :key="group.id"

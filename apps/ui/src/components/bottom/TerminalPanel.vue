@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { IconColumns2 as Columns2, IconExternalLink as ExternalLink, IconPlus as Plus, IconRefresh as RefreshCw, IconLayoutRows as Rows2, IconTerminal2 as SquareTerminal, IconX as X } from "@tabler/icons-vue";
+import { useResizeObserver } from "@vueuse/core";
 import { storeToRefs } from "pinia";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,22 @@ const { error, sessions, activeId, splitMode, visibleSessions } = storeToRefs(te
 const { t } = useI18n();
 const { entries, setHostRef, mountVisible, disposeEntry, startResizeObserver } =
   useTerminalPanes();
+
+const sessionList = ref<HTMLElement>();
+function revealSession() {
+  const list = sessionList.value;
+  if (!list || !list.clientWidth) return;
+  const row = list.querySelector<HTMLElement>('[aria-pressed="true"]')?.parentElement;
+  if (!row) return;
+  const bounds = list.getBoundingClientRect();
+  const rect = row.getBoundingClientRect();
+  if (rect.left < bounds.left) list.scrollLeft += rect.left - bounds.left;
+  else if (rect.right > bounds.right) list.scrollLeft += rect.right - bounds.right;
+  if (rect.top < bounds.top) list.scrollTop += rect.top - bounds.top;
+  else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom;
+}
+useResizeObserver(sessionList, revealSession);
+watch(activeId, revealSession, { flush: "post" });
 
 const renamingId = ref("");
 const renameDraft = ref("");
@@ -162,7 +179,7 @@ async function openExternal() {
 
 <template>
   <!-- 与上方工作区同属一张卡片：分隔交给分栏手柄与阴影，不重复画边框 -->
-  <div class="flex h-full min-h-0 bg-[var(--color-bg)]">
+  <div class="terminal-frame flex h-full min-h-0 bg-[var(--color-bg)]">
     <!-- 主区：终端分屏，只保留功能画面 -->
     <div class="relative flex min-h-0 min-w-0 flex-1 flex-col px-1 py-1">
       <div
@@ -264,12 +281,12 @@ async function openExternal() {
       </div>
 
       <div
-        class="flex-none px-2.5 pb-1 text-[10px] tracking-wide text-[var(--color-dim)]"
+        class="session-count flex-none px-2.5 pb-1 text-[10px] tracking-wide text-[var(--color-dim)]"
       >
         {{ t("shell.terminalsCount", { n: sessions.length }) }}<span v-if="isSplit"> · {{ splitMode === "columns" ? t("shell.splitColumnsShort") : t("shell.splitRowsShort") }}</span>
       </div>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+      <div ref="sessionList" class="session-list min-h-0 flex-1 overflow-y-auto px-1 pb-1">
         <div
           v-for="(item, index) in sessions"
           :key="item.id"
@@ -350,3 +367,26 @@ async function openExternal() {
     </aside>
   </div>
 </template>
+
+<style scoped>
+/* 窄栏下将终端清单移到命令区下方，保留可用列数和键盘切换。 */
+@container terminal-panel (max-width: 560px) {
+  .terminal-frame { flex-direction: column; }
+  .terminal-frame aside {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    border-left: 0;
+    border-top: 1px solid var(--color-line);
+  }
+  .session-count { display: none; }
+  .session-list {
+    display: flex;
+    min-width: 0;
+    overflow: auto hidden;
+    padding-bottom: 0;
+    scrollbar-width: thin;
+  }
+  .session-list > div { flex: none; width: min(100%, 172px); }
+}
+</style>

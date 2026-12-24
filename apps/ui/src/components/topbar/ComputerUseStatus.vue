@@ -58,7 +58,7 @@ async function openSession(id: string) {
 </template>
 
 <style scoped>
-@media (max-width: 1100px) {
+@container title-center (max-width: 680px) {
   .computer-use-name { display: none; }
 }
 </style>

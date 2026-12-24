@@ -97,13 +97,14 @@ import { registerSystemAbilitiesIpc, shutdownSystemAbilities } from "./abilities
 import { registerComputerUseIpc, shutdownComputerUse } from "./computer-use-ipc";
 import { unregisterAllGlobalShortcuts } from "./global-shortcuts";
 import {
-  appendMessage, createSession, getSession, getWorkspace, listWorkspaceGroups, setSessionArchived, setSessionModel,
+  appendMessage, createSession, getSession, getSessionRecord, getWorkspace, listWorkspaceGroups, setSessionArchived, setSessionModel,
 } from "./workspace-db";
 import { acceptTask, getTaskDetail, getTaskPlanState, listTasks, runTaskNow } from "./tasks/service";
 import { getSelection, listProviders } from "./model-db";
 import { enabledMcpTools } from "./mcp-ipc";
 import { listSkills } from "@vela/skills";
 import { RemoteBridge } from "./remote/bridge";
+import { launchTarget, legacyTarget, LegacyNavigation } from "./legacy-window";
 
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import { shutdownAgentProcesses, updateAgentProcessesPermissionMode } from "./agent-process";
@@ -124,7 +125,21 @@ const sessions = new Map<string, AgentSession>();
 
 // All windows share the same coordinator. A second app instance must not create
 // an independent writer/service registry against the same local profile.
-if (!app.requestSingleInstanceLock()) app.exit(0);
+const initialTarget = launchTarget(process.argv);
+if (!app.requestSingleInstanceLock(initialTarget ? { legacyTarget: initialTarget } : {})) app.exit(0);
+const legacyNavigation = new LegacyNavigation(initialTarget);
+let workbenchReady = false;
+app.on("second-instance", (_event, _argv, _cwd, data) => {
+  if (quitCleanupStarted) return;
+  const target = legacyTarget((data as { legacyTarget?: unknown } | undefined)?.legacyTarget);
+  if (target) legacyNavigation.request(target);
+  // A second launch can arrive while IPC and the primary profile are initializing.
+  if (!workbenchReady) return;
+  const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+});
 
 function isSessionBusy(sessionId: string): boolean {
   if (isAgentPreparing(sessionId)) return true;
@@ -300,7 +315,10 @@ function createWindow(): BrowserWindow {
 
   mainWindow = window;
   window.on("closed", () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === window) {
+      legacyNavigation.disconnect();
+      mainWindow = null;
+    }
     if (process.platform !== "darwin") app.quit();
   });
   window.on("ready-to-show", () => {
@@ -343,6 +361,9 @@ function createWindow(): BrowserWindow {
 
   // 渲染层整页刷新/热更新后：隐藏并重建浏览器视图，避免旧 WebContentsView 盖在左上角。
   // 画中画悬浮时跳过：视图此时挂在悬浮窗上，不该被主窗口的刷新逻辑隐藏
+  window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) legacyNavigation.disconnect();
+  });
   window.webContents.on("did-start-loading", () => {
     hideAllBrowserViews();
   });
@@ -380,6 +401,10 @@ function createWindow(): BrowserWindow {
 }
 
 function registerIpc(): void {
+  ipcMain.on("app:legacy-ready", (event) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+    legacyNavigation.connect((target) => event.sender.send("app:legacy-target", target));
+  });
   ipcMain.handle("remote:get-config", () => remote.getConfig());
   ipcMain.handle("remote:set-config", (_event, input: unknown) => remote.setConfig(input));
   ipcMain.handle("remote:request-pair-code", () => remote.requestPairCode());
@@ -601,11 +626,12 @@ function registerIpc(): void {
 
   // 与 runAgentRequest 同口径：按会话归属工作区解析实际根目录（沙箱模式生效）
   async function checkpointWorkspaceRoot(sessionId: string): Promise<string | null> {
-    const record = getSession(sessionId);
+    // 打开会话后还会解析执行目录，此处仅校验归属并读取工作区，避免再次加载全部历史。
+    const record = getSessionRecord(sessionId);
     if (!record) {
       return null;
     }
-    const projectPath = getWorkspace(record.session.workspaceId)?.path;
+    const projectPath = getWorkspace(record.workspaceId)?.path;
     if (projectPath) {
       const worktreeRoot = await resolveSessionWorktreeRoot(sessionId, projectPath);
       if (worktreeRoot) {
@@ -852,6 +878,7 @@ app.whenReady().then(async () => {
   startCliServer(broadcast, sessions);
   // 应用菜单：去掉 Reload 角色（禁用整页刷新），保留复制粘贴等系统快捷键角色
   setupApplicationMenu(isDevRenderer);
+  workbenchReady = true;
   createWindow();
   void restorePetWindow().catch((error) => console.warn("[zen] 桌宠恢复失败:", error));
   startGoalReminders({

@@ -301,6 +301,7 @@ export const useBrowserStore = defineStore("browser", () => {
       }
     }
     status.value = next;
+    useRightPanelStore().syncBrowserTabs(next);
     if (annotating.value && !next.picking && panelNote.value === i18n.global.t("app.browser.annotatingHint")) {
       panelNote.value = "";
     }
@@ -443,6 +444,7 @@ export const useBrowserStore = defineStore("browser", () => {
     const right = useRightPanelStore();
     layout.ensureRightOpen();
     right.ensureTab("browser");
+    right.syncBrowserTabs(status.value);
   }
 
   async function onAgentBrowserTool(toolName: string, args: unknown) {
@@ -544,6 +546,25 @@ export const useBrowserStore = defineStore("browser", () => {
 
   function openUrl(url = urlInput.value) {
     return navigateTo(url, true);
+  }
+
+  /** 起始页只在用户选择网页时才分配原生标签。即使网址相同，也不覆盖已有页面。 */
+  async function openFromHome(url = "") {
+    const right = useRightPanelStore();
+    const scope = buckets.activeKey;
+    const request = tabRequest;
+    const current = () => scope === buckets.activeKey && right.activeTab?.kind === "home";
+    if (!current()) return false;
+    if (window.vela?.browser?.newTab) {
+      if (!await (scopeStatus ?? syncStatus()) || !current() || request !== tabRequest) return false;
+      if (right.hasKind("browser") || opening.value || urlInput.value || !showHome.value) {
+        if (!await openNewTab() || !current()) return false;
+      }
+    }
+    ensurePanelVisible();
+    right.closeTab("home");
+    if (url) void openUrl(url);
+    return true;
   }
 
   /** 产品内的链接优先定位原标签。只有当前页确实空白时，才直接复用它。 */
@@ -1148,7 +1169,7 @@ export const useBrowserStore = defineStore("browser", () => {
   }
 
   function openPanel() {
-    useRightPanelStore().ensureTab("browser");
+    ensurePanelVisible();
   }
 
   /** 读取浏览器设置（面板设置弹层打开时调用） */
@@ -1284,6 +1305,7 @@ export const useBrowserStore = defineStore("browser", () => {
     tabs,
     activeTabId,
     openNewTab,
+    openFromHome,
     selectTab,
     closeTab,
     openHistoryItem,

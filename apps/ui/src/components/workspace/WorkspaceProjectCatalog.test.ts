@@ -461,7 +461,10 @@ it.each(["取消", "保留主服务并启动", "关闭主服务并启动", "停�
     const wrapper = mount(WorkspaceProjectCatalog, { props: { workspaceId: "w", workspaceRoot: "/tars" }, global: { plugins: [pinia] } });
     await flushPromises();
     expect(wrapper.findAll(".project")).toHaveLength(1);
-    expect(wrapper.get("details").attributes("open")).toBeUndefined();
+    const toggle = wrapper.get(".checkout-list .disclosure-trigger");
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    await toggle.trigger("click");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
     expect(wrapper.get(".checkout-row").text()).toContain(".qa217-fixes/manual/ui");
     await wrapper.get(".checkout-row .script-start").trigger("click");
     await flushPromises();
@@ -513,7 +516,9 @@ it.each(["workspace:w", "agent-session"])("启动锁期间自动展开一次终�
   const launching = services.launchProject({ workspaceId: "w", projectPath: service.cwd, command: service.command });
   expect(services.pending).toBe(true);
   expect(wrapper.get(".project-toggle").text()).toContain("等待输入");
-  expect(wrapper.get(".previous-runs").attributes("open")).toBeUndefined();
+  const toggle = wrapper.get(".previous-runs .disclosure-trigger");
+  expect(toggle.attributes("aria-expanded")).toBe("false");
+  await toggle.trigger("click");
   expect(wrapper.get(".previous-runs").text()).toContain("10011");
   const pane = wrapper.getComponent({ name: "ServiceTerminal" });
   expect(pane.props("text")).toBe("选择项目");

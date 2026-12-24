@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { IconRefresh } from "@tabler/icons-vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -68,7 +70,7 @@ function filterLabel(item: (typeof filters)[number]): string {
           <span>{{ gp('repos') }}</span>
           <span class="count-pill tabular">{{ git.repositories.length }}</span>
         </div>
-        <button
+        <Button variant="bare"
           type="button"
           class="icon-btn"
           :title="t('panels.rescanGitRepositories')"
@@ -77,18 +79,18 @@ function filterLabel(item: (typeof filters)[number]): string {
           @click="emit('refresh')"
         >
           <IconRefresh class="size-3.5" :class="{ 'animate-spin': git.repositoriesLoading || git.summariesLoading }" />
-        </button>
+        </Button>
       </div>
 
       <div class="search-box">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--color-dim)" stroke-width="1.5" stroke-linecap="round">
           <circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>
         </svg>
-        <input v-model="query" type="text" :placeholder="gp('repoSearch')" :aria-label="gp('repoSearch')" />
+        <Input variant="bare" v-model="query" type="text" :placeholder="gp('repoSearch')" :aria-label="gp('repoSearch')" />
       </div>
 
       <div class="filter-pills">
-        <button
+        <Button variant="bare"
           v-for="item in filters"
           :key="item"
           type="button"
@@ -98,7 +100,7 @@ function filterLabel(item: (typeof filters)[number]): string {
           @click="filter = item"
         >
           {{ filterLabel(item) }}
-        </button>
+        </Button>
       </div>
     </div>
 
@@ -108,7 +110,7 @@ function filterLabel(item: (typeof filters)[number]): string {
         {{ git.repositoriesLoading || git.summariesLoading ? t('panels.loading') : git.repositories.length ? gp('noMatch') : t('panels.noGitRepositories') }}
       </p>
 
-      <button
+      <Button variant="bare"
         v-for="{ repo, status, branch, dirty, ahead, behind, trees } in rows"
         :key="repo.path"
         type="button"
@@ -148,7 +150,7 @@ function filterLabel(item: (typeof filters)[number]): string {
             {{ ahead > 0 || behind > 0 ? `${ahead > 0 ? '↑' + ahead : ''} ${behind > 0 ? '↓' + behind : ''}`.trim() : (dirty ? gp('dirty') : status ? gp('clean') : '—') }}
           </span>
         </div>
-      </button>
+      </Button>
     </div>
 
     <div class="rail-footer">

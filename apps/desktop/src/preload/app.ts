@@ -1,5 +1,7 @@
 import { ipcRenderer } from "electron";
 
+import type { LegacyTarget } from "../main/legacy-window";
+
 export interface AppInfo {
   workspaceRoot: string;
   versions: {
@@ -11,6 +13,12 @@ export interface AppInfo {
 
 export const appApi = {
   app: {
+    onLegacyTarget(listener: (target: LegacyTarget) => void) {
+      const relay = (_event: Electron.IpcRendererEvent, target: LegacyTarget) => listener(target);
+      ipcRenderer.on("app:legacy-target", relay);
+      ipcRenderer.send("app:legacy-ready");
+      return () => { ipcRenderer.off("app:legacy-target", relay); };
+    },
     info(): Promise<AppInfo> {
       return ipcRenderer.invoke("app:info");
     },

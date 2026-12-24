@@ -37,7 +37,7 @@ useOverlayGeometry(contentEl)
       ref="contentEl"
       data-slot="context-menu-content"
       v-bind="{ ...$attrs, ...forwarded }"
-      :class="cn('data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 ring-foreground/10 bg-popover text-popover-foreground min-w-40 rounded-lg p-1 shadow-md ring-1 duration-100 z-50 max-h-(--reka-context-menu-content-available-height) w-max max-w-(--reka-context-menu-content-available-width) origin-(--reka-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto data-[state=closed]:overflow-hidden', props.class)"
+      :class="cn('border border-[var(--color-line)] data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-popover text-popover-foreground min-w-40 rounded-lg p-1 shadow-[var(--shadow-menu)] duration-100 z-50 max-h-(--reka-context-menu-content-available-height) w-max max-w-(--reka-context-menu-content-available-width) origin-(--reka-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto data-[state=closed]:overflow-hidden', props.class)"
     >
       <slot />
     </ContextMenuContent>

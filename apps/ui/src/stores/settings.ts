@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 import { setCodeThemeId } from "@/components/ai-elements/response/extensions";
 import { useAppTheme } from "@/composables/useAppTheme";
@@ -17,6 +17,7 @@ import type {
   CustomTheme,
   ThemeImageSettings,
   ThemeSelection,
+  ThemeStyle,
 } from "@vela/shared";
 import {
   DEFAULT_ACCENT_COLOR,
@@ -24,6 +25,9 @@ import {
   DEFAULT_LOCALE,
   DEFAULT_SHORTCUTS,
   DEFAULT_THEME,
+  DEFAULT_THEME_STYLE,
+  normalizeThemeStyle,
+  parseCustomThemeValue,
   DEFAULT_THEME_IMAGE,
   DEFAULT_UPDATE_FEED_URL,
   MAX_CUSTOM_THEMES_PER_SETTINGS,
@@ -40,6 +44,7 @@ const fallbackSettings: AppSettings = {
   updateFeedUrl: DEFAULT_UPDATE_FEED_URL,
   codeTheme: DEFAULT_CODE_THEME,
   theme: DEFAULT_THEME,
+  themeStyle: DEFAULT_THEME_STYLE,
   customThemes: [],
   accentColor: DEFAULT_ACCENT_COLOR,
   themeImage: { ...DEFAULT_THEME_IMAGE },
@@ -62,18 +67,16 @@ export const useSettingsStore = defineStore("settings", () => {
   let accentColorWrite: Promise<void> = Promise.resolve();
   let pendingAccentColorWrites = 0;
   let savedAccentColor = settings.value.accentColor;
-  const settingsOpen = ref(false);
+  const settingsOpen = computed(() => useWorkbenchPageStore().isOpen("settings"));
   const activeTab = ref<SettingsTab>("general");
 
   function openSettings(tab: SettingsTab = "general") {
     activeTab.value = tab;
-    settingsOpen.value = true;
     // 设置是内容区整页（对齐 nomi）：打开即切到设置页，不再弹窗
     useWorkbenchPageStore().open("settings");
   }
 
   function closeSettings() {
-    settingsOpen.value = false;
     const pageStore = useWorkbenchPageStore();
     if (pageStore.page === "settings") {
       pageStore.close();
@@ -95,6 +98,7 @@ export const useSettingsStore = defineStore("settings", () => {
     return {
       ...value,
       theme,
+      themeStyle: normalizeThemeStyle(value.themeStyle),
       customThemes: normalizeCustomThemes(value.customThemes),
       accentColor: normalizeAccentColor(value.accentColor),
       themeImage: normalizeThemeImage(value.themeImage),
@@ -113,7 +117,14 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   // 主题与语言是全局副作用：settings 一变（含其它窗口的 onChanged 广播）即刻应用
-  const { setThemeMode, setCustomThemes: applyCustomThemes, setAccentColor: applyAccentColor } = useAppTheme();
+  const {
+    mode, themeStyle, setThemeMode, setThemeStyle: applyStyle,
+    setCustomThemes: applyCustomThemes, setAccentColor: applyAccentColor,
+  } = useAppTheme();
+  if (!window.vela) {
+    settings.value = { ...settings.value, theme: mode.value, themeStyle: themeStyle.value };
+  }
+  watch(() => settings.value.themeStyle, (style) => applyStyle(normalizeThemeStyle(style)));
   watch(
     () => settings.value.customThemes,
     (customThemes) => applyCustomThemes(customThemes),
@@ -155,6 +166,7 @@ export const useSettingsStore = defineStore("settings", () => {
         : incoming;
       // 真实配置等于默认值时 watch 不会触发，仍需纠正过期的首帧镜像。
       setThemeMode(settings.value.theme);
+      applyStyle(normalizeThemeStyle(settings.value.themeStyle));
       applyAccentColor(settings.value.accentColor);
       setCodeThemeId(settings.value.codeTheme);
       // 只在换图或缺少预览时读取，避免拖动模糊度时反复传输整张图。
@@ -199,14 +211,22 @@ export const useSettingsStore = defineStore("settings", () => {
     settings.value = await zen.settings.set({ codeTheme: id });
   }
 
-  /** 切换界面主题三档（dark/light/system）：主进程同步 nativeTheme，渲染层 watch 生效 */
-  async function setTheme(theme: ThemeSelection) {
+  // 材质与配色分离。仅在选择带有材质声明的主题包时一次提交两项，之后仍可自由切换。
+  async function saveAppearance(patch: Partial<Pick<AppSettings, "theme" | "themeStyle">>) {
     const zen = window.vela;
-    if (!zen) {
-      setThemeMode(theme);
-      return;
-    }
-    settings.value = await zen.settings.set({ theme });
+    settings.value = zen
+      ? normalizeSettings(await zen.settings.set(patch))
+      : { ...settings.value, ...patch };
+  }
+
+  async function setTheme(theme: ThemeSelection) {
+    const id = parseCustomThemeValue(theme);
+    const style = id && settings.value.customThemes.find((item) => item.id === id)?.themeStyle;
+    await saveAppearance(style ? { theme, themeStyle: style } : { theme });
+  }
+
+  async function setThemeStyle(style: ThemeStyle) {
+    await saveAppearance({ themeStyle: normalizeThemeStyle(style) });
   }
 
   /** 图片背景：data URL 只在内存里，设置文件只存文件名与参数 */
@@ -305,7 +325,7 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   /** 保存（新建或覆盖）一个自定义主题 */
-  async function saveCustomTheme(theme: CustomTheme): Promise<void> {
+  async function saveCustomTheme(theme: CustomTheme, apply = false): Promise<void> {
     const zen = window.vela;
     const exists = settings.value.customThemes.some((item) => item.id === theme.id);
     if (!exists && settings.value.customThemes.length >= MAX_CUSTOM_THEMES_PER_SETTINGS) {
@@ -314,11 +334,12 @@ export const useSettingsStore = defineStore("settings", () => {
     const customThemes = exists
       ? settings.value.customThemes.map((item) => (item.id === theme.id ? theme : item))
       : [...settings.value.customThemes, theme];
-    if (!zen) {
-      settings.value = { ...settings.value, customThemes };
-      return;
+    const patch: Partial<AppSettings> = { customThemes: toPlain(customThemes) };
+    if (apply) {
+      patch.theme = `custom:${theme.id}`;
+      if (theme.themeStyle) patch.themeStyle = theme.themeStyle;
     }
-    settings.value = normalizeSettings(await zen.settings.set({ customThemes: toPlain(customThemes) }));
+    settings.value = normalizeSettings(zen ? await zen.settings.set(patch) : { ...settings.value, ...patch });
   }
 
   /** 删除自定义主题：删的是当前使用的那个时先退回预设，避免主题指向不存在的 id */
@@ -474,6 +495,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setFeedUrl,
     setCodeTheme,
     setTheme,
+    setThemeStyle,
     saveCustomTheme,
     deleteCustomTheme,
     importThemePack,

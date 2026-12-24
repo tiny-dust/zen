@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { IconCheck as Check, IconAlertCircle as CircleAlert, IconMessageCircleQuestion as MessageCircleQuestion, IconPlayerStop as Stop, IconRotate as RotateCcw, IconTarget as Target } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
@@ -235,7 +236,7 @@ async function onRetry() {
       <span class="ml-auto text-[12px] tabular-nums text-[var(--color-mut)]">{{ t("panels.concurrency", { running, limit }) }}</span>
     </header>
     <div v-if="nodes.length > 1" class="my-2 grid max-h-[30%] flex-none grid-cols-1 gap-1 overflow-y-auto" role="group" :aria-label="t('panels.switchAgent')">
-      <button
+      <Button variant="bare"
         v-for="node in nodes"
         :key="node.id"
         type="button"
@@ -255,7 +256,7 @@ async function onRetry() {
           </span>
           <span v-if="node.task" class="block truncate text-[12px] text-[var(--color-mut)]" :title="node.task">{{ node.task }}</span>
         </span>
-      </button>
+      </Button>
     </div>
     <div v-if="selected" class="flex flex-none flex-wrap items-center gap-2 border-b border-[var(--color-line-soft)] px-1 py-2 text-[length:var(--font-size-sm)] text-[var(--color-mut)]">
         <span class="min-w-0 flex-[1_1_6rem] truncate font-medium text-[var(--color-txt-strong)]" :title="selected.name">
@@ -281,7 +282,7 @@ async function onRetry() {
         >
           {{ elapsedLabel(selected) }}
         </span>
-        <button
+        <Button variant="bare"
           v-if="canCancel"
           type="button"
           class="flex min-h-7 flex-none items-center gap-1 rounded-md border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
@@ -291,8 +292,8 @@ async function onRetry() {
         >
           <Stop class="size-3" aria-hidden="true" />
           {{ cancelling ? t("app.agents.cancelling") : t("app.agents.cancel") }}
-        </button>
-        <button
+        </Button>
+        <Button variant="bare"
           v-if="canRetry"
           type="button"
           class="flex min-h-7 flex-none items-center gap-1 rounded-md border border-[var(--color-line)] px-2 text-[length:var(--font-size-xs)] text-[var(--color-txt)] transition-colors hover:bg-[var(--color-menu-hover)]"
@@ -301,7 +302,7 @@ async function onRetry() {
         >
           <RotateCcw class="size-3" aria-hidden="true" />
           {{ t("panels.retry") }}
-        </button>
+        </Button>
     </div>
 
     <p

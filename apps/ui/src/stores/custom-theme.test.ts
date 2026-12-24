@@ -136,6 +136,33 @@ describe("自定义主题 store", () => {
     expect(saved[0]?.seeds.accent).toBe("#e98a4f");
   });
 
+  it("自定义主题可附带材质和尺寸，切换材质保留主题，切回浅色后清理尺寸", async () => {
+    const read = stubZen(base({ themeStyle: "nomi" }));
+    const store = useSettingsStore();
+    const stop = store.bootstrap();
+    await Promise.resolve();
+    await nextTick();
+    const root = document.documentElement;
+    expect(root.dataset.themeStyle).toBe("nomi");
+    await store.saveCustomTheme({ ...THEME, themeStyle: "glass", radius: 0, messageGap: 28 }, true);
+    await nextTick();
+    expect(read()).toMatchObject({ themeStyle: "glass", theme: "custom:abc12345" });
+    expect(root.style.getPropertyValue("--radius-md")).toBe("0px");
+    expect(root.style.getPropertyValue("--chat-turn-gap")).toBe("28px");
+    await store.setThemeStyle("neumorphic");
+    expect(read().theme).toBe("custom:abc12345");
+    expect(root.dataset.themeStyle).toBe("neumorphic");
+    await store.setTheme("light");
+    await nextTick();
+    expect(root.dataset.themeStyle).toBe("neumorphic");
+    expect(root.style.getPropertyValue("--radius-md")).toBe("");
+    expect(root.style.getPropertyValue("--chat-turn-gap")).toBe("");
+    expect(localStorage.getItem("vela.theme.style")).toBe("neumorphic");
+    await store.setTheme("custom:abc12345");
+    expect(read().themeStyle).toBe("glass");
+    stop();
+  });
+
   it("非法主题包不写入任何东西", async () => {
     const read = stubZen(base());
     const store = useSettingsStore();

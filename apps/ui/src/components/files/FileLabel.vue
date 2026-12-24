@@ -59,3 +59,21 @@ function onContextMenu(event: MouseEvent) {
     />
   </span>
 </template>
+
+<style scoped>
+.file-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.file-label__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

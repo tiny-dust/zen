@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as metrics from "@/lib/session-metrics";
 import SkillPanelHost from "@/components/chat/SkillPanelHost.vue";
 import { useSkillUsageStore } from "@/stores/skill-usage";
 
@@ -84,6 +85,17 @@ describe("SkillPanelHost 技能面板", () => {
   it("技能没有 panel.json 时不渲染任何面板", async () => {
     const wrapper = await mountWithPanel(null);
     expect(wrapper.text()).toBe("");
+  });
+
+  it("无面板时不遍历历史统计指标", async () => {
+    const scan = vi.spyOn(metrics, "sessionMetrics");
+    try {
+      const wrapper = await mountWithPanel(null);
+      expect(scan).not.toHaveBeenCalled();
+      wrapper.unmount();
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   it("声明 ui 时用沙箱 iframe 渲染技能自带看板", async () => {

@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
-import { parseThemePack, writeZip } from "./theme-pack";
+import { showSaveDialogSafe } from "./dialog-safe";
+import { exportThemePack, parseThemePack, writeZip } from "./theme-pack";
+
+vi.mock("./dialog-safe", () => ({ showSaveDialogSafe: vi.fn() }));
 
 const PACK = {
   format: 2,
@@ -10,6 +16,24 @@ const PACK = {
 };
 
 describe("主题包解析", () => {
+  it("导出的文件可恢复材质和自定义尺寸，不包含原设备的本地 id", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vela-style-"));
+    try {
+      const path = join(dir, "test.nomitheme.json");
+      vi.mocked(showSaveDialogSafe).mockResolvedValueOnce({ canceled: false, filePath: path });
+      const theme = { ...PACK, id: "testid", base: "dark", themeStyle: "neumorphic", radius: 0, messageGap: 12 } as const;
+      expect(await exportThemePack(null, theme)).toEqual({ ok: true });
+      const bytes = await readFile(path);
+      expect(JSON.parse(bytes.toString())).not.toHaveProperty("id");
+      expect(await parseThemePack(bytes)).toMatchObject({
+        ok: true,
+        pack: { themeStyle: "neumorphic", radius: 0, messageGap: 12 },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("无图 JSON 主题包", async () => {
     const result = await parseThemePack(Buffer.from(JSON.stringify(PACK), "utf8"));
     expect(result.ok).toBe(true);

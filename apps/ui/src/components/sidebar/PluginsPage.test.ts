@@ -35,7 +35,12 @@ describe("PluginsPage", () => {
     expect(wrapper.findAll("article")).toHaveLength(1);
     expect(wrapper.text()).toContain("Report");
     await wrapper.get("input").setValue("missing");
-    await wrapper.get("[role=status] button").trigger("click");
+    expect(wrapper.get(".resource-notice [role=status]").text()).toBeTruthy();
+    await wrapper.get(".resource-notice button").trigger("click");
+    expect(wrapper.findAll("article")).toHaveLength(2);
+    await wrapper.get("input").setValue("missing");
+    await wrapper.get("input").trigger("keydown", { key: "Escape" });
+    expect(wrapper.find(".resource-notice").exists()).toBe(false);
     expect(wrapper.findAll("article")).toHaveLength(2);
     wrapper.unmount();
   });

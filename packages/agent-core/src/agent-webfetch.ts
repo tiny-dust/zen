@@ -1,7 +1,3 @@
-import { Readability } from "@mozilla/readability";
-import { JSDOM } from "jsdom";
-import TurndownService from "turndown";
-
 /**
  * 轻量页面阅读（逆向自 DimAgent WebFetch：startIndex 分页 + reader 兜底）：
  * - fetch + @mozilla/readability 抽正文，turndown 转 markdown；
@@ -15,8 +11,6 @@ const FETCH_TIMEOUT_MS = 30_000;
 
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-
-const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 
 export interface WebFetchOptions {
   /** 续读偏移（字符）：上一次结果的 nextStartIndex */
@@ -82,29 +76,6 @@ async function fetchText(url: string): Promise<{ text: string; contentType: stri
   return { text: raw.length > MAX_HTML_CHARS ? raw.slice(0, MAX_HTML_CHARS) : raw, contentType };
 }
 
-/** Readability 抽正文 → turndown 转 markdown；抽不到正文时退化为去脚本后的纯文本 */
-function extractHtml(html: string, url: string): { title: string; markdown: string } {
-  const dom = new JSDOM(html, { url });
-  const document = dom.window.document;
-  const title = document.title.trim();
-  const article = new Readability(document).parse();
-  if (article?.content) {
-    const markdown = turndown.turndown(article.content).trim();
-    if (markdown) {
-      return { title: (article.title || title).trim(), markdown };
-    }
-  }
-  // 非文章型页面（导航/列表/文档壳）：去掉脚本样式后直接取文本
-  for (const node of document.querySelectorAll("script, style, noscript")) {
-    node.remove();
-  }
-  const text = (document.body?.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
-  if (!text) {
-    throw new Error("页面无可抽取正文");
-  }
-  return { title, markdown: text };
-}
-
 /** r.jina.ai reader 兜底：返回 "Title: …\n\nURL Source: …\n\nMarkdown Content:\n<正文>" */
 async function fetchViaReader(url: string): Promise<{ title: string; markdown: string }> {
   const response = await fetch(`https://r.jina.ai/${url}`, {
@@ -144,6 +115,8 @@ export async function runWebFetch(url: string, options?: WebFetchOptions): Promi
       throw new Error(`不支持的内容类型（${contentType.split(";")[0] || "unknown"}），建议用 browserOpen 打开`);
     }
     if (kind === "html") {
+      // 主进程和每个 Agent 都会注册工具，只在首次解析 HTML 时加载 DOM 与转换器。
+      const { extractHtml } = await import("./agent-webfetch-html");
       const extracted = extractHtml(text, target.href);
       title = extracted.title;
       markdown = extracted.markdown;

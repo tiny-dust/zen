@@ -8,7 +8,8 @@ import { useWorkspaceStore } from "@/stores/workspace";
  * markdown 本地图片加载缓存：key = 工作区 root + 原始引用。
  * ResponseImage 渲染 marker src 时查缓存，命中前显示占位，取回后自动刷新。
  */
-const cache = reactive(new Map<string, string | null>());
+// undefined = 正在读取，null = 文件已失效或不可预览。
+const cache = reactive(new Map<string, string | null | undefined>());
 
 function cacheKey(rawRef: string, cwd: string | undefined): string {
   return `${cwd ?? ""}::${rawRef}`;
@@ -20,9 +21,10 @@ export function ensureLocalImage(rawRef: string, cwd: string | undefined): strin
   if (cache.has(key)) {
     return cache.get(key) ?? null;
   }
-  cache.set(key, null);
+  cache.set(key, undefined);
   const zen = window.vela;
-  if (!zen) {
+  if (!zen?.workspace?.previewFile) {
+    cache.set(key, null);
     return null;
   }
   void zen.workspace
@@ -36,8 +38,7 @@ export function ensureLocalImage(rawRef: string, cwd: string | undefined): strin
   return null;
 }
 
-/** 当前缓存的 data URL（未取回/不可读为 null） */
-export function cachedLocalImage(src: string | undefined): string | null {
+export function localImagePreview(src: string | undefined): string | null | undefined {
   const rawRef = localPathFromMarker(src);
   if (!rawRef) {
     return null;
@@ -45,5 +46,11 @@ export function cachedLocalImage(src: string | undefined): string | null {
   const workspaceStore = useWorkspaceStore();
   const chatStore = useChatStore();
   const cwd = workspaceStore.pathOf(chatStore.sessionWorkspaceId);
-  return ensureLocalImage(rawRef, cwd);
+  ensureLocalImage(rawRef, cwd);
+  return cache.get(cacheKey(rawRef, cwd));
+}
+
+/** 兼容既有调用方，未取回/不可读为 null。 */
+export function cachedLocalImage(src: string | undefined): string | null {
+  return localImagePreview(src) ?? null;
 }

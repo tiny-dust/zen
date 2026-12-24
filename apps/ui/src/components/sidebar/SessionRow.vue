@@ -157,15 +157,15 @@ function onPeek(event: Event) {
       </span>
     </div>
     <div v-if="!batchMode" data-session-actions class="invisible absolute inset-y-0 right-1 flex items-center group-hover/session:visible group-focus-within/session:visible">
-      <button type="button" :class="tailBtnCls"
+      <Button variant="bare" type="button" :class="tailBtnCls"
         :aria-label="session.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
         :title="session.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
         :data-pinned="session.pinned || undefined" @click.stop="emit('pin')">
         <SidebarActionIcon name="pin" :class="session.pinned ? '-rotate-45 text-[var(--color-accent)]' : ''" />
-      </button>
-      <button type="button" :class="tailBtnCls" :aria-label="t('sidebar.moreActions')" :title="t('sidebar.moreActions')" aria-haspopup="menu" @click.stop="onMore">
+      </Button>
+      <Button variant="bare" type="button" :class="tailBtnCls" :aria-label="t('sidebar.moreActions')" :title="t('sidebar.moreActions')" aria-haspopup="menu" @click.stop="onMore">
         <SidebarActionIcon name="more" />
-      </button>
+      </Button>
     </div>
   </div>
 </template>

@@ -201,6 +201,13 @@ export function decodeChatMessageMeta(metaJson: string | null | undefined): Pick
   };
 }
 
+/** 历史快照跨 IPC 时保留原始 JSON，避免主进程、preload 与页面重复复制工具对象树。 */
+export type HistoryMessage = Omit<ChatMessage, "parts" | "meta"> & { metaJson: string | null };
+
+export function unpackHistoryMessage({ metaJson, ...message }: HistoryMessage): ChatMessage {
+  return { ...message, ...decodeChatMessageMeta(metaJson) };
+}
+
 /** 空正文但有 run summary 时也要落库 */
 export function shouldPersistAssistantMessage(message: ChatMessage): boolean {
   return Boolean(message.content || message.reasoning || message.parts?.length || getMessageRun(message) || getMessageQuestions(message).length);

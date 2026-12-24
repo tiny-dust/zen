@@ -18,7 +18,7 @@ const FALLBACK_TRAIL = 138;
 
 interface WindowControlsOverlayLike {
   visible?: boolean;
-  getBoundingClientRect?: () => { width: number };
+  getTitlebarAreaRect?: () => { width: number };
   addEventListener?: (type: "geometrychange", listener: () => void) => void;
   removeEventListener?: (type: "geometrychange", listener: () => void) => void;
 }
@@ -38,10 +38,9 @@ function syncTrail() {
     return;
   }
   const wco = overlayApi();
-  const width =
-    wco?.visible && wco.getBoundingClientRect
-      ? Math.ceil(wco.getBoundingClientRect().width)
-      : 0;
+  // WCO 返回的是可用标题栏矩形，并非三键自身的宽度。
+  const rect = wco?.visible ? wco.getTitlebarAreaRect?.() : undefined;
+  const width = rect?.width ? Math.max(0, Math.ceil(window.innerWidth - rect.width)) : 0;
   root.style.setProperty("--titlebar-trail", `${width || FALLBACK_TRAIL}px`);
 }
 

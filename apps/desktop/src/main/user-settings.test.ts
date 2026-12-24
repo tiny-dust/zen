@@ -52,11 +52,12 @@ describe("界面设置", () => {
   it("不同窗口的并发更新合并落盘，缓存与磁盘一致", async () => {
     await Promise.all([
       saveAppSettings({ theme: "cream" }),
+      saveAppSettings({ themeStyle: "glass" }),
       saveAppSettings({ accentColor: "purple" }),
       saveAppSettings({ locale: "en-US" }),
     ]);
     const current = await loadAppSettings();
-    expect(current).toMatchObject({ theme: "cream", accentColor: "purple", locale: "en-US" });
+    expect(current).toMatchObject({ theme: "cream", themeStyle: "glass", accentColor: "purple", locale: "en-US" });
     expect(JSON.parse(await readFile(join(state.dir, "settings.json"), "utf8"))).toEqual(current);
   });
 });

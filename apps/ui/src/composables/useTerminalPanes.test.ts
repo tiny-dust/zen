@@ -2,10 +2,11 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h, reactive } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useAppTheme } from "@/composables/useAppTheme";
 import { useTerminalPanes } from "@/composables/useTerminalPanes";
 
 const { terms, observers } = vi.hoisted(() => ({
-  terms: [] as Array<{ host?: HTMLElement; disposed: boolean; write: ReturnType<typeof vi.fn>; send: (data: string) => void }>,
+  terms: [] as Array<{ host?: HTMLElement; disposed: boolean; options: { theme: object }; write: ReturnType<typeof vi.fn>; send: (data: string) => void }>,
   observers: [] as Array<{ notify: () => void; disconnect: ReturnType<typeof vi.fn> }>,
 }));
 
@@ -29,11 +30,6 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@/composables/useAppTheme", async () => {
-  const { shallowRef } = await import("vue");
-  return { useAppTheme: () => ({ isDark: shallowRef(false) }) };
-});
-
 const terminalStore = reactive({
   sessions: [] as Array<{ id: string }>,
   activeId: "",
@@ -77,6 +73,32 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("useTerminalPanes 多视图", () => {
+  it("同明暗切换材质、强调色与配色时就地更新，不重建终端或重放缓冲", async () => {
+    const { pane, wrapper } = createPane(() => ["one"]);
+    pane.setHostRef("one", document.createElement("div"));
+    await pane.mountVisible();
+    const term = terms[0]!;
+    const app = useAppTheme();
+    app.setThemeMode("light");
+    app.setThemeStyle("codex");
+    app.setAccentColor("nomi");
+    await flushPromises();
+    let theme = term.options.theme;
+    for (const change of [
+      () => app.setThemeStyle("glass"),
+      () => app.setAccentColor("blue"),
+      () => app.setThemeMode("dark"),
+    ]) {
+      change();
+      await flushPromises();
+      expect(term.options.theme).not.toBe(theme);
+      theme = term.options.theme;
+    }
+    expect(terms).toHaveLength(1);
+    expect(term.write).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("相同 PTY 各自保有 xterm，聚焦的 view 独占 resize，两个 view 都可输入", async () => {
     const bottom = createPane(() => [terminalStore.activeId]);
     const right = createPane(() => [terminalStore.activeId]);

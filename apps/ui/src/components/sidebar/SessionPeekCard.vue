@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { IconFolder as Folder } from "@tabler/icons-vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -33,7 +35,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const input = ref<HTMLInputElement | null>(null);
+const input = ref<InstanceType<typeof Input> | null>(null);
 const draft = ref("");
 
 const style = computed(() => ({
@@ -80,14 +82,14 @@ function onKeydown(event: KeyboardEvent) {
       :style="style" role="dialog" :aria-label="session.title" @mouseenter="emit('hold')"
       @mouseleave="emit('release')">
       <div class="flex min-w-[200px] items-center gap-1.5">
-        <input v-if="editing" ref="input" v-model="draft"
+        <Input variant="bare" v-if="editing" ref="input" v-model="draft"
           class="h-6 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-bg)] px-1.5 text-[12px] font-medium text-[var(--color-txt-strong)] outline-none focus-visible:border-[var(--color-accent)]"
-          maxlength="60" :aria-label="t('sidebar.sessionTitleLabel')" @keydown="onKeydown" @blur="commit">
-        <button v-else type="button"
+          maxlength="60" :aria-label="t('sidebar.sessionTitleLabel')" @keydown="onKeydown" @blur="commit" />
+        <Button variant="bare" v-else type="button"
           class="min-w-0 flex-1 truncate rounded-[var(--radius-sm)] text-left text-[12px] font-medium text-[var(--color-txt-strong)] hover:bg-[var(--color-side-hover)]"
           :title="t('sidebar.peekTitleHint')" @click="emit('update:editing', true)">
           {{ session.title }}
-        </button>
+        </Button>
         <span class="ml-auto flex-none pl-3 text-[11px] whitespace-nowrap text-[var(--color-dim)]">
           {{ relativeTime }}
         </span>

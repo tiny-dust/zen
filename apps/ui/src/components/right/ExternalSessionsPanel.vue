@@ -315,7 +315,7 @@ onUnmounted(() => {
           </SelectContent>
         </Select>
         <div v-else class="flex flex-none flex-wrap gap-1" role="group" :aria-label="t('panels.externalFilter')">
-          <button
+          <Button variant="bare"
             type="button"
             class="flex h-7 flex-none items-center gap-1 rounded-md px-2 text-[length:var(--font-size-xs)] transition-colors"
             :class="clientFilter === 'all'
@@ -326,8 +326,8 @@ onUnmounted(() => {
             @click="store.setClientFilter('all')"
           >
             {{ t("panels.externalAll") }}
-          </button>
-          <button
+          </Button>
+          <Button variant="bare"
             v-for="client in CLIENTS"
             :key="client"
             type="button"
@@ -347,7 +347,7 @@ onUnmounted(() => {
             <span class="tabular-nums text-[var(--color-dim)]">
               {{ groups.find((group) => group.client === client)?.count ?? 0 }}
             </span>
-          </button>
+          </Button>
         </div>
 
         <ul
@@ -361,7 +361,7 @@ onUnmounted(() => {
             {{ t("panels.externalEmpty") }}
           </li>
           <li v-for="session in filtered" :key="session.id">
-            <button
+            <Button variant="bare"
               type="button"
               class="flex w-full flex-col items-start gap-0.5 rounded-[var(--radius-md)] border border-transparent px-2 py-2 text-left transition-colors"
               :class="session.id === selectedId
@@ -390,7 +390,7 @@ onUnmounted(() => {
                   {{ t("panels.externalEventCount", { n: session.eventCount }) }}
                 </span>
               </span>
-            </button>
+            </Button>
           </li>
         </ul>
       </section>

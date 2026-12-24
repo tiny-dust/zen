@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Disclosure } from "@/components/ui/collapsible";
+import { FieldSelect } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { GitBranch, ChevronDown, ChevronRight, Coffee, Code2, FolderGit2, Leaf, Play, Plus, Star, Trash2 } from "@lucide/vue";
 import { IconBrandNuxt } from "@tabler/icons-vue";
 import type { WorkspaceServiceCheckout, ManagedServiceInstance, WorkspaceLocalService, WorkspaceProjectLaunchRequest, WorkspaceProject, WorkspaceProjectGroup, WorkspaceProjectOrganization, WorkspaceProjectPlugin } from "@vela/shared";
@@ -74,6 +77,7 @@ const loading = ref(false);
 const working = ref(false);
 const error = ref("");
 const creating = ref(false);
+const iconOptions = (["code", "node", "vue", "nuxt", "java", "spring", "python"] as const).map(value => ({ label: value, value }));
 const manifest = ref({ id: "", name: "", language: "", framework: "", icon: "code" as WorkspaceProjectPlugin["icon"], markers: "", dependencies: "", commands: "" });
 type ProjectCommand = WorkspaceProject["commands"][number];
 type LaunchChoice = WorkspaceProjectLaunchRequest["choice"];
@@ -535,10 +539,10 @@ async function remove(plugin: WorkspaceProjectPlugin) {
         </template>
         <span v-if="group.id === 'tools' && isStarting(project, command) && !instanceFor(project, command)" class="meta" role="status">{{ runningStatus("starting") }}…</span>
         <Instance v-for="item in runs.current" :key="item.id" :item="item" />
-        <details v-if="runs.previous.length" class="previous-runs">
-          <summary>{{ t("workspaceManagement.previousRuns", { count: runs.previous.length }) }}</summary>
+        <Disclosure v-if="runs.previous.length" class="previous-runs">
+          <template #summary>{{ t("workspaceManagement.previousRuns", { count: runs.previous.length }) }}</template>
           <div v-for="item in runs.previous" :key="item.id" class="script"><Instance :item="item" /></div>
-        </details>
+        </Disclosure>
         <LocalServiceLogs v-for="item in localFor(project, command)" :key="[item.projectPath, ...item.pids, ...item.ports].join(',')" :workspace-id="workspaceId" :listener="item" />
         <Button v-if="instanceFor(project, command)?.status === 'ready' && supportsNewPort(project, command)"
           variant="ghost" size="xs" :disabled="working || isStarting(project, command)" @click="launch(project, command, 'new-port')">{{ t("workspaceManagement.serviceAnother") }}</Button>
@@ -591,7 +595,7 @@ async function remove(plugin: WorkspaceProjectPlugin) {
           <Button variant="ghost" size="icon-xs" :aria-label="`删除分组 ${section.name}`" :disabled="savingOrganization" @click="saveOrganization(draft => { draft.groups = draft.groups.filter(item => item.id !== section.group?.id); })"><Trash2 class="size-3.5" aria-hidden="true" /></Button>
         </template>
       </div>
-      <div v-if="section.group && editingGroupId === section.id" class="group-form"><input v-model="editingGroupName" maxlength="80" :aria-label="`重命名 ${section.name}`" @keydown.enter="renameGroup(section.group)" /><Button size="xs" :disabled="savingOrganization" @click="renameGroup(section.group)">保存</Button><Button size="xs" variant="ghost" @click="editingGroupId = ''">取消</Button></div>
+      <div v-if="section.group && editingGroupId === section.id" class="group-form"><Input variant="bare" v-model="editingGroupName" maxlength="80" :aria-label="`重命名 ${section.name}`" @keydown.enter="renameGroup(section.group)" /><Button size="xs" :disabled="savingOrganization" @click="renameGroup(section.group)">保存</Button><Button size="xs" variant="ghost" @click="editingGroupId = ''">取消</Button></div>
       <GroupProjectPicker v-if="section.group && managingGroupId === section.id" class="group-edit"
         :aria-label="t('workspaceManagement.groupProjects', { name: section.name })" :projects="mainProjects" :repositories="repositoryPaths" :root="workspaceRoot"
         :selected="section.group.projectPaths" :disabled="savingOrganization" @toggle="toggleGroupProject(section.group!, $event)" />
@@ -622,14 +626,13 @@ async function remove(plugin: WorkspaceProjectPlugin) {
             <div v-if="open && project.kind !== 'repository'" class="project-body">
               <ProjectScripts :project="project" />
               <p v-if="!project.kind && !node.children.length && !project.commands.length && !states.has(project.path)" class="meta">{{ t('workspaceManagement.serviceNoScripts') }}</p>
-              <details v-if="checkoutView.children.has(project.path)" class="checkout-list">
-                <summary>
+              <Disclosure v-if="checkoutView.children.has(project.path)" class="checkout-list">
+                <template #summary>
                   <GitBranch class="size-3.5" />{{ t('workspaceManagement.worktrees', { count: checkoutView.children.get(project.path)?.length }) }}
                   <span v-if="checkoutView.liveCopies.has(project.path)" class="section-running">
                     <span class="port-dot" />{{ t("workspaceManagement.serviceRunning") }} {{ checkoutView.liveCopies.get(project.path)?.size }}
                   </span>
-                  <ChevronRight class="size-3.5" />
-                </summary>
+                </template>
                 <section v-for="copy in checkoutView.children.get(project.path)" :key="copy.path" class="checkout-row">
                   <div class="checkout-identity">
                     <strong>{{ branchLabel(copy.path) || t('workspaceManagement.workingCopy') }}</strong>
@@ -637,7 +640,7 @@ async function remove(plugin: WorkspaceProjectPlugin) {
                   </div>
                   <ProjectScripts :project="copy" />
                 </section>
-              </details>
+              </Disclosure>
             </div>
           </article>
         </template>
@@ -662,7 +665,17 @@ async function remove(plugin: WorkspaceProjectPlugin) {
       </DialogContent>
     </Dialog>
     <div class="plugins"><div class="catalog-heading"><Button variant="ghost" size="sm" :aria-expanded="pluginsOpen" @click="pluginsOpen = !pluginsOpen"><ChevronDown v-if="pluginsOpen" class="size-3.5" /><ChevronRight v-else class="size-3.5" />{{ t("workspaceManagement.projectPlugins") }} · {{ plugins.length }}</Button><Button v-if="pluginsOpen" variant="outline" size="xs" @click="creating = !creating">{{ creating ? "取消" : "创建插件" }}</Button></div><p v-if="pluginsOpen" class="meta">声明标记文件、依赖名和命令。插件清单保存在用户目录，不执行插件代码。</p>
-      <div v-if="pluginsOpen && creating" class="plugin-form"><input v-model="manifest.id" placeholder="插件 ID，如 my-framework" aria-label="插件 ID" /><input v-model="manifest.name" placeholder="名称" aria-label="插件名称" /><input v-model="manifest.language" placeholder="语言" aria-label="语言" /><input v-model="manifest.framework" placeholder="框架" aria-label="框架" /><select v-model="manifest.icon" aria-label="图标"><option v-for="icon in ['code','node','vue','nuxt','java','spring','python']" :key="icon" :value="icon">{{ icon }}</option></select><input v-model="manifest.markers" placeholder="标记文件，逗号分隔，如 pyproject.toml" aria-label="标记文件" /><input v-model="manifest.dependencies" placeholder="依赖名，逗号分隔，可选" aria-label="依赖名" /><textarea v-model="manifest.commands" rows="3" placeholder="每行：名称:端口=命令（端口可选）" aria-label="启动命令" /><Button size="xs" :disabled="busy" @click="install">安装插件</Button></div>
+      <div v-if="pluginsOpen && creating" class="plugin-form">
+        <Input variant="bare" v-model="manifest.id" placeholder="插件 ID，如 my-framework" aria-label="插件 ID" />
+        <Input variant="bare" v-model="manifest.name" placeholder="名称" aria-label="插件名称" />
+        <Input variant="bare" v-model="manifest.language" placeholder="语言" aria-label="语言" />
+        <Input variant="bare" v-model="manifest.framework" placeholder="框架" aria-label="框架" />
+        <FieldSelect v-model="manifest.icon" aria-label="图标" :options="iconOptions" />
+        <Input variant="bare" v-model="manifest.markers" placeholder="标记文件，逗号分隔，如 pyproject.toml" aria-label="标记文件" />
+        <Input variant="bare" v-model="manifest.dependencies" placeholder="依赖名，逗号分隔，可选" aria-label="依赖名" />
+        <Textarea variant="bare" v-model="manifest.commands" rows="3" placeholder="每行：名称:端口=命令（端口可选）" aria-label="启动命令" />
+        <Button size="xs" :disabled="busy" @click="install">安装插件</Button>
+      </div>
       <div v-for="plugin in (pluginsOpen ? plugins : [])" :key="plugin.id" class="plugin-row"><span>{{ plugin.name }}</span><span class="meta">{{ plugin.markers.join(", ") }}</span><Button v-if="!plugin.builtin" variant="ghost" size="xs" :disabled="busy" @click="remove(plugin)">删除</Button></div>
     </div>
   </section>
@@ -684,12 +697,8 @@ h3,p { margin:0; }
 .section-toggle { flex:1 1 100px; min-width:0; justify-content:flex-start; gap:6px; color:var(--color-txt-strong); }
 .section-toggle strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .checkout-list { border-top:1px solid var(--color-line-soft); margin-top:8px; }
-.checkout-list summary,.checkout-ref,.checkout-identity { display:flex; gap:6px; align-items:center; font-size:var(--font-size-xs); }
-.checkout-list summary { cursor:pointer; min-height:var(--control-h-sm); font-weight:500; }
-.checkout-list summary::-webkit-details-marker { display:none; }
-.checkout-list summary svg:last-child { margin-left:auto; }
-.checkout-list[open] summary svg:last-child { transform:rotate(90deg); }
-.checkout-list summary:focus-visible { outline:1px solid var(--ring); }
+.checkout-list :deep(.disclosure-trigger),.checkout-ref,.checkout-identity { display:flex; gap:6px; align-items:center; font-size:var(--font-size-xs); }
+.checkout-list :deep(.disclosure-trigger) { min-height:var(--control-h-sm); font-weight:500; }
 .checkout-row { border-left:2px solid var(--color-line); margin:8px 0 0 5px; padding-left:10px; min-width:0; }
 .checkout-identity { flex-wrap:wrap; overflow-wrap:anywhere; padding-bottom:6px; }
 .checkout-ref { overflow-wrap:anywhere; color:var(--color-mut); font-family:var(--font-mono); }
@@ -745,8 +754,7 @@ h3,p { margin:0; }
 .command-tag { flex:none; max-width:55%; font-family:var(--font-mono); font-weight:600; }
 .project-state[data-state="waiting"] { color:var(--agent-approval); }
 .previous-runs { flex-basis:100%; order:3; min-width:0; color:var(--color-mut); font-size:var(--font-size-xs); }
-.previous-runs summary { width:fit-content; cursor:pointer; padding-block:3px; }
-.previous-runs summary:focus-visible { outline:1px solid var(--ring); }
+.previous-runs :deep(.disclosure-trigger) { width:fit-content; padding-block:3px; }
 .script-active .command-tag { border-color:color-mix(in srgb,var(--color-ok) 32%,var(--color-line-soft)); background:color-mix(in srgb,var(--color-ok) 9%,transparent); color:var(--color-ok); }
 .script-body { display:block; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .script-start { margin-left:auto; border-color:color-mix(in srgb,var(--color-ok) 34%,var(--color-line-soft)); background:color-mix(in srgb,var(--color-ok) 11%,transparent); color:var(--color-ok); }
@@ -761,7 +769,7 @@ h3,p { margin:0; }
 .plugins { padding-top:16px; }
 .plugins .catalog-heading { margin-bottom:6px; }
 .plugin-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; padding:10px 0; }
-.plugin-form input,.plugin-form select,.plugin-form textarea { min-width:0; padding:6px 8px; border:1px solid var(--color-line-soft); border-radius:var(--radius-sm); background:var(--color-sunken); color:var(--color-txt); font:12px/1.4 inherit; }
+.plugin-form input,.plugin-form [role="combobox"],.plugin-form textarea { min-width:0; padding:6px 8px; border:1px solid var(--color-line-soft); border-radius:var(--radius-sm); background:var(--color-sunken); color:var(--color-txt); font:12px/1.4 inherit; }
 .plugin-form textarea { grid-column:1/-1; }
 .plugin-row { padding:5px 0; font-size:11px; }
 .plugin-row .meta { flex:1; overflow-wrap:anywhere; }

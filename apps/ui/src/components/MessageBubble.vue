@@ -9,6 +9,7 @@ import ToolCallCard from "@/components/chat/ToolCallCard.vue";
 import type { ToolPart } from "@/components/chat/tool-part";
 import ReferenceIcon from "@/components/chat/ReferenceIcon.vue";
 import { referencesIn, type ComposerReference } from "@/lib/composer-references";
+import { AttachmentGallery, Attachments, Attachment } from "@/components/ai-elements/attachments";
 import FileTag from "@/components/files/FileTag.vue";
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
@@ -329,9 +330,12 @@ function isImageAttachment(att: { name: string; path?: string }): boolean {
  */
 const imageThumbs = ref(new Map<string, string>());
 
+
 watch(
   () => attachmentParts.value.filter((att) => att.path && isImageAttachment(att)).map((att) => att.path),
-  async (paths) => {
+  async (paths, _previous, onCleanup) => {
+    let stale = false;
+    onCleanup(() => { stale = true; });
     const zen = window.vela;
     const wanted = new Set(paths);
     for (const [path] of imageThumbs.value) {
@@ -348,6 +352,7 @@ watch(
       }
       try {
         const preview = await zen.workspace.previewFile(undefined, path);
+        if (stale) return;
         if (preview?.kind === "image") {
           imageThumbs.value.set(path, preview.dataUrl);
         }
@@ -362,7 +367,7 @@ watch(
 const imageThumbList = computed(() =>
   [...imageThumbs.value.entries()].map(([path, url]) => {
     const att = attachmentParts.value.find((item) => item.path === path);
-    return { path, url, name: att?.name ?? path };
+    return { id: path, url, name: att?.name ?? path };
   }),
 );
 
@@ -387,7 +392,28 @@ async function ocrAttachment(path: string) {
 <template>
   <!-- A compact neutral surface distinguishes the user's request from the open answer. -->
   <div v-if="message.role === 'user'" class="message-user flex w-full flex-col items-end gap-1">
-    <div class="message-user-body">
+    <!-- 图片附件：真实缩略图（点击在右侧面板打开），悬浮出 OCR 识别入口 -->
+    <AttachmentGallery
+      :pictures="imageThumbList" own
+      @inspect="openFileRef($event.id)"
+      @failed="imageThumbs.delete($event.id)"
+    >
+      <template #actions="{ picture }">
+        <Button
+          v-if="ocrSupported"
+          variant="ghost"
+          size="icon-xs"
+          class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+          :disabled="ocrRecognizing"
+          :aria-label="t('system-abilities.ocr.recognize')"
+          :title="ocrRecognizing ? t('system-abilities.ocr.recognizing') : t('system-abilities.ocr.recognizeTitle')"
+          @click="ocrAttachment(picture.id)"
+        >
+          <ScanText class="size-3.5" />
+        </Button>
+      </template>
+    </AttachmentGallery>
+    <div v-if="userText || fileAttachments.length || insertedBadge || skillParts.length || elementParts.length" class="message-user-body">
       <!-- 插入执行徽标：打断原任务、以最高权重先执行 -->
       <div v-if="insertedBadge" class="mb-1.5 flex justify-end">
         <Tag
@@ -440,34 +466,13 @@ async function ocrAttachment(path: string) {
             <template #icon><ReferenceIcon :reference="seg.reference" /></template>
             <span class="max-w-[15rem] truncate">{{ seg.reference.label }}</span>
           </Tag><template v-else>{{ seg.text }}</template></template></div>
-      <!-- 图片附件：真实缩略图（点击在右侧面板打开），悬浮出 OCR 识别入口 -->
-      <div v-if="imageThumbList.length" class="mt-2 flex max-w-full flex-wrap justify-end gap-1.5">
-        <div v-for="thumb in imageThumbList" :key="thumb.path" class="group/th relative">
-          <button
-            type="button"
-            class="block size-[96px] overflow-hidden rounded-lg border border-[var(--color-line)] transition-colors hover:border-[var(--color-line-strong)]"
-            :title="thumb.name"
-            @click="openFileRef(thumb.path)"
-          >
-            <img :src="thumb.url" :alt="thumb.name" class="size-full object-cover" loading="lazy">
-          </button>
-          <Button
-            v-if="ocrSupported"
-            variant="ghost"
-            size="icon-xs"
-            class="absolute right-1 top-1 rounded-md bg-[var(--color-side)]/85 opacity-0 transition-opacity group-hover/th:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-            :disabled="ocrRecognizing"
-            :aria-label="t('system-abilities.ocr.recognize')"
-            :title="ocrRecognizing ? t('system-abilities.ocr.recognizing') : t('system-abilities.ocr.recognizeTitle')"
-            @click="ocrAttachment(thumb.path)"
-          >
-            <ScanText class="size-3.5" />
-          </Button>
-        </div>
-      </div>
       <!-- 文件附件 chip 行：非图片 + 缩略图没加载出来的（图片已进缩略图行） -->
-      <div v-if="fileAttachments.length" class="mt-2 flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
-        <template v-for="(att, index) in fileAttachments" :key="`${att.name}-${index}`">
+      <Attachments v-if="fileAttachments.length" variant="inline" class="mt-2 max-w-full gap-x-3 gap-y-1">
+        <Attachment
+          v-for="(att, index) in fileAttachments" :key="index"
+          :data="{ type: 'file', id: String(index), filename: att.name, path: att.path, url: '' }"
+          class="max-w-full"
+        >
           <FileTag
             :path="att.path || att.name"
             :name="att.name"
@@ -476,8 +481,8 @@ async function ocrAttachment(path: string) {
             class="max-w-full text-[var(--color-link)]"
             @activate="att.path && rightPanel.revealFile(att.path)"
           />
-        </template>
-      </div>
+        </Attachment>
+      </Attachments>
     </div>
 
     <!-- Hover and keyboard focus reveal actions without moving the message content. -->
@@ -668,27 +673,28 @@ async function ocrAttachment(path: string) {
   min-width: 0;
   width: fit-content;
   max-width: 78%;
-  padding: 10px 15px;
+  padding: 9px 13px;
+  border: 1px solid var(--color-line-soft);
   border-radius: var(--chat-bubble-radius);
-  background: var(--color-side-sel);
+  background: var(--color-menu-active);
   color: var(--color-txt-strong);
   font-size: var(--font-size-md);
-  line-height: 1.55;
-  letter-spacing: -0.01em;
+  line-height: 1.6;
+  letter-spacing: -0.005em;
   overflow-wrap: anywhere;
 }
 
 .message-assistant {
   width: 100%;
-  gap: 14px;
+  gap: 16px;
 }
 
 .message-footer { margin-top: -6px; }
 
 .message-assistant :deep(.md-content) {
   font-size: var(--font-size-md);
-  line-height: 1.55;
-  letter-spacing: -0.01em;
+  line-height: 1.65;
+  letter-spacing: -0.005em;
   overflow-wrap: anywhere;
 }
 

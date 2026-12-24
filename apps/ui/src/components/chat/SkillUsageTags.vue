@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@/components/ui/button";
 import { IconChevronRight as ChevronRight, IconFileText as FileText, IconLoader2 as Loader2, IconPlug as Plug, IconSparkles as Sparkles } from "@tabler/icons-vue";
 import { computed, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -309,7 +310,7 @@ function breathClass(item: SkillUsageItem): string {
                     "
                   >
                     <HoverCardTrigger as-child>
-                      <button
+                      <Button variant="bare"
                         type="button"
                         class="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--color-chip-bg)] focus-visible:outline-hidden"
                         @click="openFile(item, listByTag[item.key].dir, file.path)"
@@ -326,7 +327,7 @@ function breathClass(item: SkillUsageItem): string {
                           class="size-3 shrink-0 text-[var(--color-dim)] opacity-0 transition-opacity group-hover:opacity-100"
                           aria-hidden="true"
                         />
-                      </button>
+                      </Button>
                     </HoverCardTrigger>
                     <HoverCardContent
                       align="start"

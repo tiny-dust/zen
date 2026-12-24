@@ -4,10 +4,17 @@ import { isMcpAppOutput, isMcpToolName } from "@vela/shared";
 
 import { i18n } from "@/locales";
 
+export interface FileChangeEntry {
+  kind: string;
+  path: string;
+  diff?: string;
+}
+
 export type ToolResult =
-  | { kind: "terminal"; text: string; exitCode?: number; error?: string }
+  | { kind: "terminal"; text: string; exitCode?: number; durationMs?: number; error?: string }
   | { kind: "code"; text: string; note?: string; path?: string }
   | { kind: "diff"; before: string; after: string; path?: string }
+  | { kind: "changes"; changes: FileChangeEntry[] }
   | { kind: "replacement"; before: string; after: string; replacements: number; path?: string }
   | { kind: "text"; text: string }
   /** MCP Apps（SEP-1865）：MCP 工具结果携带的交互式 HTML 资源（沙箱 iframe 渲染） */
@@ -38,6 +45,7 @@ function executionText(value: unknown): string | undefined {
   if (value instanceof Error) return value.message;
   const output = record(value);
   if (typeof output?.output === "string") return output.output;
+  if (typeof output?.aggregatedOutput === "string") return output.aggregatedOutput;
   if (typeof output?.message === "string") return output.message;
   return undefined;
 }
@@ -56,9 +64,19 @@ function isOutputSummary(summary: string | undefined, text: string | undefined):
 /** Older terminal records marked the tool invocation successful even for a nonzero exit. */
 export function toolResultState(part: ToolPart): ToolPart["state"] {
   const output = record(part.output);
-  if (part.toolName === "runTerminal" && part.state === "ok"
-    && (output?.ok === false || (typeof output?.exitCode === "number" && output.exitCode !== 0))) {
-    return "error";
+  // 浏览器 IPC 失败也会正常 resolve，旧历史的外层状态可能仍是 ok。
+  if (part.state === "ok" && (part.toolName === "browserOpen" || part.toolName === "browserScreenshot")) {
+    if (output?.cancelled === true) return "cancelled";
+    if (output?.ok === false) return "error";
+  }
+  if ((part.toolName === "runTerminal" || part.toolName === "commandExecution") && part.state === "ok") {
+    if (output?.status === "declined") return "denied";
+    if (output?.ok === false || (typeof output?.exitCode === "number" && output.exitCode !== 0)) {
+      return "error";
+    }
+  }
+  if (part.toolName === "fileChange" && part.state === "ok" && output?.status === "declined") {
+    return "denied";
   }
   return part.state;
 }
@@ -68,18 +86,34 @@ export function toolResult(part: ToolPart): ToolResult | null {
   const output = record(part.output);
   const state = toolResultState(part);
   const failed = ["error", "denied", "cancelled", "interrupted"].includes(state);
-  const error = failed ? part.error || part.summary : undefined;
-  if (part.toolName === "runTerminal") {
+  const error = failed ? part.error || (typeof output?.error === "string" ? output.error : part.summary) : undefined;
+  if (part.toolName === "runTerminal" || part.toolName === "commandExecution") {
     const text = executionText(part.output);
     const exitCode = typeof output?.exitCode === "number" && Number.isFinite(output.exitCode)
       ? output.exitCode : undefined;
+    const durationMs = typeof output?.durationMs === "number" && Number.isFinite(output.durationMs)
+      ? output.durationMs : undefined;
     if (text === undefined && !error && state !== "ok") return null;
     return {
       kind: "terminal",
       text: text === "(no output)" ? "" : text ?? "",
       exitCode,
+      durationMs,
       error: isOutputSummary(error, text) ? undefined : error,
     };
+  }
+  if (part.toolName === "fileChange" && state === "ok" && Array.isArray(output?.changes)) {
+    const changes: FileChangeEntry[] = output.changes
+      .map((item) => record(item))
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item.path === "string"))
+      .map((item) => ({
+        kind: typeof item.kind === "string" ? item.kind : "update",
+        path: item.path as string,
+        diff: typeof item.diff === "string" ? item.diff : undefined,
+      }));
+    if (changes.length > 0) {
+      return { kind: "changes", changes };
+    }
   }
   if (failed) {
     const text = executionText(part.output);

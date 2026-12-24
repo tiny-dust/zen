@@ -336,9 +336,9 @@ function onSearchKeydown(event: KeyboardEvent) {
 
     <div v-if="discussions.length" class="discussion-trace" data-testid="trace-discussions">
       <span class="discussion-trace-label">{{ t('chat.teamBoard.title') }}</span>
-      <button v-for="item in discussions" :key="item.id" type="button" class="discussion-trace-link" :title="item.topic" :class="{ 'discussion-trace-selected': rightPanel.discussionTarget?.discussionId === item.id }" :data-discussion-id="item.id" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id })">
+      <Button variant="bare" v-for="item in discussions" :key="item.id" type="button" class="discussion-trace-link" :title="item.topic" :class="{ 'discussion-trace-selected': rightPanel.discussionTarget?.discussionId === item.id }" :data-discussion-id="item.id" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id })">
         {{ item.topic }} · {{ t('chat.teamBoard.roundProgress', { done: item.completedRounds, total: item.rounds }) }}
-      </button>
+      </Button>
     </div>
 
     <div class="nav-bar">
@@ -442,7 +442,7 @@ function onSearchKeydown(event: KeyboardEvent) {
           @click="updateKind(chip.value)"
         >
           <span>{{ chip.label }}</span>
-          <Tag v-if="chip.count !== undefined" size="compact" variant="secondary" class="font-[family-name:var(--font-mono)]">{{ chip.count }}</Tag>
+          <Tag v-if="chip.count !== undefined" size="compact" variant="ghost" class="bg-transparent px-1 font-[family-name:var(--font-mono)] tabular-nums opacity-70">{{ chip.count }}</Tag>
         </Button>
       </div>
     </div>
@@ -482,10 +482,10 @@ function onSearchKeydown(event: KeyboardEvent) {
             <p class="m-0 text-[12px] font-semibold text-[var(--color-txt)]">{{ item.topic }}</p>
             <p class="m-0 text-[10px] text-[var(--color-dim)]">{{ t('chat.teamBoard.roundProgress', { done: item.completedRounds, total: item.rounds }) }}</p>
             <div class="mt-2 grid gap-1">
-              <button v-for="round in item.rounds" :key="round" type="button" class="discussion-trace-step" :data-round="round" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id, round })">
+              <Button variant="bare" v-for="round in item.rounds" :key="round" type="button" class="discussion-trace-step" :data-round="round" @click="rightPanel.openDiscussion({ sessionId: item.sessionId, discussionId: item.id, round })">
                 <span>{{ t('chat.teamBoard.roundLabel', { round }) }}</span>
                 <span class="min-w-0 flex-1 truncate text-left text-[var(--color-mut)]">{{ item.roundSummaries?.find(entry => entry.round === round)?.summary || t(round <= item.completedRounds ? 'chat.teamBoard.roundFinished' : 'chat.teamBoard.awaitingRound') }}</span>
-              </button>
+              </Button>
             </div>
           </div>
         </div>

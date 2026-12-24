@@ -1,55 +1,13 @@
-import { code } from "@stream-markdown/code";
+import { code, createShikiRuntime } from "@stream-markdown/code";
 import { createJavaScriptRegexEngine } from "shiki";
 import { ref } from "vue";
 
 import type { BuiltinTheme, BundledLanguage, BundledTheme, CodeToTokensOptions } from "shiki";
 import type { ExtensionOverrides } from "vue-stream-markdown";
 
-// 常用语言集，避免加载全部语法包
-const LANGS = [
-  "typescript",
-  "javascript",
-  "tsx",
-  "jsx",
-  "python",
-  "bash",
-  "shell",
-  "json",
-  "vue",
-  "html",
-  "css",
-  "scss",
-  "less",
-  "markdown",
-  "yaml",
-  "rust",
-  "go",
-  "java",
-  "sql",
-  "c",
-  "cpp",
-  "diff",
-  "toml",
-];
-
-/** 代码主题目录：每项为一对深浅 Shiki 主题，设置页按 id 选择 */
-export interface CodeThemeOption {
-  id: string;
-  label: string;
-  light: BuiltinTheme;
-  dark: BuiltinTheme;
-}
-
-export const CODE_THEMES: CodeThemeOption[] = [
-  { id: "github", label: "GitHub", light: "github-light", dark: "github-dark" },
-  { id: "vs", label: "VS Code", light: "light-plus", dark: "dark-plus" },
-  { id: "vitesse", label: "Vitesse", light: "vitesse-light", dark: "vitesse-dark" },
-  { id: "catppuccin", label: "Catppuccin", light: "catppuccin-latte", dark: "catppuccin-mocha" },
-  { id: "gruvbox", label: "Gruvbox", light: "gruvbox-light-medium", dark: "gruvbox-dark-medium" },
-  { id: "rose-pine", label: "Rosé Pine", light: "rose-pine-dawn", dark: "rose-pine-moon" },
-  { id: "everforest", label: "Everforest", light: "everforest-light", dark: "everforest-dark" },
-  { id: "min", label: "Min", light: "min-light", dark: "min-dark" },
-];
+import { codeLines } from "@/components/ui/code-block/lines";
+import { CODE_THEMES } from "@/lib/code-themes";
+export { CODE_THEMES, type CodeThemeOption } from "@/lib/code-themes";
 
 /** 当前选中的主题 id（设置页切换后由 settings store 同步） */
 export const codeThemeId = ref("github");
@@ -124,6 +82,7 @@ export function withStreamingHighlight<T extends { highlight: (input: CodeLikeHi
   return {
     ...base,
     highlight(input: CodeLikeHighlightInput) {
+      if (!codeLines(input.code)) return Promise.resolve(undefined);
       const now = Date.now();
       const prevCallAt = lastCallAt;
       lastCallAt = now;
@@ -158,13 +117,18 @@ export function withStreamingHighlight<T extends { highlight: (input: CodeLikeHi
   } as T;
 }
 
+// 两条渲染路径共享 @stream-markdown/code 的高亮器。运行时会根据当前代码块
+// 的语言、别名和主题补齐资源，不为一段短命令预载整套语言语法。
+const highlightOptions = {
+  theme: () => codeThemePair(),
+  engine: () => createJavaScriptRegexEngine({ forgiving: true }),
+  codeToTokenOptions: () => ({ defaultColor: false }) as CodeToTokensOptions<BundledLanguage, BundledTheme>,
+};
+
+export function codeHighlighter(lang: BundledLanguage, themes: [BuiltinTheme, BuiltinTheme]) {
+  return createShikiRuntime({ ...highlightOptions, lang, theme: () => themes }).getHighlighter();
+}
+
 export const streamMarkdownExtensions: ExtensionOverrides = {
-  code: withStreamingHighlight(
-    code({
-      theme: () => codeThemePair(),
-      engine: () => createJavaScriptRegexEngine({ forgiving: true }),
-      langs: () => LANGS as never,
-      codeToTokenOptions: () => ({ defaultColor: false }) as CodeToTokensOptions<BundledLanguage, BundledTheme>,
-    }),
-  ),
+  code: withStreamingHighlight(code(highlightOptions)),
 };

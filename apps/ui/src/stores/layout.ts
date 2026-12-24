@@ -2,14 +2,14 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
 /** 常驻导航轨道（nomi 式左侧图标条）：收起会话面板后仍保留 */
-export const NAV_RAIL_W = 70;
+export const NAV_RAIL_W = 56;
 
 /** 会话面板自身宽度（不含轨道）：布局只对总宽做钳制，面板尺寸由它反推 */
 const PANEL_MIN = 180;
 const PANEL_MAX = 420;
 /**
  * 左栏总宽 = 导航轨道 + 会话面板：
- * 最小 250（180 面板 + 70 轨道），最宽 490（420 + 70），默认 330（260 + 70）。
+ * 最小 236（180 面板 + 56 轨道），最宽 476（420 + 56），默认 316（260 + 56）。
  */
 const LEFT_MIN = NAV_RAIL_W + PANEL_MIN;
 const LEFT_MAX = NAV_RAIL_W + PANEL_MAX;

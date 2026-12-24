@@ -224,12 +224,12 @@ import { Tag } from "@/components/ui/tag";
                 <Trash2 class="size-4" aria-hidden="true" />
               </Button>
             </template>
-            <button v-if="!isCommon" type="button"
+            <Button variant="bare" v-if="!isCommon" type="button"
               class="flex size-6 flex-none items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-dim)] hover:text-[var(--color-txt-strong)]"
               :aria-label="group.pinned ? t('sidebar.unpin') : t('sidebar.pin')" :title="group.pinned ? t('sidebar.unpin') : t('sidebar.pin')"
               @click.stop="emit('pin-workspace')">
               <SidebarActionIcon name="pin" :class="group.pinned ? '-rotate-45 text-[var(--color-accent)]' : ''" />
-            </button>
+            </Button>
           </div>
           <span v-if="group.pinned" class="flex size-6 flex-none items-center justify-center text-[var(--color-accent)] group-hover/row:hidden group-focus-within/row:hidden" :title="t('sidebar.unpin')" :aria-label="t('sidebar.unpin')" role="img">
             <SidebarActionIcon name="pin" class="-rotate-45" />

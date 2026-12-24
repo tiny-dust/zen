@@ -53,6 +53,12 @@ export function useBrowserOverlayAutoGuard(): void {
     });
   }
 
+  // 没有嵌入网页时，滚动和过渡不会改变遮挡关系。保留 DOM 变更检查，
+  // 以便先打开的模态仍能压制随后挂载的原生视图。
+  function onGeometryChange() {
+    if (browser.viewRect) schedule();
+  }
+
   // 只跟踪坐标变化，避免恢复时用同一几何反复触发检查。
   watch(() => {
     const rect = browser.viewRect;
@@ -73,10 +79,10 @@ export function useBrowserOverlayAutoGuard(): void {
       attributes: true,
       attributeFilter: ["data-state", "hidden", "aria-modal", "style"],
     });
-    window.addEventListener("resize", schedule);
-    window.addEventListener("scroll", schedule, true);
-    document.addEventListener("animationend", schedule, true);
-    document.addEventListener("transitionend", schedule, true);
+    window.addEventListener("resize", onGeometryChange);
+    window.addEventListener("scroll", onGeometryChange, true);
+    document.addEventListener("animationend", onGeometryChange, true);
+    document.addEventListener("transitionend", onGeometryChange, true);
     schedule();
   });
 
@@ -84,10 +90,10 @@ export function useBrowserOverlayAutoGuard(): void {
     if (observer) {
       observer.disconnect();
       observer = null;
-      window.removeEventListener("resize", schedule);
-      window.removeEventListener("scroll", schedule, true);
-      document.removeEventListener("animationend", schedule, true);
-      document.removeEventListener("transitionend", schedule, true);
+      window.removeEventListener("resize", onGeometryChange);
+      window.removeEventListener("scroll", onGeometryChange, true);
+      document.removeEventListener("animationend", onGeometryChange, true);
+      document.removeEventListener("transitionend", onGeometryChange, true);
     }
     if (frame) cancelAnimationFrame(frame);
     if (active) browser.endOverlay();

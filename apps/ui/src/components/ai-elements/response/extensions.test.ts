@@ -77,6 +77,16 @@ describe("withStreamingHighlight 流式高亮节流", () => {
     return { base, calls };
   }
 
+  it("超长行、超大块和过多行直接展示原文，后续正常代码仍可高亮", async () => {
+    const { base, calls } = makeBase();
+    const ext = withStreamingHighlight(base);
+    for (const code of ["x".repeat(16001), ("x".repeat(999) + "\n").repeat(61), "x\n".repeat(1200)]) {
+      expect(await ext.highlight({ code })).toBeUndefined();
+    }
+    await ext.highlight({ code: "ok" });
+    expect(calls).toEqual(["ok"]);
+  });
+
   it("首次调用立即高亮，不等待节流窗口", () => {
     const { base, calls } = makeBase();
     const ext = withStreamingHighlight(base, 250, 1000);

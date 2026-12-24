@@ -8,6 +8,10 @@ const state = vi.hoisted(() => ({
   deleteWorkspace: vi.fn(),
   move: vi.fn(),
   owned: true,
+  readHistory: vi.fn(),
+  append: vi.fn(),
+  trim: vi.fn(),
+  clearHistory: vi.fn(),
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => state.handlers.set(name, handler) } }));
 vi.mock("./workspace-control", () => ({}));
@@ -22,7 +26,13 @@ vi.mock("./model-db-connection", () => ({ getDb: () => ({ prepare: (sql: string)
 } }) }));
 vi.mock("./session-export", () => ({}));
 vi.mock("./workspace-db", () => ({
-  getSession: (id: string) => state.owned && id !== "foreign" ? { session: { id, workspaceId: "workspace-A" } } : undefined,
+  getSession: state.readHistory,
+  getSessionHistory: (id: string) => state.owned && id === "A" ? { session: { id }, messages: [] } : undefined,
+  getSessionRecord: (id: string) => state.owned && id !== "foreign" ? { id, workspaceId: "workspace-A" } : undefined,
+  hasSession: (id: string) => state.owned && id !== "foreign",
+  appendMessage: state.append,
+  trimMessagesFrom: state.trim,
+  clearSessionModelHistory: state.clearHistory,
   listWorkspaceGroups: () => [{ id: "workspace-A", sessions: [{ id: "A" }, { id: "B" }] }, { id: "workspace-B", sessions: [{ id: "C" }] }],
   deleteSession: state.deleteSession,
   deleteWorkspace: state.deleteWorkspace,
@@ -37,6 +47,10 @@ beforeEach(() => {
   state.deleteWorkspace.mockReset();
   state.move.mockReset();
   state.query.mockClear();
+  state.readHistory.mockReset();
+  state.append.mockClear();
+  state.trim.mockClear();
+  state.clearHistory.mockClear();
   state.handlers.clear();
   registerSessionIpc();
 });
@@ -46,6 +60,29 @@ async function invoke(channel: string, ...args: unknown[]) {
 }
 
 describe("session validation lifecycle IPC", () => {
+  it("only returns the authorized compact history without loading task lists", async () => {
+    expect(await invoke("session:history", "foreign")).toBeNull();
+    expect(await invoke("session:history", "A")).toEqual({ session: { id: "A" }, messages: [] });
+    expect(state.readHistory).not.toHaveBeenCalled();
+  });
+
+  it("checks append and trim ownership without reading the transcript again", async () => {
+    const message = { id: "m", role: "assistant", content: "example", createdAt: 3 };
+    expect(await invoke("session:append-message", "foreign", message)).toMatchObject({ ok: false });
+    expect(await invoke("session:trim-messages", "foreign", 3)).toMatchObject({ ok: false });
+    expect(await invoke("session:append-message", "A", message)).toEqual({ ok: true });
+    expect(await invoke("session:trim-messages", "A", 3)).toEqual({ ok: true });
+    expect(state.append.mock.calls).toEqual([["A", message]]);
+    expect(state.trim.mock.calls).toEqual([["A", 3]]);
+    expect(state.clearHistory.mock.calls).toEqual([["A"]]);
+    expect(state.readHistory).not.toHaveBeenCalled();
+
+    const snapshot = { session: { id: "A" }, messages: [message], taskLists: [] };
+    state.readHistory.mockReturnValueOnce(snapshot);
+    expect(await invoke("session:open", "A")).toEqual(snapshot);
+    expect(state.readHistory).toHaveBeenCalledWith("A");
+  });
+
   it("awaits validation release before deleting or moving an owned session", async () => {
     let finish = () => {};
     state.release.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { IconCheck, IconChevronDown } from "@tabler/icons-vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -111,7 +113,7 @@ watch(() => gitStore.logRef, () => {
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--color-dim)" stroke-width="1.5" stroke-linecap="round">
             <circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>
           </svg>
-          <input
+          <Input variant="bare"
             v-model="query"
             type="text"
             :placeholder="t('panels.searchCommits')"
@@ -120,10 +122,10 @@ watch(() => gitStore.logRef, () => {
         </div>
         <Popover v-model:open="scopeOpen">
           <PopoverTrigger as-child>
-            <button type="button" class="mini-select" :aria-label="`${t('panels.filterBranches')} · ${graphLabel}`" :title="graphLabel">
+            <Button variant="bare" type="button" class="mini-select" :aria-label="`${t('panels.filterBranches')} · ${graphLabel}`" :title="graphLabel">
               <span class="truncate">{{ graphLabel }}</span>
               <IconChevronDown class="size-3 shrink-0" aria-hidden="true" />
-            </button>
+            </Button>
           </PopoverTrigger>
           <PopoverContent align="end" class="w-72 p-0" :aria-label="t('panels.filterBranches')">
             <Command :model-value="gitStore.logRef || 'all'" class="h-auto max-h-[min(340px,var(--reka-popover-content-available-height))]">
@@ -148,7 +150,7 @@ watch(() => gitStore.logRef, () => {
     <div ref="graphList" class="graph-list">
       <div v-if="gitStore.logError" class="empty-hint" role="alert">
         <p class="break-all text-[var(--color-err)]">{{ gitStore.logError }}</p>
-        <button type="button" class="action-btn mt-1" :disabled="gitStore.logLoading" @click="gitStore.refreshLog()">{{ t('panels.retry') }}</button>
+        <Button variant="bare" type="button" class="action-btn mt-1" :disabled="gitStore.logLoading" @click="gitStore.refreshLog()">{{ t('panels.retry') }}</Button>
       </div>
       <p v-else-if="gitStore.logLoading && !graphRows.length" class="empty-hint">
         {{ t('panels.loading') }}
@@ -165,7 +167,7 @@ watch(() => gitStore.logRef, () => {
         }}
       </p>
 
-      <button
+      <Button variant="bare"
         v-for="row in graphRows"
         type="button"
         :aria-expanded="selectedSha === row.entry.hash"
@@ -218,17 +220,17 @@ watch(() => gitStore.logRef, () => {
           <span class="commit-time tabular mono">{{ fmtShortTime(row.entry.time) }}</span>
         </div>
         <span v-if="selectedSha === row.entry.hash" class="commit-hash">{{ row.entry.hash }}</span>
-      </button>
+      </Button>
 
       <div v-if="gitStore.hasMoreLog" class="p-2">
-        <button
+        <Button variant="bare"
           type="button"
           class="action-btn w-full justify-center"
           :disabled="gitStore.logLoading"
           @click="gitStore.loadMoreLog()"
         >
           {{ gitStore.logLoading ? t('panels.loading') : gp('loadMore') }}
-        </button>
+        </Button>
       </div>
     </div>
   </div>

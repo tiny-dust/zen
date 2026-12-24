@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{
   defaultValue?: string | number
   modelValue?: string | number
   /** default：带边框表单输入；ghost：无边框透明，用于内嵌面板、行内编辑等场景 */
-  variant?: TextareaVariants['variant']
+  variant?: TextareaVariants['variant'] | 'bare'
 }>(), {
   variant: 'default',
 })
@@ -39,6 +39,6 @@ defineExpose({
     ref="textareaEl"
     v-model="modelValue"
     data-slot="textarea"
-    :class="cn(textareaVariants({ variant }), props.class)"
+    :class="variant === 'bare' ? props.class : cn(textareaVariants({ variant }), props.class)"
   />
 </template>

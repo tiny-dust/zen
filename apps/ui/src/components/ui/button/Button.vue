@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { buttonVariants } from '.'
 
 interface Props extends PrimitiveProps {
-  variant?: ButtonVariants['variant']
+  variant?: ButtonVariants['variant'] | 'bare'
   size?: ButtonVariants['size']
   class?: HTMLAttributes['class']
 }
@@ -24,7 +24,7 @@ const props = withDefaults(defineProps<Props>(), {
     :data-size="size"
     :as="as"
     :as-child="asChild"
-    :class="cn(buttonVariants({ variant, size }), props.class)"
+    :class="variant === 'bare' ? props.class : cn(buttonVariants({ variant, size }), props.class)"
   >
     <slot />
   </Primitive>

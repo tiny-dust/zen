@@ -68,6 +68,7 @@ import type {
   CatalogVendor,
   ChatGptAuthStatus,
   ChatMessage,
+  HistoryMessage,
   DeviceCodeInfo,
   DirEntry,
   FileCheckpoint,
@@ -303,6 +304,7 @@ export interface VelaApi {
   workspaceManagement: import("@vela/shared").WorkspaceManagementApi;
   managedServices: import("@vela/shared").ManagedServicesApi;
   app: {
+    onLegacyTarget?(listener: (target: "workbench" | "workIntegration" | "lark") => void): () => void;
     info(): Promise<AppInfo>;
     openExternal(url: string): Promise<{ ok: boolean; error?: string }>;
     openSystemExternal(url: string): Promise<{ ok: boolean; error?: string }>;
@@ -753,6 +755,7 @@ export interface VelaApi {
       messages: ChatMessage[];
       taskLists?: Array<{ version: number; items: import("@vela/shared").TaskItem[]; createdAt?: number }>;
     } | null>;
+    history?(id: string): Promise<{ session: SessionRecord; messages: HistoryMessage[] } | null>;
     /** 不改变当前可见浏览器 scope 的后台只读快照。 */
     snapshot(id: string): Promise<{
       session: SessionRecord;

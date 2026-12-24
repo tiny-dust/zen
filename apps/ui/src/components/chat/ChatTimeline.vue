@@ -8,6 +8,7 @@ import { useI18n } from "vue-i18n";
 import { userScrollBehavior } from "@/lib/motion";
 
 import { Loader } from "@/components/ai-elements/loader";
+import ConversationWelcome from "@/components/chat/ConversationWelcome.vue";
 import AssistantReply from "@/components/chat/AssistantReply.vue";
 import ApprovalCard from "@/components/chat/ApprovalCard.vue";
 import DiscussionCard from "@/components/chat/DiscussionCard.vue";
@@ -212,13 +213,15 @@ let viewportRaf = 0;
 let bottomRaf = 0;
 
 function onScroll() {
-  const far = isFarFromBottom();
-  stickToBottom.value = !far;
-  showJump.value = far;
+  // 滚轮和惯性滚动事件可能在同一帧多次到达。把几何读取放到一起，
+  // 先计算阅读位置再更新按钮，避免强制布局和中间状态的重复渲染。
   if (!viewportRaf) {
     viewportRaf = window.requestAnimationFrame(() => {
       viewportRaf = 0;
+      const far = isFarFromBottom();
       updateRulerViewport();
+      stickToBottom.value = !far;
+      showJump.value = far;
     });
   }
 }
@@ -310,7 +313,6 @@ function scheduleTicksUpdate() {
   rulerRaf = window.requestAnimationFrame(() => {
     rulerRaf = 0;
     updateTicks();
-    updateRulerViewport();
   });
 }
 
@@ -540,7 +542,7 @@ onUnmounted(() => {
       @scroll.passive="hideRulerTip"
       @mouseleave="clearHoverTick"
     >
-      <button
+      <Button variant="bare"
         v-for="(tick, index) in ticks"
         :key="tick.id"
         type="button"
@@ -569,12 +571,12 @@ onUnmounted(() => {
     </Teleport>
 
     <div
-      ref="listEl"
+      ref="listEl" data-chat-scroll
       class="flex h-full flex-col overflow-auto pl-[var(--chat-gutter)] pr-4 pb-6 pt-6 [overflow-anchor:none]"
       @scroll.passive="onScroll"
     >
       <!-- 桌面控制与工具审批共用一个固定层，避免同时出现时互相遮挡。 -->
-      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="sticky top-0 z-20 -ml-[var(--chat-gutter)] -mr-4 mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
+      <div v-if="ownComputerUse.length || chatStore.pendingApproval" class="sticky top-0 z-20 -ml-[var(--chat-gutter)] -mr-[var(--chat-gutter)] mb-3 bg-[var(--color-main-bg)] px-[var(--chat-gutter)] py-2">
         <div v-if="ownComputerUse.length" class="border-b border-[var(--color-line)] pb-2" data-testid="chat-computer-use-banner">
           <div class="mx-auto flex w-full max-w-[var(--chat-content-w)] flex-col gap-1.5">
             <div v-for="lease in ownComputerUse" :key="lease.id" class="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--color-line-strong)] bg-[var(--color-chip-bg)] px-2.5 py-2" :data-computer-use-id="lease.id" role="status">
@@ -596,14 +598,10 @@ onUnmounted(() => {
 
       <div
         ref="contentEl"
+        :class="{ 'measure-history': visibleMessageCount > INITIAL_HISTORY_SIZE && timelineRows.length <= HISTORY_PAGE_SIZE }"
         class="chat-thread mx-auto flex w-full max-w-[var(--chat-content-w)] flex-1 flex-col"
       >
-        <div v-if="timelineRows.length === 0 && !showThinkingHint" class="chat-welcome m-auto text-center text-[var(--color-mut)]">
-          <h1>{{ t("chat.startConversation") }}</h1>
-          <p class="mt-2 text-[var(--color-dim)]">
-            {{ t("chat.startConversationHint") }}
-          </p>
-        </div>
+        <ConversationWelcome v-if="timelineRows.length === 0 && !showThinkingHint" />
         <template v-else>
           <Button
             v-if="hiddenMessageCount > 0"
@@ -698,17 +696,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.chat-thread { gap: 12px; min-width: 0; container-type: inline-size; }
-.chat-welcome { font-size: var(--font-size-sm); }
-.chat-welcome h1 { margin: 0; font-size: var(--font-size-2xl); font-weight: 600; color: var(--color-txt-strong); line-height: 1.4; }
-@container conversation (max-height: 365px) {
-  .chat-welcome p { display: none; }
-  .chat-welcome h1 { font-size: var(--font-size-lg); }
-}
-.chat-turn-start { margin-top: 16px; }
-@container (max-width: 480px) {
-  .chat-turn-start { margin-top: 8px; }
-}
+.chat-thread { gap: 14px; min-width: 0; container-type: inline-size; }
+.chat-turn-start { margin-top: calc(var(--chat-turn-gap, 20px) - 14px); }
 
 /* 时间线项：视口外跳过渲染与布局，长会话滚动/流式开销显著下降；
    contain-intrinsic-size 的 auto 关键字记住已渲染过的真实高度，滚动条保持稳定 */
@@ -717,6 +706,9 @@ onUnmounted(() => {
   contain-intrinsic-size: auto 96px;
   min-width: 0;
 }
+/* 主动展开一页后，提前确定行高，避免快速滚动时不断替换 96px 占位。
+   超过一页的历史仍由 Chromium 跳过屏外布局。 */
+.measure-history .chat-item { content-visibility: visible; contain: layout paint style; }
 .computer-use-live-dot { width:6px; height:6px; flex:none; border-radius:50%; background:var(--color-accent); box-shadow:0 0 0 3px var(--color-chip-bg); animation:computer-use-pulse 1.8s ease-in-out infinite; }
 @keyframes computer-use-pulse { 50% { opacity:.35; transform:scale(.75); } }
 @media (prefers-reduced-motion:reduce) { .computer-use-live-dot { animation:none; } }

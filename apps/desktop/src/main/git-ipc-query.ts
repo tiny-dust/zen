@@ -1,8 +1,7 @@
 import { ipcMain } from "electron";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 
 import { execFileAsync, git, resolveWorkdir } from "./git-exec";
+import { populateUntrackedLines } from "./git-untracked-lines";
 import { listRepoWorktrees } from "./git-worktrees";
 
 import type {
@@ -38,21 +37,6 @@ function parseNumstat(output: string): Map<string, { add: number; del: number }>
   return map;
 }
 
-/** 未跟踪文件按行数计入新增（上限 2000，避免超大文件拖慢 status）。
- *  纯 JS 计数：跨平台（Windows 无 wc）且免每文件起子进程（status 轮询时不堆积进程） */
-async function countFileLines(cwd: string, relPath: string): Promise<number> {
-  try {
-    const content = await readFile(path.resolve(cwd, relPath), "utf8");
-    const rows = content.split("\n");
-    if (rows[rows.length - 1] === "") {
-      rows.pop();
-    }
-    return Math.min(rows.length, 2000);
-  } catch {
-    return 0;
-  }
-}
-
 /** 只读组：status / diff / branches / pr / log / commit-detail / commit-diff */
 export function registerGitQueryIpc(): void {
   ipcMain.handle("git:status", async (_event, cwd?: string): Promise<GitStatus | null> => {
@@ -85,9 +69,7 @@ export function registerGitQueryIpc(): void {
         const untracked = x === "?" && y === "?";
         let add = 0;
         let del = 0;
-        if (untracked) {
-          add = await countFileLines(workdir, path);
-        } else {
+        if (!untracked) {
           const staged = stagedStat.get(path);
           const unstaged = unstagedStat.get(path);
           add = (staged?.add ?? 0) + (unstaged?.add ?? 0);
@@ -95,6 +77,7 @@ export function registerGitQueryIpc(): void {
         }
         files.push({ path, x, y, add, del, untracked });
       }
+      await populateUntrackedLines(workdir, files);
       const [behind = "", ahead = ""] = upstream.trim().split("\t");
       return {
         branch,

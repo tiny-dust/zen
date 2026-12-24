@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceNotice from "@/components/base/ResourceNotice.vue";
 import { IconPuzzle, IconRefresh } from "@tabler/icons-vue";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -55,19 +56,19 @@ onMounted(() => void update());
         <h2 class="font-semibold text-[var(--color-txt-strong)]">{{ t("plugins.title") }}</h2>
         <p class="resource-subtitle">{{ t("plugins.intro") }}</p>
       </div>
-      <Button variant="ghost" size="sm" :disabled="busy" @click="update()">
+      <Button variant="toolbar" size="sm" :disabled="busy" :aria-busy="busy" @click="update()">
         <IconRefresh :size="14" :class="{ 'motion-safe:animate-spin': busy }" />
         {{ t("plugins.refresh") }}
       </Button>
-      <Input v-model="query" type="search" class="resource-search" :placeholder="t('plugins.search')" :aria-label="t('plugins.search')" />
+      <Input v-model="query" @keydown.esc.stop="query = ''" type="search" class="resource-search" :placeholder="t('plugins.search')" :aria-label="t('plugins.search')" />
     </header>
 
     <div class="min-h-0 flex-1 resource-scroll overflow-y-auto text-[13px] text-[var(--color-mut)]" :aria-busy="busy">
       <p v-if="failed" role="alert" class="py-2 text-[var(--color-danger-fg)]">{{ t("plugins.error") }}</p>
-      <p v-else-if="!filtered.length" class="py-5 text-center" role="status">
-        {{ t(busy ? "plugins.loading" : plugins.length ? "plugins.noMatch" : "plugins.empty") }}
+      <ResourceNotice v-else-if="!filtered.length" :icon="IconPuzzle"
+        :title="t(busy ? 'plugins.loading' : plugins.length ? 'plugins.noMatch' : 'plugins.empty')">
         <Button v-if="!busy && plugins.length" variant="ghost" size="sm" @click="query = ''">{{ t("plugins.clear") }}</Button>
-      </p>
+      </ResourceNotice>
       <div v-if="filtered.length" class="resource-list">
         <article v-for="item in filtered" :key="item.id" class="resource-row">
           <IconPuzzle :size="18" class="resource-icon" :class="{ 'opacity-60': !item.enabled }" aria-hidden="true" />

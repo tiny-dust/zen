@@ -109,7 +109,7 @@ const summary = computed(() => {
         <SubArrow v-if="group.depth > 0" :size="11" class="group-nest" aria-hidden="true" />
         <span class="group-dot" aria-hidden="true" />
         <span class="group-name">{{ labelOf(group) }}</span>
-        <Tag size="compact" variant="secondary" class="font-[family-name:var(--font-mono)]">{{ group.nodeCount }}</Tag>
+        <Tag size="compact" variant="ghost" class="bg-transparent px-1 font-[family-name:var(--font-mono)] tabular-nums opacity-70">{{ group.nodeCount }}</Tag>
       </Button>
     </nav>
 

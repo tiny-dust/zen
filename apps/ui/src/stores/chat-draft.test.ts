@@ -272,3 +272,19 @@ describe("切换会话的插入消息队列恢复", () => {
     expect(chat.queuedMessages).toEqual([]);
   });
 });
+
+it("只读历史快照恢复完整工具输出、思考和运行状态，解析失败保留当前会话", async () => {
+  const chat = useChatStore();
+  const part = { type: "tool", toolName: "test", args: {}, output: { content: "原文".repeat(5000) } };
+  const message = { id: "m", role: "assistant", content: "done", reasoning: "R", createdAt: 3 };
+  const history = vi.fn(async (id: string) => ({
+    session: recordOf(id, ""),
+    messages: [{ ...message, metaJson: id === "ok" ? JSON.stringify({ parts: [part], run: { reason: "stop" } }) : "{" }],
+  }));
+  Object.assign(window.vela!.session, { history });
+  await chat.loadSession(recordOf("ok", ""));
+  expect(chat.messages[0]).toMatchObject({ ...message, parts: [part], meta: { run: { reason: "stop" } } });
+  await chat.loadSession(recordOf("broken", ""));
+  expect(chat.sessionId).toBe("ok");
+  expect(chat.lastError).toBeTruthy();
+});

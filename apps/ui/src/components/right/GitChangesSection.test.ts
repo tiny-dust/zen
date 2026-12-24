@@ -115,3 +115,50 @@ it("展开行复用文件 tab 的结果，收起不再读取，失败时明确�
   expect(open).toHaveBeenCalledTimes(2);
   expect(wrapper.text()).toContain("无变更内容");
 });
+
+it("筛选整个工作区，批量暂存匹配项包括未加载行，筛选后不允许批量解决冲突", async () => {
+  const paths = Array.from({ length: 81 }, (_, i) => "ui/src/" + i + ".ts");
+  const { wrapper, store } = mountSection([
+    ...paths.map(path => change({ path, y: "M" })),
+    change({ path: "ui/src/conflict.ts", x: "U", y: "U" }),
+    change({ path: "ui/src/staged.ts", x: "M" }),
+    change({ path: "other/not-included.ts", y: "M" }),
+    change({ path: "other/not-included-staged.ts", x: "M" }),
+  ]);
+  const stage = vi.spyOn(store, "stage").mockResolvedValue({ ok: true });
+  const unstage = vi.spyOn(store, "unstage").mockResolvedValue({ ok: true });
+  expect(wrapper.findAll('[aria-label="暂存此文件"]')).toHaveLength(40);
+  await wrapper.get(".load-more").trigger("click");
+  expect(wrapper.findAll('[aria-label="暂存此文件"]')).toHaveLength(80);
+  const input = wrapper.get(".changes-toolbar input");
+  await input.setValue(" UI\\src/ ");
+  expect(wrapper.findAll('[aria-label="暂存此文件"]')).toHaveLength(40);
+  expect(wrapper.find('[aria-label="全部标记为解决"]').exists()).toBe(false);
+  expect(wrapper.find('[aria-label="标记为已解决"]').exists()).toBe(true);
+  await wrapper.get('[aria-label="暂存匹配项"]').trigger("click");
+  expect(stage).toHaveBeenCalledExactlyOnceWith(paths);
+  await wrapper.get('[aria-label="取消暂存匹配项"]').trigger("click");
+  expect(unstage).toHaveBeenCalledExactlyOnceWith(["ui/src/staged.ts"]);
+  await input.setValue("80.ts");
+  expect(wrapper.findAll(".file-row")).toHaveLength(1);
+  expect(wrapper.get(".file-name").attributes("title")).toBe(paths[80]);
+  await input.setValue("not-found");
+  expect(wrapper.get('[role="status"]').text()).toContain("没有匹配的变更");
+  await input.trigger("keydown", { key: "Escape" });
+  expect(wrapper.find('[aria-label="全部暂存"]').exists()).toBe(true);
+  wrapper.unmount();
+});
+
+it("折叠组与筛选在切仓时重置，部分暂存文件分别显示索引和工作区状态", async () => {
+  const { wrapper, store } = mountSection([change({ path: "partial.ts", x: "A", y: "M" })]);
+  expect(wrapper.findAll(".status-char").map(status => status.text())).toEqual(["A", "M"]);
+  const input = wrapper.get(".changes-toolbar input");
+  await input.setValue("partial");
+  await wrapper.get("header button").trigger("click");
+  expect(wrapper.findAll(".file-row")).toHaveLength(1);
+  store.selectedRepositoryPath = "/work/b";
+  await wrapper.vm.$nextTick();
+  expect((input.element as HTMLInputElement).value).toBe("");
+  expect(wrapper.findAll(".file-row")).toHaveLength(2);
+  wrapper.unmount();
+});

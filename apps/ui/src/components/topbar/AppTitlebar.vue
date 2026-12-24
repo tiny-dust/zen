@@ -6,7 +6,7 @@ import {
   IconTerminal2 as SquareTerminal,
 } from "@tabler/icons-vue";
 import { storeToRefs } from "pinia";
-import { computed } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import OpenWithButton from "@/components/topbar/OpenWithButton.vue";
@@ -16,7 +16,6 @@ import TitlebarLeftControls from "@/components/topbar/TitlebarLeftControls.vue";
 import WindowControls from "@/components/topbar/WindowControls.vue";
 import ComputerUseStatus from "@/components/topbar/ComputerUseStatus.vue";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat";
 import { NAV_RAIL_W, useLayoutStore } from "@/stores/layout";
 import { useTerminalStore } from "@/stores/terminal";
@@ -34,7 +33,7 @@ const { t } = useI18n();
 const { rightCollapsed, bottomCollapsed, leftCollapsed, panelWidth, rightWidth } = storeToRefs(layoutStore);
 const { page } = storeToRefs(pageStore);
 
-/** 整页模式下中段显示页面名，会话操作与右栏标签一并收起（对齐 nomi 的任务/看板页） */
+/** 整页模式下中段显示页面名，会话操作与右栏标签一并收起 */
 const pageTitle = computed(() => {
   switch (page.value) {
     case "fleet":
@@ -51,6 +50,8 @@ const pageTitle = computed(() => {
       return t("features.entry");
     case "inbox":
       return t("sidebar.activity");
+    case "workIntegration":
+      return t("workIntegration.title");
     case "settings":
       return t("settings.nav.title");
     case "tasks":
@@ -64,7 +65,7 @@ const chatMode = computed(() => page.value === "chat");
 
 /**
  * 三段宽度直接跟下方分栏同源：
- * 左段 = 52px 轨道 + 会话面板，右段 = 右栏宽度，中段吃掉剩余空间。
+ * 左段 = 56px 轨道 + 会话面板，右段 = 右栏宽度，中段吃掉剩余空间。
  * 这样会话名压在内容区左上、右栏标签压在右栏左上，和下面的分栏对齐。
  */
 const leftZoneWidth = computed(() =>
@@ -81,6 +82,20 @@ const centerPadLeft = computed(() =>
     : "8px",
 );
 
+const bar = ref<HTMLElement>();
+async function toggleSessions() {
+  layoutStore.toggleLeft();
+  // 折叠时触发器从左段移到中段，恢复键盘位置。
+  await nextTick();
+  bar.value?.querySelector<HTMLElement>("[data-toggle-sessions]")?.focus({ preventScroll: true });
+}
+
+async function toggleTools() {
+  layoutStore.toggleRight();
+  await nextTick();
+  bar.value?.querySelector<HTMLElement>("[data-expand-tools], [data-collapse-tools]")?.focus({ preventScroll: true });
+}
+
 function toggleBottomPanel() {
   const opening = bottomCollapsed.value;
   layoutStore.toggleBottom();
@@ -88,43 +103,38 @@ function toggleBottomPanel() {
     void terminalStore.ensureForWorkspace();
   }
 }
-
-function iconBtnClass(active = false) {
-  return cn(
-    "text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]",
-    active && "bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]",
-  );
-}
 </script>
 
 <template>
   <!-- 顶栏横跨整窗，按「左：系统信息 ｜ 中：会话与操作 ｜ 右：右栏标签」三段排布 -->
   <header
-    class="flex h-[var(--titlebar-h)] flex-none items-center gap-0 px-0 select-none [-webkit-app-region:drag] [&_[data-slot=button]]:[-webkit-app-region:no-drag] [&_button]:[-webkit-app-region:no-drag] [&_[role=tab]]:[-webkit-app-region:no-drag]"
+    ref="bar"
+    class="workbench-titlebar flex h-[var(--titlebar-h)] flex-none items-center gap-0 px-0 select-none [-webkit-app-region:drag] [&_[data-slot=button]]:[-webkit-app-region:no-drag] [&_button]:[-webkit-app-region:no-drag] [&_[role=tab]]:[-webkit-app-region:no-drag]"
   >
     <!-- 左段：宽度 = 轨道 + 会话面板，与下方分栏同一边界 -->
     <div
       class="flex min-w-0 flex-none items-center gap-1 overflow-hidden"
       :style="{ width: `${leftZoneWidth}px` }"
       data-zone="left"
+      :class="{ 'with-splitter': !leftCollapsed && page !== 'settings' }"
     >
-      <!-- 交通灯预留只在展开态：收起时这一段只有 52px，控件改到中段开头 -->
+      <!-- 交通灯预留只在展开态：收起时这一段只有 56px，控件改到中段开头 -->
       <template v-if="!leftCollapsed">
         <span class="w-[var(--titlebar-lead)] flex-none" aria-hidden="true" />
-        <TitlebarLeftControls />
+        <TitlebarLeftControls @toggle="toggleSessions" />
       </template>
       <span v-else class="w-[var(--titlebar-lead)] flex-none" aria-hidden="true" />
     </div>
 
     <!-- 中段：左贴内容区左边界（页面名 / 会话名），右贴内容区右边界（会话操作组）；整页模式右侧留空 -->
     <div
-      class="flex min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden"
+      class="flex min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden pr-2"
       :style="{ paddingLeft: centerPadLeft }"
       data-zone="center"
     >
       <div class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" data-zone="center-left">
         <!-- 面板收起时接管左段控件，并让出交通灯宽度 -->
-        <TitlebarLeftControls v-if="leftCollapsed" />
+        <TitlebarLeftControls v-if="leftCollapsed" @toggle="toggleSessions" />
         <SessionSwitcher v-if="chatMode" />
         <span v-else class="min-w-0 truncate px-1 text-[13px] font-medium text-[var(--color-txt)]">
           {{ pageTitle }}
@@ -133,15 +143,14 @@ function iconBtnClass(active = false) {
       </div>
 
       <div v-if="chatMode" class="flex flex-none items-center gap-1" data-zone="center-actions">
-        <Button variant="ghost" size="icon-sm" :class="iconBtnClass()" :aria-label="t('shell.newChat')" :title="t('shell.newChat')" @click="chatStore.newTask()">
+        <Button variant="toolbar" size="icon-sm" data-new-session :aria-label="t('shell.newChat')" :title="t('shell.newChat')" @click="chatStore.newTask()">
           <Plus />
         </Button>
         <Button
-          variant="ghost"
+          variant="toolbar"
           size="icon-sm"
-          :class="iconBtnClass()"
-          :aria-label="t('shell.sessionInfo')"
-          :title="t('shell.sessionInfo')"
+          :aria-label="t('shell.envInfo')"
+          :title="t('shell.envInfo')"
           data-session-info-trigger
           :aria-expanded="isWide ? layoutStore.sessionOpen : layoutStore.infoOpen"
           @click="isWide ? layoutStore.toggleSession() : layoutStore.toggleInfo()"
@@ -150,9 +159,10 @@ function iconBtnClass(active = false) {
         </Button>
         <OpenWithButton />
         <Button
-          variant="ghost"
+          variant="toolbar"
           size="icon-sm"
-          :class="iconBtnClass(!bottomCollapsed)"
+          data-toggle-terminal
+          :aria-expanded="!bottomCollapsed"
           :aria-label="t('shell.terminal')"
           :title="t('shell.terminal')"
           @click="toggleBottomPanel"
@@ -161,12 +171,13 @@ function iconBtnClass(active = false) {
         </Button>
         <Button
           v-if="rightCollapsed"
-          variant="ghost"
+          data-expand-tools
+          aria-expanded="false"
+          variant="toolbar"
           size="icon-sm"
-          :class="iconBtnClass()"
           :aria-label="t('shell.rightPanel')"
           :title="t('shell.rightPanel')"
-          @click="layoutStore.toggleRight()"
+          @click="toggleTools"
         >
           <PanelRight />
         </Button>
@@ -180,8 +191,7 @@ function iconBtnClass(active = false) {
       :style="{ width: `${rightZoneWidth}px` }"
       data-zone="right"
     >
-      <RightPanelTabs class="min-w-0 flex-1" />
-      <span class="ml-auto h-full w-[var(--titlebar-trail)] flex-none" aria-hidden="true" />
+      <RightPanelTabs class="min-w-0 flex-1" @collapse="toggleTools" />
     </div>
     <!-- 右栏收起/整页模式：只留原生窗口按钮的占位，避免功能区压到按钮下 -->
     <span v-else class="h-full w-[var(--titlebar-trail)] flex-none" aria-hidden="true" />
@@ -189,3 +199,40 @@ function iconBtnClass(active = false) {
 
   <WindowControls />
 </template>
+
+<style scoped>
+.workbench-titlebar {
+  background: var(--color-panel);
+  border-bottom: 1px solid var(--color-line);
+}
+[data-zone=left], [data-zone=center], [data-zone=right] { height: 100%; }
+[data-zone=left] {
+  padding-right: 6px;
+  background: var(--color-side);
+  container: title-left / inline-size;
+}
+[data-zone=left].with-splitter {
+  box-shadow: 4px 0 var(--color-side), 5px 0 var(--color-line);
+  z-index: 1;
+}
+[data-zone=left] :deep(.agent-status) { margin-left: auto; }
+[data-zone=center] { container: title-center / inline-size; background: var(--color-panel); }
+[data-zone=center-actions] > [aria-expanded=true] {
+  color: var(--color-txt-strong);
+}
+[data-zone=right] {
+  container: title-tools / inline-size;
+  background: var(--color-panel);
+  /* 原生窗口键之外至少留下五个 24px 点击区，以及两侧各 4px 的安全距离。 */
+  min-width: calc(var(--titlebar-trail) + 128px);
+  padding: 0 calc(4px + var(--titlebar-trail)) 0 4px;
+  box-shadow: -4px 0 var(--color-panel), -5px 0 var(--color-line);
+}
+.workbench-titlebar :deep(button:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+@container title-center (max-width: 400px) {
+  [data-zone=center-actions], [data-zone=center-left] { gap: 0; }
+}
+</style>

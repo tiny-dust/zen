@@ -5,12 +5,15 @@ import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import TimePicker from "@/components/scheduler/TimePicker.vue";
 import FeishuLogo from "@/components/brand/FeishuLogo.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Checkbox } from "@/components/ui/checkbox";
+import { FieldSelect } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isUpstreamInactive, upstreamStatusOf } from "@/components/work-integration/upstream";
 import WorkItemCard from "@/components/work-integration/WorkItemCard.vue";
 import { openSessionById } from "@/lib/open-session";
@@ -61,7 +64,7 @@ let unsubscribe: (() => void) | null = null;
 const auth = computed(() => status.value?.auth ?? null);
 const identityText = computed(() => {
   if (!status.value) {
-    return t("workIntegration.identity.checking");
+    return t(window.vela?.workIntegration ? "workIntegration.identity.checking" : "workIntegration.identity.desktopOnly");
   }
   if (!auth.value?.cliInstalled) {
     return t("workIntegration.identity.notInstalled");
@@ -80,7 +83,12 @@ const canAddLink = computed(() => docSources.value.length < MAX_WORK_LINK_SOURCE
 const RANGES: WorkRange[] = ["today", "week", "all"];
 const INTERVALS = [WORK_MIN_INTERVAL_MINUTES, 30, 60, 180, 360];
 /** 查询间隔沿用同一组候选（都 ≥ 15 分钟下限） */
-const SCHEDULE_INTERVALS = INTERVALS.filter((minutes) => minutes >= WORK_MIN_INTERVAL_MINUTES);
+const intervalOptions = INTERVALS.filter(minutes => minutes >= WORK_MIN_INTERVAL_MINUTES)
+  .map(value => ({ value, label: `${value} min` }));
+const frequencyOptions = computed(() => WORK_SCHEDULE_FREQUENCIES.map(value => ({
+  value,
+  label: t(`workIntegration.settings.schedule.frequencyOptions.${value}`),
+})));
 
 /* ---------------- 自动查询时段 ----------------
  * 只影响自动收集：时段外不读飞书、不调模型；手动「立即收集」不受限。
@@ -203,8 +211,8 @@ const scheduleErrorText = computed(
   () => scheduleTimeError.value || scheduleDaysError.value || scheduleError.value,
 );
 
-function onScheduleFrequency(event: Event) {
-  scheduleDraft.frequency = (event.target as HTMLSelectElement).value as WorkScheduleFrequency;
+function onScheduleFrequency(value: WorkScheduleFrequency) {
+  scheduleDraft.frequency = value;
   // 切到每周 / 每月时给一个能直接保存的起点（后端不允许空选择）
   if (scheduleDraft.frequency === "weekly" && !scheduleDraft.weekdays.length) {
     scheduleDraft.weekdays = [1, 2, 3, 4, 5];
@@ -215,13 +223,13 @@ function onScheduleFrequency(event: Event) {
   scheduleError.value = "";
 }
 
-function onScheduleTime(field: "startTime" | "endTime", event: Event) {
-  scheduleDraft[field] = (event.target as HTMLInputElement).value;
+function onScheduleTime(field: "startTime" | "endTime", value: string) {
+  scheduleDraft[field] = value;
   scheduleError.value = "";
 }
 
-function onScheduleInterval(event: Event) {
-  scheduleDraft.intervalMinutes = Number((event.target as HTMLSelectElement).value);
+function onScheduleInterval(value: number) {
+  scheduleDraft.intervalMinutes = value;
   scheduleError.value = "";
 }
 
@@ -561,9 +569,21 @@ function projectValueOf(project: WorkProjectSummary): string {
 }
 
 /** 已配置但不在当前列表里（改名 / 最近访问未覆盖）：仍按原值显示，不静默丢配置 */
-const currentProjectInList = computed(() =>
-  projects.value.some((project) => projectValueOf(project) === settings.value?.projectKey),
-);
+const projectOptions = computed(() => {
+  const options = [{ value: "", label: t("workIntegration.project.selectPlaceholder") }];
+  const seen = new Set<string>();
+  for (const project of projects.value) {
+    const value = projectValueOf(project);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    options.push({ value, label: `${project.name}（${value}）` });
+  }
+  const value = settings.value?.projectKey;
+  if (value && !seen.has(value)) {
+    options.push({ value, label: `${settings.value?.projectName || value}（${value}）` });
+  }
+  return options;
+});
 
 function projectNameOf(key: string): string | null {
   return projects.value.find((project) => projectValueOf(project) === key)?.name ?? null;
@@ -805,9 +825,9 @@ function onDraftText(field: "label" | "url", value: string) {
 }
 
 
-function onDraftEnabled(event: Event) {
+function onDraftEnabled(enabled: boolean) {
   if (linkDraft.value) {
-    linkDraft.value.enabled = (event.target as HTMLInputElement).checked;
+    linkDraft.value.enabled = enabled;
   }
 }
 
@@ -869,8 +889,8 @@ function onDocText(source: WorkLinkSource, field: "label" | "url", event: Event)
   patchDocSource(source, { [field]: (event.target as HTMLInputElement).value.trim() });
 }
 
-function onDocEnabled(source: WorkLinkSource, event: Event) {
-  patchDocSource(source, { enabled: (event.target as HTMLInputElement).checked });
+function onDocEnabled(source: WorkLinkSource, enabled: boolean) {
+  patchDocSource(source, { enabled });
 }
 
 /* ---------------- 整理用模型（只影响飞书任务的整理请求） ----------------
@@ -889,7 +909,7 @@ const extractTestResult = ref<{
   model: string;
 } | null>(null);
 
-/** NativeSelect 的 value 只接受字符串：用 JSON 数组编码，避免模型 id 里的 `/` 被当分隔符 */
+/** 用 JSON 数组编码供应商和模型，避免模型 id 里的 `/` 被当分隔符 */
 function extractModelKey(selection: WorkExtractModelSelection): string {
   return JSON.stringify([selection.providerId, selection.modelId]);
 }
@@ -925,11 +945,17 @@ const extractModelOptions = computed(() =>
 );
 
 /** 已保存但不在当前列表里（模型被删/停用）：保留原值显示，不静默丢配置 */
-const savedExtractInList = computed(
-  () =>
-    !!savedExtractModel.value &&
-    extractModelOptions.value.some((item) => item.key === extractModelKey(savedExtractModel.value!)),
-);
+const extractOptions = computed(() => {
+  const options = [
+    { value: "", label: t("workIntegration.extractModel.selectPlaceholder") },
+    ...extractModelOptions.value.map(({ key, label }) => ({ value: key, label })),
+  ];
+  const saved = savedExtractModel.value;
+  if (saved && !options.some(option => option.value === extractModelKey(saved))) {
+    options.push({ value: extractModelKey(saved), label: `${saved.providerId} / ${saved.modelId}` });
+  }
+  return options;
+});
 
 const extractCandidate = computed(() =>
   extractMode.value === "custom" ? parseExtractModelKey(extractSelected.value) : null,
@@ -967,7 +993,8 @@ watch(
   { immediate: true },
 );
 
-function onExtractMode(next: "global" | "custom") {
+function onExtractMode(next: string | number) {
+  if (next !== "global" && next !== "custom") return;
   extractMode.value = next;
   // 换选项后旧的测试结论不再对应，直接清掉，避免把别处的成功当成当前可用
   extractTestResult.value = null;
@@ -1102,7 +1129,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <nav class="resource-inset flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] py-2">
+    <nav :aria-label="t('workIntegration.title')" class="resource-inset flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] py-2">
       <Button
         v-for="key in (['items', 'memory', 'runs', 'settings'] as const)"
         :key="key"
@@ -1120,6 +1147,7 @@ onBeforeUnmount(() => {
     <!-- 任务列表的二级页签：未处理（默认）/ 推进中 / 已完成 + 时间范围 -->
     <nav
       v-if="tab === 'items'"
+      :aria-label="t('workIntegration.tabs.items')"
       class="flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] resource-inset py-1.5"
     >
       <Button
@@ -1153,14 +1181,14 @@ onBeforeUnmount(() => {
       </Button>
     </nav>
 
-    <p role="alert" v-if="error" class="flex-none resource-inset pt-2 text-[12px] text-[var(--color-del)]">
+    <p role="alert" v-if="error" class="max-h-20 flex-none overflow-y-auto resource-inset pt-2 text-[12px] text-[var(--color-del)]">
       {{ t(`workIntegration.runs.errors.${error}`, error) }}
     </p>
-    <p role="alert" v-if="advanceError" class="flex-none resource-inset pt-2 text-[12px] text-[var(--color-del)]">
+    <p role="alert" v-if="advanceError" class="max-h-20 flex-none overflow-y-auto resource-inset pt-2 text-[12px] text-[var(--color-del)]">
       {{ advanceError }}
     </p>
     <!-- 材料缺口不阻断推进，只说明缺了什么（缺文档 / 无权限） -->
-    <p v-if="advanceNotice" data-advance-gaps class="flex-none resource-inset pt-2 text-[12px] text-[var(--color-accent-2)]">
+    <p v-if="advanceNotice" data-advance-gaps class="max-h-20 flex-none overflow-y-auto resource-inset pt-2 text-[12px] text-[var(--color-accent-2)]">
       {{ advanceNotice }}
     </p>
 
@@ -1267,7 +1295,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="flex items-center gap-2">
             <label class="flex items-center gap-2 text-[12px] text-[var(--color-txt)]">
-              <input v-model="memoryDraft.enabled" type="checkbox" data-memory-field="enabled" />
+              <Checkbox v-model="memoryDraft.enabled" data-memory-field="enabled" />
               {{ t("workIntegration.memory.enabled") }}
             </label>
             <span class="flex-1" />
@@ -1412,10 +1440,9 @@ onBeforeUnmount(() => {
       <div v-else class="flex max-w-[720px] flex-col gap-5">
         <section data-settings="schedule" class="flex flex-col gap-2">
           <label class="flex items-center gap-2 text-[13px] text-[var(--color-txt)]">
-            <input
-              type="checkbox"
-              :checked="settings?.enabled"
-              @change="store.setSettings({ enabled: ($event.target as HTMLInputElement).checked })"
+            <Checkbox
+              :model-value="settings?.enabled"
+              @update:model-value="store.setSettings({ enabled: $event === true })"
             />
             {{ t("workIntegration.settings.enabled") }}
           </label>
@@ -1444,17 +1471,14 @@ onBeforeUnmount(() => {
 
           <div class="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-mut)]">
             <span>{{ t("workIntegration.settings.schedule.frequency") }}</span>
-            <select
+            <FieldSelect
+              size="sm"
               data-schedule-field="frequency"
-              class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-2 py-1"
               :aria-label="t('workIntegration.settings.schedule.frequency')"
-              :value="scheduleDraft.frequency"
-              @change="onScheduleFrequency"
-            >
-              <option v-for="frequency in WORK_SCHEDULE_FREQUENCIES" :key="frequency" :value="frequency">
-                {{ t(`workIntegration.settings.schedule.frequencyOptions.${frequency}`) }}
-              </option>
-            </select>
+              :model-value="scheduleDraft.frequency"
+              :options="frequencyOptions"
+              @update:model-value="onScheduleFrequency"
+            />
           </div>
 
           <!-- 每周选星期几（周一=1）；每月选几号（短月按月末执行） -->
@@ -1464,11 +1488,10 @@ onBeforeUnmount(() => {
             </span>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--color-txt)]">
               <label v-for="day in SCHEDULE_WEEKDAYS" :key="day" class="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
+                <Checkbox
                   :data-schedule-weekday="day"
-                  :checked="scheduleDraft.weekdays.includes(day)"
-                  @change="onToggleWeekday(day, ($event.target as HTMLInputElement).checked)"
+                  :model-value="scheduleDraft.weekdays.includes(day)"
+                  @update:model-value="onToggleWeekday(day, $event === true)"
                 />
                 {{ t(`workIntegration.settings.schedule.weekdayNames.${day}`) }}
               </label>
@@ -1483,11 +1506,10 @@ onBeforeUnmount(() => {
             </span>
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--color-txt)]">
               <label v-for="day in SCHEDULE_MONTH_DAYS" :key="day" class="flex items-center gap-1">
-                <input
-                  type="checkbox"
+                <Checkbox
                   :data-schedule-monthday="day"
-                  :checked="scheduleDraft.monthDays.includes(day)"
-                  @change="onToggleMonthDay(day, ($event.target as HTMLInputElement).checked)"
+                  :model-value="scheduleDraft.monthDays.includes(day)"
+                  @update:model-value="onToggleMonthDay(day, $event === true)"
                 />
                 {{ day }}
               </label>
@@ -1499,39 +1521,34 @@ onBeforeUnmount(() => {
 
           <div class="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-mut)]">
             <span>{{ t("workIntegration.settings.schedule.interval") }}</span>
-            <select
+            <FieldSelect
+              size="sm"
               data-schedule-field="interval"
-              class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-2 py-1"
               :aria-label="t('workIntegration.settings.schedule.interval')"
-              :value="scheduleDraft.intervalMinutes"
-              @change="onScheduleInterval"
-            >
-              <option v-for="minutes in SCHEDULE_INTERVALS" :key="minutes" :value="minutes">
-                {{ minutes }} min
-              </option>
-            </select>
+              :model-value="scheduleDraft.intervalMinutes"
+              :options="intervalOptions"
+              @update:model-value="onScheduleInterval"
+            />
             <span>{{ t("workIntegration.settings.schedule.intervalHint") }}</span>
           </div>
 
           <div class="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-mut)]">
             <span>{{ t("workIntegration.settings.schedule.start") }}</span>
-            <input
-              type="time"
-              data-schedule-field="start"
-              class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-2 py-1 text-[var(--color-txt)]"
-              :aria-label="t('workIntegration.settings.schedule.start')"
-              :value="scheduleDraft.startTime"
-              @change="onScheduleTime('startTime', $event)"
-            />
+            <div data-schedule-field="start" class="w-24">
+              <TimePicker
+                :aria-label="t('workIntegration.settings.schedule.start')"
+                :model-value="scheduleDraft.startTime"
+                @update:model-value="onScheduleTime('startTime', $event)"
+              />
+            </div>
             <span>{{ t("workIntegration.settings.schedule.end") }}</span>
-            <input
-              type="time"
-              data-schedule-field="end"
-              class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-2 py-1 text-[var(--color-txt)]"
-              :aria-label="t('workIntegration.settings.schedule.end')"
-              :value="scheduleDraft.endTime"
-              @change="onScheduleTime('endTime', $event)"
-            />
+            <div data-schedule-field="end" class="w-24">
+              <TimePicker
+                :aria-label="t('workIntegration.settings.schedule.end')"
+                :model-value="scheduleDraft.endTime"
+                @update:model-value="onScheduleTime('endTime', $event)"
+              />
+            </div>
             <Button
               size="sm"
               variant="outline"
@@ -1555,11 +1572,10 @@ onBeforeUnmount(() => {
 
         <section class="flex flex-col gap-2">
           <label class="flex items-center gap-2 text-[13px] text-[var(--color-txt)]">
-            <input
-              type="checkbox"
-              :checked="settings?.autoAdvance"
+            <Checkbox
+              :model-value="settings?.autoAdvance"
               :disabled="!settings?.workspacePath"
-              @change="store.setSettings({ autoAdvance: ($event.target as HTMLInputElement).checked })"
+              @update:model-value="store.setSettings({ autoAdvance: $event === true })"
             />
             {{ t("workIntegration.settings.autoAdvance") }}
           </label>
@@ -1580,23 +1596,15 @@ onBeforeUnmount(() => {
           <p class="text-[13px] text-[var(--color-txt)]">{{ t("workIntegration.project.title") }}</p>
           <p class="text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.project.hint") }}</p>
           <div class="flex flex-wrap items-center gap-2">
-            <NativeSelect
+            <FieldSelect
               v-if="projectMode === 'select'"
               v-model="projectSelected"
               data-project-select
               size="sm"
               class="min-w-[240px] flex-1"
               :aria-label="t('workIntegration.project.title')"
-            >
-              <NativeSelectOption value="">{{ t("workIntegration.project.selectPlaceholder") }}</NativeSelectOption>
-              <NativeSelectOption v-for="project in projects" :key="project.key" :value="projectValueOf(project)">
-                {{ project.name }}（{{ projectValueOf(project) }}）
-              </NativeSelectOption>
-              <!-- 已配置但不在列表里（改名 / 最近访问未覆盖）：保留原值，不静默丢配置 -->
-              <NativeSelectOption v-if="settings?.projectKey && !currentProjectInList" :value="settings.projectKey">
-                {{ settings.projectName || settings.projectKey }}（{{ settings.projectKey }}）
-              </NativeSelectOption>
-            </NativeSelect>
+              :options="projectOptions"
+            />
             <Input
               v-else
               :model-value="projectManual"
@@ -1718,11 +1726,10 @@ onBeforeUnmount(() => {
             </div>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--color-mut)]">
               <label class="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
+                <Checkbox
                   data-link-field="enabled"
-                  :checked="link.enabled"
-                  @change="onDocEnabled(link, $event)"
+                  :model-value="link.enabled"
+                  @update:model-value="onDocEnabled(link, $event === true)"
                 />
                 {{ t("workIntegration.links.enabled") }}
               </label>
@@ -1759,11 +1766,10 @@ onBeforeUnmount(() => {
             </div>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--color-mut)]">
               <label class="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
+                <Checkbox
                   data-link-draft-field="enabled"
-                  :checked="linkDraft.enabled"
-                  @change="onDraftEnabled"
+                  :model-value="linkDraft.enabled"
+                  @update:model-value="onDraftEnabled($event === true)"
                 />
                 {{ t("workIntegration.links.enabled") }}
               </label>
@@ -1791,50 +1797,30 @@ onBeforeUnmount(() => {
         <!-- 整理用模型：只影响飞书任务的整理请求，默认跟随全局默认模型 -->
         <section data-settings="extract-model" class="flex flex-col gap-2">
           <p class="text-[13px] text-[var(--color-txt)]">{{ t("workIntegration.extractModel.title") }}</p>
-          <p class="text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.extractModel.hint") }}</p>
-          <div class="flex flex-wrap items-center gap-3 text-[12px] text-[var(--color-txt)]">
-            <label class="flex items-center gap-1.5">
-              <input
-                type="radio"
-                name="extract-model-mode"
-                data-extract-model-mode="global"
-                :checked="extractMode === 'global'"
-                @change="onExtractMode('global')"
+          <Tabs :model-value="extractMode" @update:model-value="onExtractMode">
+            <TabsList :aria-label="t('workIntegration.extractModel.title')">
+              <TabsTrigger value="global" data-extract-model-mode="global">
+                {{ t("workIntegration.extractModel.followGlobal") }}
+              </TabsTrigger>
+              <TabsTrigger value="custom" data-extract-model-mode="custom">
+                {{ t("workIntegration.extractModel.custom") }}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="global" class="pt-2 text-[12px] text-[var(--color-mut)]">
+              {{ t("workIntegration.extractModel.hint") }}
+            </TabsContent>
+            <TabsContent value="custom" class="pt-2">
+              <FieldSelect
+                v-model="extractSelected"
+                data-extract-model-select
+                size="sm"
+                class="w-full"
+                :aria-label="t('workIntegration.extractModel.custom')"
+                :options="extractOptions"
               />
-              {{ t("workIntegration.extractModel.followGlobal") }}
-            </label>
-            <label class="flex items-center gap-1.5">
-              <input
-                type="radio"
-                name="extract-model-mode"
-                data-extract-model-mode="custom"
-                :checked="extractMode === 'custom'"
-                @change="onExtractMode('custom')"
-              />
-              {{ t("workIntegration.extractModel.custom") }}
-            </label>
-          </div>
+            </TabsContent>
+          </Tabs>
           <div class="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              v-if="extractMode === 'custom'"
-              v-model="extractSelected"
-              data-extract-model-select
-              size="sm"
-              class="min-w-[280px] flex-1"
-              :aria-label="t('workIntegration.extractModel.custom')"
-            >
-              <NativeSelectOption value="">{{ t("workIntegration.extractModel.selectPlaceholder") }}</NativeSelectOption>
-              <NativeSelectOption v-for="item in extractModelOptions" :key="item.key" :value="item.key">
-                {{ item.label }}
-              </NativeSelectOption>
-              <!-- 已保存但不在列表里（模型被删 / 停用）：保留原值显示，不静默丢配置 -->
-              <NativeSelectOption
-                v-if="savedExtractModel && !savedExtractInList"
-                :value="extractModelKey(savedExtractModel)"
-              >
-                {{ savedExtractModel.providerId }} / {{ savedExtractModel.modelId }}
-              </NativeSelectOption>
-            </NativeSelect>
             <Button
               size="sm"
               variant="outline"

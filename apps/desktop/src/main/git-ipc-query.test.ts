@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +34,27 @@ beforeEach(async () => {
 afterEach(async () => { await rm(repo, { recursive: true, force: true }); });
 
 describe("Git 工作台查询", () => {
+  it("批量统计未跟踪文件，保留输出顺序、行尾语义与暂存行数", async () => {
+    const inputs = [
+      "", "\n", "a\r\nb", "\n\n", "中".repeat(22_000) + "\n尾",
+      "a".repeat(65_535) + "\n", "b".repeat(65_536) + "\n\n", "\n".repeat(1_999) + "尾",
+      "一行\n".repeat(40_000), "c".repeat(150_000),
+    ];
+    await Promise.all(inputs.map((value, i) => writeFile(join(repo, i + ".txt"), value)));
+    const status = await invoke<GitStatus>("git:status");
+    expect(status.files.filter(row => row.untracked).map(row => [row.path, row.add])).toEqual([
+      ["0.txt", 0], ["1.txt", 1], ["2.txt", 2], ["3.txt", 2], ["4.txt", 2],
+      ["5.txt", 1], ["6.txt", 2], ["7.txt", 2000], ["8.txt", 2000], ["9.txt", 1],
+    ]);
+    expect(status.files.find(row => row.path === file)).toMatchObject({ add: 1, untracked: false });
+  });
+
+  it.skipIf(process.platform === "win32")("按链接自身统计未跟踪的符号链接，不跟随目标", async () => {
+    await symlink("missing-target", join(repo, "link"));
+    const status = await invoke<GitStatus>("git:status");
+    expect(status.files.find(row => row.path === "link")).toMatchObject({ add: 1, untracked: true });
+  });
+
   it("首次提交前也可识别暂存区，AI 不读取同一文件的未暂存行", async () => {
     await writeFile(join(repo, file), "unstaged-only\n");
     const status = await invoke<GitStatus>("git:status");

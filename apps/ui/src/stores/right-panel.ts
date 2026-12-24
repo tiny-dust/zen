@@ -3,9 +3,12 @@ import { computed, ref } from "vue";
 
 import { createSessionBuckets } from "@/stores/session-buckets";
 import { useLayoutStore } from "@/stores/layout";
+import type { BrowserStatus } from "@vela/shared";
+import { siteHost } from "@/lib/site-url";
 import { i18n } from "@/locales";
 
 export type RightPanelKind =
+  | "home"
   | "files"
   | "browser"
   | "git"
@@ -21,13 +24,16 @@ export type RightPanelKind =
   | "discussion"
   | "side-chat";
 
-/** 常规面板：每种至多一个实例；侧边对话按记录多开，走 ensureSideChat */
+/** 工具面板单例，浏览器按原生标签多开；侧边对话按记录多开，走 ensureSideChat */
 export type ManagedPanelKind = Exclude<RightPanelKind, "side-chat">;
 
 export interface RightPanelTab {
   id: string;
   kind: RightPanelKind;
   title: string;
+  browserId?: string;
+  returnId?: string;
+  addressDraft?: string;
 }
 
 interface FileTreeView {
@@ -49,8 +55,11 @@ export function sideChatRecordId(tabId: string): string {
   return tabId.startsWith("side-chat:") ? tabId.slice("side-chat:".length) : "";
 }
 
-/** 面板类型 → 标题：tab 与右栏「打开面板」菜单共用，同一文案只写一次（getter 延迟翻译，随语言切换刷新） */
+/** 面板类型 → 标题：tab 与新标签页共用，同一文案只写一次（getter 延迟翻译，随语言切换刷新） */
 export const PANEL_TITLES: Record<RightPanelKind, string> = {
+  get home() {
+    return i18n.global.t("panels.newTab");
+  },
   get files() {
     return i18n.global.t("app.panel.files");
   },
@@ -96,7 +105,7 @@ export const PANEL_TITLES: Record<RightPanelKind, string> = {
 };
 
 /**
- * 右侧工具栏 Tab：每种面板至多一个实例（新建后不能再建，只能关闭后再开）。
+ * 工具、网页与临时起始页共享一条标签栏。
  * Tab 布局按工作区分桶：同一工作目录的会话共享右栏面板现场，
  * 切换工作区时暂存已开面板，切回时恢复。
  */
@@ -220,6 +229,48 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     }
   }
 
+  /** WebContentsView 由主进程保管。只增删变化的网页，保留穿插其中的工具及其位置。 */
+  function syncBrowserTabs({ tabs: pages, activeTabId }: BrowserStatus) {
+    if (!pages?.length || !activeTabId || !hasKind("browser")) return;
+    const selected = activeTab.value;
+    const known = new Map(tabs.value.filter(t => t.kind === "browser").map(t => [t.browserId, t]));
+    const ids = new Set(pages.map(page => page.id));
+    // 初次从消息或工具打开时先有面板，收到原生快照后再绑定。
+    const pending = known.get(undefined);
+    if (pending && !known.has(activeTabId)) {
+      pending.browserId = activeTabId;
+      known.set(activeTabId, pending);
+    }
+    // 原生服务只认识网页。关闭当前网页时，优先保留相邻工具的焦点。
+    const index = selected?.browserId && !ids.has(selected.browserId) ? tabs.value.indexOf(selected) : -1;
+    const neighbor = index >= 0 ? tabs.value[index + 1] ?? tabs.value[index - 1] : null;
+    for (const [id, tab] of known) {
+      if (id && !ids.has(id)) tabs.value.splice(tabs.value.indexOf(tab), 1);
+    }
+    // 关闭最后一页时，主进程会自动补一个空白页，留到下一次明确打开再显示。
+    const reset = !hasKind("browser") && pages.length === 1 && (!pages[0].url || pages[0].url === "about:blank");
+    if (!reset) {
+      for (const page of pages) {
+        const title = page.title || (page.url !== "about:blank" && siteHost(page.url)) || PANEL_TITLES.home;
+        const existing = known.get(page.id);
+        if (existing) existing.title = title;
+        else tabs.value.push({ id: `browser:${page.id}`, kind: "browser", browserId: page.id, title });
+      }
+    }
+    if (selected?.kind === "browser") {
+      if (neighbor && neighbor.kind !== "browser") return activate(neighbor.id);
+      const target = tabs.value.find(t => t.browserId === activeTabId) ?? tabs.value.at(-1);
+      if (target) activate(target.id);
+      else ensureTab("home");
+    }
+  }
+
+  function openHome() {
+    const origin = activeId.value;
+    const home = ensureTab("home");
+    if (origin !== home.id) home.returnId = origin;
+  }
+
   /** 打开（或创建）某类面板并切到它；已存在则只激活 */
   function ensureTab(kind: ManagedPanelKind) {
     layout.ensureRightOpen();
@@ -259,7 +310,7 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     if (closed?.kind === "skill") skillPreview.value = null;
     if (closed?.kind === "discussion") discussionTarget.value = null;
     if (activeId.value === id) {
-      activeId.value = tabs.value[Math.max(0, index - 1)].id;
+      activeId.value = tabs.value.find(t => t.id === closed?.returnId)?.id ?? tabs.value[Math.max(0, index - 1)].id;
     }
     // 关闭浏览器 tab 时立刻隐藏原生视图，避免残留页面盖住 UI
     if (closed?.kind === "browser") {
@@ -325,6 +376,8 @@ export const useRightPanelStore = defineStore("rightPanel", () => {
     hasKind,
     activate,
     ensureTab,
+    openHome,
+    syncBrowserTabs,
     ensureSideChat,
     closeTab,
     closeSideChat,

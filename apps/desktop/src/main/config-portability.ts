@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { app } from "electron";
 
 import type { AgentSettings, AppSettings, ModelCapabilities, ProviderProtocol, ProviderSummary } from "@vela/shared";
-import { ACCENT_COLORS, DEFAULT_THEME, THEME_MODES } from "@vela/shared";
+import { ACCENT_COLORS, DEFAULT_THEME, THEME_MODES, isThemeStyle } from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 import { listProviders } from "./model-db";
@@ -42,6 +42,7 @@ interface SafeAgent {
 }
 interface SafeUi {
   theme: AppSettings["theme"];
+  themeStyle?: AppSettings["themeStyle"];
   accentColor: AppSettings["accentColor"];
   locale: AppSettings["locale"];
   codeTheme: string;
@@ -150,6 +151,7 @@ function validPayload(value: unknown): value is PortabilityPayload {
     safeId(agent.promptPresetId) && ["distilled", "zh", "en"].includes(String(agent.promptVersion)) &&
     Number.isInteger(browser.zoomPercent) && Number(browser.zoomPercent) >= 50 && Number(browser.zoomPercent) <= 300 &&
     typeof browser.autoFillPasswords === "boolean" &&
+    (ui.themeStyle === undefined || isThemeStyle(ui.themeStyle)) &&
     THEME_MODES.some((mode) => mode === ui.theme) &&
     ACCENT_COLORS.some((color) => color === ui.accentColor) &&
     ["zh-CN", "en-US"].includes(String(ui.locale)) && safeId(ui.codeTheme) &&
@@ -157,7 +159,7 @@ function validPayload(value: unknown): value is PortabilityPayload {
     Object.keys(value).every((key) => ["version", "exportedAt", ...GROUPS].includes(key)) &&
     Object.keys(agent).every((key) => ["permissionMode", "sandboxMode", "promptPresetId", "promptVersion", "cuaEnabled", "approvalReviewer"].includes(key)) &&
     Object.keys(browser).every((key) => ["zoomPercent", "autoFillPasswords"].includes(key)) &&
-    Object.keys(ui).every((key) => ["theme", "accentColor", "locale", "codeTheme", "displayAccount"].includes(key));
+    Object.keys(ui).every((key) => ["theme", "themeStyle", "accentColor", "locale", "codeTheme", "displayAccount"].includes(key));
 }
 
 async function collectPayload(): Promise<PortabilityPayload> {
@@ -182,6 +184,7 @@ async function collectPayload(): Promise<PortabilityPayload> {
       theme: ui.theme.startsWith("custom:")
         ? ui.customThemes.find((item) => item.id === ui.theme.slice(7))?.base ?? DEFAULT_THEME
         : ui.theme,
+      themeStyle: ui.themeStyle,
       accentColor: ui.accentColor, locale: ui.locale,
       codeTheme: ui.codeTheme, displayAccount: ui.displayAccount,
     },

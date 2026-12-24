@@ -6,9 +6,10 @@ export default {
     railLabel: "飞书任务",
     title: "飞书项目任务",
     subtitle:
-      "只读取飞书项目里与本人相关的需求、缺陷与任务（我负责或我参与），自动收集并判断是否推进；版本随工单一起读取。本人参加的会议只作为任务佐证，不读取群聊/私聊对话。",
+      "收集我负责或参与的需求、缺陷、任务及版本，判断是否推进。仅用我参加的会议佐证，不读取聊天记录。",
     tabs: { items: "任务", memory: "记忆", runs: "收集记录", settings: "设置" },
     identity: {
+      desktopOnly: "请在 Vela 桌面端连接飞书",
       checking: "正在检查飞书登录状态…",
       loggedIn: "当前身份：{name}",
       loggedInNoName: "已登录飞书（本机 lark-cli 用户身份）",
@@ -309,9 +310,10 @@ export default {
     railLabel: "Lark tasks",
     title: "Lark project tasks",
     subtitle:
-      "Reads requirements, defects and tasks in your Lark project that involve you (you own or take part), collects them with their version and decides whether to advance. Meetings you attended are supporting evidence only; group and direct messages are never read.",
+      "Collects requirements, defects, tasks and versions you own or participate in to assess progress. Only meetings you attended are used as evidence. Chats are never read.",
     tabs: { items: "Tasks", memory: "Memory", runs: "Collection log", settings: "Settings" },
     identity: {
+      desktopOnly: "Connect to Lark in the Vela desktop app",
       checking: "Checking Lark sign-in…",
       loggedIn: "Signed in as {name}",
       loggedInNoName: "Signed in to Lark (local lark-cli user identity)",

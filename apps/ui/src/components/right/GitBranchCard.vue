@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { IconChevronDown as ChevronDown, IconExternalLink as ExternalLink, IconGitBranch as GitBranch } from "@tabler/icons-vue";
+import { Button } from "@/components/ui/button";
+import { IconExternalLink as ExternalLink } from "@tabler/icons-vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import BranchPicker from "@/components/session/BranchPicker.vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { openAppLink } from "@/lib/browser-element";
+import { openAppLink } from "@/lib/open-link";
 import { useGitStore } from "@/stores/git";
 
 const emit = defineEmits<{ showChanges: [] }>();
@@ -55,7 +56,7 @@ const pullRequest = computed(() => gitStore.pullRequest);
 
       <Popover v-else v-model:open="branchOpen">
         <PopoverTrigger as-child>
-          <button
+          <Button variant="bare"
             type="button"
             class="branch-switcher-btn"
             :disabled="gitStore.mutationBusy"
@@ -69,14 +70,14 @@ const pullRequest = computed(() => gitStore.pullRequest);
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
               <path d="m4 6 4 4 4-4"/>
             </svg>
-          </button>
+          </Button>
         </PopoverTrigger>
         <PopoverContent align="start" class="w-auto border-0 bg-transparent p-0 shadow-none ring-0">
           <BranchPicker @close="branchOpen = false" />
         </PopoverContent>
       </Popover>
 
-      <button
+      <Button variant="bare"
         type="button"
         class="changes-trigger-btn"
         :disabled="!changes"
@@ -85,7 +86,7 @@ const pullRequest = computed(() => gitStore.pullRequest);
         @click="emit('showChanges')"
       >
         <span class="mono">{{ t("panels.changesCount", { n: changes }) }}</span>
-      </button>
+      </Button>
     </div>
 
     <div v-if="upstream || ahead || behind" class="upstream-tag">
@@ -202,5 +203,14 @@ const pullRequest = computed(() => gitStore.pullRequest);
   border-radius: 4px;
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
   color: var(--color-accent);
+}
+/* 窄面板已有变更视图和计数。仓库和当前分支共用一行，完整名称仍可悬停查看。 */
+@container inspector (max-width: 960px) {
+  .changes-trigger-btn { display: none; }
+  .repo-identity { gap: 4px 10px; }
+  .repo-title-group { flex-wrap: nowrap; gap: 6px; }
+  .active-repo-name { max-width: min(30cqi, 180px); flex-shrink: 0; }
+  .branch-switcher-btn svg, .repo-title-group > svg { flex: none; }
+  .branch-switcher-btn { padding-inline: 6px; }
 }
 </style>

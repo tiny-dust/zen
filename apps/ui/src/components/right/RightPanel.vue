@@ -8,6 +8,7 @@ import ErrorsPanel from "@/components/right/ErrorsPanel.vue";
 import ExternalSessionsPanel from "@/components/right/ExternalSessionsPanel.vue";
 import FilePanel from "@/components/right/FilePanel.vue";
 import GitPanel from "@/components/right/GitPanel.vue";
+import PanelHome from "@/components/right/PanelHome.vue";
 import RightTerminalsPanel from "@/components/right/RightTerminalsPanel.vue";
 import ServicesPanel from "@/components/right/ServicesPanel.vue";
 import SideChatPanel from "@/components/right/SideChatPanel.vue";
@@ -46,6 +47,7 @@ const { activeId, activeTab } = storeToRefs(rightPanel);
       tabindex="0"
     >
       <FilePanel v-if="activeTab?.kind === 'files'" />
+      <PanelHome v-else-if="activeTab?.kind === 'home'" />
       <BrowserPanel v-else-if="activeTab?.kind === 'browser'" />
       <GitPanel v-else-if="activeTab?.kind === 'git'" />
       <AgentsPanel v-else-if="activeTab?.kind === 'agents'" />

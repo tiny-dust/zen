@@ -4,6 +4,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ApprovalActionBar from "@/components/agent/ApprovalActionBar.vue";
+import { Card, CardContent } from "@/components/ui/card";
 import { Tag } from "@/components/ui/tag";
 import { useChatStore } from "@/stores/chat";
 
@@ -29,12 +30,13 @@ const approvalInputText = computed(() => {
 </script>
 
 <template>
-  <div
+  <Card
     v-if="chatStore.pendingApproval"
-    class="rounded-[var(--radius-md)] bg-[var(--color-composer-surface)] p-2.5 [overflow-wrap:anywhere] outline outline-1 -outline-offset-1 outline-[color-mix(in_srgb,var(--agent-approval)_48%,transparent)]"
+    class="gap-0 border-[color-mix(in_srgb,var(--agent-approval)_48%,transparent)] bg-[var(--color-composer-surface)] py-0 shadow-none [overflow-wrap:anywhere]"
     role="alertdialog"
     :aria-label="t('chat.approval.title')"
   >
+    <CardContent class="p-2.5">
     <div class="flex items-start gap-2">
       <div
         class="grid size-6 flex-none place-items-center rounded-sm bg-[color-mix(in_srgb,var(--agent-approval)_14%,transparent)] text-[var(--agent-approval)]"
@@ -62,5 +64,6 @@ const approvalInputText = computed(() => {
         @deny="chatStore.approve(false)"
       />
     </div>
-  </div>
+    </CardContent>
+  </Card>
 </template>

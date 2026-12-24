@@ -2,19 +2,11 @@
 @import "tailwindcss" source(none);
 @import "tw-animate-css";
 @import "shadcn-vue/tailwind.css";
+@import "./workbench.css";
 
 @source "./**/*.{vue,ts}";
 
 @custom-variant dark (&:is(.dark *));
-
-.file-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  max-width: 100%;
-  vertical-align: middle;
-}
 
 .file-label__icon {
   display: block;
@@ -24,13 +16,6 @@
   min-height: 14px;
   flex: none;
   object-fit: contain;
-}
-
-.file-label__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .file-label--link > .file-label__name {
@@ -78,7 +63,7 @@
   /* 消息、附件、审批卡与输入框共用阅读列；宽屏控制行长，窄栏随可用空间收缩。 */
   --chat-content-w: 768px;
   --chat-bubble-radius: 16px;
-  --chat-composer-radius: 28px;
+  --chat-composer-radius: 18px;
   --panel-head-h: 38px;
   --control-h: 28px;
   /* 图标线宽：lucide 默认 2 偏粗，全局收到 1.5（CSS 覆盖 SVG 呈现属性） */
@@ -913,13 +898,13 @@
 }
 
 .md-content .shiki,
-.md-content .shiki span {
+.md-content .shiki span:not([data-slot="code-block-line"]) {
   color: var(--shiki-light, var(--color-code-fg)) !important;
   background-color: transparent !important;
 }
 
 .dark .md-content .shiki,
-.dark .md-content .shiki span {
+.dark .md-content .shiki span:not([data-slot="code-block-line"]) {
   color: var(--shiki-dark, var(--color-code-fg)) !important;
   background-color: transparent !important;
 }
@@ -1214,57 +1199,59 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* 字号阶梯 12 / 13 / 14 / 16 / 18 / 22 */
+  /* 字号阶梯 12 / 13 / 14 / 16 / 18 / 20 */
   --font-size-xs: 12px;
   --font-size-sm: 13px;
   --font-size-md: 14px;
   --font-size-lg: 16px;
   --font-size-xl: 18px;
-  --font-size-2xl: 22px;
+  --font-size-2xl: 20px;
 
-  /* 浅色（nomi light）：暖白画布 + 陶土红强调 */
-  --color-bg: #faf9f6;
-  --color-panel: #faf9f6;
-  --color-main-bg: #faf9f6;
-  --color-side: #f2f0eb;
-  --color-side-glass: #f7f5f1;
-  --color-side-hover: #f2eee6;
-  --color-side-active: #e8e2d6;
-  --color-side-sel: #f2dcd1;
-  --color-side-item: #211d19;
-  --color-side-chip: #f2f0eb;
-  --color-side-chip-active: #e8e2d6;
+  /* 桌面浅色：导航与阅读面分层，强调色仅标记操作和选择 */
+  --color-bg: #ffffff;
+  --color-panel: #ffffff;
+  --color-main-bg: #ffffff;
+  --color-side: #f3f5f8;
+  --color-side-glass: #f7f8fa;
+  --color-side-hover: #e9edf2;
+  --color-side-active: #e2e7ef;
+  --color-side-sel: var(--color-menu-active);
+  --color-side-item: #1c242f;
+  --color-side-chip: #f3f5f8;
+  --color-side-chip-active: var(--color-menu-active);
+  --color-menu-hover: #e9edf2;
+  --color-menu-active: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel));
   --color-raise: #ffffff;
-  --color-sunken: #f7f5f1;
+  --color-sunken: #f7f8fa;
   --color-set-card: #ffffff;
-  --color-settings-nav: #f2f0eb;
-  --color-settings-content: #faf9f6;
+  --color-settings-nav: #f3f5f8;
+  --color-settings-content: #ffffff;
   --color-popover: #ffffff;
   --color-composer-surface: #ffffff;
 
-  --color-line: #e5e0d7;
-  --color-line-soft: #efebe4;
-  --color-line-warm: #e5e0d7;
-  --color-line-strong: #93867a;
+  --color-line: #dce1e8;
+  --color-line-soft: #e9edf2;
+  --color-line-warm: #dce1e8;
+  --color-line-strong: #79889c;
 
   --color-input-bg: #ffffff;
-  --color-input-border: #e5e0d7;
-  --color-btn-border: #e5e0d7;
+  --color-input-border: #dce1e8;
+  --color-btn-border: #dce1e8;
 
-  --color-txt: #211d19;
-  --color-txt-strong: #211d19;
-  --color-mut: #625951;
-  --color-dim: #685e55;
-  --color-icon: #625951;
-  --color-topbar-icon: #625951;
+  --color-txt: #1c242f;
+  --color-txt-strong: #1c242f;
+  --color-mut: #525e70;
+  --color-dim: #657185;
+  --color-icon: #525e70;
+  --color-topbar-icon: #525e70;
 
-  --color-send: #211d19;
+  --color-send: #1c242f;
   --color-send-fg: #ffffff;
-  --color-send-empty: #bbb5ab;
+  --color-send-empty: #a2adbc;
 
   --color-accent: #9d3f29;
   --color-accent-fg: #ffffff;
-  --color-accent-2: #c97d62;
+  --color-accent-2: #ad523c;
   --color-link: #2d5893;
   --color-blue: #2454a4;
 
@@ -1273,13 +1260,13 @@
   --agent-success: #24684c;
   --agent-danger: #a33130;
 
-  --term-bg: #f7f5f1;
-  --term-fg: #211d19;
+  --term-bg: #f7f8fa;
+  --term-fg: #1c242f;
   --term-cursor: #9d3f29;
-  --term-selection: #e5e0d7;
+  --term-selection: #dce1e8;
 
   --color-scrim: rgba(0, 0, 0, 0.3);
-  --shadow-composer: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.02);
+  --shadow-composer: 0 2px 4px #17213606, 0 6px 20px -8px #17213618;
   --shadow-menu: 0 2px 6px rgba(0, 0, 0, 0.04), 0 12px 28px -4px rgba(0, 0, 0, 0.08);
   --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.05), 0 24px 56px -12px rgba(0, 0, 0, 0.14);
 }
@@ -1292,8 +1279,10 @@
   --color-side: #191d23;
   --color-side-glass: #191d23;
   --color-side-hover: #303845;
+  --color-menu-hover: var(--color-side-hover);
   --color-side-active: #292d49;
-  --color-side-sel: #292d49;
+  --color-side-sel: var(--color-menu-active);
+  --color-menu-active: color-mix(in srgb, var(--color-accent) 23%, var(--color-panel));
   --color-side-item: #f0f2f6;
   --color-side-chip: #282e38;
   --color-side-chip-active: #303845;
@@ -1562,9 +1551,17 @@
   --color-code-bg: #2a1c16;
 }
 
-/* MCP 与技能共用管理页。列表和工具栏始终对齐，操作组随可用宽度换行。 */
+/* 设置区域可随会话导航收起或展开，标签只在字段容器足够宽时占独立列。 */
+@container settings-body (max-width: 540px) {
+  .field-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .field-row-label { white-space: normal; line-height: 1.5; overflow-wrap: anywhere; }
+}
+
+/* 工作台资源页共享。列表和工具栏始终对齐，操作组随可用宽度换行。 */
 .resource-page {
   container: resources / inline-size;
+  --resource-width: 1000px;
+  --resource-gutter: 24px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1575,7 +1572,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
   width: 100%;
-  padding-inline: max(24px, (100% - 1000px) / 2);
+  padding-inline: max(var(--resource-gutter), (100% - var(--resource-width)) / 2);
 }
 .resource-heading {
   flex: none;
@@ -1583,8 +1580,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  padding-block: 20px 16px;
-  border-bottom: 1px solid var(--color-line-soft);
+  padding-block: 18px;
+  border-bottom: 1px solid var(--color-line);
 }
 .resource-heading > :first-child { flex: 1 1 260px; min-width: 0; }
 .resource-identity { display: flex; align-items: flex-start; gap: 10px; }
@@ -1611,7 +1608,26 @@
   background: var(--color-menu-active);
 }
 .resource-scroll { scroll-padding-block: 12px; }
+.resource-empty {
+  margin: 0;
+  padding: clamp(24px, 6vh, 56px) 16px;
+  color: var(--color-mut);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  text-align: center;
+}
 .resource-page [role="alert"] { overflow-wrap: anywhere; }
+.resource-page :is(.resource-scroll, .resource-inset) > [role="alert"] {
+  padding: 10px 12px;
+  border-inline-start: 2px solid var(--color-err);
+  background: color-mix(in srgb, var(--color-err) 5%, transparent);
+  border-radius: var(--radius-xs);
+}
+.resource-page .resource-switch { row-gap: 6px; }
+@media (max-height: 660px) {
+  .resource-heading { padding-block: 10px; gap: 8px; }
+  .resource-switch { padding-top: 8px; }
+}
 @container resources (min-width: 620px) {
   .schedule-line { flex-direction: row; align-items: flex-start; }
   .schedule-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

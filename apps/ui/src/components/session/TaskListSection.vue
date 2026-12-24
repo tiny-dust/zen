@@ -147,7 +147,7 @@ function select(id: string) {
 
       <!-- 子 Agent 分组：组头可点击折叠，展开后条目复用主任务行样式（缩进一档） -->
       <div v-for="group in agentGroups" :key="group.name" class="flex min-w-0 flex-col gap-0.5">
-        <button
+        <Button variant="bare"
           type="button"
           class="-mx-1.5 flex h-auto w-fit cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-[5px] text-[12px] leading-[1.45] text-[var(--color-mut)] hover:bg-[var(--color-side-hover)] hover:text-[var(--color-txt)]"
           :aria-expanded="!collapsed.has(group.name)"
@@ -160,7 +160,7 @@ function select(id: string) {
           />
           <span class="max-w-[180px] truncate font-medium">{{ group.name }}</span>
           <span class="text-[11px] text-[var(--color-dim)]">{{ group.doneCount }}/{{ group.items.length }}</span>
-        </button>
+        </Button>
         <ul v-if="!collapsed.has(group.name)" class="m-0 flex list-none flex-col gap-0.5 pl-3">
           <li
             v-for="task in group.items"

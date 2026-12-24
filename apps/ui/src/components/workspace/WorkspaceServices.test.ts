@@ -178,6 +178,7 @@ it("keeps linked branch, detached listener and running main checkout in one card
   await flushPromises();
   expect(wrapper.findAll(".project")).toHaveLength(1);
   const card = wrapper.get(".project-active");
+  await card.get(".checkout-list .disclosure-trigger").trigger("click");
   const rows = card.findAll(".checkout-row");
   expect(rows).toHaveLength(2);
   expect(card.get(".project-toggle").text()).toMatch(/main.*10003/);

@@ -3,6 +3,7 @@
 import { IconArrowLeft as ArrowLeft, IconArrowRight as ArrowRight, IconCheck as Check, IconChevronRight as ChevronRight, IconStack2 as Layers, IconLayoutList as LayoutList, IconPlayerPause as Pause, IconPlayerPlay as Play, IconRotate as RotateCcw, IconSearch as Search, IconAdjustmentsHorizontal as SlidersHorizontal } from "@tabler/icons-vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
+import { Disclosure } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -118,15 +119,15 @@ onUnmounted(() => {
     <div class="review-layout">
       <aside class="review-nav" aria-label="评审导航">
         <nav class="primary-nav">
-          <button :class="{ selected: view === 'overview' }" @click="navigateView('overview')"><Layers />整体对照</button>
-          <button :class="{ selected: view === 'catalog' && group === '全部格式' }" @click="navigateView('catalog')"><LayoutList />全部格式<span>{{ formats.length }}</span></button>
-          <button :class="{ selected: view === 'decisions' }" @click="navigateView('decisions')"><SlidersHorizontal />调整建议</button>
+          <Button variant="bare" :class="{ selected: view === 'overview' }" @click="navigateView('overview')"><Layers />整体对照</Button>
+          <Button variant="bare" :class="{ selected: view === 'catalog' && group === '全部格式' }" @click="navigateView('catalog')"><LayoutList />全部格式<span>{{ formats.length }}</span></Button>
+          <Button variant="bare" :class="{ selected: view === 'decisions' }" @click="navigateView('decisions')"><SlidersHorizontal />调整建议</Button>
         </nav>
         <div class="nav-section-label">格式目录</div>
         <nav class="category-nav">
-          <button v-for="category in groups" :key="category" :class="{ selected: view === 'catalog' && group === category }" @click="navigateView('catalog', category)">
+          <Button variant="bare" v-for="category in groups" :key="category" :class="{ selected: view === 'catalog' && group === category }" @click="navigateView('catalog', category)">
             {{ category }}<span>{{ formats.filter((item) => item.group === category).length }}</span>
-          </button>
+          </Button>
         </nav>
         <div class="nav-footnote">所有执行、审批和终态均为演示数据。选择只用于评审，不会修改应用。</div>
       </aside>
@@ -141,9 +142,9 @@ onUnmounted(() => {
 
         <template v-if="view === 'overview'">
           <nav class="variant-tabs" aria-label="设计方案">
-            <button v-for="item in variants" :key="item.id" :aria-current="variant === item.id ? 'true' : undefined" :class="{ selected: variant === item.id }" @click="setVariant(item.id)">
+            <Button variant="bare" v-for="item in variants" :key="item.id" :aria-current="variant === item.id ? 'true' : undefined" :class="{ selected: variant === item.id }" @click="setVariant(item.id)">
               <span class="variant-key">{{ item.id }}</span>{{ item.name }}<span v-if="item.id === 'B'" class="recommended">推荐</span>
-            </button>
+            </Button>
           </nav>
           <div class="overview-columns">
             <section class="preview-area" aria-label="对话内容预览">
@@ -187,7 +188,7 @@ onUnmounted(() => {
           <div class="catalog-legend"><span>样式使用 B 方案</span><span>Markdown 使用现有渲染器；其余为隔离交互样例。</span></div>
           <div class="format-list">
             <article v-for="format in visibleFormats" :id="`format-${format.id}`" :key="format.id" class="format-entry">
-              <div class="format-description"><span class="format-group">{{ format.group }}</span><h2>{{ format.title }}</h2><span class="support-marker" :data-support="format.support">{{ supportLabel[format.support] }}</span><p>{{ format.note }}</p><details class="format-source"><summary>源码依据</summary><code>{{ format.source }}</code></details></div>
+              <div class="format-description"><span class="format-group">{{ format.group }}</span><h2>{{ format.title }}</h2><span class="support-marker" :data-support="format.support">{{ supportLabel[format.support] }}</span><p>{{ format.note }}</p><Disclosure class="format-source"><template #summary>源码依据</template><code>{{ format.source }}</code></Disclosure></div>
               <div class="format-stage proposal-content"><FormatSample :id="format.id" /></div>
             </article>
             <p v-if="!visibleFormats.length" class="empty-results">没有匹配的格式，请调整关键词或筛选范围。</p>
@@ -274,7 +275,7 @@ onUnmounted(() => {
 .support-marker[data-support='proposal']::before { background: var(--color-accent-2); }
 .format-description p { line-height: 1.8; margin: 10px 0; }
 .format-source { font-size: 11px; }
-.format-source summary { display: inline; color: var(--color-mut); }
+.format-source :deep(.disclosure-trigger) { color: var(--color-mut); }
 .format-source code { display: block; font-size: 10px; overflow-wrap: anywhere; margin-top: 8px; }
 .format-stage { min-width: 0; container-type: inline-size; container-name: sample; padding-top: 3px; }
 .empty-results { padding: 50px 0; color: var(--color-mut); font-size: 13px; }

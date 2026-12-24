@@ -4,6 +4,7 @@ import { BugIcon, CalendarClockIcon, CodeIcon, FileTextIcon, TagIcon } from "@lu
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { FieldSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { isUpstreamInactive, upstreamInactiveStatusOf, upstreamStatusOf } from "@/components/work-integration/upstream";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
@@ -153,8 +154,13 @@ const blockedText = computed(() => {
 });
 
 /** 人工纠正分类：只接受两个明确值，空值表示不改 */
-function onKindChange(event: Event) {
-  const value = (event.target as HTMLSelectElement).value;
+const kindOptions = computed(() => [
+  { value: "", label: t("workIntegration.kind.unclassified"), disabled: true },
+  { value: "code", label: t("workIntegration.kind.code") },
+  { value: "daily", label: t("workIntegration.kind.daily") },
+]);
+
+function onKindChange(value: unknown) {
   if (value === "code" || value === "daily") {
     void store.setItemKind(props.item.id, value);
   }
@@ -306,17 +312,14 @@ function onKindChange(event: Event) {
       >
         {{ t("workIntegration.actions.reopen") }}
       </Button>
-      <select
+      <FieldSelect
         data-action="kind"
-        class="rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-transparent px-1.5 py-1 text-[11px] text-[var(--color-mut)]"
+        class="h-7 w-fit"
         :aria-label="t('workIntegration.item.kindLabel')"
-        :value="item.kind ?? ''"
-        @change="onKindChange"
-      >
-        <option value="">{{ t("workIntegration.kind.unclassified") }}</option>
-        <option value="code">{{ t("workIntegration.kind.code") }}</option>
-        <option value="daily">{{ t("workIntegration.kind.daily") }}</option>
-      </select>
+        :model-value="item.kind ?? ''"
+        :options="kindOptions"
+        @update:model-value="onKindChange"
+      />
       <span class="flex-1" />
       <Button size="sm" variant="ghost" data-action="delete" @click="emit('delete')">
         {{ t("workIntegration.actions.delete") }}

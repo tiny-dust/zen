@@ -16,7 +16,7 @@ import { currentLocale, mainT } from "./i18n";
 
 import type { EncryptedTokens, GitHubTokens } from "./github-auth";
 import type { AppSettings, AuthState, GitHubUser, PhaseModelRef, ThemeMode } from "@vela/shared";
-import { DEFAULT_SHORTCUTS, DEFAULT_CODE_THEME, DEFAULT_UPDATE_FEED_URL, DEFAULT_LOCALE, DEFAULT_THEME, DEFAULT_THEME_IMAGE, DEFAULT_ACCENT_COLOR, isAdaptiveTheme, isDarkPreset, normalizeAccentColor, normalizeThemeImage, normalizeThemeSelection, normalizeCustomThemes } from "@vela/shared";
+import { DEFAULT_SHORTCUTS, DEFAULT_CODE_THEME, DEFAULT_UPDATE_FEED_URL, DEFAULT_LOCALE, DEFAULT_THEME, DEFAULT_THEME_IMAGE, DEFAULT_ACCENT_COLOR, isAdaptiveTheme, isDarkPreset, normalizeAccentColor, normalizeThemeImage, normalizeThemeSelection, DEFAULT_THEME_STYLE, normalizeThemeStyle, normalizeCustomThemes } from "@vela/shared";
 import { setCurrentUserId } from "./workspace-db";
 import { deleteThemeImages } from "./theme-image";
 import { syncGlobalShortcuts } from "./global-shortcuts";
@@ -40,6 +40,7 @@ const defaultSettings: AppSettings = {
   updateFeedUrl: DEFAULT_UPDATE_FEED_URL,
   codeTheme: DEFAULT_CODE_THEME,
   theme: DEFAULT_THEME,
+  themeStyle: DEFAULT_THEME_STYLE,
   customThemes: [],
   accentColor: DEFAULT_ACCENT_COLOR,
   themeImage: { ...DEFAULT_THEME_IMAGE },
@@ -171,6 +172,7 @@ async function loadSettings(): Promise<AppSettings> {
     ...defaultSettings,
     ...storedRest,
     theme: normalizeThemeSelection(storedRest.theme),
+    themeStyle: normalizeThemeStyle(storedRest.themeStyle),
     customThemes: normalizeCustomThemes(storedRest.customThemes),
     accentColor: normalizeAccentColor(stored.accentColor),
     themeImage: normalizeThemeImage(stored.themeImage),
@@ -486,6 +488,7 @@ export function saveAppSettings(partial: Partial<AppSettings>): Promise<AppSetti
       ...current,
       ...partial,
       theme: normalizeThemeSelection(partial.theme ?? current.theme),
+      themeStyle: normalizeThemeStyle(partial.themeStyle ?? current.themeStyle),
       customThemes: partial.customThemes
         ? normalizeCustomThemes(partial.customThemes)
         : current.customThemes,

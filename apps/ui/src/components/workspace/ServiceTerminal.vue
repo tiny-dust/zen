@@ -9,7 +9,7 @@ import ServiceOutput from "./ServiceOutput.vue";
 const props = defineProps<{ label: string; text: string }>();
 const emit = defineEmits<{ input: [data: string]; resize: [cols: number, rows: number] }>();
 const { t } = useI18n();
-const { activePreset, activeCustom } = useAppTheme();
+const { activePreset, activeCustom, themeStyle, accentColor } = useAppTheme();
 const host = ref<HTMLDivElement>();
 const unavailable = ref(false);
 const invalidPaste = ref(false);
@@ -86,7 +86,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(dispose);
 
-watch([activePreset, activeCustom], () => {
+watch([activePreset, activeCustom, themeStyle, accentColor], () => {
   if (term && theme) term.options.theme = theme();
 }, { flush: "post" });
 watch(() => props.label, label => term?.textarea?.setAttribute("aria-label", label));

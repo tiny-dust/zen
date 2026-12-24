@@ -71,6 +71,15 @@ const readRange = computed(() => {
   const count = codeLines(result.value.text).length;
   return count ? (count === 1 ? "L1" : `L1-L${count}`) : t("chat.tool.emptyFile");
 });
+const durationLabel = computed(() => {
+  const ms = (props.part.args as Record<string, unknown> | undefined)?.durationMs
+    ?? (props.part.output as Record<string, unknown> | undefined)?.durationMs
+    ?? (result.value?.kind === "terminal" ? result.value.durationMs : undefined);
+  if (typeof ms === "number" && ms > 0) {
+    return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+  }
+  return "";
+});
 // 悬浮展示完整路径：相对引用按工作区根绝对化
 const targetTitle = computed(() => {
   const text = display.value.target?.text;
@@ -127,6 +136,7 @@ function revealFile() {
       </span>
 
       <span v-if="!compact && readRange" class="tool-range">{{ readRange }}</span>
+      <span v-if="!compact && durationLabel" class="tool-duration">{{ durationLabel }}</span>
       <span v-if="!compact && (preparing || running || awaitingApproval) && part.message" class="tool-progress" :title="part.message">
         {{ part.message }}
       </span>
@@ -236,7 +246,9 @@ function revealFile() {
   font-size: 11px;
 }
 
-.tool-range {
+.tool-range,
+.tool-duration {
+  flex: none;
   color: var(--color-dim);
   font-family: var(--font-mono);
   font-size: 11px;

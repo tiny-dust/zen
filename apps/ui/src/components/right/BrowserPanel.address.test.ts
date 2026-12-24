@@ -3,6 +3,9 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import BrowserPanel from "@/components/right/BrowserPanel.vue";
+import PanelHome from "@/components/right/PanelHome.vue";
+import RightPanelTabs from "@/components/topbar/RightPanelTabs.vue";
+import { useRightPanelStore } from "@/stores/right-panel";
 import { i18n } from "@/locales";
 import { useBrowserStore } from "@/stores/browser";
 
@@ -62,16 +65,30 @@ describe("BrowserPanel 地址栏焦点", () => {
     const blank = { id: "two", title: "", url: "" };
     const first = { ...runningStatus, ...page, activeTabId: page.id, tabs: [page] };
     const pair = { ...first, tabs: [page, blank] };
-    const selectTab = vi.fn(async () => pair);
-    const closeTab = vi.fn(async () => ({ ...runningStatus, activeTabId: blank.id, tabs: [blank] }));
-    const { wrapper, browser } = await mountPanel(browserMock({
-      status: async () => first,
-      newTab: async () => ({ ...pair, ...blank, activeTabId: blank.id }),
-      selectTab,
-      closeTab,
-    }));
+    const selectTab = vi.fn(async (_id: string) => pair);
+    const closeTab = vi.fn(async (_id: string) => ({ ...runningStatus, activeTabId: blank.id, tabs: [blank] }));
+    let state: BrowserStatus = first;
+    const browser = browserMock({
+      status: async () => state,
+      newTab: async () => state = { ...pair, ...blank, activeTabId: blank.id },
+      selectTab: async (id: string) => state = await selectTab(id),
+      closeTab: async (id: string) => state = await closeTab(id),
+    });
+    vi.stubGlobal("vela", { browser });
+    const panel = useRightPanelStore();
+    panel.ensureTab("browser");
+    panel.closeTab("files");
+    const wrapper = mount({
+      components: { BrowserPanel, PanelHome, RightPanelTabs },
+      setup: () => ({ panel }),
+      template: `<RightPanelTabs /><PanelHome v-if="panel.activeId === 'home'" /><BrowserPanel v-else />`,
+    }, { global: { plugins: [i18n], stubs: { teleport: true } }, attachTo: document.body });
+    await flushPromises();
     expect(wrapper.get('[role="tab"]').text()).toContain("Example");
-    await wrapper.get('button[aria-label="新标签页"]').trigger("click");
+    await wrapper.get('[data-add-tool]').trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get(".launch-bar input").element);
+    await wrapper.get('[data-launch="browser"]').trigger("click");
     await flushPromises();
     expect(wrapper.findAll('[role="tab"]')).toHaveLength(2);
     expect(document.activeElement).toBe(addressInput(wrapper).element);

@@ -370,12 +370,21 @@ importers:
       '@stream-markdown/code':
         specifier: 2.0.0-beta.5
         version: 2.0.0-beta.5
+      '@stream-markdown/math':
+        specifier: 2.0.0-beta.5
+        version: 2.0.0-beta.5(beautiful-mermaid@1.1.3)(shiki@4.4.3)
       '@tabler/icons-vue':
         specifier: ^3.53.0
         version: 3.53.0(vue@3.5.42(typescript@5.9.3))
       '@tailwindcss/vite':
         specifier: ^4.3.3
         version: 4.3.3(vite@7.3.6(@types/node@22.20.2)(jiti@2.7.0)(lightningcss@1.32.0)(stylus@0.57.0(supports-color@10.2.2))(tsx@4.23.13)(yaml@2.9.0))
+      '@vela/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      '@vela/tools-browser':
+        specifier: workspace:*
+        version: link:../../packages/tools/browser
       '@vueuse/core':
         specifier: ^14.4.0
         version: 14.4.0(vue@3.5.42(typescript@5.9.3))
@@ -394,12 +403,9 @@ importers:
       '@xterm/xterm':
         specifier: 6.0.0
         version: 6.0.0
-      '@vela/shared':
-        specifier: workspace:*
-        version: link:../../packages/shared
-      '@vela/tools-browser':
-        specifier: workspace:*
-        version: link:../../packages/tools/browser
+      beautiful-mermaid:
+        specifier: 1.1.3
+        version: 1.1.3
       capacitor-secure-storage-plugin:
         specifier: 0.14.2
         version: 0.14.2(@capacitor/core@8.6.3)
@@ -412,6 +418,9 @@ importers:
       codemirror:
         specifier: 6.0.2
         version: 6.0.2
+      katex:
+        specifier: ^0.16.47
+        version: 0.16.47
       pinia:
         specifier: 4.0.3
         version: 4.0.3(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.42(typescript@5.9.3))
@@ -450,7 +459,7 @@ importers:
         version: 5.3.1(@vue/compiler-sfc@3.5.42)(esbuild@0.25.12)(pinia@4.0.3(@vue/devtools-api@8.2.1)(typescript@5.9.3)(vue@3.5.42(typescript@5.9.3)))(rollup@4.63.1)(vite@7.3.6(@types/node@22.20.2)(jiti@2.7.0)(lightningcss@1.32.0)(stylus@0.57.0(supports-color@10.2.2))(tsx@4.23.13)(yaml@2.9.0))(vue@3.5.42(typescript@5.9.3))
       vue-stream-markdown:
         specifier: 2.0.0-beta.5
-        version: 2.0.0-beta.5(patch_hash=7085e3532d287a71bf62e44dcc9182a7a5e5a6202958b6fbda0900eb503f2c53)(markdown-it@15.0.2)(shiki@4.4.3)(vue@3.5.42(typescript@5.9.3))
+        version: 2.0.0-beta.5(patch_hash=7085e3532d287a71bf62e44dcc9182a7a5e5a6202958b6fbda0900eb503f2c53)(beautiful-mermaid@1.1.3)(katex@0.16.47)(markdown-it@15.0.2)(shiki@4.4.3)(vue@3.5.42(typescript@5.9.3))
     devDependencies:
       '@types/node':
         specifier: 22.20.2
@@ -2086,6 +2095,9 @@ packages:
   '@stream-markdown/core@2.0.0-beta.5':
     resolution: {integrity: sha512-b5DmZL8wOUClZnXy/MEzulBQ+CuIA75rbUihGDx/IXSGlcdTI+9lT2rChrVaAellfjxYKRUKgP6gc/Lo4692Ew==}
 
+  '@stream-markdown/math@2.0.0-beta.5':
+    resolution: {integrity: sha512-QOjzgXH6+z1hIq+MkM8Q69cl+FYGTdKE4yUvMxyUNnrETAVltwnY2tlyWqpRNyRiUdyoxlHSNvbf5f9zZCgtdg==}
+
   '@swc/helpers@0.5.23':
     resolution: {integrity: sha512-5lSsMOTXURePglDfvuAQUqkGek9Hg2kksOYay2m0+XR++b2NWYL/4sWyuvVBIs8oKnJaxkdi9whaL/sqN13afw==}
 
@@ -2653,6 +2665,9 @@ packages:
     engines: {node: '>=6.0.0'}
     hasBin: true
 
+  beautiful-mermaid@1.1.3:
+    resolution: {integrity: sha512-TItrtrAyHp1vwFfFVYauWGrquouk/6SS21Aq3RsxindSYZODcN4xYrPZD6BiZRU+o5mKJzDPz9MUSMvELdylyg==}
+
   before-after-hook@4.0.0:
     resolution: {integrity: sha512-q6tR3RPqIB1pMiTRMFcZwuG5T8vwp+vUvEG0vuI6B+Rikh5BfPp2fQ82c925FOs+b0lcFQ8CFrL+KbilfZFhOQ==}
 
@@ -2929,6 +2944,10 @@ packages:
   commander@5.1.0:
     resolution: {integrity: sha512-P0CysNDQ7rtVw4QIQtm+MRxV66vKFSvlsQvGYXZWR3qFU0jlMKHZZZgw8e+8DSah4UDKMqnknRDQz+xuQXQ/Zg==}
     engines: {node: '>= 6'}
+
+  commander@8.3.0:
+    resolution: {integrity: sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==}
+    engines: {node: '>= 12'}
 
   commander@9.5.0:
     resolution: {integrity: sha512-KRs7WVDKg86PWiuAqhDrAQnTXZKraVcCc6vFdL14qrZ/DcWwuRo7VoiYXalXO7S5GKpqYiVEwCbgFDfxNHKJBQ==}
@@ -3282,6 +3301,9 @@ packages:
   elementtree@0.1.7:
     resolution: {integrity: sha512-wkgGT6kugeQk/P6VZ/f4T+4HB41BVgNBq5CDIZVbQ02nvTVqAiVTbskxxu3eA/X96lMlfYOwnLQpN2v5E1zDEg==}
     engines: {node: '>= 0.4.0'}
+
+  elkjs@0.11.1:
+    resolution: {integrity: sha512-zxxR9k+rx5ktMwT/FwyLdPCrq7xN6e4VGGHH8hA01vVYKjTFik7nHOxBnAYtrgYUB1RpAiLvA1/U2YraWxyKKg==}
 
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
@@ -4034,6 +4056,10 @@ packages:
 
   jsonfile@6.2.1:
     resolution: {integrity: sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q==}
+
+  katex@0.16.47:
+    resolution: {integrity: sha512-Eeo8Ys1doU1z+x8AZsPpQu+p/QcZBI5PeOo7QGQdy2x2m0MU/hYagBbGOmXwr5KVbEfVuWv9LpnQWeehogurjg==}
+    hasBin: true
 
   keyv@4.5.4:
     resolution: {integrity: sha512-oxVHkHR/EJf2CNXnWxRLW6mg7JyCCUcG0DtEGmL2ctUo1PNTin1PUil+r/+4r5MpVgC/fn1kjsx7mjSujKqIpw==}
@@ -6941,10 +6967,10 @@ snapshots:
 
   '@markmend/core@2.0.0-beta.5': {}
 
-  '@markmend/parser@2.0.0-beta.5(markdown-it@15.0.2)(shiki@4.4.3)':
+  '@markmend/parser@2.0.0-beta.5(beautiful-mermaid@1.1.3)(katex@0.16.47)(markdown-it@15.0.2)(shiki@4.4.3)':
     dependencies:
       '@markmend/core': 2.0.0-beta.5
-      comark: 0.7.0(shiki@4.4.3)
+      comark: 0.7.0(beautiful-mermaid@1.1.3)(katex@0.16.47)(shiki@4.4.3)
       markdown-it-cjk-friendly: 3.0.0(markdown-it@15.0.2)
     transitivePeerDependencies:
       - '@types/markdown-it'
@@ -7373,6 +7399,16 @@ snapshots:
       shiki: 4.4.3
 
   '@stream-markdown/core@2.0.0-beta.5': {}
+
+  '@stream-markdown/math@2.0.0-beta.5(beautiful-mermaid@1.1.3)(shiki@4.4.3)':
+    dependencies:
+      '@stream-markdown/core': 2.0.0-beta.5
+      comark: 0.7.0(beautiful-mermaid@1.1.3)(katex@0.16.47)(shiki@4.4.3)
+      katex: 0.16.47
+    transitivePeerDependencies:
+      - beautiful-mermaid
+      - rangi
+      - shiki
 
   '@swc/helpers@0.5.23':
     dependencies:
@@ -8022,6 +8058,11 @@ snapshots:
 
   baseline-browser-mapping@2.11.22: {}
 
+  beautiful-mermaid@1.1.3:
+    dependencies:
+      elkjs: 0.11.1
+      entities: 7.0.1
+
   before-after-hook@4.0.0: {}
 
   better-sqlite3@13.0.3:
@@ -8278,13 +8319,15 @@ snapshots:
 
   colorette@1.4.0: {}
 
-  comark@0.7.0(shiki@4.4.3):
+  comark@0.7.0(beautiful-mermaid@1.1.3)(katex@0.16.47)(shiki@4.4.3):
     dependencies:
       entities: 8.1.0
       htmlparser2: 12.0.0
       js-yaml: 5.4.2
       markdown-exit: 1.1.0-beta.2
     optionalDependencies:
+      beautiful-mermaid: 1.1.3
+      katex: 0.16.47
       shiki: 4.4.3
 
   combined-stream@1.0.8:
@@ -8304,6 +8347,8 @@ snapshots:
   commander@15.0.0: {}
 
   commander@5.1.0: {}
+
+  commander@8.3.0: {}
 
   commander@9.5.0:
     optional: true
@@ -8685,6 +8730,8 @@ snapshots:
   elementtree@0.1.7:
     dependencies:
       sax: 1.1.4
+
+  elkjs@0.11.1: {}
 
   emoji-regex@8.0.0: {}
 
@@ -9534,6 +9581,10 @@ snapshots:
       universalify: 2.0.1
     optionalDependencies:
       graceful-fs: 4.2.11
+
+  katex@0.16.47:
+    dependencies:
+      commander: 8.3.0
 
   keyv@4.5.4:
     dependencies:
@@ -11306,10 +11357,10 @@ snapshots:
       - unloader
       - webpack
 
-  vue-stream-markdown@2.0.0-beta.5(patch_hash=7085e3532d287a71bf62e44dcc9182a7a5e5a6202958b6fbda0900eb503f2c53)(markdown-it@15.0.2)(shiki@4.4.3)(vue@3.5.42(typescript@5.9.3)):
+  vue-stream-markdown@2.0.0-beta.5(patch_hash=7085e3532d287a71bf62e44dcc9182a7a5e5a6202958b6fbda0900eb503f2c53)(beautiful-mermaid@1.1.3)(katex@0.16.47)(markdown-it@15.0.2)(shiki@4.4.3)(vue@3.5.42(typescript@5.9.3)):
     dependencies:
       '@floating-ui/dom': 1.8.0
-      '@markmend/parser': 2.0.0-beta.5(markdown-it@15.0.2)(shiki@4.4.3)
+      '@markmend/parser': 2.0.0-beta.5(beautiful-mermaid@1.1.3)(katex@0.16.47)(markdown-it@15.0.2)(shiki@4.4.3)
       '@stream-markdown/core': 2.0.0-beta.5
       '@vueuse/core': 14.4.0(vue@3.5.42(typescript@5.9.3))
       vue: 3.5.42(typescript@5.9.3)

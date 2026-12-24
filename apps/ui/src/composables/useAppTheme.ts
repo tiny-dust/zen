@@ -2,7 +2,8 @@ import { computed, ref, watchEffect } from "vue";
 
 import {
   DEFAULT_THEME as DEFAULT_PRESET,
-  ZEN_THEME_TOKENS,
+  DEFAULT_THEME_STYLE,
+  normalizeThemeStyle,
   deriveZenTokens,
   isDarkPreset,
   normalizeAccentColor,
@@ -12,12 +13,13 @@ import {
   resolveCustomBase,
 } from "@vela/shared";
 
-import type { AccentColor, CustomTheme, ThemeBase, ThemeMode, ThemePreset, ThemeSelection } from "@vela/shared";
+import type { AccentColor, CustomTheme, ThemeBase, ThemeMode, ThemePreset, ThemeSelection, ThemeStyle } from "@vela/shared";
 
 /** 本地镜像键：首帧免 IPC 往返直接上主题（设置加载后由 settings store 校正） */
 const THEME_MIRROR_KEY = "vela.theme.id";
 /** 旧版只镜像深浅：读到它说明升级前保存过，按深浅回退成 light / dark */
 const LEGACY_DARK_KEY = "vela.theme.dark";
+const STYLE_MIRROR_KEY = "vela.theme.style";
 const ACCENT_MIRROR_KEY = "vela.theme.accent";
 
 /** 首帧读取上次生效的强调色；无效或旧配置回退为默认强调色。 */
@@ -29,6 +31,15 @@ export function cachedAccentColor(): AccentColor {
   }
 }
 
+function cachedThemeStyle(): ThemeStyle {
+  try {
+    return normalizeThemeStyle(localStorage.getItem(STYLE_MIRROR_KEY));
+  } catch {
+    return DEFAULT_THEME_STYLE;
+  }
+}
+
+const themeStyle = ref(cachedThemeStyle());
 const accentColor = ref<AccentColor>(cachedAccentColor());
 // 首次 watchEffect 就会写回镜像。先读上次的预设，避免导入模块时将深色覆盖成浅色。
 const mode = ref<ThemeSelection>(normalizeTheme(cachedTheme().preset));
@@ -91,8 +102,17 @@ watchEffect(() => {
   const tokens = activeCustom.value && activeBase.value
     ? deriveZenTokens(activeCustom.value, activeBase.value)
     : {};
-  for (const name of ZEN_THEME_TOKENS) {
-    if (appliedTokens.has(name) && !(name in tokens)) {
+  const custom = activeCustom.value;
+  if (custom?.radius != null) {
+    for (const [suffix, scale] of Object.entries({ "": 1, "-xs": 0.6, "-sm": 0.8, "-md": 1, "-lg": 1.4, "-xl": 1.8, "-2xl": 2, "-shell": 2 })) {
+      tokens[`--radius${suffix}`] = `${Math.round(custom.radius * scale)}px`;
+    }
+    tokens["--chat-bubble-radius"] = `${Math.round(custom.radius * 1.6)}px`;
+    tokens["--chat-composer-radius"] = `${Math.round(custom.radius * 1.8)}px`;
+  }
+  if (custom?.messageGap != null) tokens["--chat-turn-gap"] = `${custom.messageGap}px`;
+  for (const name of appliedTokens) {
+    if (!(name in tokens)) {
       root.style.removeProperty(name);
       appliedTokens.delete(name);
     }
@@ -106,6 +126,15 @@ watchEffect(() => {
     localStorage.setItem(THEME_MIRROR_KEY, activePreset.value);
   } catch {
     // localStorage 不可用（隐私模式等）：只影响下次首帧，忽略
+  }
+});
+
+watchEffect(() => {
+  document.documentElement.dataset.themeStyle = themeStyle.value;
+  try {
+    localStorage.setItem(STYLE_MIRROR_KEY, themeStyle.value);
+  } catch {
+    // 首帧镜像不可用时仍由桌面设置接管。
   }
 });
 
@@ -162,12 +191,18 @@ export function useAppTheme() {
     customThemes.value = next;
   }
 
+  function setThemeStyle(next: ThemeStyle) {
+    themeStyle.value = normalizeThemeStyle(next);
+  }
+
   function setAccentColor(next: AccentColor) {
     accentColor.value = next;
   }
 
   return {
     mode,
+    themeStyle,
+    setThemeStyle,
     isDark,
     activePreset,
     activeCustom,

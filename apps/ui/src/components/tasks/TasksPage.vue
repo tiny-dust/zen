@@ -119,7 +119,7 @@ function onCreated(task: Task): void {
       </div>
       <div class="resource-actions flex min-w-0 max-w-full items-center gap-2">
         <Input
-          v-model="query"
+          v-model="query" @keydown.esc.stop="query = ''"
           type="search" class="h-8 min-w-0 flex-1 text-[13px]"
           :placeholder="t('tasks.searchPlaceholder')"
           :aria-label="t('tasks.searchPlaceholder')"
@@ -136,7 +136,7 @@ function onCreated(task: Task): void {
         v-for="item in STAGE_FILTERS"
         :key="item"
         variant="ghost"
-        size="xs"
+        size="sm"
         class="gap-1 text-[12px]"
         :class="stage === item ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
         :aria-pressed="stage === item"
@@ -151,7 +151,7 @@ function onCreated(task: Task): void {
 
       <Button
         variant="ghost"
-        size="xs"
+        size="sm"
         class="text-[12px]"
         :class="showArchived ? 'bg-[var(--color-menu-active)] font-medium text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
         :aria-pressed="showArchived"
@@ -192,7 +192,7 @@ function onCreated(task: Task): void {
 
     <p
       v-if="actionError || error"
-      class="resource-inset m-0 flex-none py-2 text-[12px] text-[var(--color-err)]"
+      class="resource-inset m-0 max-h-24 flex-none overflow-y-auto py-2 text-[12px] text-[var(--color-err)]"
       role="alert" data-testid="tasks-error"
     >
       {{ t("tasks.error", { error: actionError || error }) }}
@@ -235,8 +235,8 @@ function onCreated(task: Task): void {
 
 <style scoped>
 /* 列表和详情共用管理页内容宽度；侧栏展开时以可用空间决定是否分栏。 */
-.task-layout { width: min(100%, 1120px); margin-inline: auto; }
-.task-results { padding-inline: 24px; }
+.task-layout { width: min(100%, calc(var(--resource-width) + 2 * var(--resource-gutter))); margin-inline: auto; }
+.task-results { padding-inline: var(--resource-gutter); }
 @container resources (max-width: 760px) {
   .task-results:has(+ .task-inspector) { display: none; }
   .task-layout .task-inspector { width: 100%; min-width: 0; border-inline-start: none; }

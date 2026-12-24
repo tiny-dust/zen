@@ -8,6 +8,8 @@ import {
   isAdaptiveTheme,
   isSafeColorValue,
   normalizeCustomTheme,
+  packFromNomi,
+  packToNomi,
   normalizeThemePack,
   parseCustomThemeValue,
   resolveCustomBase,
@@ -24,6 +26,15 @@ const THEME: CustomTheme = {
 };
 
 describe("自定义主题推导", () => {
+  it("兼容旧包，风格与尺寸只收白名单字段并在导入导出时保留", () => {
+    expect(normalizeThemePack(THEME)).not.toHaveProperty("radius");
+    const pack = normalizeThemePack({ ...THEME, themeStyle: "glass", radius: 0, messageGap: 99 })!;
+    expect(pack).toMatchObject({ themeStyle: "glass", radius: 0, messageGap: 40 });
+    expect(normalizeThemePack(packFromNomi(packToNomi(pack)))).toEqual(pack);
+    const bad = normalizeThemePack({ ...THEME, themeStyle: "<script>", radius: "100vh", messageGap: null });
+    expect(bad).toEqual(normalizeThemePack(THEME));
+  });
+
   it("只产出白名单里的变量，且都是合法颜色", () => {
     const tokens = deriveZenTokens(THEME);
     const allowed = new Set<string>(ZEN_THEME_TOKENS);

@@ -17,6 +17,23 @@ async function render(content: string) {
 }
 
 describe('Response file references', () => {
+  it('opens local Markdown images in the file panel and preserves linked image destinations', async () => {
+    const previewFile = vi.fn(async () => ({ kind: 'image', dataUrl: 'data:image/png;base64,AAAA' }))
+    vi.stubGlobal('vela', { workspace: { previewFile } })
+    try {
+      const wrapper = await render('![概览](/demo/preview.png)\n\n[![样例](https://example.org/s.png)](https://example.org/project)')
+      expect(wrapper.find('button img[alt="概览"]').exists(), wrapper.html()).toBe(true)
+      await wrapper.get('button img[alt="概览"]').trigger('click')
+      expect(useRightPanelStore().pendingReveal).toBe('/demo/preview.png')
+      expect(wrapper.find('a button.response-picture').exists()).toBe(false)
+      expect(wrapper.get('a').attributes('href')).toBe('https://example.org/project')
+      wrapper.unmount()
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('renders inline paths and local Markdown links with FileLabel and the original path', async () => {
     const wrapper = await render('`src/App.vue:12` [label](src/main.ts) [file](file:///tmp/test.ts:20)')
     const refs = wrapper.findAll('[data-file-path]')

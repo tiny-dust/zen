@@ -1,46 +1,34 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
 
-/**
- * 原生 range 滑杆的统一封装（样式走 styles.css 的 .slider-range）。
- * 项目约定：原生控件不直接在业务组件里使用，一律经由 ui/ 封装；
- * range 因依赖 ::-webkit-slider-thumb 伪元素样式，暂不换 reka Slider。
- */
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   min?: number
   max?: number
   step?: number
   modelValue?: number
   disabled?: boolean
   ariaLabel?: string
-}>(), {
-  min: 0,
-  max: 100,
-  step: 1,
-  modelValue: 0,
-  disabled: false,
-  ariaLabel: undefined,
-})
-
-const emits = defineEmits<{
-  (e: 'update:modelValue', payload: number): void
-}>()
-
-const value = computed({
-  get: () => props.modelValue,
-  set: (v) => emits('update:modelValue', Number(v)),
-})
+  ariaValuetext?: string
+}>(), { min: 0, max: 100, step: 1, modelValue: 0 })
+const emit = defineEmits<{ 'update:modelValue': [value: number], change: [] }>()
+function update(values: number[] | undefined) {
+  if (values?.length) emit('update:modelValue', values[0]!)
+}
 </script>
 
 <template>
-  <input
-    v-model="value"
-    type="range"
-    class="slider-range h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none"
-    :min="min"
-    :max="max"
-    :step="step"
-    :disabled="disabled"
-    :aria-label="ariaLabel"
+  <SliderRoot
+    data-slot="slider"
+    class="relative flex h-5 w-full touch-none items-center select-none data-[disabled]:opacity-50"
+    :min="min" :max="max" :step="step" :disabled="disabled"
+    :model-value="[modelValue]" @update:model-value="update" @value-commit="emit('change')"
   >
+    <SliderTrack data-slot="slider-track" class="relative h-1.5 grow overflow-hidden rounded-full bg-muted">
+      <SliderRange data-slot="slider-range" class="absolute h-full bg-primary" />
+    </SliderTrack>
+    <SliderThumb
+      data-slot="slider-thumb" class="block size-3.5 rounded-full border border-primary bg-background shadow-sm focus-visible:border-ring"
+      :aria-label="ariaLabel" :aria-valuetext="ariaValuetext"
+    />
+  </SliderRoot>
 </template>

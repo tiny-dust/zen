@@ -4,6 +4,7 @@ import { storeToRefs } from "pinia";
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import ChatStarters from "@/components/chat/ChatStarters.vue";
 import ComposerAttachments from "@/components/chat/ComposerAttachments.vue";
 import ComposerActionsMenu, { type ComposerAction } from "@/components/chat/ComposerActionsMenu.vue";
 import ReferenceIcon from "@/components/chat/ReferenceIcon.vue";
@@ -20,6 +21,7 @@ import QueuedMessages from "@/components/chat/QueuedMessages.vue";
 import SkillPanelHost from "@/components/chat/SkillPanelHost.vue";
 import SkillUsageTags from "@/components/chat/SkillUsageTags.vue";
 import { Button } from "@/components/ui/button";
+import FileInput from "@/components/ui/input/FileInput.vue";
 import { Tag } from "@/components/ui/tag";
 import {
   Dialog,
@@ -369,6 +371,16 @@ function fillPlanApproval() {
   editorRef.value?.setCaretSoon(input.value.length);
 }
 
+/** 只填入草稿，保留键盘焦点与发送决定。 */
+function startDraft(prompt: string) {
+  if (hasDraft.value || isRunning.value) return;
+  input.value = prompt;
+  void nextTick(() => {
+    editorRef.value?.focus();
+    editorRef.value?.setCaretSoon(prompt.length);
+  });
+}
+
 /** 发送：`//xxx` 表示字面量文本，去掉一个斜杠再发，避免被当成命令 */
 function sendMessage() {
   if (voiceActive.value) return;
@@ -619,7 +631,7 @@ function removeAttachment(id: string) {
           <!-- 附件在左，模型与发送在右，共用一行。 -->
           <div data-composer-bar="" class="flex min-w-0 flex-nowrap items-center justify-between gap-x-2">
             <div class="flex min-w-0 flex-nowrap items-center gap-1">
-              <input ref="fileInputEl" type="file" multiple class="hidden" @change="onPickFiles" />
+              <FileInput :ref="(el) => fileInputEl = el && '$el' in el ? el.$el : null" multiple class="hidden" @change="onPickFiles" />
               <ComposerActionsMenu @prepare="rememberMenuCaret" @choose="onComposerAction" />
               <PermissionPicker ref="permissionPickerRef" :compact="isCompactBar" @closed="editorRef?.focus()" />
               <TeamCollaborationToggle :compact="isCompactBar" />
@@ -707,6 +719,12 @@ function removeAttachment(id: string) {
         </div>
       </div>
 
+      <ChatStarters
+        v-if="!chatStore.messages.length && !isRunning && !chatStore.pendingAsk && !chatStore.pendingApproval"
+        :class="{ invisible: hasDraft }"
+        :inert="hasDraft"
+        @choose="startDraft"
+      />
       <div
         class="mt-1.5 flex min-h-4 items-center justify-center text-center text-[11px] text-[var(--color-dim)]"
       >
@@ -729,7 +747,7 @@ function removeAttachment(id: string) {
           role="tablist"
           :aria-label="t('chat.triggerSuggestions')"
         >
-          <button
+          <Button variant="bare"
             v-for="category in triggers.categories.value"
             :key="category.id"
             type="button"
@@ -748,7 +766,7 @@ function removeAttachment(id: string) {
             <Tag v-if="category.count !== null" size="compact" variant="outline" class="bg-[var(--color-chip-bg)] tabular-nums text-[var(--color-dim)]">
               {{ category.count }}
             </Tag>
-          </button>
+          </Button>
         </div>
 
         <div class="min-h-0 flex-1 overflow-auto p-1.5" :id="triggers.kind.value === 'file' ? suggestionId : undefined" :role="triggers.kind.value === 'file' ? 'listbox' : undefined" :aria-label="t('chat.triggerSuggestions')">
@@ -863,7 +881,7 @@ function removeAttachment(id: string) {
 .composer-controls :deep([data-slot="button"]) { flex-shrink:0; }
 .composer-drop-hint { margin:0 0 8px; color:var(--color-mut); font-size:12px; }
 .composer-dock[data-compact] .composer-surface {
-  border-radius:calc(var(--chat-composer-radius) - 6px);
+  border-radius:max(0px, calc(var(--chat-composer-radius) - 2px));
   padding-inline:12px;
 }
 </style>

@@ -8,6 +8,20 @@ import type { RGB } from "./color";
  * 导入的文件不会被拼成 CSS 文本，只当颜色值写进 CSS 变量。
  */
 
+/** 材质与明暗配色独立，主题包只允许声明受控的样式和数值。 */
+export const THEME_STYLES = ["glass", "codex", "nomi", "neumorphic"] as const;
+export type ThemeStyle = (typeof THEME_STYLES)[number];
+export const DEFAULT_THEME_STYLE: ThemeStyle = "codex";
+export const isThemeStyle = (value: unknown): value is ThemeStyle =>
+  THEME_STYLES.some((style) => style === value);
+export const normalizeThemeStyle = (value: unknown): ThemeStyle =>
+  isThemeStyle(value) ? value : DEFAULT_THEME_STYLE;
+
+export const THEME_METRICS = {
+  radius: { min: 0, max: 20, default: 10 },
+  messageGap: { min: 8, max: 40, default: 20 },
+} as const;
+
 export const SEED_KEYS = ["accent", "background", "surface", "text"] as const;
 export type SeedKey = (typeof SEED_KEYS)[number];
 export type ThemeBase = "light" | "dark";
@@ -38,6 +52,9 @@ export interface CustomTheme {
   /** 按语言命名，至少一个非空 */
   name: Record<string, string>;
   base: ThemeBase;
+  themeStyle?: ThemeStyle;
+  radius?: number;
+  messageGap?: number;
   seeds: Seeds;
   tokens?: Record<string, string>;
   /** 与 base 相反的那一套：有值就跟随系统切换 */
@@ -171,6 +188,16 @@ export function normalizeBackground(raw: unknown, validId: (id: string) => boole
   };
 }
 
+function normalizeMetrics(value: Record<string, unknown>) {
+  const out: Pick<CustomTheme, "radius" | "messageGap"> = {};
+  for (const key of ["radius", "messageGap"] as const) {
+    const n = value[key];
+    const { min, max } = THEME_METRICS[key];
+    if (typeof n === "number" && Number.isFinite(n)) out[key] = Math.round(Math.min(max, Math.max(min, n)));
+  }
+  return out;
+}
+
 /** 主题包 / 主题定义归一：非法字段丢弃，非法整体返回 null */
 export function normalizeThemePack(
   raw: unknown,
@@ -219,6 +246,8 @@ export function normalizeThemePack(
     name,
     base,
     seeds: normalizeSeeds(value.seeds),
+    ...(isThemeStyle(value.themeStyle) ? { themeStyle: value.themeStyle } : {}),
+    ...normalizeMetrics(value),
     ...(tokens ? { tokens } : {}),
     ...(variants ? { variants } : {}),
     ...(background ? { background } : {}),
@@ -496,6 +525,9 @@ export function packToNomi(pack: CustomThemePack, backgroundFile?: string): Reco
     name: pack.name,
     base: pack.base,
     seeds: pack.seeds,
+    ...(pack.themeStyle ? { themeStyle: pack.themeStyle } : {}),
+    ...(pack.radius != null ? { radius: pack.radius } : {}),
+    ...(pack.messageGap != null ? { messageGap: pack.messageGap } : {}),
     ...(tokensToNomi(pack.tokens) ? { tokens: tokensToNomi(pack.tokens) } : {}),
     ...(Object.keys(variants).length ? { variants } : {}),
     ...(pack.background && backgroundFile

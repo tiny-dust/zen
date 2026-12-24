@@ -1,3 +1,4 @@
+export { default as AttachmentGallery } from "./AttachmentGallery.vue"
 export { default as Attachments } from './Attachments.vue'
 export { default as Attachment } from './Attachment.vue'
 export { default as AttachmentPreview } from './AttachmentPreview.vue'

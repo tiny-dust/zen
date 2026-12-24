@@ -73,9 +73,9 @@ function initialState(): SgrState {
 }
 
 /** xterm.js 256 色编号 → hex（0-15 色板 / 16-231 6×6×6 立方 / 232-255 灰阶） */
-function color256(index: number): string {
+function color256(index: number, palette: readonly string[]): string {
   if (index < 16) {
-    return PALETTE[index] ?? "#d3d7cf";
+    return palette[index] ?? "#d3d7cf";
   }
   if (index < 232) {
     const base = index - 16;
@@ -91,7 +91,7 @@ function color256(index: number): string {
 }
 
 /** 处理一段 SGR 参数，原地更新状态 */
-function applySgr(state: SgrState, params: string): void {
+function applySgr(state: SgrState, params: string, palette: readonly string[]): void {
   const codes = params.length
     ? params.split(";").map((part) => {
         const value = Number.parseInt(part, 10);
@@ -131,17 +131,17 @@ function applySgr(state: SgrState, params: string): void {
     } else if (code === 49) {
       state.bg = null;
     } else if (code >= 30 && code <= 37) {
-      state.fg = PALETTE[code - 30] ?? null;
+      state.fg = palette[code - 30] ?? null;
     } else if (code >= 90 && code <= 97) {
-      state.fg = PALETTE[code - 90 + 8] ?? null;
+      state.fg = palette[code - 90 + 8] ?? null;
     } else if (code >= 40 && code <= 47) {
-      state.bg = PALETTE[code - 40] ?? null;
+      state.bg = palette[code - 40] ?? null;
     } else if (code >= 100 && code <= 107) {
-      state.bg = PALETTE[code - 100 + 8] ?? null;
+      state.bg = palette[code - 100 + 8] ?? null;
     } else if ((code === 38 || code === 48) && i + 1 < codes.length) {
       const mode = codes[i + 1];
       if (mode === 5 && i + 2 < codes.length) {
-        const color = color256(codes[i + 2] ?? 0);
+        const color = color256(codes[i + 2] ?? 0, palette);
         if (code === 38) state.fg = color;
         else state.bg = color;
         i += 2;
@@ -202,7 +202,7 @@ function stripAnsiKeepSgr(text: string): string {
 }
 
 /** 把终端文本解析成样式片段；无样式段落合并为单段 */
-export function ansiToSpans(text: string): AnsiSpan[] {
+export function ansiToSpans(text: string, palette: readonly string[] = PALETTE): AnsiSpan[] {
   // CRLF → LF；剩余孤立 CR（进度条刷新帧）剥掉，避免重复帧堆叠
   const clean = stripAnsiKeepSgr(text.replace(/\r\n/g, "\n").replace(/\r/g, ""));
   const spans: AnsiSpan[] = [];
@@ -226,7 +226,7 @@ export function ansiToSpans(text: string): AnsiSpan[] {
   SGR_RE.lastIndex = 0;
   while ((match = SGR_RE.exec(clean))) {
     push(clean.slice(cursor, match.index));
-    applySgr(state, match[1] ?? "");
+    applySgr(state, match[1] ?? "", palette);
     cursor = match.index + match[0].length;
   }
   push(clean.slice(cursor));

@@ -771,9 +771,9 @@ const contextTitle = computed(() => {
           </div>
 
           <div class="remote-dock-area">
-            <button v-if="!sticky && unread > 0" type="button" class="remote-jump" @click="jumpToBottom">
+            <Button variant="bare" v-if="!sticky && unread > 0" type="button" class="remote-jump" @click="jumpToBottom">
               {{ unread }} 条新消息 · 回到底部
-            </button>
+            </Button>
 
             <section v-if="remote.currentAsk.value" class="remote-ask" aria-label="Agent 提问">
               <p class="remote-ask-question">{{ remote.currentAsk.value.question }}</p>

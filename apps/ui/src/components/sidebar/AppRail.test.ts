@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { i18n } from "@/locales";
 
 import { NAV_RAIL_W } from "@/stores/layout";
+import { useSettingsStore } from "@/stores/settings";
 import { useWorkbenchPageStore } from "@/stores/workbench-page";
 
 import AppRail from "./AppRail.vue";
@@ -46,9 +47,9 @@ describe("AppRail 分类轨道", () => {
       t("sidebar.skills"),
       "MCP",
       t("features.entry"),
-      t("sidebar.activity"),
     ];
     expect(labels.filter((label) => expected.includes(label))).toEqual(expected);
+    expect(labels).not.toContain(t("sidebar.activity"));
 
     wrapper.unmount();
   });
@@ -67,6 +68,20 @@ describe("AppRail 分类轨道", () => {
     wrapper.unmount();
   });
 
+  it("从设置切到技能后解除遮挡状态，再次点击设置可返回对话", async () => {
+    const wrapper = mountRail();
+    const settings = useSettingsStore();
+    const entry = wrapper.get(`button[aria-label="${t("sidebar.user.settings")}"]`);
+    await entry.trigger("click");
+    expect(settings.settingsOpen).toBe(true);
+    await wrapper.get(`button[aria-label="${t("sidebar.skills")}"]`).trigger("click");
+    expect(settings.settingsOpen).toBe(false);
+    await entry.trigger("click");
+    await entry.trigger("click");
+    expect(useWorkbenchPageStore().page).toBe("chat");
+    wrapper.unmount();
+  });
+
   it("账户入口固定在轨道底部", async () => {
     const wrapper = mountRail();
     await flushPromises();
@@ -74,15 +89,15 @@ describe("AppRail 分类轨道", () => {
     wrapper.unmount();
   });
 
-  it("轨道宽 70px、图标 22px（图标放大便于点击）", async () => {
+  it("轨道宽 56px、图标 22px（图标放大便于点击）", async () => {
     const wrapper = mountRail();
     await flushPromises();
 
-    expect(NAV_RAIL_W).toBe(70);
+    expect(NAV_RAIL_W).toBe(56);
     const rail = wrapper.get('[data-testid="app-rail"]');
     expect(rail.attributes("style")).toContain(`width: ${NAV_RAIL_W}px`);
 
-    for (const label of [t("sidebar.backToChat"), t("sidebar.skills"), t("sidebar.activity")]) {
+    for (const label of [t("sidebar.backToChat"), t("sidebar.skills")]) {
       const icon = wrapper.get(`button[aria-label="${label}"] svg`);
       expect(icon.attributes("width")).toBe("22");
       expect(icon.attributes("height")).toBe("22");

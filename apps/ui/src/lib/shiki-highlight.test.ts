@@ -28,3 +28,13 @@ describe("shiki-highlight", () => {
     expect(await highlightLines("", "typescript")).toBeNull();
   });
 });
+
+it("代码块与文件预览共享高亮器，切换主题、语言后仍有双主题样式", async () => {
+  const { codeHighlighter, codeThemePair } = await import("@/components/ai-elements/response/extensions");
+  const first = await codeHighlighter("typescript", codeThemePair());
+  const other = await codeHighlighter("python", codeThemePair("vs"));
+  expect(other).toBe(first);
+  expect(first.getLoadedLanguages()).toContain("python");
+  for (const theme of codeThemePair("vs")) expect(first.getLoadedThemes()).toContain(theme);
+  expect((await highlightLines("print(42)", "python"))?.[0]).toContain("--shiki-dark");
+});

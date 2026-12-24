@@ -2,42 +2,13 @@
 // 深浅主题成对产出（--shiki-light / --shiki-dark 双 CSS 变量），主题跟随设置页代码主题。
 // 与 markdown 代码块（@stream-markdown/code）同一份语言/主题配置，观感一致。
 
-import { createHighlighter, createJavaScriptRegexEngine } from "shiki";
 import { ref, watch, type Ref } from "vue";
 
-import { CODE_THEMES, codeThemeId, codeThemePair } from "@/components/ai-elements/response/extensions";
+import { codeHighlighter, codeThemeId, codeThemePair } from "@/components/ai-elements/response/extensions";
 
-import type { Highlighter } from "shiki";
 import type { BundledLanguage } from "shiki";
 
-/** 常用语言集（与 markdown 代码块一致），未知扩展名回落纯文本 */
-const LANGS: BundledLanguage[] = [
-  "typescript",
-  "javascript",
-  "tsx",
-  "jsx",
-  "python",
-  "bash",
-  "shell",
-  "json",
-  "vue",
-  "html",
-  "css",
-  "scss",
-  "less",
-  "markdown",
-  "yaml",
-  "rust",
-  "go",
-  "java",
-  "sql",
-  "c",
-  "cpp",
-  "diff",
-  "toml",
-];
-
-/** 文件扩展名 → shiki 语言 id（LANGS 子集）；未命中返回 undefined（纯文本） */
+/** 文件扩展名 → shiki 语言 id；未命中返回 undefined（纯文本） */
 const EXT_LANG: Record<string, BundledLanguage> = {
   ts: "typescript",
   mts: "typescript",
@@ -99,21 +70,6 @@ export function langFromPath(path: string | undefined): BundledLanguage | undefi
   return EXT_LANG[name.slice(dot + 1).toLowerCase()];
 }
 
-/** 单例 highlighter：一次性装载全部代码主题与常用语言，首次调用异步初始化 */
-let highlighterPromise: Promise<Highlighter> | null = null;
-
-function getHighlighter(): Promise<Highlighter> {
-  if (!highlighterPromise) {
-    const themes = [...new Set(CODE_THEMES.flatMap((item) => [item.light, item.dark]))];
-    highlighterPromise = createHighlighter({
-      themes,
-      langs: LANGS,
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
-    });
-  }
-  return highlighterPromise;
-}
-
 /**
  * 整段代码 → 每行 HTML（span 内联 --shiki-light/--shiki-dark 双变量，颜色由全局 CSS 取用）。
  * lang 为空或高亮失败时返回 null，调用方保持纯文本行渲染。
@@ -123,8 +79,9 @@ export async function highlightLines(code: string, lang: BundledLanguage): Promi
     return null;
   }
   try {
-    const highlighter = await getHighlighter();
-    const [light, dark] = codeThemePair();
+    const pair = codeThemePair();
+    const highlighter = await codeHighlighter(lang, pair);
+    const [light, dark] = pair;
     const html = highlighter.codeToHtml(code, {
       lang,
       themes: { light, dark },

@@ -8,6 +8,7 @@ import {
   streamMarkdownExtensions,
 } from "@/components/ai-elements/response/extensions";
 import MessageLink from "./MessageLink.vue";
+import ResponseCode from "@/components/ai-elements/response/ResponseCode.vue";
 
 withDefaults(
   defineProps<{
@@ -35,6 +36,7 @@ const markdownComponents = { a: MessageLink };
       :extensions="streamMarkdownExtensions"
       :code-options="compactCodeOptions"
       :components="markdownComponents"
+      :ui-components="{ CodeBlock: ResponseCode }"
     />
   </div>
 </template>

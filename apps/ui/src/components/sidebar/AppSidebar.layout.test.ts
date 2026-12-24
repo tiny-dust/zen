@@ -120,7 +120,7 @@ describe("AppSidebar 会话分区头与层级", () => {
       expect(button.classes()).not.toContain("opacity-0");
     }
 
-    // 搜索框默认展开，入口与输入框并存
+    // 搜索框本身即为搜索入口
     expect(wrapper.find(`input[aria-label="${t("sidebar.searchSessions")}"]`).exists()).toBe(true);
     wrapper.unmount();
   });

@@ -114,6 +114,24 @@ describe("AppSidebar 会话搜索", () => {
     wrapper.unmount();
   });
 
+  it("状态筛选同时约束搜索与回车打开，收起筛选面板后仍可清除", async () => {
+    const wrapper = await mountSidebar();
+    const input = wrapper.get('input[aria-label="搜索会话"]');
+    await input.setValue("调试");
+    await settleDebounce();
+    const filter = wrapper.get('[data-section-action="filter"]');
+    await filter.trigger("click");
+    await wrapper.findAll("#sidebar-session-filter button")[1]!.trigger("click");
+    expect(wrapper.text()).not.toContain("Vue 调试记录");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(useChatStore().sessionId).not.toBe(workspaceHit.id);
+    await filter.trigger("click");
+    await wrapper.findAll("button").find(button => button.text().includes("×"))!.trigger("click");
+    expect(wrapper.text()).toContain("Vue 调试记录");
+    wrapper.unmount();
+  });
+
   it("点击结果直接打开该会话", async () => {
     const wrapper = await mountSidebar();
     const input = wrapper.find('input[aria-label="搜索会话"]');

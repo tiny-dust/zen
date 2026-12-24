@@ -16,6 +16,7 @@ import {
 } from "@/components/files/file-ref";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import FileRenameDialog from "@/components/right/FileRenameDialog.vue";
+import WorkspaceLauncher from "./WorkspaceLauncher.vue";
 import FileTreeNode from "@/components/right/FileTreeNode.vue";
 import FileViewer from "@/components/right/FileViewer.vue";
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
@@ -60,6 +61,7 @@ const loading = ref(false);
 const listError = ref("");
 let listRequest = 0;
 const selected = ref("");
+const rootError = computed(() => chatStore.persistedSessionId && worktreeStore.rootError(chatStore.sessionId));
 /** 消息流行号锚点（:12 / #L12）拆出的定位行 */
 const selectedLine = ref<number | undefined>(undefined);
 const expanded = ref(new Set<string>([""]));
@@ -481,7 +483,14 @@ async function confirmDelete() {
 
 <template>
   <div ref="filePanel" class="flex min-h-0 min-w-0 flex-1">
-  <ResizablePanelGroup :direction="stacked ? 'vertical' : 'horizontal'" class="min-h-0 flex-1">
+  <div
+    v-if="!treeRoot && !selected && !rootError"
+    class="flex min-w-0 flex-1 flex-col"
+  >
+    <div class="inspector-toolbar font-semibold">{{ t("panels.workspaceFiles") }}</div>
+    <WorkspaceLauncher />
+  </div>
+  <ResizablePanelGroup v-else :direction="stacked ? 'vertical' : 'horizontal'" class="min-h-0 flex-1">
     <ResizablePanel
       :order="1"
       :default-size="splitPct"
@@ -497,7 +506,7 @@ async function confirmDelete() {
         >
           {{ t("panels.workspaceFiles") }}
         </span>
-        <span class="flex-none text-[10px] text-[var(--color-dim)]">{{ fileCount }}</span>
+        <span class="flex-none text-[12px] tabular-nums text-[var(--color-dim)]">{{ fileCount }}</span>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -512,6 +521,7 @@ async function confirmDelete() {
       </div>
       <Input
         v-model="query"
+        type="search"
         variant="ghost"
         class="h-7 w-full flex-none rounded-md border border-[var(--color-line)] bg-[var(--color-input-bg)] px-2 text-[12px] md:text-[12px] text-[var(--color-txt-strong)] outline-none placeholder:text-[var(--color-composer-placeholder)] focus-visible:border-ring"
         :placeholder="t('panels.filterFiles')"
@@ -522,7 +532,7 @@ async function confirmDelete() {
         <!-- 树空白处右键 = 粘贴到工作区根（无缓冲时禁用）；行内右键由 FileTreeNode 自带菜单处理 -->
         <ContextMenuTrigger as-child>
           <div class="flex min-h-0 flex-1 flex-col">
-            <p v-if="chatStore.persistedSessionId && worktreeStore.rootError(chatStore.sessionId)" class="m-0 overflow-auto px-1 text-[12px] text-[var(--color-err)] [overflow-wrap:anywhere]" role="alert">{{ worktreeStore.rootError(chatStore.sessionId) }}</p>
+            <p v-if="rootError" class="m-0 overflow-auto px-1 text-[12px] text-[var(--color-err)] [overflow-wrap:anywhere]" role="alert">{{ rootError }}</p>
             <p v-else-if="!treeRoot" class="m-0 px-1 text-[12px] text-[var(--color-dim)]">
               {{ t("panels.workspaceUnbound") }}
             </p>

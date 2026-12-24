@@ -1,12 +1,5 @@
-<script setup lang="ts">
-import type { HTMLAttributes } from 'vue'
-import { cn } from '@/lib/utils'
-
-const props = defineProps<{ class?: HTMLAttributes['class'] }>()
+<script lang="ts">
+/** @deprecated New forms use SelectGroup from ui/select. */
+import SelectGroup from '../select/SelectGroup.vue'
+export default SelectGroup
 </script>
-
-<template>
-  <optgroup data-slot="native-select-optgroup" :class="cn('bg-[Canvas] text-[CanvasText]', props.class)">
-    <slot />
-  </optgroup>
-</template>

@@ -22,7 +22,8 @@ describe("nomi 复刻层", () => {
     expect(css).toMatch(/--color-bg: #13161b;/);
     expect(css).toMatch(/--color-side: #191d23;/);
     expect(css).toMatch(/--color-accent: #7887f5;/);
-    expect(css).toMatch(/--color-bg: #faf9f6;/);
+    expect(css).toContain("--color-main-bg: #ffffff;");
+    expect(css).toContain("--color-side: #f3f5f8;");
     expect(css).toMatch(/--color-accent: #9d3f29;/);
   });
 

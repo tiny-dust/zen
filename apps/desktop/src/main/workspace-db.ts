@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 
 import type { ModelMessage, PersistedModelHistory } from "@vela/agent-core";
-import { decodeChatMessageMeta, encodeChatMessageMeta, isCliRuntimeId, normalizeSessionGoal, normalizeSessionMode, uuidv7 } from "@vela/shared";
+import { type HistoryMessage, unpackHistoryMessage, encodeChatMessageMeta, isCliRuntimeId, normalizeSessionGoal, normalizeSessionMode, uuidv7 } from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 
@@ -193,16 +193,14 @@ function parseGoalJson(json: string | null): SessionGoal | null {
   }
 }
 
-function toMessage(row: MessageRow): ChatMessage {
-  const decoded = decodeChatMessageMeta(row.meta_json);
+function historyMessage(row: MessageRow): HistoryMessage {
   return {
     id: row.id,
     role: row.role,
     content: row.content,
     reasoning: row.reasoning ?? undefined,
     reasoningMs: row.reasoning_ms ?? undefined,
-    ...(decoded.parts?.length ? { parts: decoded.parts } : {}),
-    ...(decoded.meta ? { meta: decoded.meta } : {}),
+    metaJson: row.meta_json,
     createdAt: row.created_at,
   };
 }
@@ -705,13 +703,8 @@ export function getSessionRecord(id: string): SessionRecord | undefined {
   return row ? toSession(row) : undefined;
 }
 
-export function getSession(id: string):
-  | {
-      session: SessionRecord;
-      messages: ChatMessage[];
-      taskLists: Array<{ version: number; items: TaskItem[]; createdAt: number }>;
-    }
-  | undefined {
+/** 工作台只读快照沿用完整会话的归属校验、消息排序和元数据格式。 */
+export function getSessionHistory(id: string) {
   const session = getSessionRecord(id);
   if (!session) return undefined;
   // created_at 毫秒级同值常见（用户消息与助手消息同毫秒落库），必须用 rowid 兜底
@@ -719,9 +712,21 @@ export function getSession(id: string):
   const messages = getDb()
     .prepare("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC")
     .all(id) as MessageRow[];
+  return { session, messages: messages.map(historyMessage) };
+}
+
+export function getSession(id: string):
+  | {
+      session: SessionRecord;
+      messages: ChatMessage[];
+      taskLists: Array<{ version: number; items: TaskItem[]; createdAt: number }>;
+    }
+  | undefined {
+  const history = getSessionHistory(id);
+  if (!history) return undefined;
   return {
-    session,
-    messages: messages.map(toMessage),
+    session: history.session,
+    messages: history.messages.map(unpackHistoryMessage),
     taskLists: loadTaskLists(id),
   };
 }

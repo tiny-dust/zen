@@ -73,7 +73,7 @@ function usageOf(entry: FeatureStatus): string {
 </script>
 
 <template>
-  <section class="resource-page">
+  <section class="resource-page" :aria-busy="loading">
     <header class="resource-heading">
       <div class="min-w-0 flex-1">
         <h2 class="m-0 font-semibold text-[var(--color-txt-strong)]">

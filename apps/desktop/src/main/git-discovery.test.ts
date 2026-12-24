@@ -80,3 +80,9 @@ describe("Git 仓库发现", () => {
     expect((await discoverGitRepositories(root)).map((item) => item.path)).toEqual([await realpath(worktree)]);
   });
 });
+
+it("过期的面板请求在验证仓库前停止", async () => {
+  const abort = new AbortController();
+  abort.abort(new Error("superseded"));
+  await expect(discoverGitRepositories(tempRoot, abort.signal)).rejects.toThrow("superseded");
+});

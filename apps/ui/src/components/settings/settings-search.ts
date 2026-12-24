@@ -38,7 +38,7 @@ export const SETTINGS_INDEX: SettingsIndexEntry[] = [
     tab: "appearance",
     sectionId: "set-general-appearance",
     titleKey: "settings.general.appearance",
-    keywords: ["theme appearance dark light 主题 外观 深色 浅色", "language locale 语言 中文 english"],
+    keywords: ["theme appearance dark light 主题 外观 深色 浅色 自定义 液态玻璃 新拟态 风格 liquid glass codex nomi neumorphic", "language locale 语言 中文 english"],
   },
   {
     tab: "appearance",

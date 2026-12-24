@@ -3,7 +3,9 @@ import type { HTMLAttributes } from 'vue'
 import { computed, useSlots } from 'vue'
 import { Markdown } from 'vue-stream-markdown'
 import FilePathRenderer from './ResponsePath.vue'
+import ResponseCode from './ResponseCode.vue'
 import ResponseImage from './ResponseImage.vue'
+import DeferredHtmlPreview from './DeferredHtmlPreview.vue'
 import { responseParserOptions } from './local-file-links'
 import { codeThemeId, compactCodeOptions, streamMarkdownExtensions } from '@/components/ai-elements/response/extensions'
 import { useAppTheme } from '@/composables/useAppTheme'
@@ -28,6 +30,7 @@ const props = withDefaults(defineProps<Props>(), {
   streaming: false,
 })
 
+const previewers = { components: { html: DeferredHtmlPreview } }
 const slots = useSlots()
 const slotContent = computed<string | undefined>(() => {
   const nodes = slots.default?.()
@@ -57,11 +60,20 @@ const { isDark } = useAppTheme()
     :mode="props.streaming ? 'streaming' : 'static'"
     :extensions="streamMarkdownExtensions"
     :code-options="compactCodeOptions"
+    :previewers="previewers"
     :is-dark="isDark"
     :components="{ code: FilePathRenderer, a: FilePathRenderer }"
-    :ui-components="{ Image: ResponseImage }"
+    :ui-components="{ Image: ResponseImage, CodeBlock: ResponseCode }"
     :parser-options="responseParserOptions"
     :class="cn('w-full [&>*:first-child]:mt-0! [&>*:last-child]:mb-0!', props.class)"
     v-bind="$attrs"
   />
 </template>
+
+<style scoped>
+/* 本地图片的 Markdown 源是路径标记，点击图片在文件面板打开，避免下载标记文本。 */
+:deep([data-stream-markdown="image-wrapper"]:has([data-local-picture]) [data-stream-markdown="image-mask"]),
+:deep(a [data-stream-markdown="image-mask"]) {
+  display: none;
+}
+</style>

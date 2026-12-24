@@ -34,10 +34,6 @@ function mountMessage(message: ChatMessage, streaming = false, exportable = fals
         ReasoningContent: true,
         Response: true,
         Loader: true,
-        Attachments: true,
-        Attachment: true,
-        AttachmentPreview: true,
-        AttachmentInfo: true,
       },
     },
   });
@@ -349,9 +345,13 @@ describe("MessageBubble 文件引用", () => {
     });
     await flushPromises();
     expect(previewFile).toHaveBeenCalledWith(undefined, "/tmp/upload/shot.png");
-    // 缩略图 img 撑满 96px 方块并用 object-cover（FileIcon 的 img 是 16px 图标，区分开）
-    const img = wrapper.find("img.object-cover");
+    // 图片与文本气泡分开，避免截图内容被裁成固定方块。
+    const img = wrapper.find(".message-pictures .picture-open img");
+    expect(wrapper.find(".message-user-body img[alt='shot.png']").exists()).toBe(false);
     expect(img.exists()).toBe(true);
+    expect(wrapper.get(".picture-open").classes()).toContain("picture-pending");
+    await img.trigger("load");
+    expect(wrapper.get(".picture-open").classes()).not.toContain("picture-pending");
     expect(img.attributes("src")).toBe("data:image/png;base64,QUJD");
     // 图片走缩略图后正文里不再出现 $shot.png；非图片附件保持 chip
     expect(wrapper.text()).not.toContain("$shot.png");
@@ -359,6 +359,20 @@ describe("MessageBubble 文件引用", () => {
     // 点击缩略图在右侧面板打开
     await img.trigger("click");
     expect(revealFile).toHaveBeenCalledWith("/tmp/upload/shot.png");
+    wrapper.unmount();
+  });
+
+  it("只发图片时没有空气泡，图片解码失败后恢复附件入口", async () => {
+    const previewFile = vi.fn(async () => ({ kind: "image", dataUrl: "data:image/png;base64,QUJD" }));
+    (window as { vela?: unknown }).vela = { workspace: { previewFile } };
+    const wrapper = mountMessage({
+      id: "picture-only", role: "user", createdAt: 1, content: "$shot.png",
+      meta: { attachments: [{ name: "shot.png", path: "/tmp/upload/shot.png" }] },
+    });
+    await flushPromises();
+    expect(wrapper.find(".message-user-body").exists()).toBe(false);
+    await wrapper.get(".message-pictures img").trigger("error");
+    expect(wrapper.text()).toContain("shot.png");
     wrapper.unmount();
   });
 

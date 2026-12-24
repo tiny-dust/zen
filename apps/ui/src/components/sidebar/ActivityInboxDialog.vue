@@ -115,7 +115,7 @@ function reminderLabel(hours: number): string {
       </Button>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-5 resource-scroll overflow-y-auto">
+    <div class="flex min-h-0 flex-1 flex-col gap-4 resource-scroll inbox-sections overflow-y-auto">
       <p v-if="error" role="alert" class="m-0 rounded-md bg-[var(--color-side-chip)] px-2 py-1.5 text-[12px] text-[var(--color-danger-fg)]">
         {{ error }}
       </p>
@@ -127,7 +127,7 @@ function reminderLabel(hours: number): string {
         <p v-if="!hasAttention" class="m-0 py-2 text-[12px] text-[var(--color-dim)]">
           {{ t("activityInbox.noAttention") }}
         </p>
-        <button
+        <Button variant="bare"
           v-for="session in needsAction"
           :key="`action:${session.id}`"
           type="button"
@@ -138,8 +138,8 @@ function reminderLabel(hours: number): string {
           <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">{{ session.title }}</span>
           <span class="text-[12px] text-[var(--color-accent)]">{{ statusText(session) }}</span>
           <ArrowRight class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
-        </button>
-        <button
+        </Button>
+        <Button variant="bare"
           v-for="session in unseenResults"
           :key="`result:${session.id}`"
           type="button"
@@ -150,8 +150,8 @@ function reminderLabel(hours: number): string {
           <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">{{ session.title }}</span>
           <span class="text-[12px] text-[var(--color-mut)]">{{ statusText(session) }}</span>
           <ArrowRight class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
-        </button>
-        <button
+        </Button>
+        <Button variant="bare"
           v-for="session in blockedGoals"
           :key="`blocked:${session.id}`"
           type="button"
@@ -162,12 +162,12 @@ function reminderLabel(hours: number): string {
           <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">{{ session.goal?.text }}</span>
           <span class="text-[12px] text-[var(--color-accent)]">{{ goalStatusText(session) }}</span>
           <ArrowRight class="size-3.5 flex-none text-[var(--color-dim)]" aria-hidden="true" />
-        </button>
+        </Button>
       </section>
 
       <section v-if="running.length" class="flex flex-col gap-1.5" :aria-label="t('activityInbox.running')">
         <h3 class="m-0 text-[14px] font-semibold text-[var(--color-txt-strong)]">{{ t("activityInbox.running") }}</h3>
-        <button
+        <Button variant="bare"
           v-for="session in running"
           :key="session.id"
           type="button"
@@ -177,7 +177,7 @@ function reminderLabel(hours: number): string {
           <LoaderCircle class="size-3.5 flex-none animate-spin text-[var(--color-accent)]" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt)]">{{ session.title }}</span>
           <span class="text-[12px] text-[var(--color-dim)]">{{ workspaceName(session) }}</span>
-        </button>
+        </Button>
       </section>
 
       <section v-if="otherGoals.length" class="flex flex-col gap-1.5" :aria-label="t('activityInbox.goals')">

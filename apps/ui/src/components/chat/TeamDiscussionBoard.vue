@@ -104,7 +104,7 @@ function open(memberId?: string, round?: number) {
           x1="50" y1="50" :x2="expert.position.x" :y2="expert.position.y" vector-effect="non-scaling-stroke"
         />
       </svg>
-      <button
+      <Button variant="bare"
         type="button" class="team-board-hub"
         :aria-current="liveRound && selected?.round === liveRound ? 'true' : undefined"
         :title="liveRound ? t('chat.teamBoard.openRound', { round: liveRound }) : t('chat.teamBoard.allDetails')"
@@ -119,7 +119,7 @@ function open(memberId?: string, round?: number) {
           <ArrowUpRight class="size-3 shrink-0" aria-hidden="true" />
         </span>
         <strong :title="summary.topic">{{ summary.topic }}</strong>
-      </button>
+      </Button>
       <Button
         v-for="expert in experts" :key="expert.id" type="button" variant="ghost" size="xs"
         class="team-expert" :data-state="expert.status"

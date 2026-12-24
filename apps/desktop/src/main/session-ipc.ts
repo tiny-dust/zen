@@ -24,7 +24,10 @@ import {
   deleteSession,
   deleteWorkspace,
   getSession,
+  getSessionHistory,
   getSessionCliBinding,
+  getSessionRecord,
+  hasSession,
   getGoalRuntime,
   listSessionCliBindings,
   listWorkspaceGroups,
@@ -181,10 +184,10 @@ export function registerSessionIpc(
     if (hasWorktreeInWorkspace(id) || hasAggregateWorkcopyInWorkspace(id)) {
       throw new Error("工作区内仍有会话工作树，请先逐个移除");
     }
-    // Include side chats, which the sidebar groups omit; getSession enforces user ownership.
+    // Include side chats, which the sidebar groups omit; hasSession enforces user ownership.
     const sessions = getDb().prepare("SELECT id FROM chat_sessions WHERE workspace_id = ?").all(id) as Array<{ id: string }>;
     for (const session of sessions) {
-      if (getSession(session.id)) await releaseManagedValidation(session.id);
+      if (hasSession(session.id)) await releaseManagedValidation(session.id);
     }
     deleteWorkspace(id);
     return listWorkspaceGroups();
@@ -204,9 +207,9 @@ export function registerSessionIpc(
 
   ipcMain.handle("session:set-workspace", async (_event, id: string, workspaceId: string | null) => {
     if (typeof id === "string" && id.trim()) {
-      const record = getSession(id);
+      const record = getSessionRecord(id);
       if (!record) return;
-      const current = record.session.workspaceId ?? null;
+      const current = record.workspaceId ?? null;
       const target = workspaceId === "common" ? null : workspaceId;
       if (current !== target && (getSessionWorktree(id) || hasAggregateSessionWorkcopy(id))) {
         throw new Error("请先移除会话工作树，再切换工作区");
@@ -226,7 +229,7 @@ export function registerSessionIpc(
   );
 
   ipcMain.handle("session:set-phase-model", (_event, id: unknown, phase: unknown, providerId: unknown, modelId: unknown) => {
-    if (typeof id !== "string" || !id.trim() || !getSession(id) || (phase !== "plan" && phase !== "act")) {
+    if (typeof id !== "string" || !id.trim() || !hasSession(id) || (phase !== "plan" && phase !== "act")) {
       throw new Error("invalid phase model request");
     }
     if (!((providerId === null && modelId === null) ||
@@ -296,6 +299,7 @@ export function registerSessionIpc(
     return typeof id === "string" && id.trim() ? getGoalRuntime(id) : null;
   });
 
+  ipcMain.handle("session:history", (_event, id: string) => getSessionHistory(id) ?? null);
   ipcMain.handle("session:open", (_event, id: string) => getSession(id) ?? null);
 
   // 仅后台会话由渲染层请求系统通知；计划任务本身已有独立通知，避免重复。
@@ -307,7 +311,7 @@ export function registerSessionIpc(
         .prepare("SELECT 1 FROM scheduled_task_runs WHERE session_id = ? LIMIT 1")
         .get(id);
       if (scheduled) return;
-      const record = getSession(id)?.session;
+      const record = getSessionRecord(id);
       if (!record) return;
       const notification = new Notification({
         title: record.title.slice(0, 80) || "Vela",
@@ -333,7 +337,7 @@ export function registerSessionIpc(
   // 渲染层自建消息落库（当前用于上下文压缩摘要卡）；会话不存在直接拒绝
   ipcMain.handle("session:append-message", (_event, sessionId: string, input: unknown) => {
     const message = sanitizeAppendableMessage(input);
-    if (!message || typeof sessionId !== "string" || !getSession(sessionId)) {
+    if (!message || typeof sessionId !== "string" || !hasSession(sessionId)) {
       return { ok: false, error: "invalid message append request" };
     }
     appendMessage(sessionId, message);
@@ -345,7 +349,7 @@ export function registerSessionIpc(
     (_event, sessionId: string, fromCreatedAt: number) => {
       if (
         typeof sessionId !== "string" ||
-        !getSession(sessionId) ||
+        !hasSession(sessionId) ||
         typeof fromCreatedAt !== "number" ||
         !Number.isFinite(fromCreatedAt)
       ) {
@@ -399,7 +403,7 @@ export function registerSessionIpc(
   });
 
   ipcMain.handle("session:delete", async (_event, id: string) => {
-    if (!getSession(id)) return;
+    if (!hasSession(id)) return;
     if (hasAggregateSessionWorkcopy(id)) throw new Error("会话仍有多仓工作副本，请先在工作区管理页安全移除");
     if (getSessionWorktree(id)) {
       if (isSessionRunning(id)) {

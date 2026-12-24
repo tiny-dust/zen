@@ -1,6 +1,6 @@
 import { isCustomThemeId, normalizeCustomTheme } from "../theme/custom";
 
-import type { CustomTheme } from "../theme/custom";
+import type { CustomTheme, ThemeStyle } from "../theme/custom";
 
 export interface GitHubUser {
   login: string;
@@ -172,6 +172,8 @@ export interface AppSettings {
   codeTheme: string;
   /** 界面主题（预设 / system / 自定义主题 custom:<id>） */
   theme: ThemeSelection;
+  /** 旧版设置没有材质，读入时归一到默认风格。 */
+  themeStyle?: ThemeStyle;
   /** 自定义主题：定义体量很小（几十个颜色），直接放设置文件，避免再开一套存储 */
   customThemes: CustomTheme[];
   /** 界面强调色，与深浅模式独立 */

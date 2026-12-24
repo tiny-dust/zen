@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import DiffView from "@/components/right/DiffView.vue";
+import { Tag } from "@/components/ui/tag";
 import McpAppFrame from "./McpAppFrame.vue";
 import { ansiToSpans, hasAnsi } from "./ansi";
 import { toolFileDiff } from "./tool-file-diff";
@@ -76,6 +77,24 @@ const terminalSpans = computed(() => {
         </div>
       </div>
       <p v-else class="tool-result-note">{{ t("chat.tool.emptyFile") }}</p>
+    </template>
+    <template v-else-if="result.kind === 'changes'">
+      <div class="tool-changes-list">
+        <div v-for="(change, index) in result.changes" :key="index" class="tool-change-item">
+          <div class="tool-change-head">
+            <Tag
+              size="compact"
+              variant="outline"
+              class="tool-change-badge"
+              :data-kind="change.kind"
+            >
+              {{ change.kind === 'add' ? '新增' : change.kind === 'delete' ? '删除' : '修改' }}
+            </Tag>
+            <span class="tool-change-path">{{ change.path }}</span>
+          </div>
+          <DiffView v-if="change.diff" :diff="change.diff" :path="change.path" />
+        </div>
+      </div>
     </template>
     <template v-else-if="diff">
       <div v-if="diff.patch" class="tool-diff-result">
@@ -190,4 +209,72 @@ const terminalSpans = computed(() => {
 .tool-code-line[data-change="add"] { color: var(--color-add); background: color-mix(in srgb, var(--color-add) 12%, transparent); }
 .tool-code-line[data-change="del"] { color: var(--color-del); background: color-mix(in srgb, var(--color-del) 12%, transparent); }
 .tool-diff-result :deep([role="figure"]) { border: 0; border-radius: 0; overflow: visible; }
+
+.tool-changes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.tool-change-item {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--color-line-soft);
+}
+
+.tool-change-item:first-child {
+  border-top: 0;
+}
+
+.tool-change-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+}
+
+.tool-change-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  background: var(--color-chip-bg);
+  color: var(--color-mut);
+}
+
+.tool-change-badge[data-kind="add"] {
+  color: var(--color-add);
+  background: color-mix(in srgb, var(--color-add) 14%, transparent);
+}
+
+.tool-change-badge[data-kind="delete"] {
+  color: var(--color-del);
+  background: color-mix(in srgb, var(--color-del) 14%, transparent);
+}
+
+.tool-change-badge[data-kind="update"] {
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+
+.tool-change-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-txt);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.tool-change-item :deep([role="figure"]) {
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
 </style>
