@@ -144,6 +144,12 @@ export const useBrowserStore = defineStore("browser", () => {
   const showHome = ref(true);
   /** 渲染层弹窗（技能/MCP 等 HTML 覆盖层）打开期间压制原生视图：WebContentsView 层级高于一切 HTML */
   const overlayDepth = ref(0);
+  /** 压制期间垫在弹窗下方的页面冻结帧，避免面板出现空洞/黑屏 */
+  const frozenFrame = ref<string | null>(null);
+  /** 工作区切换同步中：暂停推 bounds，避免旧快照把视图隐藏再显示造成黑屏卡顿 */
+  const scopeSwitching = ref(false);
+  let overlaySeq = 0;
+  let lastFrame: { at: number; data: string } | null = null;
   /**
    * 原生视图最近一次推送的窗口内矩形（CSS px，与 Electron DIP 一致，无需 DPR 换算），
    * 供弹层几何判定（useOverlayGeometry）：面板收起/历史页/画中画时为 null。
@@ -352,6 +358,7 @@ export const useBrowserStore = defineStore("browser", () => {
     passwords.value = [];
     browserSettings.value = { ...browserSettings.value, autoFillPasswords: false };
     scopeStatus = undefined;
+    scopeSwitching.value = true;
     window.vela?.browser?.setScope?.(workspaceId);
     const visible = useRightPanelStore().hasKind("browser");
     if (visible || window.vela?.browser?.newTab) {
@@ -362,8 +369,11 @@ export const useBrowserStore = defineStore("browser", () => {
         if (scopeStatus === snapshot) {
           scopeStatus = undefined;
         }
+        scopeSwitching.value = false;
       });
       if (visible) void reconcileView();
+    } else {
+      scopeSwitching.value = false;
     }
   }
 
@@ -517,6 +527,14 @@ export const useBrowserStore = defineStore("browser", () => {
     // 画中画悬浮/后台运行时不推送面板 bounds：视图由主进程 PiP 逻辑接管，面板推送会把它拽回主窗口
     if (status.value.pip || status.value.pipHidden) {
       viewRect.value = null;
+      return;
+    }
+    // 弹窗压制由 setOverlaySuppressed 接管，期间不改主进程几何
+    if (overlayDepth.value > 0) {
+      return;
+    }
+    // 工作区切换同步中：等主进程确认新 scope 状态后再推，避免旧快照闪隐
+    if (scopeSwitching.value) {
       return;
     }
     // 同步几何记录（不含 overlayDepth：压制期间视图只是隐藏，矩形不变）
@@ -754,16 +772,54 @@ export const useBrowserStore = defineStore("browser", () => {
    * HTML 弹窗打开期间压制原生浏览器视图（计数制，支持弹窗叠弹窗）。
    * 计数增减同步执行避免竞态；关闭时按当前布局重新评估可见性。
    */
+  function suppressForOverlay(): void {
+    const zen = window.vela?.browser;
+    if (!zen) return;
+    const run = zen.setOverlaySuppressed
+      ? () => zen.setOverlaySuppressed!(true)
+      : () => zen.setBounds(null, false);
+    void Promise.resolve(run()).catch(() => undefined);
+  }
+
   function beginOverlay(): void {
     overlayDepth.value += 1;
-    if (overlayDepth.value === 1) {
-      void window.vela?.browser?.setBounds(null, false);
+    if (overlayDepth.value !== 1) return;
+    const seq = ++overlaySeq;
+    const zen = window.vela?.browser;
+    const canFreeze =
+      Boolean(zen?.captureFrame) && isRunning.value && !showHome.value && !isPip.value && !isPipHidden.value;
+    // 极短间隔连续弹层（tooltip/hover）复用上一帧，避免每次 hover 都抓图卡顿
+    if (canFreeze && lastFrame && Date.now() - lastFrame.at < 1000) {
+      frozenFrame.value = lastFrame.data;
+    }
+    // 先抓帧再压制：视图隐藏后 Chromium 不再出帧。抓图失败/超时也要压制，绝不能让原生视图盖住弹窗
+    let settled = false;
+    const settle = (frame: string | null) => {
+      if (settled || seq !== overlaySeq || overlayDepth.value === 0) return;
+      settled = true;
+      if (frame) {
+        frozenFrame.value = frame;
+        lastFrame = { at: Date.now(), data: frame };
+      }
+      suppressForOverlay();
+    };
+    if (canFreeze && frozenFrame.value === null) {
+      void zen!.captureFrame!().catch(() => null).then((frame) => settle(frame));
+      setTimeout(() => settle(null), 220);
+    } else {
+      settle(null);
     }
   }
 
   function endOverlay(): void {
     overlayDepth.value = Math.max(0, overlayDepth.value - 1);
     if (overlayDepth.value === 0) {
+      overlaySeq += 1;
+      frozenFrame.value = null;
+      const zen = window.vela?.browser;
+      if (zen?.setOverlaySuppressed) {
+        void Promise.resolve(zen.setOverlaySuppressed(false)).catch(() => undefined);
+      }
       void pushBoundsNow();
     }
   }
@@ -1278,6 +1334,8 @@ export const useBrowserStore = defineStore("browser", () => {
     viewRect,
     /** 弹层压制深度（>0 时原生视图隐藏）：全局自动守卫与组件级守卫共用的计数 */
     overlayDepth,
+    frozenFrame,
+    scopeSwitching,
     isRunning,
     isPip,
     isPipHidden,

@@ -217,6 +217,23 @@ export function registerBrowserIpc(
   );
 
   ipcMain.handle(
+    "browser:overlay-suppress",
+    async (event, suppressed: boolean, scope?: string) => {
+      const service = serviceFor(event, scope);
+      if (service.scope !== registry().currentScope()) return statusOf(service);
+      attachHost(event, service);
+      service.setOverlaySuppressed(Boolean(suppressed));
+      return statusOf(service);
+    },
+  );
+
+  ipcMain.handle("browser:capture-frame", async (event, scope?: string): Promise<string | null> => {
+    const service = serviceFor(event, scope);
+    attachHost(event, service);
+    return service.captureFrameDataUrl();
+  });
+
+  ipcMain.handle(
     "browser:set-visible",
     async (event, visible: boolean, scope?: string) => {
       const service = serviceFor(event, scope);

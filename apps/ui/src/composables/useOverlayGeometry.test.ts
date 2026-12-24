@@ -188,10 +188,14 @@ describe("browser store viewRect 记录", () => {
   });
 
   it("弹层压制（overlayDepth>0）期间保留 viewRect 几何", async () => {
-    store.beginOverlay();
     await store.syncBounds(fakeRect(800, 48, 400, 600), true);
+    setBounds.mockClear();
+    store.beginOverlay();
+    await Promise.resolve();
     // 视图被隐藏（不推送 bounds），但几何记录保留，供后续弹层判定
     expect(setBounds).toHaveBeenCalledWith(null, false);
+    await store.syncBounds(fakeRect(800, 48, 400, 600), true);
+    expect(setBounds).toHaveBeenCalledTimes(1);
     expect(store.viewRect).toEqual({ x: 800, y: 48, width: 400, height: 600 });
     store.endOverlay();
   });

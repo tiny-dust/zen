@@ -824,6 +824,8 @@ export interface VelaApi {
     stop(): Promise<BrowserStatus>;
     setBounds(bounds: BrowserViewBounds | null, visible?: boolean): Promise<BrowserStatus>;
     setVisible(visible: boolean): Promise<BrowserStatus>;
+    setOverlaySuppressed(suppressed: boolean): Promise<BrowserStatus>;
+    captureFrame(): Promise<string | null>;
     open(url: string): Promise<BrowserOpenResult>;
     goBack(): Promise<BrowserActionResult>;
     goForward(): Promise<BrowserActionResult>;

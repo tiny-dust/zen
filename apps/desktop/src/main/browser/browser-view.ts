@@ -233,6 +233,32 @@ export class BrowserViewManager {
     };
   }
 
+  /**
+   * 弹窗压制：只临时隐藏视图但保留几何与页面，恢复时无需重新算 bounds；
+   * 与 setBounds(null) 的区别是面板收起会丢几何，这里弹窗关闭立刻原尺寸显示。
+   */
+  setOverlaySuppressed(suppressed: boolean): void {
+    this.viewState.setDialogSuppress(suppressed);
+    this.applyBounds();
+  }
+
+  /** 弹窗遮挡前抓一帧，渲染层用静态图垫在弹窗后面，避免面板出现黑/白空洞 */
+  async captureFrameDataUrl(): Promise<string | null> {
+    const wc = this.view?.webContents;
+    if (!wc || wc.isDestroyed() || this.state.state !== "running") {
+      return null;
+    }
+    try {
+      const image = await withTimeout(wc.capturePage(), 1200, "弹窗冻结帧");
+      if (image.isEmpty()) {
+        return null;
+      }
+      return `data:image/jpeg;base64,${image.toJPEG(82).toString("base64")}`;
+    } catch {
+      return null;
+    }
+  }
+
   /** 渲染层 reload / 崩溃恢复：只解除界面侧可见意图，页面与几何留在后台等新界面 attach */
   releaseUiBinding(): void {
     this.viewState.releaseUiBinding();
@@ -509,9 +535,18 @@ export class BrowserViewManager {
           nodeIntegration: false,
           javascript: true,
           webSecurity: true,
+          // 隐藏（切标签 / 打开弹窗 / 收起面板）时仍保持渲染管线，切回不再黑屏或等重绘
+          backgroundThrottling: false,
+          spellcheck: false,
         },
       });
       this.view = view;
+      try {
+        // 避免首帧前透明区域透出窗口黑色底，切回时先看到白底再上内容而不是黑屏
+        view.setBackgroundColor("#ffffff");
+      } catch {
+        // 旧版本 Electron 不支持时忽略
+      }
       if (!this.ensureParented(win)) {
         throw new Error(BrowserViewManager.VIEW_UNMOUNTED);
       }

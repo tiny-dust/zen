@@ -205,16 +205,28 @@ function hostVisible(): boolean {
   );
 }
 
+let lastPushKey = "";
+
 async function pushBounds() {
   await nextTick();
   if (disposed) return;
+  // 弹窗压制/工作区切换期间不改主进程几何，恢复后由 overlay/store 主动推一次
+  if (browserStore.overlayDepth > 0 || browserStore.scopeSwitching) return;
   const el = viewHost.value;
   if (!el || showHome.value) {
+    if (lastPushKey === "hidden") return;
+    lastPushKey = "hidden";
     await browserStore.syncBounds(null, false);
     return;
   }
   const rect = el.getBoundingClientRect();
-  await browserStore.syncBounds(rect, hostVisible());
+  const visible = hostVisible();
+  const key = visible
+    ? `${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)},${Math.round(rect.height)}`
+    : "hidden";
+  if (key === lastPushKey) return;
+  lastPushKey = key;
+  await browserStore.syncBounds(rect, visible);
 }
 
 function onBoundsEvent() {
@@ -360,7 +372,21 @@ watch(activeTabId, () => {
   suggestOpen.value = false;
 });
 
+watch(
+  () => [browserStore.overlayDepth, browserStore.scopeSwitching] as const,
+  ([depth, switching], prev) => {
+    if (depth === 0 && (prev?.[0] ?? 0) > 0) lastPushKey = "";
+    if (!switching && prev?.[1]) {
+      lastPushKey = "";
+      void restoreBrowser();
+      void pushBounds();
+    }
+  },
+);
+
 async function restoreBrowser() {
+  // 工作区切换同步中：等新 scope 状态确认后再对齐，避免用旧 scope 的标签 id 误切
+  if (browserStore.scopeSwitching) return;
   // 关闭相邻的工具标签也可能回到一个非当前的网页。
   const target = rightPanel.activeTab?.browserId;
   if (target && target !== activeTabId.value) await browserStore.selectTab(target);
@@ -900,6 +926,14 @@ watch(
       class="relative min-h-[160px] flex-1 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] bg-[var(--color-sunken)]"
       data-browser-view-host
     >
+      <!-- 弹窗遮挡期间原生视图被压制：用冻结帧垫底，页面看起来仍在原位而不是空白 -->
+      <img
+        v-if="browserStore.frozenFrame && browserStore.overlayDepth > 0"
+        :src="browserStore.frozenFrame"
+        class="pointer-events-none absolute inset-0 size-full object-fill"
+        alt=""
+        data-browser-frozen-frame
+      />
       <BrowserAnnotations v-if="browserStore.annotationFrame || (browserStore.annotations.length && !bridgeHasFrames)" />
     </div>
 

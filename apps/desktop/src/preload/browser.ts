@@ -180,6 +180,14 @@ export const browserApi = {
     setVisible(visible: boolean): Promise<BrowserStatus> {
       return invokeBrowser("browser:set-visible", visible, browserScope);
     },
+    /** 弹窗遮挡：只隐藏原生视图、保留几何，关闭后原尺寸恢复 */
+    setOverlaySuppressed(suppressed: boolean): Promise<BrowserStatus> {
+      return invokeBrowser("browser:overlay-suppress", suppressed, browserScope);
+    },
+    /** 弹窗打开前抓一帧静态图，渲染层垫在弹窗下方避免空洞 */
+    captureFrame(): Promise<string | null> {
+      return invokeBrowser("browser:capture-frame", browserScope);
+    },
     open(url: string): Promise<BrowserOpenResult> {
       return invokeBrowser("browser:open", url, browserScope);
     },
