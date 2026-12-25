@@ -1180,6 +1180,10 @@ describe("AgentSession 子 Agent 派生", () => {
     expect(index).toBeGreaterThanOrEqual(0);
     expect(JSON.parse(requestBodies[index] ?? "{}").model).toBe("expert-claude");
     expect(session.agentTree?.agents[0]?.result).toContain("fable ok");
+    expect(events.filter(event => event.type === "usage" && event.agentId)).toMatchObject([{
+      sessionId: session.sessionId, agentId: session.agentTree?.agents[0]?.id,
+      modelId: "expert-claude", providerId: "p1", inputTokens: 10, outputTokens: 5,
+    }]);
   });
   it("子 Agent 等待审批时保持活跃，父会话裁决路由到子会话后正常汇总", async () => {
     const events: AgentStreamEvent[] = [];

@@ -16,6 +16,7 @@ import { Tag } from "@/components/ui/tag";
   import ProjectSessionGroup from "@/components/sidebar/ProjectSessionGroup.vue";
   import SessionActionsMenu from "@/components/sidebar/SessionActionsMenu.vue";
   import SessionPeekCard from "@/components/sidebar/SessionPeekCard.vue";
+  import SessionSourceBadge from "@/components/sidebar/SessionSourceBadge.vue";
   import SidebarActionIcon from "@/components/sidebar/SidebarActionIcon.vue";
   import ExportSessionDialog from "@/components/session/ExportSessionDialog.vue";
   import { sortGroupsByActivity, sortSessionsByActivity } from "@/lib/workspace-order";
@@ -633,7 +634,8 @@ import { Separator } from "@/components/ui/separator";
                 : 'text-[var(--color-side-item)]'"
               :aria-current="session.id === sessionId ? 'true' : undefined"
               @click="openSession(session)">
-              <span :title="session.title" class="min-w-0 flex-1 truncate">{{ session.title }}</span>
+              <span :title="session.title" class="min-w-0 flex-auto truncate">{{ session.title }}</span>
+              <SessionSourceBadge :session="session" />
               <span v-if="activeSessionCounts[session.id]"
                 :title="t('sidebar.activeTerminalServices', { n: activeSessionCounts[session.id] })"
                 :aria-label="t('sidebar.activeTerminalServices', { n: activeSessionCounts[session.id] })" role="status"
@@ -641,7 +643,7 @@ import { Separator } from "@/components/ui/separator";
                 <Server class="size-3" aria-hidden="true" />
                 <span v-if="activeSessionCounts[session.id] > 1" class="text-[10px]">{{ activeSessionCounts[session.id] }}</span>
               </span>
-              <span class="max-w-[45%] min-w-0 flex-none truncate text-[12px] text-[var(--color-dim)]">
+              <span class="max-w-[45%] min-w-0 shrink truncate text-[12px] text-[var(--color-dim)]">
                 {{ groupNameOf(session) }}
               </span>
             </Button>
@@ -763,8 +765,9 @@ import { Separator } from "@/components/ui/separator";
               class="group/archived flex h-8 items-center gap-2 rounded-sm pr-1 pl-2 text-[13px] text-[var(--color-side-item)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--color-side-hover)]">
               <Button variant="bare" type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left"
                 :title="entry.groupName" @click="openSession(entry.session)">
-                <span class="min-w-0 flex-1 truncate">{{ entry.session.title }}</span>
-                <span class="max-w-[45%] min-w-0 flex-none truncate text-[11px] text-[var(--color-dim)]">{{ entry.groupName }}</span>
+                <span :title="entry.session.title" class="min-w-0 flex-auto truncate">{{ entry.session.title }}</span>
+                <SessionSourceBadge :session="entry.session" />
+                <span class="max-w-[45%] min-w-0 shrink truncate text-[11px] text-[var(--color-dim)]">{{ entry.groupName }}</span>
               </Button>
               <Button variant="ghost" size="xs"
                 class="h-6 flex-none px-1.5 text-[11px] text-[var(--color-mut)] hover:text-[var(--color-txt-strong)]"

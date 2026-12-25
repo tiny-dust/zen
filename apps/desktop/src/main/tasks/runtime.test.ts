@@ -236,6 +236,23 @@ describe("tasks runtime 验收与退回", () => {
 });
 
 describe("tasks runtime 授权", () => {
+  it("授权到期时终止运行，保留已上报用量，忽略迟到的成功和用量事件", async () => {
+    boot();
+    runtime.create(makeTask({ id: "a", grant: { level: 1, paths: [], grantedAt: 0, expiresAt: clock + 500 } }));
+    runtime.runNow("a");
+    const first = executor.calls[0]!;
+    const usage = { inputTokens: 11, outputTokens: 3, cachedInputTokens: 4, reported: true };
+    first.handle.recordUsage(usage);
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    expect(first.handle.isCurrent()).toBe(false);
+    expect(executor.adapter.stop).toHaveBeenCalledOnce();
+    first.handle.recordUsage({ ...usage, inputTokens: 14 });
+    first.resolve({ ok: true });
+    await flush();
+    expect(store.getAttempt(first.handle.attemptId)).toMatchObject({ status: "cancelled", usage });
+  });
+
   it("授权过期/撤销的任务不执行，转 expired 并记日志", async () => {
     boot();
     runtime.create(

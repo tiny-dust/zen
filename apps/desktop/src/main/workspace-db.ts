@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 
 import type { ModelMessage, PersistedModelHistory } from "@vela/agent-core";
-import { type HistoryMessage, unpackHistoryMessage, encodeChatMessageMeta, isCliRuntimeId, normalizeSessionGoal, normalizeSessionMode, uuidv7 } from "@vela/shared";
+import { type HistoryMessage, unpackHistoryMessage, encodeChatMessageMeta, isAgentFrameworkId, isLocalFrameworkId, isCliRuntimeId, normalizeSessionGoal, normalizeSessionMode, uuidv7 } from "@vela/shared";
 
 import { getDb } from "./model-db-connection";
 
@@ -36,6 +36,8 @@ interface SessionRow {
   mode: string;
   goal_json: string | null;
   runtime_cli: string | null;
+  agent_framework?: string | null;
+  creation_source?: string | null;
   /** 归属的侧边对话 id：非空 = 侧聊的隐藏会话，不进侧栏/搜索结果 */
   side_chat_of: string | null;
   /** 外部 CLI 原生续聊绑定：按 CLI 分槽的 JSON，{ runtime: { sessionId, cwd, state } } */
@@ -94,6 +96,7 @@ function toWorkspace(row: WorkspaceRow): Workspace {
 function toSession(row: SessionRow): SessionRecord {
   return {
     id: row.id,
+    ...(row.creation_source === "lark" || row.creation_source === "automation" ? { source: row.creation_source } : {}),
     title: row.title,
     workspaceId: row.workspace_id,
     draft: row.draft ?? "",
@@ -110,6 +113,7 @@ function toSession(row: SessionRow): SessionRecord {
     pairMode: row.pair_mode === 1,
     mode: normalizeSessionMode(row.mode),
     goal: parseGoalJson(row.goal_json),
+    ...(row.agent_framework ? { framework: row.agent_framework as SessionRecord["framework"] } : {}),
     runtimeCli: isCliRuntimeId(row.runtime_cli) ? row.runtime_cli : null,
     cliSession: toCliSessionBinding(row),
   };
@@ -205,27 +209,44 @@ function historyMessage(row: MessageRow): HistoryMessage {
   };
 }
 
-/**
- * 侧边对话的隐藏会话：chat_sessions.side_chat_of 记着它归属的侧聊 id。
- * 旧库就地补列（只 ADD COLUMN，不重建表）；按连接缓存，换库（单测）会自动重查。
- */
-const sideChatColumnReady = new WeakSet<object>();
+/** 旧库中只有飞书推进记录、任务锚点和执行记录指向专属会话。
+ * 定时任务的目标和任务的来源会话可以由用户指定，不能据此推断创建者。 */
+function addSessionSource(db: ReturnType<typeof getDb>): void {
+  db.transaction(() => {
+    db.exec("ALTER TABLE chat_sessions ADD COLUMN creation_source TEXT");
+    for (const [table, column, source] of [
+      ["wi_items", "session_id", "lark"],
+      ["tasks", "anchor_session_id", "automation"],
+      ["task_attempts", "session_id", "automation"],
+    ] as const) {
+      // 这些表按需建表，旧版 tasks 也可能还没有 anchor_session_id。
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!cols.some(col => col.name === column)) continue;
+      db.prepare(`UPDATE chat_sessions SET creation_source = ?
+        WHERE creation_source IS NULL AND id IN (SELECT ${column} FROM ${table} WHERE ${column} IS NOT NULL)`).run(source);
+    }
+  })();
+}
 
-function ensureSideChatColumn(): ReturnType<typeof getDb> {
+/** 按连接补齐侧聊归属与创建来源，复用查询路径只需映射行数据。 */
+const sessionColumnsReady = new WeakSet<object>();
+
+function ensureSessionColumns(): ReturnType<typeof getDb> {
   const db = getDb();
-  if (!sideChatColumnReady.has(db)) {
+  if (!sessionColumnsReady.has(db)) {
     const cols = db.prepare("PRAGMA table_info(chat_sessions)").all() as Array<{ name: string }>;
     if (!cols.some((col) => col.name === "side_chat_of")) {
       db.exec("ALTER TABLE chat_sessions ADD COLUMN side_chat_of TEXT");
     }
-    sideChatColumnReady.add(db);
+    if (!cols.some((col) => col.name === "creation_source")) addSessionSource(db);
+    sessionColumnsReady.add(db);
   }
   return db;
 }
 
 /** 侧边对话的隐藏会话（不存在返回 undefined）：侧聊续写复用它，避免每轮新建会话 */
 export function findSideChatSession(sideChatId: string): SessionRecord | undefined {
-  const row = ensureSideChatColumn()
+  const row = ensureSessionColumns()
     .prepare(`SELECT * FROM chat_sessions WHERE side_chat_of = ? AND ${ownerSql()}`)
     .get(sideChatId, ...ownerParams()) as SessionRow | undefined;
   return row ? toSession(row) : undefined;
@@ -233,21 +254,21 @@ export function findSideChatSession(sideChatId: string): SessionRecord | undefin
 
 /** 把会话标记为某条侧边对话的隐藏会话（它因此不出现在侧栏/搜索里） */
 export function setSessionSideChatOf(id: string, sideChatId: string | null): void {
-  ensureSideChatColumn()
+  ensureSessionColumns()
     .prepare("UPDATE chat_sessions SET side_chat_of = ? WHERE id = ?")
     .run(sideChatId, id);
 }
 
 /** 删除某条侧边对话的隐藏会话（连同其消息经 FK 级联清除） */
 export function deleteSideChatSessions(sideChatId: string): void {
-  ensureSideChatColumn()
+  ensureSessionColumns()
     .prepare("DELETE FROM chat_sessions WHERE side_chat_of = ?")
     .run(sideChatId);
 }
 
 /** 侧栏数据源：全部工作区（含归档与公共区）+ 当前用户可见的会话，置顶优先、按更新时间倒序 */
 export function listWorkspaceGroups(): WorkspaceGroup[] {
-  const db = ensureSideChatColumn();
+  const db = ensureSessionColumns();
   // 登录后收养无主会话（升级前/未登录时创建的历史数据归首个登录账号）
   if (currentUserId) {
     db.prepare("UPDATE chat_sessions SET user_id = ? WHERE user_id = ''").run(currentUserId);
@@ -280,7 +301,7 @@ export function searchSessions(query: string, limit = 50): SessionRecord[] {
   }
   // 用户输入按字面匹配：转义 LIKE 通配符（% _ \）
   const pattern = `%${trimmed.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-  const rows = ensureSideChatColumn()
+  const rows = ensureSessionColumns()
     .prepare(
       `SELECT s.* FROM chat_sessions AS s
        WHERE s.${ownerSql()} AND (s.side_chat_of IS NULL OR s.side_chat_of = '') AND (
@@ -381,8 +402,8 @@ export function replaceWorkspacePath(id: string, expectedPath: string, path: str
   `).run(path, id, expectedPath, path).changes === 1;
 }
 
-export function createSession(workspaceId: string | null, id?: string): SessionRecord {
-  const db = getDb();
+export function createSession(workspaceId: string | null, id?: string, source?: SessionRecord["source"]): SessionRecord {
+  const db = ensureSessionColumns();
   const effective = workspaceId && getWorkspace(workspaceId) ? workspaceId : null;
   const row: SessionRow = {
     id: id?.trim() || uuidv7(),
@@ -399,6 +420,7 @@ export function createSession(workspaceId: string | null, id?: string): SessionR
     act_model_provider_id: null,
     act_model_id: null,
     pair_mode: 1,
+    creation_source: source ?? null,
     mode: "interactive",
     goal_json: null,
     runtime_cli: null,
@@ -409,8 +431,11 @@ export function createSession(workspaceId: string | null, id?: string): SessionR
   };
   // 指定 id 重复创建（补建竞态）不报错，返回既有记录
   db.prepare(
-    `INSERT OR IGNORE INTO chat_sessions (id, title, workspace_id, draft, pinned, archived, user_id, pair_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(row.id, row.title, row.workspace_id, row.draft, row.pinned, row.archived, row.user_id, row.pair_mode, row.created_at, row.updated_at);
+    `INSERT OR IGNORE INTO chat_sessions
+     (id, title, workspace_id, draft, pinned, archived, user_id, pair_mode, creation_source, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(row.id, row.title, row.workspace_id, row.draft, row.pinned, row.archived, row.user_id, row.pair_mode,
+    row.creation_source, row.created_at, row.updated_at);
   const existing = db.prepare("SELECT * FROM chat_sessions WHERE id = ?").get(row.id) as
     | SessionRow
     | undefined;
@@ -475,14 +500,19 @@ function isSessionModeValue(value: unknown): value is SessionMode {
 }
 
 /** 会话底座切换：null = 回到 API 模型；非法值忽略，不落库 */
-export function setSessionRuntimeCli(id: string, runtimeCli: string | null): void {
+export function setSessionRuntimeCli(id: string, runtimeCli: string | null, framework: unknown = "vela"): void {
+  if (!isAgentFrameworkId(framework) || (runtimeCli && framework !== "vela")) throw new Error("无效的运行框架");
   const next = runtimeCli === null || runtimeCli === "" ? null : runtimeCli;
   if (next !== null && !isCliRuntimeId(next)) {
     return;
   }
-  getDb()
-    .prepare(`UPDATE chat_sessions SET runtime_cli = ?, updated_at = ? WHERE id = ? AND ${ownerSql()}`)
-    .run(next, Date.now(), id, ...ownerParams());
+  const db = getDb();
+  // Older imported databases may have the CLI column alone.
+  if (!db.prepare("PRAGMA table_info(chat_sessions)").all().some((column) => (column as { name: string }).name === "agent_framework")) {
+    db.exec("ALTER TABLE chat_sessions ADD COLUMN agent_framework TEXT");
+  }
+  db.prepare(`UPDATE chat_sessions SET runtime_cli = ?, agent_framework = ?, updated_at = ? WHERE id = ? AND ${ownerSql()}`)
+    .run(next, framework === "vela" ? null : framework, Date.now(), id, ...ownerParams());
 }
 
 /**
@@ -697,7 +727,7 @@ export function recordGoalUsage(id: string, goalText: string, inputTokens: numbe
 
 /** 服务与工作区只读归属信息，无需为每次操作解析整段消息。 */
 export function getSessionRecord(id: string): SessionRecord | undefined {
-  const row = getDb()
+  const row = ensureSessionColumns()
     .prepare(`SELECT * FROM chat_sessions WHERE id = ? AND ${ownerSql()}`)
     .get(id, ...ownerParams()) as SessionRow | undefined;
   return row ? toSession(row) : undefined;
@@ -850,6 +880,23 @@ export function appendMessage(sessionId: string, message: ChatMessage): void {
   getDb().prepare("UPDATE chat_sessions SET updated_at = ? WHERE id = ?").run(Date.now(), sessionId);
 }
 
+/** Plan 返回后只校准对应用户消息的 Auto 选择，避免覆盖附件、技能和同轮其他元数据。 */
+export function updateSessionAutoRoute(
+  sessionId: string,
+  messageId: string,
+  route: { framework: string; collaborationEnabled: boolean; [key: string]: unknown },
+): void {
+  if (!isLocalFrameworkId(route.framework) || typeof route.collaborationEnabled !== "boolean") return;
+  const updated = "json_set(meta_json, '$.autoRoute', json(?), '$.framework', ?)";
+  const meta = route.framework === "vela" ? `json_remove(${updated}, '$.framework')` : updated;
+  getDb().prepare(
+    `UPDATE chat_messages SET meta_json = ${meta}
+     WHERE session_id = ? AND id = ? AND role = 'user'
+       AND json_type(CASE WHEN json_valid(meta_json) THEN meta_json END, '$.autoRoute') = 'object'
+       AND EXISTS (SELECT 1 FROM chat_sessions WHERE id = chat_messages.session_id AND ${ownerSql()})`,
+  ).run(JSON.stringify(route), route.framework, sessionId, messageId, ...ownerParams());
+}
+
 /** 编辑插入/重试分叉：删除该时刻起的消息（含边界），保留更早轮次 */
 export function trimMessagesFrom(sessionId: string, fromCreatedAt: number): void {
   const owned = getDb()
@@ -948,6 +995,11 @@ export function rewriteSessionModelHistory(sessionId: string, history: Persisted
 export function clearSessionModelHistory(sessionId: string): void {
   const db = getDb();
   const clearTx = db.transaction(() => {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_framework_state'").get()) {
+      // A remote ticket can still be running after a local transcript edit.
+      db.prepare("DELETE FROM session_framework_state WHERE session_id = ? AND json_extract(scope, '$[0]') <> ?")
+        .run(sessionId, "deepseek-superagent");
+    }
     db.prepare("DELETE FROM session_model_messages WHERE session_id = ?").run(sessionId);
     db.prepare("DELETE FROM session_model_instructions WHERE session_id = ?").run(sessionId);
   });

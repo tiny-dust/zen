@@ -142,6 +142,7 @@ vi.mock("./workspace-db", () => ({
     }
     if (message.role === "assistant" && state.assistantAppendError) throw state.assistantAppendError;
   }),
+  updateSessionAutoRoute: vi.fn(),
   appendSessionModelHistory: vi.fn(),
   createSession: vi.fn(),
   createWorkspace: vi.fn(),
@@ -157,6 +158,7 @@ vi.mock("./workspace-db", () => ({
   setSessionMode: vi.fn(),
 }));
 
+import { beginAgentPreparation } from "./agent-preparation";
 import { cancelAgentPreparation, isAgentPreparing, runAgentRequest } from "./agent-runner";
 import { runMockAgent } from "@vela/agent-core";
 import { codexCacheSessionId, resolveChatGptCredentials } from "./chatgpt-auth";
@@ -166,9 +168,9 @@ import { readMemorySnapshot } from "./memory";
 import { loadTeams } from "./team-store";
 import { inspectModelCapabilities } from "./model-capabilities";
 import { replySuggestions } from "./reply-suggestion";
-import { appendMessage, getWorkspace, recordGoalUsage, setSessionMode } from "./workspace-db";
+import { appendMessage, getWorkspace, recordGoalUsage, setSessionMode, updateSessionAutoRoute } from "./workspace-db";
 
-import type { AgentStreamEvent, ProviderSummary } from "@vela/shared";
+import type { AgentRunRequest, AgentStreamEvent, ProviderSummary } from "@vela/shared";
 
 /** 测试用供应商：一个供应商一个模型，够 resolvePhaseModel 选模 */
 function providerSummary(providerId: string, modelId: string): ProviderSummary {
@@ -187,6 +189,77 @@ function providerSummary(providerId: string, modelId: string): ProviderSummary {
 }
 
 afterEach(() => { state.endValidation.mockReset().mockResolvedValue(undefined); state.completionWait = undefined; state.completionConflicts = []; });
+
+describe("执行框架", () => {
+  const base = { sessionId: "sdk", workspaceId: "common", workspaceRoot: "", userMessage: "检查项目",
+    providerId: "p1", model: "m1", history: [] };
+
+  it.each(["deep-agents", "openai-agents", "deepseek-superagent-local"] as const)("将 %s 交给独立执行器，不使用阶段模型和内置团队", async framework => {
+    state.sessionRecord = { session: { id: "sdk", pairMode: true, actModelProviderId: "p2", actModelId: "m2" }, messages: [], taskLists: [] };
+    const provider = providerSummary("p1", "m1");
+    provider.models[0]!.capabilities = { toolCall: true };
+    vi.mocked(listProviders).mockResolvedValue([provider, providerSummary("p2", "m2")]);
+    const reads = vi.mocked(readMemorySnapshot).mock.calls.length;
+    const events: AgentStreamEvent[] = [];
+    const result = await runAgentRequest({ ...base, framework, collaborationEnabled: true, expertMode: true,
+      taskScope: { tools: ["read"], paths: [] }, background: true }, { sessions: new Map(), send: event => events.push(event) });
+    expect(result.ok, result.error).toBe(true);
+    expect(state.sessionConfigs.at(-1)).toMatchObject({ framework, model: "m1", multiAgent: false,
+      collaborationEnabled: false, expertMode: false, experts: [], teams: [], skills: [], mcpTools: [],
+      modelHistoryStore: { loadFrameworkState: expect.any(Function), saveFrameworkState: expect.any(Function) },
+    });
+    if (framework === "deepseek-superagent-local") {
+      const runId = events[0]?.runId;
+      expect(runId).toBeTruthy();
+      expect(state.sessionConfigs.at(-1)?.frameworkRunId).toBe(runId);
+      expect(appendMessage).toHaveBeenCalledWith(base.sessionId, expect.objectContaining({ id: runId, role: "user" }));
+    }
+    expect(readMemorySnapshot).toHaveBeenCalledTimes(reads);
+  });
+
+  it.each(["deep-agents", "deepseek-superagent-local"] as const)("%s 禁用模型和非法组合不会转交内置模型", async framework => {
+    const provider = providerSummary("p1", "m1");
+    provider.enabled = false;
+    vi.mocked(listProviders).mockResolvedValue([provider]);
+    const count = state.sessionConfigs.length;
+    const options = { sessions: new Map() };
+    const req = { ...base, framework };
+    expect((await runAgentRequest({ ...req, runtimeCli: "codex" }, options)).ok).toBe(false);
+    expect((await runAgentRequest({ ...req, model: "" }, options)).ok).toBe(false);
+    expect((await runAgentRequest({ ...req, taskScope: { tools: ["read"], paths: [] } }, options)).code).toBe("config_changed");
+    expect(state.sessionConfigs).toHaveLength(count);
+  });
+
+  it("本地 Super-agent 不接受附件、元素标注、后台终端或不兼容模型，也不请求远端确认", async () => {
+    const req = { ...base, framework: "deepseek-superagent-local" as const };
+    const options = { sessions: new Map(), confirmRemote: vi.fn() };
+    const count = state.sessionConfigs.length;
+    const provider = providerSummary("p1", "m1");
+    vi.mocked(listProviders).mockResolvedValue([provider]);
+    const attachment = { name: "test.png", path: "test.png" };
+    expect((await runAgentRequest({ ...req, attachments: [attachment] }, options)).error).toMatch(/文本/);
+    expect((await runAgentRequest({ ...req, display: { content: "点击", meta: { elementMarks: [{}] } } }, options)).error).toMatch(/文本/);
+    expect((await runAgentRequest({ ...req, taskScope: { tools: ["shell"], paths: [] } }, options)).error).toMatch(/终端/);
+    expect((await runAgentRequest(req, options)).error).toMatch(/工具调用/);
+    vi.mocked(listProviders).mockResolvedValueOnce([{ ...provider, authMode: "chatgpt-oauth" }]);
+    expect((await runAgentRequest(req, options)).error).toMatch(/ChatGPT/);
+    expect(state.sessionConfigs).toHaveLength(count);
+    expect(options.confirmRemote).not.toHaveBeenCalled();
+  });
+
+  it("拒绝本地运行中切换到远端或 CLI，保留原运行的检查点写入权", async () => {
+    const active = beginAgentPreparation(base.sessionId);
+    active.endPreparation();
+    const sessions = new Map();
+    sessions.set(base.sessionId, { getRunState: () => ({ runActive: true }) });
+    const options = { sessions, confirmRemote: vi.fn() };
+    expect(await runAgentRequest({ ...base, framework: "deepseek-superagent" }, options))
+      .toMatchObject({ ok: false, code: "remote_not_sent" });
+    expect(await runAgentRequest({ ...base, runtimeCli: "codex" }, options)).toMatchObject({ ok: false });
+    expect(active.isActive()).toBe(true);
+    expect(options.confirmRemote).not.toHaveBeenCalled();
+  });
+});
 
 describe("自动回迁终态", () => {
   it("验证保护释放确认前不发布完成", async () => {
@@ -775,6 +848,7 @@ describe("自动两阶段（P/A 双模型）", () => {
 
     expect(result.ok).toBe(true);
     expect(state.ranModels).toEqual(["m-act"]);
+    expect(state.sessionConfigs.at(-1)?.systemPrompt).not.toContain("【Plan → Act 交接】");
     expect(events.some((event) => event.type === "phase_start")).toBe(false);
   });
 
@@ -1138,12 +1212,12 @@ describe("专家团队注入", () => {
 describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
   const SESSION_ID = "pa-boundary";
 
-  function setupPairSession(): void {
+  function setupPairSession(mode: "interactive" | "plan" = "interactive", pairMode = true): void {
     state.sessionRecord = {
       session: {
         id: SESSION_ID,
-        mode: "interactive",
-        pairMode: true,
+        mode,
+        pairMode,
         planModelProviderId: "p-plan",
         planModelId: "m-plan",
       },
@@ -1160,7 +1234,7 @@ describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
     state.doneReason = "stop";
   }
 
-  function runPair(events: AgentStreamEvent[]) {
+  function runPair(events: AgentStreamEvent[], override: Partial<AgentRunRequest> = {}) {
     return runAgentRequest(
       {
         sessionId: SESSION_ID,
@@ -1170,6 +1244,7 @@ describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
         history: [],
         providerId: "p-act",
         model: "m-act",
+        ...override,
       },
       { sessions: new Map(), send: (event) => events.push(event) },
     );
@@ -1177,6 +1252,83 @@ describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
 
   const actPhaseStarts = (events: AgentStreamEvent[]) =>
     events.filter((event) => event.type === "phase_start" && event.phase === "act");
+
+  function setupAuto(text: string) {
+    setupPairSession();
+    const act = providerSummary("p-act", "m-act");
+    act.models[0]!.capabilities = { toolCall: true };
+    vi.mocked(listProviders).mockResolvedValue([providerSummary("p-plan", "m-plan"), act]);
+    state.runBehaviors["m-plan"] = { doneReason: "stop", text };
+    vi.mocked(updateSessionAutoRoute).mockClear();
+    return {
+      planRouting: {},
+      display: { id: "user-1", content: "做个功能", meta: {
+        autoRoute: { framework: "vela", planner: "pending", reason: "default", rules: [] },
+      } },
+    };
+  }
+
+  it.each([
+    ["V", "vela", false], ["T", "vela", true], ["D", "deep-agents", false],
+    ["O", "openai-agents", false], ["S", "deepseek-superagent-local", false],
+  ] as const)("Auto 复用两阶段，无额外模型请求，标记 %s 只控制 Act", async (marker, framework, team) => {
+    const events: AgentStreamEvent[] = [];
+    const request = setupAuto("先读 login.ts 再核对失败路径。\n[[" + marker + "]]");
+    const result = await runPair(events, request);
+    expect(result.ok).toBe(true);
+    expect(state.ranModels).toEqual(["m-plan", "m-act"]);
+    const [plan, act] = state.sessionConfigs;
+    expect(plan?.systemPrompt).toContain("[[T]]");
+    expect(plan?.collaborationEnabled).toBe(false);
+    expect(plan?.teams).toEqual([]);
+    expect(plan?.discussionBridge).toBeUndefined();
+    expect(act?.systemPrompt).not.toContain("[[");
+    expect(act?.systemPrompt).toContain("先读 login.ts 再核对失败路径。");
+    expect(act?.framework ?? "vela").toBe(framework);
+    expect(act?.collaborationEnabled).toBe(team);
+    expect(events.filter(event => event.type === "delta").map(event => event.text).join("")).not.toContain("[[");
+    expect(actPhaseStarts(events)[0]).toMatchObject({ autoRoute: {
+      messageId: "user-1", framework, collaborationEnabled: team, planner: "plan",
+    } });
+    expect(updateSessionAutoRoute).toHaveBeenCalledWith(SESSION_ID, "user-1", expect.objectContaining({
+      planner: "plan", framework, collaborationEnabled: team, modelId: "m-act", planModelId: "m-plan",
+    }));
+  });
+
+  it.each([
+    ["执行计划", {}], ["执行计划\n[[T]]", { team: false }],
+    ["执行计划\n[[S]]", { nativeOnly: true }], ["执行计划\n[[X]]", {}],
+  ] as const)("不符合约束的结果只走本地回退 %s", async (text, planRouting) => {
+    const events: AgentStreamEvent[] = [];
+    const result = await runPair(events, { ...setupAuto(text), planRouting });
+    expect(result.ok).toBe(true);
+    expect(state.ranModels).toEqual(["m-plan", "m-act"]);
+    expect(actPhaseStarts(events)[0]).toMatchObject({ autoRoute: {
+      framework: "vela", planner: "fallback", collaborationEnabled: false,
+    } });
+  });
+
+  it("仅有路由标记时不得启动 Act", async () => {
+    const events: AgentStreamEvent[] = [];
+    const result = await runPair(events, setupAuto("[[T]]"));
+    expect(result).toMatchObject({ ok: false, code: "plan_empty" });
+    expect(state.ranModels).toEqual(["m-plan"]);
+    expect(updateSessionAutoRoute).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("手动计划模式始终只读并等待批准，仅双模型要求交接（pairMode=%s）", async pairMode => {
+    setupPairSession("plan", pairMode);
+    const events: AgentStreamEvent[] = [];
+    expect((await runPair(events)).ok).toBe(true);
+    expect(state.ranModels).toEqual([pairMode ? "m-plan" : "m-act"]);
+    expect(actPhaseStarts(events)).toHaveLength(0);
+    const config = state.sessionConfigs[0]!;
+    expect(config.planReadOnly).toBe(true);
+    const prompt = String(config.systemPrompt);
+    expect(prompt).toContain("等待用户批准");
+    expect(prompt).not.toContain("自动进入执行阶段");
+    expect(prompt.includes("【Plan → Act 交接】")).toBe(pairMode);
+  });
 
   it("P 段没有 done（暂停/等审批）：不进 A，并补终态给 UI", async () => {
     setupPairSession();
@@ -1225,7 +1377,11 @@ describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
 
   it("P 段成功：A 段执行，计划文本在执行段 systemPrompt 里恰好出现一次", async () => {
     setupPairSession();
-    const planText = "1. 阅读登录页\n2. 改造表单校验";
+    const planText = [
+      "1. 在 src/login.ts 的 validateLogin 中先对用户名调用 trim()。",
+      "2. 若结果为空则返回用户名必填错误，不发请求。保留密码中的空格。",
+      "3. 运行 vitest run src/login.test.ts，确认空白用户名和合法登录两组测试通过。",
+    ].join("\n");
     state.runBehaviors["m-plan"] = { doneReason: "stop", text: planText };
     state.runBehaviors["m-act"] = { doneReason: "stop", text: "已按计划改完" };
     const events: AgentStreamEvent[] = [];
@@ -1240,9 +1396,12 @@ describe("P/A 阶段边界（gatePlanPhase 接入编排）", () => {
     const actConfig = state.sessionConfigs.at(-1)!;
     expect(planConfig.model).toBe("m-plan");
     expect(actConfig.model).toBe("m-act");
+    expect(planConfig.systemPrompt).toContain("【Plan → Act 交接】");
+    expect(planConfig.systemPrompt).toContain("轻量模型");
 
     // 计划只注入一次：执行段 systemPrompt 中该正文出现次数必须恰好为 1（不是仅包含）
     const actPrompt = String(actConfig.systemPrompt ?? "");
+    expect(actPrompt).not.toContain("【Plan → Act 交接】");
     expect(actPrompt.split(planText)).toHaveLength(2);
     // 计划段自己不注入计划，避免同一份计划既在输入又在输出里
     expect(String(planConfig.systemPrompt ?? "")).not.toContain(planText);

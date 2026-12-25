@@ -387,6 +387,13 @@ function migrate(conn: Database.Database) {
     if (!sessionCols.some((col) => col.name === "goal_json")) {
       conn.exec(`ALTER TABLE chat_sessions ADD COLUMN goal_json TEXT`);
     }
+    if (!sessionCols.some((col) => col.name === "agent_framework")) {
+      conn.exec("ALTER TABLE chat_sessions ADD COLUMN agent_framework TEXT");
+    }
+    conn.exec(`CREATE TABLE IF NOT EXISTS session_framework_state (
+      session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+      scope TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(session_id, scope)
+    )`);
     // 会话底座：'claude'/'codex' = 外部 CLI；NULL = 走 API 模型（旧会话默认，行为不变）
     if (!sessionCols.some((col) => col.name === "runtime_cli")) {
       conn.exec(`ALTER TABLE chat_sessions ADD COLUMN runtime_cli TEXT`);

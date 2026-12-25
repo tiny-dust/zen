@@ -7,6 +7,7 @@
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { defaultFramework, setDefaultFramework } from "@/stores/framework-default";
 import { useChatStore } from "@/stores/chat";
 import { useModelsStore } from "@/stores/models";
 
@@ -19,6 +20,7 @@ function stubZen() {
     app: { info: vi.fn().mockResolvedValue({}) },
     agent: {
       onEvent: vi.fn(() => () => undefined),
+      superConnection: vi.fn().mockResolvedValue({ available: true }),
       run: agentRun,
       insert: agentInsert,
       steer: agentSteer,
@@ -42,6 +44,8 @@ function stubZen() {
       setWorkspace: vi.fn(),
       setMode: vi.fn(),
       setPhaseModel: vi.fn(),
+      setRuntimeCli: vi.fn(),
+      setModel: vi.fn(),
       setPairMode: vi.fn(),
       autoTitle: vi.fn().mockResolvedValue(""),
     },
@@ -82,6 +86,277 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+describe("Auto 聊天策略", () => {
+  beforeEach(() => {
+    useModelsStore().providers = ["p1", "p2"].map(id => ({
+      id, name: id, protocol: "openai-chat", baseUrl: "", enabled: true,
+      hasApiKey: true, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+      models: [
+        { id: "m1", name: "Pro", enabled: true, capabilities: { toolCall: true, reasoning: true } },
+        { id: "flash", name: "Flash", enabled: true, capabilities: { toolCall: true } },
+        { id: "image", name: "Image", enabled: id === "p2", capabilities: { toolCall: true, vision: true } },
+      ],
+    }));
+    agentRun.mockResolvedValue({ ok: true });
+  });
+  const finish = (chat: ReturnType<typeof useChatStore>) =>
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
+
+  it("逐轮选模型与团队，预览匹配发送，手动团队和会话模型不变", async () => {
+    const chat = useChatStore();
+    chat.setExpertMode(true);
+    chat.setCollaborationEnabled(true);
+    useModelsStore().setAutoRoute(true);
+    await chat.setSessionFramework("auto");
+    chat.input = "你好";
+    const preview = chat.autoPreview;
+    expect(preview).toMatchObject({ framework: "vela", modelId: "flash", collaborationEnabled: false });
+    await chat.send();
+    const first = agentRun.mock.calls[0]![0];
+    expect(first).toMatchObject({ providerId: "p1", model: "flash", collaborationEnabled: false, expertMode: false });
+    expect(first.framework).toBeUndefined();
+    expect(first.display.meta.autoRoute).toEqual(preview);
+    expect(chat.messages[0]?.meta?.autoRoute).toEqual(preview);
+    expect(chat.effectiveSelection.modelId).toBe("m1");
+    expect(useModelsStore().lastRouting).toBeNull();
+    finish(chat);
+    chat.input = "并行实现前后端";
+    await chat.send();
+    expect(agentRun.mock.calls[1]![0]).toMatchObject({ model: "m1", collaborationEnabled: true, expertMode: false });
+    expect(chat.collaborationEnabled).toBe(true);
+    finish(chat);
+    chat.input = "继续，不要启用团队";
+    await chat.send();
+    expect(agentRun.mock.calls[2]![0].collaborationEnabled).toBe(false);
+    await chat.setSessionFramework("vela");
+    expect(chat.autoAgent).toBe(false);
+    expect(chat.collaborationEnabled).toBe(true);
+    expect(chat.expertMode).toBe(true);
+    expect(chat.activeModelSelection.modelId).toBe("m1");
+    expect(window.vela!.agent.superConnection).not.toHaveBeenCalled();
+  });
+
+  it("仅允许本机工单，续跑保留同一模型与框架，切换 CLI 退出 Auto", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("auto");
+    chat.input = "处理工单 #128";
+    await chat.send();
+    finish(chat);
+    await chat.send("继续");
+    for (const [request] of agentRun.mock.calls) {
+      expect(request).toMatchObject({
+        framework: "deepseek-superagent-local", providerId: "p1", model: "m1", history: [], collaborationEnabled: false,
+      });
+    }
+    expect(agentRun.mock.calls[1]![0].display.meta.autoRoute.reason).toBe("continue");
+    expect(window.vela!.agent.superConnection).not.toHaveBeenCalled();
+    await chat.setSessionRuntimeCli("codex");
+    expect(chat.autoAgent).toBe(false);
+  });
+
+  it("当前供应商无视觉模型时保留草稿、图片和历史，不跨供应商；启用后走原生", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("auto");
+    const original = { id: "old", role: "user" as const, content: "原始内容", createdAt: 1 };
+    chat.messages = [original];
+    chat.startEditFrom(original);
+    chat.input = "调研图中内容";
+    chat.attachments = [{ id: "a", name: "test.png", isImage: true, path: "test.png", size: 5 }];
+    await chat.send();
+    expect(agentRun).not.toHaveBeenCalled();
+    expect(chat.lastError).toContain("视觉");
+    expect(chat.input).toBe("调研图中内容");
+    expect(chat.attachments).toHaveLength(1);
+    expect(window.vela!.session.trimMessages).not.toHaveBeenCalled();
+    useModelsStore().providers[0]!.models[2]!.enabled = true;
+    await chat.send();
+    expect(agentRun.mock.calls[0]![0]).toMatchObject({ providerId: "p1", model: "image" });
+    expect(agentRun.mock.calls[0]![0].framework).toBeUndefined();
+  });
+
+  it("排队记住 Auto 和原供应商，切换远端后不会立即插入或使用远端", async () => {
+    const chat = useChatStore();
+    chat.input = "第一条";
+    await chat.send();
+    await chat.setSessionFramework("auto");
+    chat.input = "调研主流框架";
+    await chat.send();
+    const id = chat.queuedMessages[0]!.id;
+    await chat.insertQueued(id);
+    expect(agentInsert).not.toHaveBeenCalled();
+    await chat.setSessionFramework("deepseek-superagent");
+    await chat.setSessionModel("p2", "flash");
+    finish(chat);
+    await chat.insertQueued(id);
+    expect(agentRun.mock.calls[1]![0]).toMatchObject({
+      framework: "deep-agents", providerId: "p1", model: "m1", collaborationEnabled: false,
+    });
+    expect(chat.framework).toBe("deepseek-superagent");
+    expect(chat.queuedMessages).toHaveLength(0);
+  });
+
+  it("两阶段 Auto 先走内置 Plan，实际执行结果回写消息，继续时复用而不重复决策", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("auto");
+    await chat.setPhaseModel("plan", "p1", "m1");
+    await chat.setPhaseModel("act", "p1", "flash");
+    chat.input = "帮我完成这个任务";
+    await chat.send();
+    const first = agentRun.mock.calls[0]![0];
+    expect(first.framework).toBeUndefined();
+    expect(first.planRouting).toMatchObject({ nativeOnly: false });
+    expect(first.display.meta.autoRoute.planner).toBe("pending");
+    expect(chat.allowInsert).toBe(false);
+    chat.handleStreamEvent({ type: "phase_start", sessionId: chat.sessionId, phase: "act",
+      autoRoute: { messageId: first.display.id, framework: "deepseek-superagent-local",
+        collaborationEnabled: false, planner: "plan" } });
+    expect(chat.messages[0]?.meta).toMatchObject({
+      framework: "deepseek-superagent-local",
+      autoRoute: { planner: "plan", framework: "deepseek-superagent-local", modelId: "flash" },
+    });
+    expect(chat.allowInsert).toBe(false);
+    finish(chat);
+    chat.input = "继续";
+    await chat.send();
+    const next = agentRun.mock.calls[1]![0];
+    expect(next).toMatchObject({ framework: "deepseek-superagent-local", model: "flash", autoPlan: false });
+    expect(next.planRouting).toBeUndefined();
+    expect(next.history).toEqual([]);
+  });
+
+  it("用户明确关闭团队时约束 Plan，不能按本地关键词误开启", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("auto");
+    await chat.setPhaseModel("plan", "p1", "m1");
+    await chat.setPhaseModel("act", "p1", "flash");
+    chat.input = "不要开启团队，调研三个方案";
+    await chat.send();
+    const request = agentRun.mock.calls[0]![0];
+    expect(request.planRouting.team).toBe(false);
+    expect(request.framework).toBeUndefined();
+    chat.handleStreamEvent({ type: "phase_start", sessionId: chat.sessionId, phase: "act",
+      autoRoute: { messageId: request.display.id, framework: "vela", collaborationEnabled: false, planner: "plan" } });
+    expect(chat.allowInsert).toBe(true);
+    expect(chat.messages[0]?.meta?.autoRoute).toMatchObject({ framework: "vela", collaborationEnabled: false, planner: "plan" });
+  });
+
+  it("保留 Plan/Act 编排，批准时切到 Act，批准前不切框架", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("auto");
+    await chat.setPhaseModel("plan", "p1", "m1");
+    await chat.setPhaseModel("act", "p1", "flash");
+    chat.input = "调研几个框架";
+    expect(chat.autoPreview).toMatchObject({ planner: "pending", modelId: "flash", planModelId: "m1" });
+    await chat.setSessionMode("plan");
+    await chat.send();
+    expect(agentRun.mock.calls[0]![0].model).toBe("m1");
+    finish(chat);
+    await chat.approvePlan();
+    expect(agentRun.mock.calls[1]![0]).toMatchObject({ model: "flash", approvePlan: true });
+    for (const [request] of agentRun.mock.calls) {
+      expect(request.fixedModel).toBeUndefined();
+      expect(request.framework).toBeUndefined();
+    }
+  });
+
+  it("新会话可默认 Auto，旧会话按各自偏好恢复，定时任务仍保留具体框架", async () => {
+    const chat = useChatStore();
+    setDefaultFramework("common", "auto");
+    expect(defaultFramework("common")).toBe("vela");
+    await chat.newTask("common");
+    expect(chat.autoAgent).toBe(true);
+    const session = { id: chat.sessionId, title: "T", workspaceId: "common", draft: "",
+      pinned: false, archived: false, createdAt: 1, updatedAt: 1 };
+    setDefaultFramework("common", "vela");
+    await chat.newTask("common");
+    expect(chat.autoAgent).toBe(false);
+    vi.mocked(window.vela!.session.open).mockResolvedValue({ session, messages: [] });
+    await chat.loadSession(session);
+    expect(chat.autoAgent).toBe(true);
+    expect(window.vela!.session.setRuntimeCli).not.toHaveBeenCalled();
+  });
+});
+
+describe("框架分派与上下文", () => {
+  it.each([
+    ["deep-agents", "openai-agents"],
+    ["deepseek-superagent-local", "deepseek-superagent"],
+  ] as const)("%s 排队前冻结框架和模型，切换到 %s 后不能插入或串入历史", async (framework, next) => {
+    const chat = useChatStore();
+    const models = useModelsStore();
+    models.providers = [{
+      id: "p1", name: "test", protocol: "openai-chat", baseUrl: "", enabled: true,
+      hasApiKey: true, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+      models: ["m1", "m2"].map(id => ({ id, name: id, enabled: true, capabilities: { toolCall: true } })),
+    }];
+    agentRun.mockResolvedValue({ ok: true });
+    chat.input = "原生内容";
+    await chat.send();
+    await chat.setSessionFramework(framework);
+    expect(window.vela!.session.setRuntimeCli).toHaveBeenCalledWith(chat.sessionId, null, framework);
+    chat.input = "隔离执行";
+    await chat.send();
+    const id = chat.queuedMessages[0]!.id;
+    await chat.insertQueued(id);
+    expect(agentInsert).not.toHaveBeenCalled();
+    await chat.setSessionFramework(next);
+    await chat.setSessionModel("p1", "m2");
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "cancelled" });
+    await chat.insertQueued(id);
+    expect(agentRun.mock.calls.at(-1)?.[0]).toMatchObject({
+      framework, model: "m1", providerId: "p1", history: [], collaborationEnabled: false,
+    });
+    expect(window.vela!.agent.superConnection).not.toHaveBeenCalled();
+    expect(chat.allowInsert).toBe(false);
+    expect(chat.framework).toBe(next);
+    chat.handleStreamEvent({ type: "delta", sessionId: chat.sessionId, text: "独立的结果" });
+    chat.handleStreamEvent({ type: "done", sessionId: chat.sessionId, reason: "stop" });
+    await chat.setSessionFramework("vela");
+    chat.input = "继续";
+    await chat.send();
+    const history = JSON.stringify(agentRun.mock.calls.at(-1)?.[0].history);
+    expect(history).toContain("原生内容");
+    expect(history).not.toContain("隔离执行");
+    expect(history).not.toContain("独立的结果");
+  });
+
+  it.each(["openai-agents", "deepseek-superagent-local"] as const)("%s 缺少兼容模型不吞草稿也不自动切换", async (framework) => {
+    const chat = useChatStore();
+    await chat.setSessionFramework(framework);
+    chat.input = "等我选好模型";
+    await chat.send();
+    expect(chat.input).toBe("等我选好模型");
+    expect(chat.framework).toBe(framework);
+    expect(chat.lastError).toContain("工具调用");
+    expect(agentRun).not.toHaveBeenCalled();
+  });
+
+  it("本地 Super-agent 只接受纯文本，阻止发送时保留附件和原稿", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("deepseek-superagent-local");
+    chat.input = "处理这个文件";
+    chat.attachments = [{ id: "a", path: "a", name: "a", size: 2, isImage: false }];
+    await chat.send();
+    expect(chat.input).toBe("处理这个文件");
+    expect(chat.attachments).toHaveLength(1);
+    expect(chat.lastError).toContain("纯文本");
+    expect(agentRun).not.toHaveBeenCalled();
+    expect(window.vela!.agent.superConnection).not.toHaveBeenCalled();
+  });
+
+  it("远端拒绝时恢复原稿，移除未发送气泡，不触发本地标题生成", async () => {
+    const chat = useChatStore();
+    await chat.setSessionFramework("deepseek-superagent");
+    agentRun.mockResolvedValueOnce({ ok: false, code: "remote_not_sent", error: "未发送" });
+    chat.input = "请检查工单";
+    await chat.send();
+    expect(agentRun.mock.calls[0]![0]).toMatchObject({ framework: "deepseek-superagent", history: [], model: undefined });
+    expect(chat.messages).toHaveLength(0);
+    expect(chat.input).toBe("请检查工单");
+    expect(window.vela!.session.rename).not.toHaveBeenCalled();
+  });
 });
 
 describe("新会话 P/A 默认", () => {

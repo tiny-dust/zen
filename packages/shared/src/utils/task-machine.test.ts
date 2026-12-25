@@ -78,6 +78,24 @@ function approvedTask(overrides: Partial<Task> = {}): Task {
 }
 
 describe("task-machine 触发与排队", () => {
+  it.each(["deep-agents", "openai-agents", "deepseek-superagent-local"] as const)("中断或失败后的 %s 写入不重放，规划段仍可重试", (framework) => {
+    const selection = { framework, providerId: "p", model: "m" };
+    const { task, attempt } = runningTask({
+      executor: { kind: "agent", tools: ["file_write"], ...selection },
+      trigger: { kind: "event", source: "app.run.finished" },
+      grant: { level: 2, paths: [], grantedAt: 0 },
+    });
+    const running = { ...attempt, sessionId: "worker", selection };
+    const failure = { type: "failed" as const, at: AT, gen: 1, error: { code: "network", message: "断网" } };
+    for (const event of [failure, { type: "restarted" as const, at: AT }]) {
+      const result = transition(task, running, event);
+      expect(result.task.status).toBe("failed");
+      expect(result.task.lastError?.code).toBe("write_unconfirmed");
+      expect(result.effects.some((effect) => effect.kind === "enqueue")).toBe(false);
+      expect(transition(task, { ...running, cause: "plan" }, event).task.status).toBe("queued");
+    }
+  });
+
   it("手动触发从 idle 进入 queued 并请求入队，输入不被修改", () => {
     const task = makeTask();
     const result = transition(task, null, { type: "trigger", at: AT, cause: "manual" });

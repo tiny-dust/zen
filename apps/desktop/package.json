@@ -19,6 +19,10 @@
     ],
     "extraResources": [
       {
+        "from": "../../packages/agent-core/src/super-agent/upstream/LICENSE",
+        "to": "licenses/dsh-superagent-prototype.txt"
+      },
+      {
         "from": "src/cli/vela-cli.mjs",
         "to": "cli/vela-cli.mjs"
       },

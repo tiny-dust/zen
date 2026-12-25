@@ -1,9 +1,12 @@
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   db: null as Database.Database | null,
-  sessions: [] as Array<{ id: string; workspaceId: string | null }>,
+  sessions: [] as Array<{ id: string; workspaceId: string | null; source?: string }>,
   messages: new Map<string, Array<{ role: string; content: string }>>(),
   runs: [] as Array<{ request: Record<string, unknown>; options: unknown }>,
   renamed: [] as Array<{ id: string; title: string }>,
@@ -17,6 +20,9 @@ const state = vi.hoisted(() => ({
   modes: [] as Array<{ id: string; mode: string }>,
   /** 非空时规划段回一段正文（模拟模型产出计划） */
   planText: "" as string,
+  worktreeRoot: "",
+  usage: true,
+  done: "" as "" | "cancelled" | "error" | "stop",
 }));
 
 vi.mock("electron", () => ({
@@ -35,11 +41,12 @@ vi.mock("../agent-runner", () => ({
   runAgentRequest: async (request: Record<string, unknown>, options: unknown) => {
     state.runs.push({ request, options });
     // 后台 run 的用量事件：执行记录要能累计进去
-    (options as { send?: (event: unknown) => void }).send?.({
+    if (state.usage) (options as { send?: (event: unknown) => void }).send?.({
       type: "usage",
       sessionId: request.sessionId,
       inputTokens: 3,
       outputTokens: 4,
+      cachedInputTokens: 2,
     });
     if (state.planText) {
       (options as { send?: (event: unknown) => void }).send?.({
@@ -48,12 +55,15 @@ vi.mock("../agent-runner", () => ({
         text: state.planText,
       });
     }
+    if (state.done) (options as { send?: (event: unknown) => void }).send?.({
+      type: "done", sessionId: request.sessionId, reason: state.done,
+    });
     return { ok: true };
   },
 }));
 vi.mock("../workspace-db", () => ({
-  createSession: () => {
-    const session = { id: `session-${state.sessions.length + 1}`, workspaceId: null };
+  createSession: (_workspace: string, _id?: string, source?: string) => {
+    const session = { id: `session-${state.sessions.length + 1}`, workspaceId: null, source };
     state.sessions.push(session);
     state.messages.set(session.id, [{ role: "assistant", content: "干完了" }]);
     return session;
@@ -68,6 +78,8 @@ vi.mock("../workspace-db", () => ({
   renameSession: (id: string, title: string) => {
     state.renamed.push({ id, title });
   },
+  setSessionRuntimeCli: vi.fn(),
+  setSessionModel: vi.fn(),
   setSessionMode: (id: string, mode: string) => {
     state.modes.push({ id, mode });
   },
@@ -78,13 +90,14 @@ vi.mock("../session-worktree", () => ({
     if (state.failWorktree) {
       throw new Error("不是 Git 仓库");
     }
-    return { sessionId, path: `/tmp/worktree/${sessionId}` };
+    return { sessionId, path: state.worktreeRoot || `/tmp/worktree/${sessionId}` };
   },
 }));
 
 import {
   acceptTask,
   approveTaskPlan,
+  cancelTask,
   createTask,
   decideTask,
   getTaskDetail,
@@ -95,6 +108,7 @@ import {
   runTaskNow,
   shutdownTasks,
   startTasksService,
+  updateTask,
   validateTaskInput,
 } from "./service";
 
@@ -121,6 +135,7 @@ function input(overrides: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 beforeEach(() => {
+  sessions.clear();
   state.db = new Database(":memory:");
   state.sessions.length = 0;
   state.messages.clear();
@@ -132,6 +147,9 @@ beforeEach(() => {
   state.failWorktree = false;
   state.modes.length = 0;
   state.planText = "";
+  state.worktreeRoot = "";
+  state.usage = true;
+  state.done = "";
   startTasksService(() => undefined, sessions);
 });
 
@@ -142,6 +160,23 @@ afterEach(() => {
 });
 
 describe("tasks service 入参校验", () => {
+  it.each([
+    { framework: "deepseek-superagent" },
+    { framework: "not-installed" },
+    { framework: null },
+    { runtimeCli: "codex" },
+    { framework: "openai-agents", model: "m" },
+    { framework: "deep-agents", providerId: "p" },
+    { framework: "deep-agents", providerId: "p", model: "m", tools: ["shell"] },
+    { framework: "deepseek-superagent-local", providerId: "p", model: "m", tools: ["shell"] },
+    { framework: "deepseek-superagent-local", model: "m" },
+    { model: " " },
+  ])("拒绝不能在后台安全启动的执行配置 %j", (overrides) => {
+    const executor = { kind: "agent", tools: ["read"], ...overrides };
+    expect(createTask(input({ executor, grant: { paths: [], level: 3 } }))).toHaveProperty("error");
+    expect(listTasks().tasks).toHaveLength(0);
+  });
+
   it("授权等级必须与能力自洽", () => {
     expect(
       validateTaskInput(
@@ -177,10 +212,87 @@ describe("tasks service 入参校验", () => {
     expect(validateTaskInput(input({ budget: { maxRetries: 99 } }))).toEqual({
       error: "invalid task budget",
     });
+    expect(validateTaskInput(input({ budget: { maxRetries: 1, maxTokens: 10 } }))).toHaveProperty("error");
   });
 });
 
 describe("tasks service 执行", () => {
+  it.each(["vela", "openai-agents", "deep-agents", "deepseek-superagent-local"])("冻结 %s 模型并将授权映射到项目工作树", async (framework) => {
+    const selection = { framework, providerId: "p", model: "selected" };
+    const executor = { kind: "agent", tools: ["read"], ...selection };
+    state.workspacePath = cwd;
+    state.worktreeRoot = realpathSync(join(cwd, "src"));
+    const { id } = createTask(input({ executor, grant: { paths: [cwd], level: 1 } })) as { id: string };
+    runTaskNow(id);
+    expect(updateTask({ id, executor: { ...executor, model: "new" } })).toHaveProperty("error");
+    await flush();
+    expect(state.runs[0]!.request).toMatchObject({
+      ...selection, taskScope: { tools: ["read"], paths: [state.worktreeRoot] },
+      autoPlan: false, background: true,
+    });
+    expect(state.runs[0]!.request.userMessage).toContain(state.worktreeRoot);
+    const attempt = getTaskDetail(id)!.attempts[0]!;
+    expect(attempt.selection).toEqual(selection);
+    expect(attempt.usage).toEqual({ inputTokens: 3, outputTokens: 4, cachedInputTokens: 2, reported: true });
+    updateTask({ id, executor: { ...executor, model: "new" } });
+    expect(getTaskDetail(id)!.attempts[0]!.selection).toEqual(selection);
+    expect(getTaskDetail(id)!.task.anchorSessionId).toBeUndefined();
+  });
+
+  it("旧内置任务保留默认路径，未上报用量不伪装为计量值", async () => {
+    state.usage = false;
+    const { id } = createTask(input()) as { id: string };
+    runTaskNow(id);
+    await flush();
+    expect(state.runs[0]!.request).toMatchObject({ framework: "vela", taskScope: { tools: ["read"], paths: [] } });
+    expect(getTaskDetail(id)!.attempts[0]!.usage.reported).toBe(false);
+  });
+
+  it("旧记录中的未知框架不得落回默认引擎，也不进入无意义重试", async () => {
+    const { id } = createTask(input()) as { id: string };
+    state.db!.prepare("UPDATE tasks SET executor_json = ? WHERE id = ?")
+      .run(JSON.stringify({ kind: "agent", tools: ["read"], framework: "remote" }), id);
+    runTaskNow(id);
+    await flush();
+    expect(state.runs).toHaveLength(0);
+    expect(getTaskDetail(id)!.task).toMatchObject({ status: "failed", lastError: { code: "config_changed" } });
+  });
+
+  it("取消工作树创建中的任务后不再发起运行", async () => {
+    state.workspacePath = cwd;
+    const { id } = createTask(input()) as { id: string };
+    runTaskNow(id);
+    cancelTask(id);
+    await flush();
+    expect(state.runs).toHaveLength(0);
+    expect(getTaskDetail(id)!.task.status).toBe("cancelled");
+  });
+
+  it("等待会话终态时保留已计用量，撤销权限会终止执行，迟到结果不起作用", async () => {
+    const cancel = vi.fn(async () => undefined);
+    sessions.set("session-1", { getRunState: () => ({ runActive: true }), cancel } as unknown as AgentSession);
+    const { id } = createTask(input()) as { id: string };
+    runTaskNow(id);
+    await flush();
+    expect(getTaskDetail(id)!.task.status).toBe("running");
+    const revokedAt = Date.now();
+    updateTask({ id, grant: { level: 3, paths: [join(cwd, "no-longer-present")], revokedAt } });
+    await flush();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(getTaskDetail(id)!.task.grant).toMatchObject({ level: 1, paths: [], revokedAt });
+    expect(getTaskDetail(id)!.attempts[0]).toMatchObject({
+      status: "cancelled", usage: { reported: true, cachedInputTokens: 2 },
+    });
+  });
+
+  it("done(error) 不能被外层 ok 当成成功交付", async () => {
+    state.done = "error";
+    const { id } = createTask(input({ budget: { maxRetries: 0 } })) as { id: string };
+    runTaskNow(id);
+    await flush();
+    expect(getTaskDetail(id)!.task.status).toBe("failed");
+  });
+
   it("agent 任务：建专属会话、改名、提示词带完成标准/目录/能力约束，结果落摘要", async () => {
     const created = createTask(
       input({
@@ -202,10 +314,11 @@ describe("tasks service 执行", () => {
     const message = state.runs[0]!.request.userMessage as string;
     expect(message).toContain("检查一下仓库");
     expect(message).toContain("完成标准：构建通过");
-    expect(message).toContain(`可读写目录：${cwd}`);
+    expect(message).toContain(`已授权目录：${realpathSync(cwd)}`);
     expect(message).toContain("不要执行 shell 命令");
     expect(message).toContain("不要写文件");
     expect(state.renamed[0]!.title).toBe("任务 · 看门");
+    expect(state.sessions[0]!.source).toBe("automation");
 
     const detail = getTaskDetail(id)!;
     expect(detail.task.status).toBe("done");
@@ -340,6 +453,27 @@ describe("tasks service 计划与重做命令", () => {
 });
 
 describe("tasks service 先规划、批准后执行", () => {
+  it.each([{ framework: "deep-agents" }, { framework: "deepseek-superagent-local" }, { providerId: "another" }])("切换框架或供应商后必须重新批准 %j", async (change) => {
+    state.planText = "计划";
+    const executor = { kind: "agent", tools: ["read", "file_write"], framework: "openai-agents", providerId: "p", model: "m" };
+    const { id } = createTask(input({ executor, grant: { level: 2, paths: [cwd] } })) as { id: string };
+    runTaskNow(id);
+    await flush();
+    const original = getTaskDetail(id)!.task;
+    expect(state.runs[0]!.request).toMatchObject({ taskScope: { tools: ["read"] } });
+    updateTask({ id, executor: { ...executor, ...change } });
+    expect(approveTaskPlan(id, original.plan!.attemptId)).toEqual({ error: "stale" });
+    expect(runTaskNow(id)).toEqual({ ok: true });
+    await flush();
+    const next = getTaskDetail(id)!.task;
+    expect(next.anchorSessionId).not.toEqual(original.anchorSessionId);
+    expect(next.status).toBe("waiting_user");
+    approveTaskPlan(id, next.plan!.attemptId);
+    await flush();
+    expect(state.runs[2]!.request).toMatchObject({ ...change, taskScope: { tools: ["read", "file_write"] } });
+    expect(getTaskDetail(id)!.task.status).toBe("done");
+  });
+
   const writeInput = () =>
     input({
       executor: { kind: "agent", tools: ["read", "file_write"], model: null },

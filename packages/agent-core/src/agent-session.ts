@@ -14,6 +14,7 @@ import type {
   ToolApprovalDecision,
   ToolCallState,
 } from "@vela/shared";
+import { isLocalAgentFramework } from "@vela/shared";
 import { readWorkspaceFile } from "@vela/tools-fs";
 import { explicitSkillNames } from "@vela/skills";
 import {
@@ -51,6 +52,7 @@ import type { AgentCancelResult } from "./multi-agent";
 import { MultiAgentOrchestrator, ResourceLock } from "./multi-agent";
 import { SubAgentTranscript } from "./sub-agent-transcript";
 import { ModelIdleError, ModelWait } from "./model-wait";
+import type { FrameworkTurn } from "./framework-run";
 
 /** 附件图片（data-url），支持视觉的模型按原生多模态 part 随用户消息发出 */
 export interface AgentImageAttachment {
@@ -286,7 +288,10 @@ export class AgentSession {
   /** Rebuilt only when permission settings change, keeping ordinary step prefixes stable. */
   private baseInstructions: string | undefined;
   private readonly permissionListeners = new Set<() => void>();
-  private readonly agent: ToolLoopAgent;
+  private readonly agent?: ToolLoopAgent;
+  private readonly frameworkTools?: ToolSet;
+  private frameworkTurn?: FrameworkTurn;
+  private resolveFrameworkApproval?: (decision: ToolApprovalDecision) => void;
   private messages: ModelMessage[] = [];
   private readonly requestedSkills = new Set<string>();
   /**
@@ -364,6 +369,15 @@ export class AgentSession {
     // 上游直接 400「...enabled is not supported for this model」。这类模型统一改走
     // Anthropic 原生 /v1/messages（tars 等网关双端点并存，同一 API Key 可用）。
     // 归一化在构造器落定：子会话（...this.config）与 providerOptions 都基于改写后的协议。
+    if (config.framework && config.framework !== "vela") {
+      if (!isLocalAgentFramework(config.framework)) {
+        throw new Error("不支持的运行框架");
+      }
+      if (config.chatgptPlan) throw new Error("该框架需要 API 供应商，无法使用 ChatGPT 登录凭证");
+      if (config.taskScope?.tools.includes("shell")) throw new Error("当前框架无法将 shell 限制到任务授权目录");
+      // SDKs have their own orchestration and must not spawn a nested Vela team.
+      config = { ...config, multiAgent: false, collaborationEnabled: false, expertMode: false };
+    }
     this.config =
       config.protocol === "openai-chat" && supportsAdaptiveThinking(config.model)
         ? { ...config, protocol: "anthropic-messages" }
@@ -460,6 +474,19 @@ export class AgentSession {
 
     const multiAgentTools = this.orchestrator?.buildTools();
     // 模型与推理参数都基于归一化后的协议（openai-chat → anthropic-messages 改写在此生效）
+    const tools = Object.fromEntries(Object.entries(buildToolSet(config.workspaceRoot, emit, config.sessionId, config, hooks, {
+      resourceLock: this.resourceLock,
+      explicitSkillNames: this.requestedSkills,
+      ownerLabel: config.ownerLabel ?? config.sessionId,
+      multiAgentTools,
+      onDiscussionState: (state, questions) => this.orchestrator?.setDiscussionState(state, questions),
+      onDiscussionAnswer: (question, fallback) => this.orchestrator?.answerDiscussionQuestion(question, fallback)
+        ?? { matched: true, pending: [] },
+    })).filter(([name]) => !config.planReadOnly || PLAN_READ_TOOLS.has(name)));
+    if (config.framework && config.framework !== "vela") {
+      this.frameworkTools = tools;
+      return;
+    }
     const model = createLanguageModel(sessionConfig);
     // 推理参数一处计算：主请求与 repairToolCall 的模型重写请求共用同一档位，
     // 避免 GPT-6 等推理模型的重写请求因缺档位而按默认档慢速空转
@@ -479,18 +506,7 @@ export class AgentSession {
         : buildToolCallRepair(model, providerOptions, (usage) =>
             emit({ type: "usage", sessionId: config.sessionId, source: "repair", ...usage }),
           ),
-      tools: withToolCacheBreakpoint(
-        Object.fromEntries(Object.entries(buildToolSet(config.workspaceRoot, emit, config.sessionId, config, hooks, {
-          resourceLock: this.resourceLock,
-          explicitSkillNames: this.requestedSkills,
-          ownerLabel: config.ownerLabel ?? config.sessionId,
-          multiAgentTools,
-          onDiscussionState: (state, questions) => this.orchestrator?.setDiscussionState(state, questions),
-          onDiscussionAnswer: (question, fallback) => this.orchestrator?.answerDiscussionQuestion(question, fallback)
-            ?? { matched: true, pending: [] },
-        })).filter(([name]) => !config.planReadOnly || PLAN_READ_TOOLS.has(name))),
-        sessionConfig.protocol === "anthropic-messages",
-      ),
+      tools: withToolCacheBreakpoint(tools, sessionConfig.protocol === "anthropic-messages"),
       instructions: this.baseInstructions,
       // 每流一步：工具循环由 runStep 的外循环（continueLoop）逐步驱动，
       // 步间边界（真实 usage 可见、消息基线可改写）归 agent-session 掌控——
@@ -540,60 +556,63 @@ export class AgentSession {
           messages: this.withCacheBreakpoints(options.messages),
         };
       },
-      toolApproval: async ({ toolCall }) => {
-        const toolName = toolCall.toolName ?? "";
-        // Plan 的硬限制先于 full 权限、记忆审批和自动审批闸；未知/MCP 工具默认拒绝。
-        if (config.planReadOnly && !PLAN_READ_TOOLS.has(toolName)) {
-          return { type: "denied" as const, reason: "计划模式仅允许只读探查；请先批准执行" };
-        }
-        const args = approvalInput(toolName, toolCall.input);
-        const command =
-          typeof args === "object" && args !== null && "command" in args
-            ? String((args as { command: unknown }).command)
-            : undefined;
-        const path =
-          typeof args === "object" && args !== null && "path" in args && typeof args.path === "string"
-            ? args.path
-            : undefined;
-        const verdict = evaluateApproval(toolName, this.permissionMode, {
-          remembered: this.rememberedTools.has(toolName),
-          command,
-          workspaceRoot: config.workspaceRoot,
-          path,
-        });
-        if (verdict === "allow") {
-          return undefined;
-        }
-        if (this.permissionMode === "smart" && requiresManualFileWriteApproval(toolName, config.workspaceRoot, path)) {
-          return "user-approval";
-        }
-        // 自动审批闸（命令前缀规则 / 助手模型核准）：放行则本步直接执行，
-        // 不产生 approval_request（UI 审批卡不出现）；异常/未放行回落人工
-        const approvalGate = sessionConfig.approvalGate;
-        if (approvalGate) {
-          try {
-            const gate = await this.waitForApprovalGate(() => approvalGate({ toolName, command, input: args }));
-            if (gate?.approved) {
-              const toolCallId = (toolCall as { toolCallId?: string }).toolCallId ?? "";
-              if (gate.note) {
-                // 标注（「已由助手模型核准：…」等）挂在工具调用的进行中状态上，
-                // 与落库共用 applyStreamToMessage 的 tool_progress 分支
-                emit({
-                  type: "tool_progress",
-                  sessionId: config.sessionId,
-                  event: { toolCallId, toolName, message: gate.note },
-                });
-              }
-              return { type: "approved" as const, ...(gate.note ? { reason: gate.note } : {}) };
-            }
-          } catch {
-            // 闸内异常（模型调用失败/超时等）回落人工审批
-          }
-        }
-        // Settings can change while an asynchronous review is in flight.
-        return this.permissionMode === "full" ? undefined : "user-approval";
-      },
+      toolApproval: ({ toolCall }) => this.reviewTool(toolCall),
     });
+  }
+
+  private async reviewTool(toolCall: { toolName: string; toolCallId?: string; input: unknown }) {
+    const config = this.config;
+    const toolName = toolCall.toolName ?? "";
+    // Plan 的硬限制先于 full 权限、记忆审批和自动审批闸；未知/MCP 工具默认拒绝。
+    if (config.planReadOnly && !PLAN_READ_TOOLS.has(toolName)) {
+      return { type: "denied" as const, reason: "计划模式仅允许只读探查；请先批准执行" };
+    }
+    const args = approvalInput(toolName, toolCall.input);
+    const command =
+      typeof args === "object" && args !== null && "command" in args
+        ? String((args as { command: unknown }).command)
+        : undefined;
+    const path =
+      typeof args === "object" && args !== null && "path" in args && typeof args.path === "string"
+        ? args.path
+        : undefined;
+    const verdict = evaluateApproval(toolName, this.permissionMode, {
+      remembered: this.rememberedTools.has(toolName),
+      command,
+      workspaceRoot: config.workspaceRoot,
+      path,
+    });
+    if (verdict === "allow") {
+      return undefined;
+    }
+    if (this.permissionMode === "smart" && requiresManualFileWriteApproval(toolName, config.workspaceRoot, path)) {
+      return "user-approval" as const;
+    }
+    // 自动审批闸（命令前缀规则 / 助手模型核准）：放行则本步直接执行，
+    // 不产生 approval_request（UI 审批卡不出现）；异常/未放行回落人工
+    const approvalGate = config.approvalGate;
+    if (approvalGate) {
+      try {
+        const gate = await this.waitForApprovalGate(() => approvalGate({ toolName, command, input: args }));
+        if (gate?.approved) {
+          const toolCallId = (toolCall as { toolCallId?: string }).toolCallId ?? "";
+          if (gate.note) {
+            // 标注（「已由助手模型核准：…」等）挂在工具调用的进行中状态上，
+            // 与落库共用 applyStreamToMessage 的 tool_progress 分支
+            this.emitNormalized({
+              type: "tool_progress",
+              sessionId: config.sessionId,
+              event: { toolCallId, toolName, message: gate.note },
+            });
+          }
+          return { type: "approved" as const, ...(gate.note ? { reason: gate.note } : {}) };
+        }
+      } catch {
+        // 闸内异常（模型调用失败/超时等）回落人工审批
+      }
+    }
+    // Settings can change while an asynchronous review is in flight.
+    return this.permissionMode === "full" ? undefined : "user-approval" as const;
   }
 
   get sessionId(): string {
@@ -868,6 +887,15 @@ export class AgentSession {
       browserBridge: this.config.browserBridge,
       emit: (event) => {
         if (event.type === "done") resolveCompleted();
+        if (event.type === "usage") {
+          spec.onProgress();
+          this.config.emit({
+            ...event, sessionId: this.sessionId, agentId: spec.agentId,
+            modelId: expertModelId ?? this.config.model,
+            providerId: expertProviderOverride && expertModel ? expertModel.providerId : this.config.providerId,
+          });
+          return;
+        }
         if (event.type === "approval_request" || event.type === "approval_resolved") {
           spec.onProgress();
           spec.onWaitingApproval?.(event.type === "approval_request");
@@ -887,7 +915,6 @@ export class AgentSession {
         }
         if (
           event.type === "reasoning_delta" ||
-          event.type === "usage" ||
           event.type === "step_start"
         ) {
           spec.onProgress();
@@ -1018,6 +1045,7 @@ export class AgentSession {
     images?: AgentImageAttachment[],
     modelHistory?: PersistedModelHistory,
   ): Promise<void> {
+    if (this.frameworkTools && images?.length) throw new Error("该框架暂不支持图片输入");
     this.orchestrator?.beginUserTurn();
     this.requestedSkills.clear();
     for (const name of this.config.explicitSkillNames ?? explicitSkillNames(userMessage)) {
@@ -1114,6 +1142,18 @@ export class AgentSession {
         this.rememberedTools.add(pending.toolName);
       }
     }
+    if (this.resolveFrameworkApproval) {
+      const resume = this.resolveFrameworkApproval;
+      this.resolveFrameworkApproval = undefined;
+      this.pending = null;
+      this.approvalCheckpointReady = false;
+      this.config.emit({
+        type: "approval_resolved", sessionId: this.sessionId, approvalId: pending.approvalId,
+        toolCallId: pending.toolCallId, approved: decision.approved,
+      });
+      resume(decision);
+      return;
+    }
     this.messages.push({
       role: "tool",
       content: [
@@ -1185,6 +1225,11 @@ export class AgentSession {
       return;
     }
     this.paused = true;
+    if (this.frameworkTurn) {
+      this.frameworkTurn.pause();
+      this.config.emit({ type: "status", sessionId: this.sessionId, status: "paused" });
+      return;
+    }
     this.pausedAcked = false;
     const controller = this.controller;
     controller.abort();
@@ -1212,11 +1257,17 @@ export class AgentSession {
       return;
     }
     this.paused = false;
+    if (this.frameworkTurn) {
+      this.frameworkTurn.resume();
+      this.config.emit({ type: "status", sessionId: this.sessionId, status: "thinking" });
+      return;
+    }
     await this.continueLoop();
   }
 
   /** 插入执行前置检查：main 侧在落库插入消息前先调用，失败不产生副作用 */
   canInsert(): { ok: boolean; error?: string } {
+    if (this.frameworkTools) return { ok: false, error: "该框架不支持执行中插入，请加入队列" };
     if (this.inserting) {
       return { ok: false, error: "已有插入任务在执行，请等它完成后再插入" };
     }
@@ -1602,6 +1653,10 @@ export class AgentSession {
     const modelWait = new ModelWait(controller.signal, this.config.modelIdleTimeoutMs);
     this.modelWait = modelWait;
     try {
+      if (this.frameworkTools) {
+        await this.runFramework(controller, modelWait, this.frameworkTools);
+        return;
+      }
       await this.runModelStep(controller, modelWait);
     } finally {
       modelWait.dispose();
@@ -1623,12 +1678,60 @@ export class AgentSession {
     return messages;
   }
 
+  private async runFramework(controller: AbortController, wait: ModelWait, tools: ToolSet): Promise<void> {
+    const signal = controller.signal;
+    try {
+      const { FrameworkTurn } = await import("./framework-run");
+      signal.throwIfAborted();
+      const turn = new FrameworkTurn({
+        config: this.config, tools, wait, signal, openTools: this.openTools,
+        messages: this.messagesForModel(),
+        instructions: [this.baseInstructions, this.historyInstructions].filter(Boolean).join("\n\n"),
+        review: async (call) => {
+          const verdict = await this.reviewTool(call);
+          signal.throwIfAborted();
+          if (verdict !== "user-approval") return verdict?.type === "denied" ? verdict.reason : undefined;
+          const approvalId = uuidLike();
+          const decision = await wait.wait(new Promise<ToolApprovalDecision>((resolve) => {
+            this.pending = { approvalId, toolCallId: call.toolCallId, toolName: call.toolName };
+            this.resolveFrameworkApproval = resolve;
+            this.approvalCheckpointReady = true;
+            this.config.emit({
+              type: "approval_request", sessionId: this.sessionId,
+              request: { ...this.pending, input: approvalInput(call.toolName, call.input), risk: riskForTool(call.toolName) },
+            });
+            this.config.emit({ type: "status", sessionId: this.sessionId, status: "awaiting-approval" });
+          }));
+          return decision.approved ? undefined : decision.reason || "已拒绝执行";
+        },
+      });
+      this.frameworkTurn = turn;
+      if (this.paused) turn.pause();
+      const result = await wait.wait(turn.run());
+      signal.throwIfAborted();
+      this.messages.push({ role: "assistant", content: result });
+      this.appendTaskListSnapshot();
+      this.persistAppend();
+      this.finishRun("stop");
+    } catch (error) {
+      if (signal.aborted) this.finishInterruptedStep(controller);
+      else {
+        await this.failRun(errorMessage(error));
+        controller.abort();
+      }
+    } finally {
+      this.frameworkTurn?.resume();
+      this.frameworkTurn = undefined;
+      this.resolveFrameworkApproval = undefined;
+    }
+  }
+
   private async runModelStep(controller: AbortController, modelWait: ModelWait): Promise<void> {
     const signal = controller.signal;
 
     let stream: Awaited<ReturnType<ToolLoopAgent["stream"]>>;
     try {
-      stream = await modelWait.wait(this.agent.stream({ messages: this.messagesForModel(), abortSignal: signal }));
+      stream = await modelWait.wait(this.agent!.stream({ messages: this.messagesForModel(), abortSignal: signal }));
     } catch (error) {
       if (signal.aborted) {
         this.finishInterruptedStep(controller);

@@ -61,6 +61,9 @@ describe("收起侧栏的会话浮层", () => {
   });
 
   it("按最近活动排序，折叠/归档不出现", async () => {
+    const group = GROUPS[0]!;
+    const recent = { ...group.sessions[0]!, source: "lark" as const };
+    useWorkspaceStore().groups = [{ ...group, sessions: [recent, group.sessions[1]!] }];
     const wrapper = mountPeek();
     await wrapper.find('[data-testid="rail-session-peek-trigger"]').trigger("click");
     await flushPromises();
@@ -68,6 +71,8 @@ describe("收起侧栏的会话浮层", () => {
     const rows = wrapper.findAll('[data-testid="rail-session-peek"] li');
     expect(rows).toHaveLength(2);
     expect(rows[0]?.text()).toContain("较新的会话");
+    expect(rows[0]!.get('[data-session-source="lark"]').text()).toBe("飞书");
+    expect(rows[1]!.find("[data-session-source]").exists()).toBe(false);
 
     wrapper.unmount();
   });

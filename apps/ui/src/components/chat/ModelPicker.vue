@@ -5,8 +5,6 @@ import { classes } from "rattail";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { isResumableCliRuntime, type CliRuntimeId, type SessionCliBinding } from "@vela/shared";
-
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { Input } from "@/components/ui/input";
@@ -22,91 +20,26 @@ defineProps<{
 
 const { t } = useI18n();
 const chatStore = useChatStore();
-/** 本机外部 CLI 探测结果；未安装的只展示状态，不可选中 */
-const cliRuntimes = ref<Array<{ id: CliRuntimeId; label: string; path: string | null }>>([]);
-/** 当前会话的厂商续聊绑定：stale/invalid 时给出重置入口，否则会话会被永久卡住 */
-const cliBinding = ref<SessionCliBinding | null>(null);
 const modelsStore = useModelsStore();
 const settingsStore = useSettingsStore();
-const { enabledModels, autoRoute, lastRouting } = storeToRefs(modelsStore);
+const { lastRouting } = storeToRefs(modelsStore);
+const native = computed(() => chatStore.framework === "vela");
+const autoRoute = computed(() => native.value && modelsStore.autoRoute);
+const pairMode = computed(() => native.value && chatStore.pairMode);
+const enabledModels = computed(() => native.value ? modelsStore.enabledModels :
+  modelsStore.enabledModels.filter(({ provider, model }) =>
+    provider.authMode !== "chatgpt-oauth" && model.capabilities?.toolCall === true));
 // 会话级模型覆盖与 P/A 阶段配置都在 chat store：切换只影响当前会话
-const { effectiveSelection, planModel, actModel, pairMode, sessionMode, activeModelSelection } =
+const { effectiveSelection, planModel, actModel, sessionMode, activeModelSelection } =
   storeToRefs(chatStore);
 
 const open = ref(false);
 const query = ref("");
-/** 模型 / 计划+执行 / 子代理 / 外部 agent 共用同一个弹层；计划与执行在同一 tab 内切换 */
-const activeTab = ref<"model" | "phases" | "sub" | "external">("model");
-
-/**
- * 读取当前底座的续聊槽位：绑定按 CLI 分槽（claude / codex 各存一份），
- * 这里只展示当前 runtime 那一槽，切底座后再刷新。
- */
-async function loadCliBinding(): Promise<void> {
-  const runtime = chatStore.sessionRuntimeCli;
-  if (!runtime) {
-    cliBinding.value = null;
-    return;
-  }
-  await window.vela?.session
-    ?.getCliBinding?.(chatStore.sessionId, runtime)
-    .then((binding) => {
-      cliBinding.value = binding;
-    })
-    .catch(() => undefined);
-}
-
-// 外部 agent tab 首次打开时探测本机 CLI（只读探测，不安装、不改配置）
-watch(
-  activeTab,
-  (tab) => {
-    if (tab !== "external") return;
-    void loadCliBinding();
-    if (cliRuntimes.value.length) return;
-    void window.vela?.agent
-      .cliRuntimes?.()
-      .then((list) => {
-        cliRuntimes.value = list;
-      })
-      .catch(() => undefined);
-  },
-  { immediate: true },
-);
-
-// 切换会话：槽位属于会话，必须重新读，否则会显示上一个会话的绑定
-watch(
-  () => chatStore.sessionId,
-  () => {
-    if (activeTab.value === "external") void loadCliBinding();
-  },
-);
-
-// 切换底座：展示新底座自己的槽位状态（旧绑定不会被覆盖或挪用）
-watch(
-  () => chatStore.sessionRuntimeCli,
-  () => {
-    if (activeTab.value === "external") void loadCliBinding();
-  },
-);
-
-/** 当前底座是否支持原生续聊：只有 claude / codex，其余底座每条消息都是新会话 */
-const currentRuntimeResumable = computed(
-  () => !chatStore.sessionRuntimeCli || isResumableCliRuntime(chatStore.sessionRuntimeCli),
-);
-
-/** 选中即切会话底座；再点一次回到 API 模型 */
-/** 清除厂商续聊绑定：续聊失败（stale/invalid）后必须能重来，否则会话会被永久卡住 */
-async function resetCliBinding() {
-  const zen = window.vela;
-  if (!zen) return;
-  // 只清当前底座那一槽：另一个 CLI 的绑定保持可续聊
-  await zen.session.clearCliBinding(chatStore.sessionId, chatStore.sessionRuntimeCli ?? undefined);
-  cliBinding.value = null;
-}
-
-function toggleRuntime(id: CliRuntimeId) {
-  void chatStore.setSessionRuntimeCli(chatStore.sessionRuntimeCli === id ? null : id);
-}
+const activeTab = ref<"model" | "phases" | "sub">("model");
+watch(() => chatStore.framework, () => {
+  activeTab.value = "model";
+  open.value = false;
+});
 /** 「计划 / 执行」tab 内当前正在编辑的阶段 */
 const editingPhase = ref<"plan" | "act">("plan");
 const activeProviderId = ref<string | "recent" | null>(null);
@@ -121,10 +54,9 @@ const tabs = computed(() => [
   { id: "model" as const, label: t("chat.model.tabModel") },
   { id: "phases" as const, label: t("chat.model.tabPhases") },
   { id: "sub" as const, label: t("chat.model.tabSub") },
-  { id: "external" as const, label: t("chat.model.tabExternal") },
 ]);
 
-/** 当前正在编辑的阶段；null = 选择会话模型（模型/子代理/外部 tab） */
+/** 当前正在编辑的阶段；null = 选择会话模型（模型/子代理 tab） */
 const activePhase = computed<"plan" | "act" | null>(() =>
   activeTab.value === "phases" ? editingPhase.value : null,
 );
@@ -398,8 +330,10 @@ async function pick(providerId: string, modelId: string) {
     await chatStore.setPhaseModel(activePhase.value, providerId, modelId);
   } else {
     // 直接选单个模型 = 退出 P/A 双模型，本会话回到单模型
-    modelsStore.setAutoRoute(false);
-    await chatStore.setPairMode(false);
+    if (native.value) {
+      modelsStore.setAutoRoute(false);
+      await chatStore.setPairMode(false);
+    }
     await chatStore.setSessionModel(providerId, modelId);
   }
   const key = itemKey(providerId, modelId);
@@ -439,7 +373,7 @@ function selectProvider(id: string | "recent" | null) {
 }
 
 /** 切 tab：点「P/A」即视为选中双模型（与「计划模式」无关，只影响选模） */
-function pickTab(id: "model" | "phases" | "sub" | "external") {
+function pickTab(id: "model" | "phases" | "sub") {
   activeTab.value = id;
   if (id === "phases") {
     void pickPairMode();
@@ -589,7 +523,7 @@ defineExpose({
       role="listbox"
       :aria-label="t('chat.model.select')"
     >
-      <div class="flex flex-none gap-3.5 border-b border-[var(--color-line)] px-3.5 pt-2.5">
+      <div v-if="native" class="flex flex-none gap-3.5 border-b border-[var(--color-line)] px-3.5 pt-2.5">
         <Button
           v-for="tab in tabs"
           :key="tab.id"
@@ -607,7 +541,7 @@ defineExpose({
       </div>
 
       <!-- P/A 开关：任何 tab、搜索中都不隐藏；关闭时明确写「单模型」，不再靠看不见的勾表达状态 -->
-      <div class="flex flex-none items-center gap-2 border-b border-[var(--color-line)] px-3 py-2">
+      <div v-if="native" class="flex flex-none items-center gap-2 border-b border-[var(--color-line)] px-3 py-2">
         <Button
           variant="ghost"
           class="flex min-h-[34px] w-full items-center justify-start gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] font-normal hover:bg-[var(--color-menu-hover)] disabled:cursor-not-allowed disabled:opacity-60"
@@ -730,7 +664,7 @@ defineExpose({
 
           <div class="min-h-0 overflow-auto p-1.5">
             <!-- 顶部常驻项：模型 tab = 自动（推荐）；阶段 tab = 跟随全局默认（清除会话覆盖） -->
-            <div v-if="!query.trim()" class="mb-1 border-b border-[var(--color-line-soft)] pb-1">
+            <div v-if="native && !query.trim()" class="mb-1 border-b border-[var(--color-line-soft)] pb-1">
               <Button
                 variant="ghost"
                 class="flex min-h-[40px] w-full items-center justify-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-normal hover:bg-[var(--color-menu-hover)]"
@@ -823,64 +757,12 @@ defineExpose({
               </Tag>
             </Button>
             <p v-if="!filtered.length" class="m-0 px-3 py-4 text-center text-[12px] text-[var(--color-mut)]">
-              {{ t("chat.model.noMatch") }}
+              {{ t(!native && !enabledModels.length ? "framework.model" : "chat.model.noMatch") }}
             </p>
           </div>
         </div>
       </template>
 
-      <!-- 外部 agent：本机已安装的 CLI 可作为会话底座（未安装只显示状态，不可选） -->
-      <div v-else-if="activeTab === 'external'" class="flex flex-col gap-0.5">
-        <Button
-          v-for="runtime in cliRuntimes"
-          :key="runtime.id"
-          variant="ghost"
-          class="h-9 w-full justify-start gap-2 rounded-md px-2.5 text-[13px] font-normal"
-          :disabled="!runtime.path"
-          @click="toggleRuntime(runtime.id)"
-        >
-          <Check
-            class="size-3.5 shrink-0 text-[var(--color-accent)]"
-            :class="chatStore.sessionRuntimeCli === runtime.id ? '' : 'invisible'"
-            aria-hidden="true"
-          />
-          <span class="min-w-0 flex-1 truncate text-left">{{ runtime.label }}</span>
-          <span v-if="!runtime.path" class="shrink-0 text-[11px] text-[var(--color-mut)]">
-            {{ t("chat.model.cliNotInstalled") }}
-          </span>
-        </Button>
-        <p
-          v-if="chatStore.sessionRuntimeCli && !currentRuntimeResumable"
-          class="m-0 px-3 pt-2 pb-0 text-[11px] leading-relaxed text-[var(--color-mut)]"
-        >
-          {{ t("chat.model.cliNoResumeHint") }}
-        </p>
-        <div
-          v-if="cliBinding && cliBinding.runtime === chatStore.sessionRuntimeCli"
-          class="flex items-center justify-between gap-2 px-3 pt-2"
-        >
-          <span class="min-w-0 text-[11px] leading-relaxed text-[var(--color-mut)]">
-            {{
-              cliBinding.state === "active"
-                ? t("chat.model.cliBindingActive")
-                : cliBinding.state === "stale"
-                  ? t("chat.model.cliBindingStale")
-                  : t("chat.model.cliBindingInvalid")
-            }}
-          </span>
-          <Button variant="bare"
-            v-if="cliBinding.state !== 'active'"
-            type="button"
-            class="shrink-0 cursor-pointer rounded border-0 bg-transparent p-0 text-[11px] text-[var(--color-accent)] underline"
-            @click="resetCliBinding"
-          >
-            {{ t("chat.model.cliBindingReset") }}
-          </Button>
-        </div>
-        <p class="m-0 px-3 py-3 text-[11px] leading-relaxed text-[var(--color-mut)]">
-          {{ t("chat.model.cliHint") }}
-        </p>
-      </div>
       <div v-else class="m-0 px-3 py-4 text-center text-[12px] text-[var(--color-mut)]">
         {{ t("chat.model.noSubAgents") }}
       </div>

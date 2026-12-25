@@ -46,7 +46,18 @@ const workspaceNames = Object.keys(workspaceAliases);
 export default defineConfig({
   main: {
     clearScreen: false,
-    plugins: [externalizeDepsPlugin({ exclude: workspaceNames })],
+    plugins: [
+      externalizeDepsPlugin({ exclude: workspaceNames }),
+      {
+        name: "vela-agents-node-process",
+        transform(code, id) {
+          // Rollup's namespace helper reads inherited process properties without own
+          // descriptors in Electron. The SDK shim needs only process.env.
+          if (!id.replaceAll("\\", "/").endsWith("/@openai/agents-core/dist/shims/config-node.mjs")) return;
+          return code.replace(/import \* as process from (['"])node:process\1/, "import process from 'node:process'");
+        },
+      },
+    ],
     resolve: {
       alias: {
         ...workspaceAliases,

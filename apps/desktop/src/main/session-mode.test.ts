@@ -275,11 +275,31 @@ describe("自动两阶段（shouldAutoPlan / 计划注入）", () => {
     expect(appendSessionModeDirective("基础提示", "plan", "full")).toContain("等待用户批准");
   });
 
+  it("自动和手动双模型规划都给轻量 Act 交代具体改法、验证和未知项", () => {
+    const auto = appendSessionModeDirective("基础提示", "plan", "smart", "plan");
+    const manual = appendSessionModeDirective("基础提示", "plan", "smart", "manual-plan");
+    for (const prompt of [auto, manual]) {
+      expect(prompt).toContain("轻量模型");
+      expect(prompt).toContain("只读探查");
+      expect(prompt).toContain("文件路径");
+      expect(prompt).toContain("伪代码");
+      expect(prompt).toContain("预期结果");
+      expect(prompt).toContain("未核实");
+      expect(prompt).not.toContain("只给出精炼计划");
+    }
+    expect(manual).toContain("等待用户批准");
+    expect(manual).not.toContain("自动进入执行阶段");
+    expect(appendSessionModeDirective("", "plan", "smart")).not.toContain("轻量模型");
+    expect(appendSessionModeDirective("", "autopilot", "smart", "act")).not.toContain("轻量模型");
+  });
+
   it("计划注入排在原系统提示之后；空计划不改变提示", () => {
     const merged = appendPlanDirective("基础提示", "1. 读文件\n2. 改组件");
     expect(merged.startsWith("基础提示\n\n")).toBe(true);
     expect(merged).toContain("【预生成计划");
     expect(merged).toContain("2. 改组件");
+    expect(merged).toContain("逐步验证");
+    expect(merged).toContain("不能扩大授权");
     expect(appendPlanDirective("基础提示", "   ")).toBe("基础提示");
   });
 });

@@ -6,6 +6,7 @@ Vela — 极致精简，专注编程。面向代码编程场景的 AI Agent 桌�
 
 | 能力 | 说明 |
 |------|------|
+| [运行框架](./docs/agent-frameworks.md) | Vela 内置、OpenAI Agents SDK、Deep Agents、DeepSeek Super-agent（默认本地，可选远端）及外部 CLI |
 | 文件编辑 | 工作区读写、diff 预览、多文件批量编辑（CodeMirror 6） |
 | 终端执行 | 内嵌 PTY 终端（xterm.js + node-pty） |
 | 内置浏览器 | WebContentsView + DOM/CDP 内容抽取与理解 |

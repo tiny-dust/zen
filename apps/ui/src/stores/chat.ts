@@ -4,6 +4,7 @@ import { uuid } from "rattail";
 import { computed, ref, shallowRef, watch } from "vue";
 
 import type {
+  AgentFrameworkId,
   AgentDoneReason,
   AgentRunStatus,
   AgentStreamEvent,
@@ -18,7 +19,10 @@ import type {
   SessionMode,
   SessionRecord,
 } from "@vela/shared";
-import { unpackHistoryMessage, restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@vela/shared";
+import { chatDefaultFramework } from "./framework-default";
+import { explicitTeamPreference } from "@/lib/agent-routing";
+import { chooseChatRoute, lastAutoRoute } from "./chat-auto";
+import { isAgentFrameworkId, unpackHistoryMessage, restoreRunSummaryFromMessages, normalizeSessionMode, PLAN_APPROVAL_MESSAGE, routeModel, uuidv7 } from "@vela/shared";
 import { annotationMessage, type BrowserAnnotation, expandBrowserElementTokens } from "@/lib/browser-element";
 import { formatTokens } from "@/lib/format-tokens";
 import { parseSessionDraft } from "@/lib/session-draft";
@@ -36,8 +40,8 @@ import type {
   ReplySuggestion,
   RunPhase,
 } from "@/stores/chat-types";
-import { buildHistory, estimateHistoryTokens } from "@/stores/chat-types";
-import { createCompressionDomain } from "@/stores/chat-compress";
+import { buildHistory, estimateHistoryTokens, estimateTokens } from "@/stores/chat-types";
+import { createCompressionDomain, nativeTranscript } from "@/stores/chat-compress";
 import { createComposerDomain } from "@/stores/chat-composer";
 import { createMessageQueue } from "@/stores/chat-queue";
 import { useGitStore } from "@/stores/git";
@@ -90,6 +94,7 @@ function rememberSessionModel(model: SessionModel) {
   }
 }
 
+const AUTO_AGENT_KEY = "vela.chat.autoAgent";
 const EXPERT_MODE_KEY = "zen.expertMode";
 const COLLABORATION_KEY = "zen.collaborationEnabled";
 /**
@@ -114,7 +119,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-function readExpertModes(key = EXPERT_MODE_KEY): Record<string, boolean> {
+function readSessionFlags(key = EXPERT_MODE_KEY): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : {};
@@ -160,10 +165,21 @@ export const useChatStore = defineStore("chat", () => {
    * 专家模式（会话级，默认关闭）：开启后本轮把开发工作交给对应专家子 Agent；
    * 只影响之后发出的任务，运行中的 run 不受影响。按会话记忆，存本地。
    */
-  const expertModes = ref<Record<string, boolean>>(readExpertModes());
+  const expertModes = ref<Record<string, boolean>>(readSessionFlags());
   const expertMode = computed(() => expertModes.value[sessionId.value] === true);
-  const collaborationModes = ref<Record<string, boolean>>(readExpertModes(COLLABORATION_KEY));
-  const collaborationEnabled = computed(() => collaborationModes.value[sessionId.value] ?? expertModes.value[sessionId.value] === true);
+  const collaborationModes = ref<Record<string, boolean>>(readSessionFlags(COLLABORATION_KEY));
+  const autoModes = ref(readSessionFlags(AUTO_AGENT_KEY));
+  function rememberAuto(id: string, enabled: boolean) {
+    if (enabled) autoModes.value[id] = true;
+    else delete autoModes.value[id];
+    try { localStorage.setItem(AUTO_AGENT_KEY, JSON.stringify(autoModes.value)); }
+    catch { /* Keep the session policy in memory if storage is unavailable. */ }
+  }
+
+  const previousAutoRoute = computed(() => lastAutoRoute(messages.value));
+  const collaborationEnabled = computed(() => autoAgent.value
+    ? previousAutoRoute.value?.collaborationEnabled ?? false
+    : collaborationModes.value[sessionId.value] ?? expertModes.value[sessionId.value] === true);
 
   function setCollaborationEnabled(on: boolean) {
     collaborationModes.value = { ...collaborationModes.value, [sessionId.value]: on };
@@ -171,7 +187,16 @@ export const useChatStore = defineStore("chat", () => {
     catch { /* 本地存储不可用时仍保留内存选择。 */ }
   }
   /** 会话底座：本机外部 CLI；null = 走 API 模型（默认，旧会话一律 API） */
+  // Auto is a renderer preference. The session and agent IPC always use concrete IDs.
+  const initialFramework = chatDefaultFramework(sessionWorkspaceId.value);
+  const framework = ref<AgentFrameworkId>(initialFramework === "auto" ? "vela" : initialFramework);
+  if (initialFramework === "auto") autoModes.value[sessionId.value] = true;
+  const runningFrameworks = ref(new Map<string, AgentFrameworkId | "cli" | "planning">());
+  const allowInsert = computed(() => (runningFrameworks.value.get(sessionId.value)
+    ?? (sessionRuntimeCli.value ? "cli" : framework.value)) === "vela");
   const sessionRuntimeCli = ref<CliRuntimeId | null>(null);
+  const autoAgent = computed(() => framework.value === "vela" && !sessionRuntimeCli.value &&
+    autoModes.value[sessionId.value] === true);
   /** 会话目标（Goals 目标模式）：文本 + 状态 + token 预算；null = 未设定 */
   const sessionGoal = ref<SessionGoal | null>(null);
   /** 自动续跑仅由 max_steps 触发；每个会话单独计数，防止目标未达成时无界循环。 */
@@ -422,6 +447,10 @@ export const useChatStore = defineStore("chat", () => {
     attachments,
     elementMarks,
     isRunning,
+    selection: () => ({
+      framework: framework.value, runtimeCli: sessionRuntimeCli.value,
+      ...(autoAgent.value ? { ...effectiveSelection.value, autoAgent: true } : activeModelSelection.value),
+    }),
     send: (item, take) => send(undefined, { queued: { item, take } }),
   });
 
@@ -450,6 +479,11 @@ export const useChatStore = defineStore("chat", () => {
     // 和自动续发共用队列发送通道，不替换当前编辑或草稿。
     if (!isRunning.value) {
       await queue.dispatch(id);
+      return;
+    }
+    if ((item.selection && (item.selection.autoAgent || item.selection.framework !== "vela" || item.selection.runtimeCli)) ||
+        !allowInsert.value) {
+      statusText.value = i18n.global.t("framework.noInsert");
       return;
     }
     // 插入通道只传文本：带附件的排队消息不支持插入执行，UI 已禁用按钮，等队列轮到自动发送
@@ -569,7 +603,7 @@ export const useChatStore = defineStore("chat", () => {
     const modelsStore = useModelsStore();
     const override = sessionModel.value;
     if (override?.providerId && override.modelId &&
-      (!modelsStore.providers.length || modelsStore.findEnabledModel(override.providerId, override.modelId))) {
+      (framework.value !== "vela" || !modelsStore.providers.length || modelsStore.findEnabledModel(override.providerId, override.modelId))) {
       return override;
     }
     return {
@@ -585,7 +619,7 @@ export const useChatStore = defineStore("chat", () => {
    */
   const activeModelSelection = computed(() => {
     const modelsStore = useModelsStore();
-    if (!pairMode.value) {
+    if (framework.value !== "vela" || !pairMode.value) {
       return effectiveSelection.value;
     }
     const override = sessionMode.value === "plan" ? planModel.value : actModel.value;
@@ -605,14 +639,14 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 当前会话生效的模型对象（含能力），供上下文窗口 / 推理档位读取 */
   const effectiveModel = computed(() => {
-    const sel = activeModelSelection.value;
+    const sel = (autoAgent.value && previousAutoRoute.value) || activeModelSelection.value;
     return useModelsStore().findEnabledModel(sel.providerId, sel.modelId) ?? null;
   });
 
   const fastMode = shallowRef(false);
   const fastProviderId = computed(() => {
     const provider = effectiveModel.value?.provider;
-    return !sessionRuntimeCli.value && provider?.authMode === "chatgpt-oauth" ? provider.id : null;
+    return framework.value === "vela" && !autoAgent.value && !sessionRuntimeCli.value && provider?.authMode === "chatgpt-oauth" ? provider.id : null;
   });
   const verifiedFastProviderId = shallowRef<string | null>(null);
   const fastModeAvailable = computed(() =>
@@ -649,6 +683,30 @@ export const useChatStore = defineStore("chat", () => {
   );
   /** 本地估算当前输入 token（消息文本 + 系统/工具固定开销）；API 未回 usage 时兜底 */
   const estimatedInputTokens = computed(() => estimateHistoryTokens(buildHistory(messages.value)));
+  // Preview and dispatch share the same policy. A configured Plan/Act pair stays
+  // on the native runner so its hand-off and approval gates still execute.
+  function resolveAuto(
+    selection: SessionModel, text: string, files: ComposerAttachment[], hasElementMarks: boolean,
+    continuation = false, approving = text.startsWith(PLAN_APPROVAL_MESSAGE),
+  ) {
+    const settings = useSettingsStore().settings;
+    return chooseChatRoute({
+      selection, text, hasAttachments: files.length > 0,
+      hasImages: files.some(file => file.isImage), hasElementMarks,
+      estimatedTokens: estimatedInputTokens.value + estimateTokens(text),
+      previous: editAnchorId.value ? undefined : previousAutoRoute.value, continuation,
+      approving, planning: !approving && sessionMode.value === "plan",
+      requireNative: sessionGoal.value?.status === "active" || !!editAnchorId.value,
+      plan: pairMode.value ? planModel.value ?? settings.planModel : null,
+      act: pairMode.value ? actModel.value ?? settings.actModel : null,
+    });
+  }
+
+  const autoPreview = computed(() => {
+    if (!autoAgent.value || !(input.value.trim() || attachments.value.length)) return null;
+    return resolveAuto(effectiveSelection.value, input.value.trim(), attachments.value, !!elementMarks.value.length);
+  });
+
   /** 上次请求输入占用（%）：API 上报的 inputTokens（含系统提示/工具/历史），无数据为 null */
   const lastRequestUsage = computed(() => {
     if (!contextWindowTokens.value || lastInputTokens.value == null) {
@@ -843,6 +901,7 @@ export const useChatStore = defineStore("chat", () => {
     queuedMessages: queue.queuedMessages,
     backgroundTranscripts,
     scheduleQueuedDispatch: queue.scheduleDispatch,
+    onActFramework: (id, resolved) => runningFrameworks.value.set(id, resolved),
     refreshGit: () => {
       void refreshGit();
     },
@@ -1184,19 +1243,36 @@ export const useChatStore = defineStore("chat", () => {
       !latest?.session.goal?.autoContinue || latest.session.goal.status !== "active" ||
       latest.session.goal.text !== expectedGoalText || sessionId.value === id
     ) return;
+    const previous = autoModes.value[id] ? lastAutoRoute(latest.messages) : undefined;
+    const userMessage = goalContinuationText(goal);
+    // Goal runs require native tools. Keep the exact previous model even when
+    // another session is active. Never switch providers on an unattended resume.
+    if (previous && (previous.framework !== "vela" ||
+        !useModelsStore().findEnabledModel(previous.providerId, previous.modelId)?.model.capabilities?.toolCall)) {
+      await pauseGoalAutomation(id, goal);
+      notifyBackground(id, "goalPaused");
+      return;
+    }
     goalAutoRuns.set(id, (goalAutoRuns.get(id) ?? 0) + 1);
     runningGoalTextBySession.set(id, goal.text);
     sessionStatusStore.set(id, "running");
     try {
       const result = await zen.agent.run({
         sessionId: id,
-        userMessage: goalContinuationText(goal),
+        userMessage,
         background: true,
         workspaceId: opened.session.workspaceId ?? "common",
         workspaceRoot: useWorkspaceStore().pathOf(opened.session.workspaceId ?? "common") ?? "",
-        providerId: opened.session.modelProviderId ?? undefined,
-        model: opened.session.modelId ?? undefined,
-        history: buildHistory(opened.messages),
+        providerId: previous?.providerId ?? opened.session.modelProviderId ?? undefined,
+        model: previous?.modelId ?? opened.session.modelId ?? undefined,
+        ...(previous ? {
+          fixedModel: true,
+          collaborationEnabled: previous.collaborationEnabled,
+          display: { content: userMessage, meta: { autoRoute: {
+            ...previous, planModelId: undefined, reason: "continue", rules: [...previous.rules],
+          } } },
+        } : {}),
+        history: buildHistory(nativeTranscript(latest.messages)),
       });
       if (!result.ok) {
         runningGoalTextBySession.delete(id);
@@ -1270,6 +1346,19 @@ export const useChatStore = defineStore("chat", () => {
    */
   async function sendOnce(overrideText?: string, options?: SendOptions) {
     const queued = options?.queued;
+    const snapshot = queued?.item.selection;
+    const selected = snapshot?.framework ?? framework.value;
+    const cli = snapshot ? snapshot.runtimeCli : sessionRuntimeCli.value;
+    const remote = selected === "deepseek-superagent";
+    const auto = !cli && selected === "vela" && (snapshot ? snapshot.autoAgent === true : autoAgent.value);
+    const selection = snapshot ?? { ...(auto ? effectiveSelection.value : activeModelSelection.value) };
+    // A manual effort can be incompatible with the automatically selected model.
+    const requestedEffort = auto ? undefined : effort.value;
+    const blocked = (key: string) => {
+      lastError.value = i18n.global.t(key);
+      statusText.value = lastError.value;
+      if (!isRunning.value) status.value = "error";
+    };
     const continued = overrideText != null;
     const fromComposer = !queued && !continued;
     const zen = window.vela;
@@ -1278,6 +1367,11 @@ export const useChatStore = defineStore("chat", () => {
     const messageAttachments = queued ? (queued.item.attachments ?? []) : continued ? [] : attachments.value;
     if (!zen || (!text && !messageAttachments.length)) return;
 
+    const messageMarks = queued ? (queued.item.elementMarks ?? []) : continued ? [] : elementMarks.value;
+    if (!isAgentFrameworkId(selected)) return blocked("framework.unknown");
+    if (selected !== "vela" && (messageAttachments.length || messageMarks.length)) return blocked("framework.text");
+    if (remote && fromComposer && editAnchorId.value) return blocked("framework.noEdit");
+    if (remote && options?.autoGoal) return;
     // 历史编辑只能在空闲时显式提交；运行中不把编辑稿变成普通队列消息。
     if (fromComposer && editAnchorId.value && isRunning.value) {
       statusText.value = i18n.global.t("chat.insertEditRunning");
@@ -1308,13 +1402,29 @@ export const useChatStore = defineStore("chat", () => {
       statusText.value = i18n.global.t("chat.queued.hint");
       return;
     }
+    // Resolve Auto before changing mode, trimming an edit branch or consuming a
+    // queued item. Missing capabilities must leave the user's work intact.
+    const modelsStore = useModelsStore();
+    if (auto && !modelsStore.providers.length) {
+      await modelsStore.refresh();
+      if (seq !== switchSeq) return;
+    }
+    const approving = options?.approvePlan === true || text.startsWith(PLAN_APPROVAL_MESSAGE);
+    const route = auto ? resolveAuto(
+      selection.providerId ? selection : effectiveSelection.value,
+      text, messageAttachments, !!messageMarks.length, continued, approving,
+    ) : null;
+    if (auto && !route) {
+      return blocked(messageAttachments.some(file => file.isImage) ? "framework.autoVision" : "framework.autoUnavailable");
+    }
+    const awaitingPlan = route?.planner === "pending";
+    const editAnchor = fromComposer && editAnchorId.value;
+    const engine = awaitingPlan ? "vela" : route?.framework ?? selected;
+    const native = engine === "vela" && !cli;
     // 计划批准：主进程识别「批准执行」后会把会话切回 interactive。UI 同步切换，
     // 使本次请求以及上下文窗口按 Act 阶段模型解析——否则批准后仍按 Plan 模型
     // 的窗口算上下文额度（两个模型窗口不同时百分比会明显失真）。
-    if (
-      sessionMode.value === "plan" &&
-      (options?.approvePlan === true || text.startsWith(PLAN_APPROVAL_MESSAGE))
-    ) {
+    if (sessionMode.value === "plan" && approving) {
       sessionMode.value = "interactive";
     }
     // 只有用户提交 composer 内的历史编辑才截断分支。队列不读、不清编辑锚点。
@@ -1330,8 +1440,7 @@ export const useChatStore = defineStore("chat", () => {
     // 首发消息前补建持久会话（启动后的本地会话此前不在库里，会报 session not found）
     if (!(await ensurePersistedSession())) return;
 
-    const modelsStore = useModelsStore();
-    if (!modelsStore.selection.providerId || !modelsStore.selection.modelId) {
+    if (!auto && !remote && !cli && (!modelsStore.selection.providerId || !modelsStore.selection.modelId)) {
       await modelsStore.refresh();
     }
 
@@ -1348,7 +1457,7 @@ export const useChatStore = defineStore("chat", () => {
 
     // 模型自动路由：开启后按本次请求特征（文本/图片/上下文估算）选推荐模型。
     // 仅改内存里的会话级覆盖（不落主进程 IPC），下次发送会重新路由
-    if (modelsStore.autoRoute && modelsStore.routingCandidates.length) {
+    if (!auto && !snapshot && native && modelsStore.autoRoute && modelsStore.routingCandidates.length) {
       const decision = routeModel(modelsStore.routingCandidates, {
         text,
         hasImages: messageAttachments.some((item) => item.isImage),
@@ -1362,8 +1471,16 @@ export const useChatStore = defineStore("chat", () => {
       }
     }
 
+    const target = route ?? (snapshot || (selection.modelId && !(native && (modelsStore.autoRoute || approving)))
+      ? selection : { ...activeModelSelection.value });
+    if (engine !== "vela" && !remote) {
+      const enabled = modelsStore.findEnabledModel(target.providerId, target.modelId);
+      if (!enabled?.model.capabilities?.toolCall || enabled.provider.authMode === "chatgpt-oauth") {
+        return blocked("framework.model");
+      }
+    }
     // 自动路由后再验证实际供应商，避免把已失效的登录状态用于发送。
-    const fastProvider = fastMode.value && fastModeAvailable.value ? fastProviderId.value : null;
+    const fastProvider = !auto && native && !snapshot && fastMode.value && fastModeAvailable.value ? fastProviderId.value : null;
     let useFast = false;
     if (fastProvider) {
       const available = await hasCodexOAuth(fastProvider);
@@ -1388,7 +1505,6 @@ export const useChatStore = defineStore("chat", () => {
       useSkillUsageStore().noteSkills(sessionId.value, skills.map((item) => item.name));
     }
     // `$el:id` 链接展开为完整元素描述，便于 Agent 定位
-    const messageMarks = queued ? (queued.item.elementMarks ?? []) : continued ? [] : elementMarks.value;
     const usedMarks = messageMarks.filter((mark) => text.includes(mark.token));
     const agentText = expandBrowserElementTokens(text, usedMarks);
 
@@ -1421,7 +1537,7 @@ export const useChatStore = defineStore("chat", () => {
       }
     }
 
-    if (sessionName.value === i18n.global.t("app.chat.newSession")) {
+    if (!remote && sessionName.value === i18n.global.t("app.chat.newSession")) {
       const first =
         referenceSummary(text) || skills[0]?.name || attachmentRefs[0]?.name || i18n.global.t("app.chat.newSession");
       sessionName.value = first.slice(0, 24) + (first.length > 24 ? "…" : "");
@@ -1429,7 +1545,7 @@ export const useChatStore = defineStore("chat", () => {
       void zen.session.rename(sessionId.value, sessionName.value);
       useWorkspaceStore().renameSessionLocal(sessionId.value, sessionName.value);
       // 首次发送即记录，run 完成后用模型生成更好的标题
-      if (text) {
+      if (text && !remote) {
         autoTitleSessionId.value = sessionId.value;
         autoTitleUserText.value = referenceSummary(text);
       }
@@ -1437,6 +1553,8 @@ export const useChatStore = defineStore("chat", () => {
 
     // 用户消息 meta：本地气泡与 main 落库共用（skills/attachments/elementMarks 三段条件拼接）
     const userMeta: Record<string, unknown> = {
+      ...(route ? { autoRoute: route } : {}),
+      ...(engine !== "vela" ? { framework: engine } : {}),
       ...(skills.length ? { skills } : {}),
       ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
       ...(usedMarks.length
@@ -1475,7 +1593,8 @@ export const useChatStore = defineStore("chat", () => {
     phase.value = "thinking";
     statusText.value = i18n.global.t("app.chat.thinking");
     const runSessionId = sessionId.value;
-    if (sessionGoal.value?.status === "active") {
+    runningFrameworks.value.set(runSessionId, cli ? "cli" : awaitingPlan ? "planning" : engine);
+    if (!remote && sessionGoal.value?.status === "active") {
       trackGoalText(runSessionId, sessionGoal.value.text);
       runningGoalTextBySession.set(runSessionId, sessionGoal.value.text);
     } else {
@@ -1485,7 +1604,9 @@ export const useChatStore = defineStore("chat", () => {
 
     // 滚动摘要 + 超限双保险：上下文用量达到阈值（或已开启压缩）时折叠旧轮次
     const focus = compressFocus.value.trim();
-    const { compression } = compressionDomain.prepareCompression(focus || undefined);
+    const compression = native || cli
+      ? compressionDomain.prepareCompression(focus || undefined).compression
+      : { compressed: false, turns: [] };
     // 焦点一次性：仅随真正发生的这次压缩消费；本次未触发则留给下次
     if (compression.compressed && focus) {
       compressFocus.value = "";
@@ -1493,25 +1614,30 @@ export const useChatStore = defineStore("chat", () => {
 
     // IPC 抛错与 {ok:false} 同路处理：不复位的话 status 会卡在 thinking，
     // 之后发送全被 isRunning 守卫拦进队列（无反馈），侧栏也一直「进行中」
-    let result: { ok: boolean; error?: string };
+    let result: { ok: boolean; error?: string; code?: string };
     try {
       result = await zen.agent.run({
         sessionId: runSessionId,
         userMessage: agentText,
         workspaceRoot: workspaceRoot.value,
         workspaceId: sessionWorkspaceId.value,
-        providerId: activeModelSelection.value.providerId || undefined,
-        model: activeModelSelection.value.modelId || undefined,
-        expertMode: expertModes.value[runSessionId] === true,
-        collaborationEnabled: collaborationModes.value[runSessionId] ?? expertModes.value[runSessionId] === true,
-        reasoningEffort: effort.value,
+        ...(engine !== "vela" ? { framework: engine } : {}),
+        ...(snapshot && !auto && native && target.providerId && target.modelId ? { fixedModel: true } : {}),
+        providerId: remote || cli ? undefined : target.providerId || undefined,
+        model: remote || cli ? undefined : target.modelId || undefined,
+        expertMode: native && !auto && expertModes.value[runSessionId] === true,
+        ...(awaitingPlan ? {
+          planRouting: { nativeOnly: !!editAnchor || sessionGoal.value?.status === "active", team: explicitTeamPreference(text) },
+        } : route?.reason === "continue" ? { autoPlan: false } : {}),
+        collaborationEnabled: native && (route?.collaborationEnabled ?? collaborationModes.value[runSessionId] ?? expertModes.value[runSessionId] === true),
+        reasoningEffort: requestedEffort,
         ...(useFast ? { fastMode: true } : {}),
         attachments: attachmentRefs.length ? attachmentRefs : undefined,
         history: compression.turns,
         // 展示版消息（原始正文 + meta）：main 落库优先用它，气泡 tag（元素/技能/附件）
-        // 切会话/重启后才能恢复；「继续」等系统续发不带 composer 状态，无 meta 可给。
-        // 过桥前 JSON 序列化成纯对象，防 elementMarks 的响应式 Proxy 触发 clone 报错
-        display: continued
+        // 切会话/重启后才能恢复；「继续」等系统续发不带 composer 状态。
+        // Auto 的系统续发也持久化选择结果。过桥前转为普通对象，避免 Proxy 无法克隆。
+        display: continued && !auto
           ? undefined
           : {
               id: userMessageId,
@@ -1521,7 +1647,7 @@ export const useChatStore = defineStore("chat", () => {
         // 计划模式批准标记：main 侧识别后把会话切回 interactive 再继续执行
         approvePlan: options?.approvePlan === true ? true : undefined,
         // 会话底座：null 不传 = main 走 API；外部 CLI 由 main 校验安装与权限模式
-        ...(sessionRuntimeCli.value ? { runtimeCli: sessionRuntimeCli.value } : {}),
+        ...(cli ? { runtimeCli: cli } : {}),
       });
     } catch (error) {
       result = {
@@ -1533,6 +1659,11 @@ export const useChatStore = defineStore("chat", () => {
     if (!result.ok) {
       runningGoalTextBySession.delete(runSessionId);
       if (sessionId.value === runSessionId) {
+        if (result.code === "remote_not_sent") {
+          messages.value = messages.value.filter((item) => item.id !== userMessageId);
+          if (queued) queue.queuedMessages.value.unshift(queued.item);
+          else if (!input.value && fromComposer) input.value = text;
+        }
         status.value = "error";
         lastError.value = result.error ?? i18n.global.t("app.chat.runFailed");
         statusText.value = lastError.value;
@@ -1666,11 +1797,15 @@ export const useChatStore = defineStore("chat", () => {
     const act = actModel.value;
     const paired = pairMode.value;
     const runtime = sessionRuntimeCli.value;
+    const engine = framework.value;
     const mode = sessionMode.value;
     const goal = sessionGoal.value;
     try {
       const record = await zen.session.create(workspaceId, id);
-      if (sessionId.value === id) sessionPersisted.value = true;
+      if (sessionId.value === id) {
+        sessionPersisted.value = true;
+        if (autoAgent.value) rememberAuto(id, true);
+      }
       useWorkspaceStore().appendSessionLocal(workspaceId, record);
       // 首发补建时，把此前仅在内存里的会话模型覆盖一并落库
       if (model) {
@@ -1691,6 +1826,8 @@ export const useChatStore = defineStore("chat", () => {
       // 未持久化阶段选过的外部 CLI 底座同样补落库
       if (runtime) {
         await zen.session.setRuntimeCli(id, runtime);
+      } else if (engine !== "vela") {
+        await zen.session.setRuntimeCli(id, null, engine);
       }
       // 未持久化阶段设定的会话目标同样补落库（过桥前先序列化成纯对象，防响应式 Proxy）
       if (goal) {
@@ -1724,6 +1861,8 @@ export const useChatStore = defineStore("chat", () => {
   async function doNewTask(workspaceId?: string, persist = true) {
     const workspaceStore = useWorkspaceStore();
     const target = workspaceId || sessionWorkspaceId.value;
+    const preference = chatDefaultFramework(target);
+    const preferred = preference === "auto" ? "vela" : preference;
     const zen = window.vela;
     const inheritedModel = sessionModel.value ? { ...sessionModel.value } : null;
     // 正常新建时保留旧会话现场；删除后的重置不再保存已删除会话的草稿。
@@ -1742,6 +1881,10 @@ export const useChatStore = defineStore("chat", () => {
     if (zen && persist) {
       try {
         record = await zen.session.create(target, newId);
+        if (preferred !== "vela") {
+          await zen.session.setRuntimeCli(record.id, null, preferred);
+          record.framework = preferred;
+        }
       } catch (error) {
         if (seq !== switchSeq) return;
         lastError.value = i18n.global.t("app.chat.createSessionFailed", {
@@ -1782,6 +1925,8 @@ export const useChatStore = defineStore("chat", () => {
       cancelGoalAutoTimer(deletedId);
       stashedDrafts.delete(deletedId);
       stashedQueues.delete(deletedId);
+      runningFrameworks.value.delete(deletedId);
+      if (autoModes.value[deletedId]) rememberAuto(deletedId, false);
       stashedAsks.delete(deletedId);
       stashedAnswers.delete(deletedId);
       stashedApprovals.delete(deletedId);
@@ -1808,6 +1953,7 @@ export const useChatStore = defineStore("chat", () => {
     pairMode.value = true;
     sessionMode.value = "interactive";
     sessionRuntimeCli.value = null;
+    framework.value = preferred;
     sessionGoal.value = null;
 
     sessionWorkspaceId.value = target;
@@ -1820,6 +1966,7 @@ export const useChatStore = defineStore("chat", () => {
       sessionId.value = newId;
       sessionPersisted.value = false;
     }
+    if (preference === "auto") rememberAuto(sessionId.value, true);
     // 面板状态分桶切换：旧会话面板内容入桶，新会话恢复初始态
     // （不能用 clear()：那会清掉全部会话的桶，切回旧会话就恢复不了了）
     bindPanelSessions();
@@ -1922,6 +2069,7 @@ export const useChatStore = defineStore("chat", () => {
     sessionMode.value = normalizeSessionMode(found.session.mode);
     // 恢复该会话的底座（null = API 模型，旧会话一律 API）
     sessionRuntimeCli.value = found.session.runtimeCli ?? null;
+    framework.value = found.session.framework ?? "vela";
     // 恢复该会话的目标（Goals 目标模式；未设定为 null）
     sessionGoal.value = found.session.goal ?? null;
     // 目标会话仍在后台运行且缓冲存在 → 缓冲优先（含切走后未落库的流式内容；
@@ -2043,13 +2191,34 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 会话底座切换：null = 回到 API 模型；未落库会话先记内存，首发补建时一并落库 */
   async function setSessionRuntimeCli(runtimeCli: CliRuntimeId | null) {
-    if (runtimeCli === sessionRuntimeCli.value) {
-      return;
-    }
+    return setSessionFramework("vela", runtimeCli);
+  }
+
+  async function setSessionFramework(choice: AgentFrameworkId | "auto", runtimeCli: CliRuntimeId | null = null) {
+    if (runtimeCli && choice !== "vela") return;
+    const next = choice === "auto" ? "vela" : choice;
+    if (!isAgentFrameworkId(next)) return;
+    const id = sessionId.value;
+    const previous = framework.value;
+    const oldRuntime = sessionRuntimeCli.value;
+    const wasAuto = autoAgent.value;
+    const nextAuto = choice === "auto";
+    if (wasAuto !== nextAuto) rememberAuto(id, nextAuto);
+    if (previous === next && runtimeCli === oldRuntime) return;
+    framework.value = next;
     sessionRuntimeCli.value = runtimeCli;
     const zen = window.vela;
-    if (zen && sessionPersisted.value) {
-      await zen.session.setRuntimeCli(sessionId.value, runtimeCli);
+    if (!zen || !sessionPersisted.value) return;
+    try {
+      if (next === "vela") await zen.session.setRuntimeCli(id, runtimeCli);
+      else await zen.session.setRuntimeCli(id, null, next);
+    } catch (error) {
+      if (id !== sessionId.value || framework.value !== next || runtimeCli !== sessionRuntimeCli.value || autoAgent.value !== nextAuto) return;
+      if (wasAuto !== nextAuto) rememberAuto(id, wasAuto);
+      framework.value = previous;
+      sessionRuntimeCli.value = oldRuntime;
+      lastError.value = error instanceof Error ? error.message : i18n.global.t("app.chat.runFailed");
+      statusText.value = lastError.value;
     }
   }
 
@@ -2175,6 +2344,10 @@ export const useChatStore = defineStore("chat", () => {
     setPhaseModel,
     setPairMode,
     setSessionMode,
+    framework,
+    autoAgent,
+    autoPreview,
+    setSessionFramework,
     setSessionRuntimeCli,
     setSessionGoal,
     updateGoalStatus,
@@ -2203,6 +2376,7 @@ export const useChatStore = defineStore("chat", () => {
     removeQueued: queue.remove,
     promoteQueued: queue.promote,
     insertQueued,
+    allowInsert,
     insertActive,
     runStartedAt,
     hasMessages,

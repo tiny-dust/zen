@@ -31,6 +31,34 @@ function mountQueue(props: { running?: boolean; items?: QueuedMessage[] } = {}) 
   });
 }
 
+it.each([
+  ["openai-agents", "OpenAI Agents SDK", "OpenAI Agents SDK · m"],
+  ["deepseek-superagent-local", "本地 · Super-agent", "DeepSeek Super-agent · 本地 · m"],
+  ["deepseek-superagent", "远端 · Super-agent", "DeepSeek Super-agent · 远端"],
+] as const)("%s 展示排队时选定的框架，禁止插入到其他运行中，空闲后可单独发送", async (framework, label, title) => {
+  const wrapper = mountQueue({ items: [{ ...items[0]!, selection: {
+    framework, runtimeCli: null, providerId: "p", modelId: "m",
+  } }] });
+  expect(wrapper.get(`[title="${title}"]`).text()).toBe(label);
+  expect(mainButton(wrapper).attributes("disabled")).toBeDefined();
+  await wrapper.setProps({ running: false });
+  expect(mainButton(wrapper).attributes("disabled")).toBeUndefined();
+  wrapper.unmount();
+});
+
+it("Auto 排队只标明策略，禁止插入当前执行，待空闲才允许发送", async () => {
+  const wrapper = mountQueue({ items: [{ ...items[0]!, selection: {
+    autoAgent: true, framework: "vela", runtimeCli: null, providerId: "p", modelId: "manual",
+  } }] });
+  expect(wrapper.get('[title="Auto"]').text()).toBe("Auto");
+  expect(wrapper.html()).not.toContain("manual");
+  expect(mainButton(wrapper).attributes("disabled")).toBeDefined();
+  await wrapper.setProps({ running: false });
+  await mainButton(wrapper).trigger("click");
+  expect(wrapper.emitted("insert")).toEqual([["queued-1"]]);
+  wrapper.unmount();
+});
+
 /** 主按钮 = 队列条目里文案为「插入执行 / 发送」的那个操作按钮 */
 function mainButton(wrapper: ReturnType<typeof mountQueue>, index = 0) {
   return wrapper.findAll("button").filter((button) =>

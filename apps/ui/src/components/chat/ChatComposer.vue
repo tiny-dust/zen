@@ -14,7 +14,8 @@ import ComposerEditor from "@/components/chat/ComposerEditor.vue";
 import AskUserCard from "@/components/chat/AskUserCard.vue";
 import EffortSlider from "@/components/chat/EffortSlider.vue";
 import ModelPicker from "@/components/chat/ModelPicker.vue";
-import TeamCollaborationToggle from "@/components/chat/TeamCollaborationToggle.vue";
+import AutoRouteSummary from "@/components/chat/AutoRouteSummary.vue";
+import FrameworkPicker from "@/components/chat/FrameworkPicker.vue";
 import PermissionPicker from "@/components/chat/PermissionPicker.vue";
 import ContextUsagePicker from "@/components/chat/ContextUsagePicker.vue";
 import QueuedMessages from "@/components/chat/QueuedMessages.vue";
@@ -47,6 +48,7 @@ import { PLAN_APPROVAL_MESSAGE } from "@vela/shared";
 
 const { t } = useI18n();
 const chatStore = useChatStore();
+const showModelPicker = computed(() => !chatStore.autoAgent && !chatStore.sessionRuntimeCli && chatStore.framework !== "deepseek-superagent");
 const {
   input,
   status,
@@ -147,6 +149,7 @@ const allowedEfforts = computed(() => {
 });
 
 watch(selectedSupportsReasoning, (supports) => {
+  if (chatStore.autoAgent) return;
   if (!supports && effort.value !== "off") {
     effort.value = "off";
   }
@@ -154,6 +157,7 @@ watch(selectedSupportsReasoning, (supports) => {
 
 // 模型切换后，当前档位若不在该模型配置的档位里，落到中间档
 watch(allowedEfforts, (list) => {
+  if (chatStore.autoAgent) return;
   if (selectedSupportsReasoning.value && !list.includes(effort.value)) {
     effort.value = list[Math.floor(list.length / 2)] ?? "off";
   }
@@ -312,6 +316,7 @@ interface PickerHandle {
   openPanel: () => void;
 }
 const modelPickerRef = ref<PickerHandle | null>(null);
+const frameworkPickerRef = ref<PickerHandle | null>(null);
 const contextPickerRef = ref<PickerHandle | null>(null);
 const permissionPickerRef = ref<PickerHandle | null>(null);
 
@@ -335,7 +340,7 @@ function runSlashCommand(id: SlashCommandId) {
       contextPickerRef.value?.openPanel();
       break;
     case "model":
-      modelPickerRef.value?.openPanel();
+      (chatStore.autoAgent ? frameworkPickerRef : modelPickerRef).value?.openPanel();
       break;
     case "mode":
       // 权限命令打开独立面板，不占输入工具栏。
@@ -524,6 +529,7 @@ function removeAttachment(id: string) {
         <QueuedMessages
           :items="queuedMessages"
           :insert-disabled="chatStore.insertActive"
+          :allow-insert="chatStore.allowInsert"
           :running="isRunning"
           @promote="chatStore.promoteQueued"
           @edit="chatStore.editQueued"
@@ -617,13 +623,14 @@ function removeAttachment(id: string) {
 
         <!-- 底栏保留附件、实际权限与模型/发送；权限也支持 /mode 命令。 -->
         <div ref="bottomBarEl" class="mt-3 flex flex-col gap-1.5">
+          <AutoRouteSummary v-if="chatStore.autoPreview" :route="chatStore.autoPreview" preview />
           <!-- 附件在左，模型与发送在右，共用一行。 -->
           <div data-composer-bar="" class="flex min-w-0 flex-nowrap items-center justify-between gap-x-2">
             <div class="flex min-w-0 flex-nowrap items-center gap-1">
               <FileInput :ref="(el) => fileInputEl = el && '$el' in el ? el.$el : null" multiple class="hidden" @change="onPickFiles" />
               <ComposerActionsMenu @prepare="rememberMenuCaret" @choose="onComposerAction" />
               <PermissionPicker ref="permissionPickerRef" :compact="isCompactBar" @closed="editorRef?.focus()" />
-              <TeamCollaborationToggle :compact="isCompactBar" />
+              <FrameworkPicker ref="frameworkPickerRef" :compact="isCompactBar" />
             </div>
 
             <div class="composer-controls flex min-w-0 items-center gap-1">
@@ -641,12 +648,12 @@ function removeAttachment(id: string) {
                 {{ t("chat.fastMode") }}
               </Button>
               <EffortSlider
-                v-if="selectedSupportsReasoning"
+                v-if="showModelPicker && selectedSupportsReasoning"
                 v-model="effort"
                 :allowed="allowedEfforts"
                 :compact="isCompactBar"
               />
-              <ModelPicker ref="modelPickerRef" :compact="isCompactBar" />
+              <ModelPicker v-if="showModelPicker" ref="modelPickerRef" :compact="isCompactBar" />
               <Button
                 v-if="voiceSupported && !voiceActive"
                 variant="ghost"

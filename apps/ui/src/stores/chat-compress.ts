@@ -8,6 +8,17 @@ import { buildHistory, collectTouchedFiles, collectUploads, compressHistory } fr
 import { useSessionInfoStore } from "@/stores/session-info";
 import { i18n } from "@/locales";
 
+// Streamed replies may lack their own metadata. Keep the entire turn with the
+// user message's framework, both on foreground sends and on background resumes.
+export function nativeTranscript(messages: ChatMessage[]) {
+  let native = true;
+  return messages.filter(message => {
+    const id = message.meta?.framework;
+    if (message.role === "user") native = !id || id === "vela";
+    return native && (!id || id === "vela");
+  });
+}
+
 /** 压缩域的依赖：消息与状态由 chat store 持有 */
 export interface CompressionDomainOptions {
   messages: Ref<ChatMessage[]>;
@@ -109,7 +120,8 @@ export function createCompressionDomain(options: CompressionDomainOptions) {
    * 压缩生效时 turns 明显短于全量历史（摘要 + 最近几条）。
    */
   function prepareCompression(focus?: string): { historyTurns: ChatTurn[]; compression: ReturnType<typeof compressHistory> } {
-    const historyTurns = buildHistory(messages.value).slice(0, -1);
+    const transcript = nativeTranscript(messages.value);
+    const historyTurns = buildHistory(transcript).slice(0, -1);
     const usage = contextUsage() ?? 0;
     // 压缩模式 / 已有摘要卡 / 超限：三者任一触发，避免压一次后又把全量历史发回去
     const shouldCompact = forceCompress.value || findCompactCard() != null || usage >= COMPRESS_THRESHOLD;
@@ -118,8 +130,8 @@ export function createCompressionDomain(options: CompressionDomainOptions) {
         label: item.label,
         done: item.done,
       })),
-      touchedFiles: collectTouchedFiles(messages.value),
-      uploads: collectUploads(messages.value),
+      touchedFiles: collectTouchedFiles(transcript),
+      uploads: collectUploads(transcript),
       force: shouldCompact,
       overThreshold: usage >= COMPRESS_THRESHOLD,
       focus,

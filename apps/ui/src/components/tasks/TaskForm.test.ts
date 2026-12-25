@@ -3,6 +3,9 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import TaskForm from "@/components/tasks/TaskForm.vue";
+import TaskFrameworkFields from "@/components/tasks/TaskFrameworkFields.vue";
+import { useModelsStore } from "@/stores/models";
+import { useTasksStore } from "@/stores/tasks";
 
 import type { VueWrapper } from "@vue/test-utils";
 
@@ -103,6 +106,31 @@ describe("TaskForm 宽度与分组", () => {
     expect(zen.workspace.list).toHaveBeenCalled();
     wrapper.unmount();
   });
+});
+
+it.each([
+  ["deep-agents", "Deep Agents"],
+  ["deepseek-superagent-local", "DeepSeek Super-agent · 本地"],
+] as const)("%s 从选择到确认和任务创建使用相同的框架、供应商和模型", async (framework, label) => {
+  const models = useModelsStore();
+  models.providers = [{
+    id: "p", name: "Local", protocol: "openai-chat", baseUrl: "", enabled: true,
+    hasApiKey: true, apiKeyMask: "", createdAt: 0, updatedAt: 0,
+    models: [{ id: "code-model", name: "Code", enabled: true, capabilities: { toolCall: true } }],
+  }];
+  const create = vi.spyOn(useTasksStore(), "create").mockResolvedValue({ error: "test" });
+  const wrapper = await mountForm();
+  await wrapper.find('input[placeholder*="本周 PR"]').setValue("只读检查");
+  await wrapper.find("textarea").setValue("定位缺陷");
+  const selection = { framework, providerId: "p", model: "code-model" } as const;
+  wrapper.getComponent(TaskFrameworkFields).vm.$emit("update:modelValue", selection);
+  await flushPromises();
+  await wrapper.get('[data-testid="task-form-next"]').trigger("click");
+  expect(wrapper.text()).toContain(label + " · Local · code-model");
+  expect(create).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="task-form-create"]').trigger("click");
+  expect(create.mock.calls[0]?.[0].executor).toMatchObject({ kind: "agent", tools: ["read"], ...selection });
+  wrapper.unmount();
 });
 
 describe("TaskForm 必填校验", () => {

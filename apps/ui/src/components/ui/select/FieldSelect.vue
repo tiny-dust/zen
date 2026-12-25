@@ -42,7 +42,7 @@ defineExpose({
     @update:model-value="choose"
   >
     <SelectTrigger ref="trigger" v-bind="$attrs" class="field-select" :title="selected?.label" type="button">
-      <SelectValue :placeholder="placeholder">{{ selected?.label }}</SelectValue>
+      <SelectValue :placeholder="placeholder">{{ selected?.label ?? placeholder }}</SelectValue>
     </SelectTrigger>
     <SelectContent
       :portal-to="dialog"

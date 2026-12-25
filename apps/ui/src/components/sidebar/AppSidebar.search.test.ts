@@ -97,6 +97,8 @@ describe("AppSidebar 会话搜索", () => {
   });
 
   it("输入关键词：会话区切换为结果列表，显示标题与所属组名小字", async () => {
+    const larkHit = { ...workspaceHit, source: "lark" as const };
+    search.mockResolvedValueOnce([larkHit, commonHit]);
     const wrapper = await mountSidebar();
 
     const input = wrapper.find('input[aria-label="搜索会话"]');
@@ -108,6 +110,8 @@ describe("AppSidebar 会话搜索", () => {
     // 原分区隐藏（公共区/工作区组头消失），搜索结果出现
     expect(wrapper.text()).not.toContain("工作区");
     expect(wrapper.text()).toContain("Vue 调试记录");
+    expect(wrapper.findAll("[data-session-source]")).toHaveLength(1);
+    expect(wrapper.get('[data-session-source="lark"]').text()).toBe("飞书");
     // 组名小字：公共区命中显示「公共区」，工作区命中显示「项目一」
     expect(wrapper.text()).toContain("项目一");
     expect(wrapper.text()).toContain("公共区");

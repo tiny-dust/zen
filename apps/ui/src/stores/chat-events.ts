@@ -20,6 +20,7 @@ import { useAgentsStore } from "@/stores/agents";
 import { useBrowserStore } from "@/stores/browser";
 import { pathFromToolArgs } from "@/stores/chat-types";
 import type { PendingApproval, QueuedMessage, RunPhase } from "@/stores/chat-types";
+import { applyPlanRoute } from "./chat-auto";
 import type { BackgroundTranscripts } from "@/stores/chat-background";
 import { useGitStore } from "@/stores/git";
 import { useSessionInfoStore } from "@/stores/session-info";
@@ -91,6 +92,7 @@ export interface ChatEventContext {
   onRunFinished: (reason: AgentDoneReason) => void;
   /** 后台会话到达终态时，按原 sessionId 判断目标是否可续跑。 */
   onBackgroundRunFinished?: (sessionId: string, reason: AgentDoneReason) => void;
+  onActFramework?: (id: string, framework: import("@vela/shared").LocalFrameworkId) => void;
   onBackgroundNeedsAction?: (sessionId: string) => void;
   /** 记录当前与后台会话的 token 用量，供目标自动续跑预算守卫。 */
   onUsage?: (sessionId: string, inputTokens: number, outputTokens: number) => void;
@@ -330,6 +332,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
     // 消息级事件持续归约进后台缓冲（无缓冲的会话 apply 内部忽略），
     // 切回运行中会话时优先用缓冲恢复，运行中未落库的流式内容不丢
     ctx.backgroundTranscripts.apply(id, event);
+    if (event.type === "phase_start" && event.autoRoute) ctx.onActFramework?.(id, event.autoRoute.framework);
     switch (event.type) {
       case "sub_agent_retry_started":
         backgroundDispatchable.delete(id);
@@ -763,6 +766,10 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         ctx.currentStep.value = event.step;
         break;
       case "phase_start": {
+        if (event.autoRoute) {
+          applyPlanRoute(ctx.messages.value, event.autoRoute);
+          ctx.onActFramework?.(event.sessionId, event.autoRoute.framework);
+        }
         // 主进程仅在规划正常结束并有正文时进入执行段，不会转发中间的 done。
         // 用实际切换时刻收尾规划消息，保留整轮运行状态和队列，执行段独立计时。
         const planning = event.phase === "act" && !breakAssistantBubble ? lastAssistantOf(ctx.messages.value) : undefined;
@@ -806,7 +813,7 @@ export function createChatEventGateway(ctx: ChatEventContext) {
         };
         const inputTokens = raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens ?? null;
         const outputTokens = raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens ?? null;
-        if (event.source) {
+        if (event.source || event.agentId) {
           // 辅助请求（摘要/修复）：只计入会话累计。它的输入量不是当前上下文占用，
           // 覆盖「上次请求」会让刚压缩完的会话反而显示占用很高
           ctx.sessionTotalTokens.value += Math.max(0, inputTokens ?? 0) + Math.max(0, outputTokens ?? 0);

@@ -83,6 +83,8 @@ vi.mock("./workspace-db", () => ({
   getWorkspace: (id: string) => state.workspaces.get(id),
   renameSession: () => undefined,
   // 规划段必须把会话切到只读 plan 模式：这里记录真实调用，作为「只规划」的证据
+  setSessionRuntimeCli: vi.fn(),
+  setSessionModel: vi.fn(),
   setSessionMode: (sessionId: string, mode: string) => {
     state.sessionModes.push({ sessionId, mode });
   },

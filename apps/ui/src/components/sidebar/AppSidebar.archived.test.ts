@@ -44,7 +44,7 @@ function zenMock() {
           archived: false,
           pinned: false,
           // 每次返回浅拷贝：store 会把 archived 改回 false，共享同一个对象会污染后续用例
-          sessions: [{ ...archivedSession }],
+          sessions: [{ ...archivedSession, source: "automation" as const }],
         },
         removedWorkspace,
       ],
@@ -116,6 +116,7 @@ describe("AppSidebar 已归档分区", () => {
 
     expect(wrapper.text()).toContain("已归档");
     expect(wrapper.text()).toContain("已归档的会话");
+    expect(wrapper.get('[data-session-source="automation"]').text()).toBe("自动");
     expect(wrapper.text()).toContain("归档的项目");
     wrapper.unmount();
   });

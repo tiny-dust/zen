@@ -9,6 +9,7 @@ import { classes } from "rattail";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import SidebarActionIcon from "@/components/sidebar/SidebarActionIcon.vue";
+import SessionSourceBadge from "@/components/sidebar/SessionSourceBadge.vue";
 import { useAgentServicesStore } from "@/stores/agent-services";
 import { useSessionStatusStore } from "@/stores/session-status";
 
@@ -133,6 +134,7 @@ function onPeek(event: Event) {
       @click.stop="batchMode ? emit('toggle-select') : emit('open')"
     >
       <span :class="titleCls" data-session-title :title="session.title">{{ session.title }}</span>
+      <SessionSourceBadge :session="session" />
     </Button>
 
     <!-- 需要操作：文字 tag 比图标更醒目（askUser 问询 / 工具审批等待） -->

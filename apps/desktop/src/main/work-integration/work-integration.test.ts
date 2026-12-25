@@ -879,6 +879,7 @@ describe("collector：只读飞书项目需求，聊天来源零调用", () => {
 });
 
 const advanceState = vi.hoisted(() => ({
+  createSession: vi.fn(),
   setSessionMode: vi.fn(),
   deleteSession: vi.fn(),
   /** 测试注入：会话刚建好、还没写回任务状态时执行的钩子（模拟并发删除等写回失败） */
@@ -890,7 +891,8 @@ const advanceState = vi.hoisted(() => ({
 }));
 
 vi.mock("../workspace-db", () => ({
-  createSession: (workspaceId: string) => {
+  createSession: (workspaceId: string, id?: string, source?: string) => {
+    advanceState.createSession(workspaceId, id, source);
     advanceState.onCreateSession?.();
     return { id: "s-advance", workspaceId };
   },
@@ -1027,6 +1029,7 @@ describe("extract：常见凭据形态脱敏", () => {
 
 describe("advance：自动推进必须只读计划模式", () => {
   it("建会话后立刻切 plan，且指令要求只出计划不写入", async () => {
+    advanceState.createSession.mockClear();
     advanceState.setSessionMode.mockClear();
     advanceState.runAgentRequest.mockClear();
     state.settings = baseSettings({ workspacePath: tmpdir() });
@@ -1036,6 +1039,7 @@ describe("advance：自动推进必须只读计划模式", () => {
 
     expect(result.ok).toBe(true);
     expect(result.sessionId).toBe("s-advance");
+    expect(advanceState.createSession).toHaveBeenCalledWith("ws-1", undefined, "lark");
     expect(advanceState.setSessionMode).toHaveBeenCalledWith("s-advance", "plan");
     // 先切模式再发起 run：不能出现「interactive 先跑一轮」的窗口
     expect(advanceState.setSessionMode.mock.invocationCallOrder[0]).toBeLessThan(

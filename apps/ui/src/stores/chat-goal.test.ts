@@ -413,6 +413,40 @@ describe("目标自动续跑", () => {
     expect(chat.sessionGoal).toBeNull();
   });
 
+  it("后台 Auto 续跑沿用模型与团队，只带 Vela 历史", async () => {
+    const chat = useChatStore();
+    const models = useModelsStore();
+    models.providers = [{
+      id: "p1", name: "test", protocol: "openai-chat", baseUrl: "", enabled: true,
+      hasApiKey: true, apiKeyMask: "", createdAt: 1, updatedAt: 1,
+      models: [{ id: "pro", name: "Pro", enabled: true, capabilities: { toolCall: true, reasoning: true } }],
+    }];
+    models.selection = { providerId: "p1", modelId: "pro" };
+    await chat.newTask();
+    await chat.setSessionFramework("auto");
+    const goal = { text: "交付", status: "active" as const, tokenBudget: null, autoContinue: true };
+    await chat.setSessionGoal(goal);
+    agentRun.mockResolvedValue({ ok: true });
+    chat.input = "并行开发前后端";
+    await chat.send();
+    const session = { id: chat.sessionId, goal, title: "A", workspaceId: null, draft: "",
+      pinned: false, archived: false, createdAt: 1, updatedAt: 1 };
+    vi.mocked(window.vela!.session.snapshot).mockResolvedValue({
+      session, messages: [
+        { id: "sdk", role: "user", createdAt: 1, content: "独立工单", meta: { framework: "deepseek-superagent-local" } },
+        { id: "reply", role: "assistant", createdAt: 2, content: "工单进度" },
+        { id: "native", role: "user", createdAt: 3, content: "并行开发前后端", meta: agentRun.mock.calls[0]![0].display.meta },
+      ],
+    });
+    await chat.newTask();
+    chat.handleStreamEvent({ type: "done", sessionId: session.id, reason: "max_steps" });
+    await vi.waitFor(() => expect(agentRun).toHaveBeenCalledTimes(2), { timeout: 2500 });
+    expect(agentRun.mock.calls[1]![0]).toMatchObject({
+      providerId: "p1", model: "pro", fixedModel: true, collaborationEnabled: true, background: true,
+      history: [{ role: "user", content: "并行开发前后端" }], display: { meta: { autoRoute: { reason: "continue" } } },
+    });
+  });
+
   it("后台最终完成只通知一次，不把提醒发给前台会话", async () => {
     const chat = useChatStore();
     await chat.newTask();

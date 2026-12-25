@@ -502,7 +502,7 @@ async function executeTask(task: ScheduledTask): Promise<void> {
       } else {
         workspaceId = "common";
       }
-      const session = createSession(workspaceId);
+      const session = createSession(workspaceId, undefined, "automation");
       sessionId = session.id;
       // 先绑定再执行；即使本轮 agent 失败或应用重启，下轮也继续同一会话。
       const bound = getDb()

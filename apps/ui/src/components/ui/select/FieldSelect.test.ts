@@ -3,6 +3,12 @@ import { expect, it, vi } from 'vitest'
 import { Select } from '.'
 import FieldSelect from './FieldSelect.vue'
 
+it('shows the placeholder when no eligible model is selected', () => {
+  const wrapper = mount(FieldSelect, { props: { options: [], disabled: true, placeholder: 'Choose a model' } })
+  expect(wrapper.get('[role=combobox]').text()).toBe('Choose a model')
+  wrapper.unmount()
+})
+
 it('distinguishes empty paths, automatic choices, boolean, string and numeric values', async () => {
   const options = ['',undefined,false,0,'0',true,1].map((value,i) => ({ value, label:'选项'+i, disabled:i===6 }))
   const update = vi.fn()

@@ -39,6 +39,7 @@ import { runWebFetch } from "./agent-webfetch";
 import { searchWeb } from "./agent-websearch";
 import { truncateOutput } from "./agent-model";
 import { isInspectionCommand } from "./command-inspection";
+import { assertTaskPath, taskAllowsTool } from "./task-tool-scope";
 import { createCuaTools } from "./cua-tools";
 
 /** 工具文本结果统一输出上限：避免大输出每步重复挤占上下文 */
@@ -160,12 +161,18 @@ export function buildToolSet(
 
   async function resolveReadPath(path: string): Promise<string> {
     const absolute = sessionPath(path);
-    if (config.mutationBridge?.resolvePath) return config.mutationBridge.resolvePath(absolute);
+    await assertTaskPath(config.taskScope, absolute);
+    if (config.mutationBridge?.resolvePath) {
+      const resolved = await config.mutationBridge.resolvePath(absolute);
+      await assertTaskPath(config.taskScope, resolved);
+      return resolved;
+    }
     return config.sourceWorkspaceRoot ? absolute : path;
   }
 
   async function mutateFile<T>(path: string, action: (target: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const absolute = sessionPath(path);
+    await assertTaskPath(config.taskScope, absolute);
     const location = relative(resolveWorkspacePath(workspaceRoot, "."), absolute);
     const authorizedExternal = location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location);
     // This execution is reached only after the tool approval boundary has authorized the path.
@@ -176,6 +183,7 @@ export function buildToolSet(
     const target = prepared?.paths?.[0] ?? (config.sourceWorkspaceRoot ? absolute : path);
     let success = false;
     try {
+      if (config.taskScope) await assertTaskPath(config.taskScope, resolveWorkspacePath(workspaceRoot, target));
       if (signal?.aborted) throw new Error("已中断（暂停或取消）");
       const result = await action(target);
       success = true;
@@ -369,6 +377,7 @@ export function buildToolSet(
             // Only a simple leading cd is normalized. Shell expressions remain untouched.
             const leadingCd = !cwd ? /^\s*cd\s+(?:"([^"`$]+)"|'([^']+)'|([^\s;&|<>`$]+))\s*&&\s*([\s\S]+)$/.exec(command) : null;
             const logicalCwd = sessionPath(cwd ?? leadingCd?.[1] ?? leadingCd?.[2] ?? leadingCd?.[3] ?? ".");
+            await assertTaskPath(config.taskScope, logicalCwd);
             const actualCommand = leadingCd?.[4] ?? command;
             if (config.sourceWorkspaceRoot) {
               // Shell programs are opaque: do not rewrite their payloads or silently write the old checkout.
@@ -381,6 +390,7 @@ export function buildToolSet(
                 throw new Error(`会话已移交至工作树 ${workspaceRoot}，请用相对路径或 cwd；命令不能引用原工作区绝对路径。`);
             }
             const serviceCwd = config.mutationBridge?.resolvePath ? await config.mutationBridge.resolvePath(logicalCwd) : logicalCwd;
+            await assertTaskPath(config.taskScope, serviceCwd);
             const shared = await config.managedServicesBridge?.tryAcquireCommand?.({
               command: actualCommand, cwd: serviceCwd, ...(workspaceService ? { workspaceService: true } : {}),
             });
@@ -1144,6 +1154,10 @@ export function buildToolSet(
   // 统一输出上限：在工具集完全组装完（multiAgent/browser/MCP 都已并入）后包装 execute，
   // 超长 string 截断并附说明；非 string 结果（对象）原样放行
   for (const name of Object.keys(toolSet)) {
+    if (config.taskScope && !taskAllowsTool(config.taskScope, name, !config.framework || config.framework === "vela")) {
+      delete toolSet[name];
+      continue;
+    }
     const toolDef = toolSet[name] as { execute?: ToolExecute };
     const originalExecute = toolDef.execute;
     if (!originalExecute) {

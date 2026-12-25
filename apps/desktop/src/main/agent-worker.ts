@@ -61,7 +61,9 @@ rpc.handle("session.init", ([raw]) => {
     const methods: Record<string, (...args: unknown[]) => unknown> = {};
     for (const name of names) {
       if (typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9]*$/.test(name)) throw new Error("Invalid Agent bridge method");
-      if (key === "modelHistoryStore") {
+      if (key === "modelHistoryStore" && name === "loadFrameworkState") {
+        methods[name] = () => writes.then(() => rpc.call(`${key}.${name}`, []));
+      } else if (key === "modelHistoryStore") {
         methods[name] = (...args) => {
           // AgentSession mutates its message array immediately after enqueueing rewrite.
           // Snapshot now, not when a slow preceding database write finally completes.

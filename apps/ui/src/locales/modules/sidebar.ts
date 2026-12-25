@@ -41,6 +41,10 @@ export default {
     searchNoResults: "未找到匹配会话",
     // 会话行与分组
     newSession: "新建会话",
+    sessionSource: {
+      lark: { label: "飞书", title: "由飞书集成创建" },
+      automation: { label: "自动", title: "由自动任务创建" },
+    },
     running: "进行中",
     collapsedRunning: "{n} 个会话正在运行",
     activeTerminalServices: "正在运行 {n} 个终端命令或服务",
@@ -277,6 +281,10 @@ export default {
     searchFailed: "Session search failed",
     searchNoResults: "No matching sessions",
     newSession: "New session",
+    sessionSource: {
+      lark: { label: "Lark", title: "Created by the Lark integration" },
+      automation: { label: "Auto", title: "Created by an automated task" },
+    },
     running: "Running",
     collapsedRunning: "Running sessions: {n}",
     activeTerminalServices: "{n} terminal commands or services running",

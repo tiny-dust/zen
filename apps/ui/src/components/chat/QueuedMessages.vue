@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { frameworkLabel } from "@/locales/framework";
 import { referenceSummary } from "@/lib/composer-references";
 import {
   IconArrowUpBar as ArrowUpToLine,
@@ -17,14 +18,16 @@ import { Tag } from "@/components/ui/tag";
 
 import type { QueuedMessage } from "@/stores/chat-types";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** 运行中插入的排队消息（按执行顺序排列） */
   items: QueuedMessage[];
   /** 插入执行进行中：按钮禁用，避免并发插入 */
   insertDisabled?: boolean;
   /** 当前会话是否仍在运行：空闲时主按钮改为「发送」，不再是「插入执行」 */
   running: boolean;
-}>();
+  /** 插入操作仅能中断同会话下的 Vela 原生运行。 */
+  allowInsert?: boolean;
+}>(), { allowInsert: true });
 
 const emit = defineEmits<{
   promote: [id: string];
@@ -47,6 +50,14 @@ function displayText(item: QueuedMessage): string {
   return referenceSummary(item.text) || (item.attachments ?? []).map((att) => att.name).join("、");
 }
 
+function selectionLabel({ runtimeCli, framework, modelId, autoAgent }: NonNullable<QueuedMessage["selection"]>, short = false): string {
+  if (runtimeCli) return runtimeCli;
+  if (autoAgent) return t("framework.autoLabel");
+  if (short) return frameworkLabel(framework, t, "short");
+  const name = frameworkLabel(framework, t);
+  return framework === "deepseek-superagent" || !modelId ? name : name + " · " + modelId;
+}
+
 /** 带附件的排队消息不能「插入执行」（插入通道只传文本），按队列顺序自动发送 */
 function insertBlocked(item: QueuedMessage): boolean {
   return (item.attachments?.length ?? 0) > 0;
@@ -60,6 +71,10 @@ function insertButtonHint(item: QueuedMessage): { disabled: boolean; text: strin
   // 空闲：队列没人自动续发，主按钮改为「立即发送这条」（带附件也可发）
   if (!props.running) {
     return { disabled: false, text: t("chat.send"), label: t("chat.send") };
+  }
+  const target = item.selection;
+  if (!props.allowInsert || (target && (target.autoAgent || target.framework !== "vela" || target.runtimeCli))) {
+    return { disabled: true, text: t("chat.queued.insert"), label: t("framework.noInsert") };
   }
   if (insertBlocked(item)) {
     return { disabled: true, text: t("chat.queued.insert"), label: t("chat.queued.insertNoAttachments") };
@@ -127,6 +142,9 @@ function stateLine(item: QueuedMessage): string {
         </p>
         <p class="m-0 mt-0.5 flex min-w-0 items-center gap-1 text-[10px] text-[var(--color-dim)]">
           <Paperclip v-if="insertBlocked(item)" class="size-2.5 flex-none" aria-hidden="true" />
+          <span v-if="item.selection" class="max-w-[50%] truncate" :title="selectionLabel(item.selection)">
+            {{ selectionLabel(item.selection, true) }}
+          </span>
           <span class="min-w-0 truncate">{{ stateLine(item) }}</span>
         </p>
       </div>

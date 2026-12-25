@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
+import SessionSourceBadge from "@/components/sidebar/SessionSourceBadge.vue";
 import { useChatStore } from "@/stores/chat";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -141,7 +142,10 @@ async function open(record: SessionRecord): Promise<void> {
             :aria-current="row.session.id === sessionId ? 'true' : undefined"
             @click="peekOpen = false; open(row.session)"
           >
-            <span class="w-full truncate text-[12px] text-[var(--color-txt-strong)]">{{ row.session.title }}</span>
+            <span class="flex w-full min-w-0 items-center gap-1.5">
+              <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--color-txt-strong)]">{{ row.session.title }}</span>
+              <SessionSourceBadge :session="row.session" />
+            </span>
             <span class="w-full truncate text-[11px] text-[var(--color-dim)]">{{ row.groupName }}</span>
           </Button>
         </li>

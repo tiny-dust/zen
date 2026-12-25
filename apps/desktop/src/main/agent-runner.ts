@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 
 import { runMockAgent } from "@vela/agent-core";
+import { frameworkStateStore } from "./framework-state";
+import { hasPlanBody, planRouteInstruction, PlanRouteStream, type PlanChoice } from "./plan-routing";
+import { planExecutionPolicy } from "./plan-execution";
+import { isRemoteRunActive, runRemoteRequest } from "./framework-remote";
 import { ProcessAgentSession } from "./agent-process";
 import type { AgentSessionHandle as AgentSession } from "./agent-process-types";
 import { AgentPreparationError, beginAgentPreparation, isAgentPreparing } from "./agent-preparation";
@@ -61,6 +65,7 @@ import { loadAgentSettings, sessionCacheDir } from "./zen-dir";
 import {
   appendSessionModelHistory,
   appendMessage,
+  updateSessionAutoRoute,
   createSession,
   createWorkspace,
   ensureSessionTitle,
@@ -107,7 +112,7 @@ import type {
   SessionRecord,
   TaskItem,
 } from "@vela/shared";
-import { applyStreamToMessage, getMessageRun, isResumableCliRuntime, shouldPersistAssistantMessage } from "@vela/shared";
+import { applyStreamToMessage, isAgentFrameworkId, isCliRuntimeId, getMessageRun, isLocalAgentFramework, isResumableCliRuntime, shouldPersistAssistantMessage } from "@vela/shared";
 
 /**
  * Agent run 驱动：原 index.ts agent:run handler 主体抽出，供渲染层 IPC 与飞书网关共用。
@@ -118,6 +123,8 @@ import { applyStreamToMessage, getMessageRun, isResumableCliRuntime, shouldPersi
 
 export interface RunAgentOptions {
   sessions: Map<string, AgentSession>;
+  /** Only the foreground desktop IPC entry can show the native disclosure dialog. */
+  confirmRemote?: (detail: string) => Promise<boolean>;
   /** 渲染层事件回传（agent:event 频道）；飞书入口不传 */
   send?: (event: AgentStreamEvent) => void;
 }
@@ -221,6 +228,7 @@ function scheduleReplySuggestion(input: {
 
 /** 单段 run 的附加选项：编排层（plan → act）用它区分阶段 */
 interface PhaseRunOptions {
+  routeChoices?: PlanChoice[];
   /** 强制会话模式：计划段固定为 plan（只读） */
   forcedMode?: SessionMode;
   /** 同一次用户请求的阶段共享同一个 run 标识（外层声明一次即可） */
@@ -310,6 +318,7 @@ async function resolveProviderCredentials(
 }
 
 interface PhaseRunResult extends AgentRunResult {
+  routeChoice?: PlanChoice;
   text?: string;
   doneReason?: AgentDoneReason;
 }
@@ -326,6 +335,29 @@ export async function runAgentRequest(
   if (!request?.sessionId || !request.userMessage) {
     return { ok: false, error: "invalid agent run request" };
   }
+  if ((request.framework !== undefined && !isAgentFrameworkId(request.framework)) ||
+      (request.runtimeCli !== undefined && (!isCliRuntimeId(request.runtimeCli) || (request.framework && request.framework !== "vela")))) {
+    return { ok: false, error: "运行框架不可用或与外部 CLI 冲突，请重新选择" };
+  }
+  if (isRemoteRunActive(request.sessionId)) return {
+    ok: false, error: "当前会话已有远端任务，请先核对或停止它",
+    ...(request.framework === "deepseek-superagent" ? { code: "remote_not_sent" } : {}),
+  };
+  // A rejected switch must not invalidate a running worker's event and checkpoint lease.
+  if ((request.runtimeCli || request.framework === "deepseek-superagent") &&
+      options.sessions.get(request.sessionId)?.getRunState().runActive) {
+    return { ok: false, error: "当前会话仍在执行本地任务",
+      ...(request.framework === "deepseek-superagent" ? { code: "remote_not_sent" } : {}) };
+  }
+  if (isLocalAgentFramework(request.framework)) {
+    if (isCliRunActive(request.sessionId)) return { ok: false, error: "当前会话仍在执行外部 CLI 任务" };
+    if (!request.providerId || !request.model) return { ok: false, error: "请选择已配置的工具调用模型" };
+    const marks = request.display?.meta?.elementMarks;
+    if (typeof request.userMessage !== "string" || request.attachments?.length || (Array.isArray(marks) && marks.length)) {
+      return { ok: false, error: "当前框架仅接受文本，请移除附件和元素标注或选择 Vela" };
+    }
+    if (request.taskScope?.tools.includes("shell")) return { ok: false, error: "当前框架的后台任务无法隔离终端命令，请移除终端权限" };
+  }
   const preparation = beginAgentPreparation(request.sessionId);
   const scopedOptions: RunAgentOptions = {
     ...options,
@@ -335,11 +367,23 @@ export async function runAgentRequest(
   };
   try {
     options.send?.({ type: "run_start", sessionId: request.sessionId, runId: preparation.runId });
+    if (request.framework === "deepseek-superagent") {
+      if (isWorkflowSessionActive(request.sessionId) || cliRuns.has(request.sessionId)) return { ok: false, code: "remote_not_sent", error: "会话正在运行其他任务" };
+      return await runRemoteRequest(request, scopedOptions, preparation);
+    }
     return request.runtimeCli
       ? await runCliRuntimeRequest(request, scopedOptions, preparation)
       : await runAgentSinglePhase(request, scopedOptions, preparation, { runId: preparation.runId });
   } catch (error) {
-    if (!(error instanceof AgentPreparationError)) throw error;
+    if (!(error instanceof AgentPreparationError)) {
+      if (request.framework === "deepseek-superagent") {
+        const message = error instanceof Error ? error.message : "远端状态不明，请先核对";
+        scopedOptions.send?.({ type: "error", sessionId: request.sessionId, message });
+        scopedOptions.send?.({ type: "done", sessionId: request.sessionId, reason: "error" });
+        return { ok: false, error: message };
+      }
+      throw error;
+    }
     if (preparation.isLatest() && error.code !== "preparation_superseded") {
       const events: AgentStreamEvent[] = [
         { type: "error", sessionId: request.sessionId, runId: preparation.runId, message: error.message },
@@ -656,6 +700,8 @@ async function runAgentSinglePhase(
 ): Promise<PhaseRunResult> {
   preparation.beginPhase();
   const { sessions, send } = options;
+  const localFramework = isLocalAgentFramework(request.framework) ? request.framework : undefined;
+  const fixedModel = !!localFramework || Boolean(request.model && (request.taskScope || request.fixedModel));
   if (!request?.sessionId || !request.userMessage) {
     return { ok: false, error: "invalid agent run request" };
   }
@@ -667,6 +713,9 @@ async function runAgentSinglePhase(
   // 会话模式：前置块解析（plan 批准消息先落库切回 interactive），后续 AgentSession 组装要用
   let runMode: SessionMode = "interactive";
   let phaseSession: SessionRecord | null = null;
+  // Use the same id for SQLite and local ticket intake, including headless task runs.
+  const displayId = typeof request.display?.id === "string" && request.display.id.trim() ? request.display.id : undefined;
+  const frameworkRunId = localFramework === "deepseek-superagent-local" ? displayId ?? preparation.runId : undefined;
   // 会话目标（Goals 目标模式）：active 时追加进系统提示词（同会话模式指令的注入点）
   let runGoal: SessionGoal | null = null;
   // 任务清单跨轮次续用：版本号接着会话已落库的最大版本，清单以最新版初始化
@@ -701,12 +750,12 @@ async function runAgentSinglePhase(
       const userMeta: Record<string, unknown> = {
         ...(request.attachments?.length ? { attachments: request.attachments } : {}),
         ...(request.display?.meta ?? {}),
+        ...(localFramework ? { framework: localFramework } : {}),
       };
       // 渲染层自带的乐观气泡 id 优先：落库与本地同 id，切回运行中会话时
       // 数据库与后台缓冲按 id 去重，同一条发送不会显示两条。非法值回落自生成。
-      const displayId = request.display?.id;
       appendMessage(request.sessionId, {
-        id: typeof displayId === "string" && displayId.trim() ? displayId : randomUUID(),
+        id: displayId ?? frameworkRunId ?? randomUUID(),
         role: "user",
         content: request.display?.content ?? request.userMessage,
         createdAt: Date.now(),
@@ -828,7 +877,7 @@ async function runAgentSinglePhase(
         void activeSession?.cancel();
       }
     }
-    if (phase.collectText && streamEvent.type === "delta") {
+    if (phase.collectText && streamEvent.sessionId === request.sessionId && streamEvent.type === "delta") {
       collectedText += streamEvent.text;
     }
     if (streamEvent.type === "done" && streamEvent.sessionId === request.sessionId && streamEvent.phase !== "insert" && !forwardingCompletion) {
@@ -873,7 +922,9 @@ async function runAgentSinglePhase(
     if (streamEvent.type === "usage") {
       if (usageProviderId && usageModelId && usageAccountKey !== null) {
         try {
-          recordProviderUsage(usageProviderId, usageModelId, streamEvent, Date.now(), usageAccountKey, request.sessionId);
+          const actualProvider = streamEvent.providerId ?? usageProviderId;
+          recordProviderUsage(actualProvider, streamEvent.modelId ?? usageModelId, streamEvent, Date.now(),
+            actualProvider === usageProviderId ? usageAccountKey : "", request.sessionId);
         } catch (error) {
           // 用量统计失败不能中断 Agent 的流式响应。
           console.warn("[zen] 供应商用量落库失败", error);
@@ -938,7 +989,8 @@ async function runAgentSinglePhase(
       modelId: request.model || selection.modelId,
     };
 
-    const routed = resolvePhaseModel(
+    // Local adapters own their loop. Approved task selections must not drift with P/A defaults.
+    const routed = fixedModel ? fallback : resolvePhaseModel(
       phaseSession!,
       runMode,
       fallback,
@@ -952,6 +1004,9 @@ async function runAgentSinglePhase(
     if (provider?.enabled === false || provider?.models.find((item) => item.id === modelId)?.enabled === false) {
       throw new Error("当前供应商或模型已停用，请选择已启用的模型");
     }
+    if (fixedModel && (!provider || !modelId || !provider.models.some((item) => item.id === modelId))) {
+      throw new Error("框架所选模型不可用，请重新选择");
+    }
     if (!provider || !modelId) {
       if (providers.length) throw new Error("当前没有可用的模型，请在设置中选择已启用的模型");
       const controller = new AbortController();
@@ -963,11 +1018,15 @@ async function runAgentSinglePhase(
       return { ok: true };
     }
 
+    const capabilities = providerModelCapabilities(provider, modelId);
+    if (localFramework) {
+      if (provider.authMode === "chatgpt-oauth") throw new Error("此框架需要 API Key 模型，无法使用 ChatGPT 登录凭证");
+      if (capabilities.toolCall !== true) throw new Error("请选择支持工具调用的模型");
+      accMessage.meta = { ...accMessage.meta, framework: request.framework, modelProviderId: provider.id, modelId };
+    }
+
     usageProviderId = provider.id;
     usageModelId = modelId;
-
-    const capabilities = providerModelCapabilities(provider, modelId);
-
     // 附件图片路由：视觉模型 → 原生多模态 part；非视觉模型 → 视觉兜底预分析
     let runUserMessage = request.userMessage;
     let sessionImages: AgentImageAttachment[] | undefined;
@@ -1011,11 +1070,14 @@ async function runAgentSinglePhase(
     // 专家配置：run 开始时快照，本轮派发与提示词共用同一份；读取失败不阻塞 run。
     // 专家与团队始终注入：主 Agent 按任务领域自行决定是否派给专家/团队成员；
     // expertMode 只决定「必须派发」这条硬约束，不再决定名单是否可见。
-    const expertMode = request.expertMode === true;
-    const collaborationEnabled = request.collaborationEnabled ?? expertMode;
-    const experts = await preparation.wait(() => loadExperts().catch(() => []));
+    // Auto decides collaboration for Act. Planning itself stays read-only and
+    // cannot launch a discussion just to decide whether one is needed.
+    const nativeCollaboration = !localFramework && !request.taskScope && !phase.routeChoices;
+    const expertMode = nativeCollaboration && request.expertMode === true;
+    const collaborationEnabled = nativeCollaboration && (request.collaborationEnabled ?? expertMode);
+    const experts = !nativeCollaboration ? [] : await preparation.wait(() => loadExperts().catch(() => []));
     // 团队名单与专家清单同源：成员引用专家 id，解析不到成员的团队在提示词里整队不展示。
-    const teams = await preparation.wait(() => loadTeams().catch(() => []));
+    const teams = !nativeCollaboration ? [] : await preparation.wait(() => loadTeams().catch(() => []));
     // 专家配置按供应商+模型解析为纯数据快照；同供应商不同模型不能共用首模型协议。
     // 旧供应商级快照保留兼容，单模型解析失败时子会话回落父模型并明确留日志。
     const providerOverrides: Record<string, AgentProviderCredentials> = {
@@ -1062,7 +1124,7 @@ async function runAgentSinglePhase(
 
     // MCP 准备可能在连接或枚举工具时挂起；本轮有界等待，超时只跳过工具，不取消会话/连接。
     let mcpTimer: ReturnType<typeof setTimeout> | undefined;
-    const boundedMcpTools = Promise.race([
+    const boundedMcpTools = request.taskScope ? Promise.resolve({ tools: [], issues: [] }) : Promise.race([
       collectMcpReadiness().catch(() => ({ tools: [], issues: [{ serverName: "MCP", message: "连接准备失败，请检查服务状态", requiresAuth: false }] })),
       new Promise<Awaited<ReturnType<typeof collectMcpReadiness>>>((resolve) => {
         mcpTimer = setTimeout(() => {
@@ -1072,11 +1134,11 @@ async function runAgentSinglePhase(
       }),
     ]).finally(() => clearTimeout(mcpTimer));
 
-    const skillExtraPaths = await preparation.wait(() => pluginSkillPaths(agentSettings.skillExtraPaths));
+    const skillExtraPaths = request.taskScope ? [] : await preparation.wait(() => pluginSkillPaths(agentSettings.skillExtraPaths));
     // 技能与 MCP 惰性汇总（失败不阻塞会话）
     // skill-router 正文一并取出：作为系统提示常驻段落，保证新会话也有技能路由（不依赖模型主动 loadSkill）
     const [{ skills, skillRouter, explicitSkillNames }, mcpReadiness] = await preparation.wait(() => Promise.all([
-      import("@vela/skills")
+      request.taskScope ? Promise.resolve({ skills: [], skillRouter: "", explicitSkillNames: [] }) : import("@vela/skills")
         .then(({ prepareSkillContext }) => prepareSkillContext(
           skillExtraPaths,
           request.background ? "" : request.display?.content ?? request.userMessage,
@@ -1101,7 +1163,7 @@ async function runAgentSinglePhase(
     // 读取放在旧会话 cancel 之后（旧会话残留 step 的迟滞写回已被持久化开关挡住）
     let modelHistory = null;
     try {
-      modelHistory = loadSessionModelHistory(request.sessionId);
+      if (!localFramework) modelHistory = loadSessionModelHistory(request.sessionId);
     } catch (error) {
       console.warn("[model-history] 载入失败，回落 ChatTurn 历史:", error);
     }
@@ -1109,7 +1171,7 @@ async function runAgentSinglePhase(
     // 两阶段编排：会话开启 P/A 双模型 + 非 plan 模式 + 配了独立计划模型 →
     // 先跑只读计划段（plan 模型），再带着计划跑执行段（act 模型）。
     // 递归进入本函数，phase 参数防止再次编排。
-    if (!phase.forcedMode && !phase.planContext) {
+    if (!fixedModel && !phase.forcedMode && !phase.planContext) {
       const planRef =
         phaseSession?.planModelProviderId && phaseSession.planModelId
           ? { providerId: phaseSession.planModelProviderId, modelId: phaseSession.planModelId }
@@ -1137,11 +1199,15 @@ async function runAgentSinglePhase(
         const actModel = await preparation.wait(() => describePhaseModel(
           resolvePhaseModelWithSource(phaseSession!, runMode, fallback, phaseDefaults),
         ));
+        const routing = planExecutionPolicy(request,
+          runGoal?.status !== "active" && provider.authMode !== "chatgpt-oauth" && capabilities.toolCall === true &&
+          provider.models.some(item => item.id === modelId && item.enabled !== false) && !isCliRunActive(request.sessionId));
         options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "plan", model: planModel, runId });
         const planRun = await runAgentSinglePhase(request, options, preparation, {
           forcedMode: "plan",
           suppressDoneToUi: true,
           collectText: true,
+          routeChoices: routing?.choices,
           phase: "plan",
           phaseModel: planModel,
           runId,
@@ -1151,15 +1217,31 @@ async function runAgentSinglePhase(
         // 暂停/等审批拿不到 done（doneReason 缺省）、取消/异常/无进展各给可辨认原因。
         const gate = gatePlanPhase({
           ok: planRun.ok,
-          text: planRun.text,
+          text: routing && !hasPlanBody(planRun.text ?? "") ? "" : planRun.text,
           doneReason: planRun.doneReason,
         });
         if (!gate.ok) {
           await settlePlanPhaseFailure(request, options, planRun);
           return { ok: false, code: gate.code, error: gate.error };
         }
-        options.send?.({ type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel, runId });
-        return runAgentSinglePhase(request, options, preparation, {
+        const decision = routing?.resolve(planRun.routeChoice);
+        let actRequest = request;
+        if (routing && decision) {
+          updateSessionAutoRoute(request.sessionId, routing.messageId, {
+            ...routing.saved, ...decision, providerId: provider.id, modelId, planModelId: planModel?.modelId,
+          });
+          // The destination is allowlisted above. Keep the Act model selected
+          // before planning and pass the plan only once via the system prompt.
+          actRequest = {
+            ...request, framework: decision.framework, providerId: provider.id, model: modelId,
+            fixedModel: true, expertMode: false, collaborationEnabled: decision.collaborationEnabled,
+          };
+        }
+        options.send?.({
+          type: "phase_start", sessionId: request.sessionId, phase: "act", model: actModel, runId,
+          ...(routing && decision ? { autoRoute: { messageId: routing.messageId, ...decision } } : {}),
+        });
+        return runAgentSinglePhase(actRequest, options, preparation, {
           planContext: gate.planText,
           phase: "act",
           phaseModel: actModel,
@@ -1171,8 +1253,11 @@ async function runAgentSinglePhase(
 
     // 计划文本由编排层注入：计划段是独立的只读 run
     const planContext = phase.planContext ?? "";
+    // 手动计划仍等待用户批准。只在启用双模型路由时追加给 Act 的交接要求。
+    const promptPhase = phase.phase ??
+      (runMode === "plan" && !fixedModel && phaseSession?.pairMode ? "manual-plan" : undefined);
 
-    const memory = await preparation.wait(() => buildMemoryContext(request.display?.content ?? request.userMessage).catch(() => undefined));
+    const memory = request.taskScope ? undefined : await preparation.wait(() => buildMemoryContext(request.display?.content ?? request.userMessage).catch(() => undefined));
     const webSearchApiKeys = await preparation.wait(() => getWebSearchApiKeys().catch(() => ({})));
     preparation.assertCurrent();
     automaticMutation = createAutomaticMutationBridge(request.sessionId, workspaceRoot);
@@ -1185,8 +1270,32 @@ async function runAgentSinglePhase(
     preparation.endPreparation();
     const cua = getCuaService();
     let cuaSession: AgentSession | null = null;
+    const routeStream = phase.routeChoices ? new PlanRouteStream() : undefined;
+    let routeChoice: PlanChoice | undefined;
+    // Strip the short control line upstream of display, transcript and handoff.
+    // Other agents and intermediate tool output must not influence Act.
+    const emitPlan = (event: AgentStreamEvent) => {
+      if (!routeStream || event.sessionId !== request.sessionId) return emitTo(event);
+      if (event.type === "delta") {
+        const text = routeStream.push(event.text);
+        if (text) emitTo({ ...event, text });
+        return;
+      }
+      if (event.type === "done" && event.phase !== "insert") {
+        const tail = routeStream.finish();
+        routeChoice = tail.choice;
+        if (tail.text) emitTo({ type: "delta", sessionId: request.sessionId, text: tail.text });
+      } else if (event.type === "tool_start" || event.type === "tool_input_start") {
+        const text = routeStream.flush();
+        if (text) emitTo({ type: "delta", sessionId: request.sessionId, text });
+      }
+      emitTo(event);
+    };
     const session = new ProcessAgentSession({
       sessionId: request.sessionId,
+      ...(request.framework && request.framework !== "deepseek-superagent" ? { framework: request.framework } : {}),
+      ...(frameworkRunId ? { frameworkRunId } : {}),
+      ...(request.taskScope ? { taskScope: request.taskScope } : {}),
       codexCacheSessionId: chatgptCredentials?.profile === "codex"
         ? codexCacheSessionId({
             userId: getCurrentUserId(), accountKey: usageAccountKey, providerId: provider.id,
@@ -1223,12 +1332,12 @@ async function runAgentSinglePhase(
             resolvePromptText(agentSettings),
             runMode,
             agentSettings.permissionMode,
-            phase.phase,
+            promptPhase,
           ),
           runGoal,
         ),
         planContext,
-      ),
+      ) + (phase.routeChoices ? "\n" + planRouteInstruction(phase.routeChoices) : ""),
       // 任务清单：版本号接着会话已落库的最大版本，新一轮 startNew 才真正开新版
       taskListSeed,
       memoryContext: memory?.memoryContext,
@@ -1245,7 +1354,7 @@ async function runAgentSinglePhase(
         },
       },
       // 计划阶段同样允许派专家：子 Agent 继承 planReadOnly，写操作在工具层被拒
-      multiAgent: true,
+      multiAgent: nativeCollaboration,
       skills,
       skillRouter,
       explicitSkillNames,
@@ -1323,7 +1432,11 @@ async function runAgentSinglePhase(
       modelHistoryStore:
         phase.phase === "plan"
           ? undefined
-          : {
+          : localFramework ? {
+              append: () => {}, rewrite: () => {},
+              ...frameworkStateStore(request.sessionId, [localFramework, workspaceRoot, provider.id, modelId, runMode,
+                JSON.stringify(request.taskScope ?? null)], () => preparation.isActive()),
+            } : {
               append: (messages) => {
                 appendSessionModelHistory(request.sessionId, messages);
               },
@@ -1331,14 +1444,14 @@ async function runAgentSinglePhase(
                 rewriteSessionModelHistory(request.sessionId, history);
               },
             },
-      emit: emitTo,
+      emit: routeStream ? emitPlan : emitTo,
     });
     cuaSession = session;
     sessions.set(request.sessionId, session);
     petSession = session;
     activeSession = session;
     registerPetRun(request.sessionId, session, petRunId, request.display?.content ?? request.userMessage);
-    await session.start(runUserMessage, request.history, sessionImages, modelHistory ?? undefined);
+    await session.start(runUserMessage, localFramework ? [] : request.history, sessionImages, modelHistory ?? undefined);
     await repositoryCompletion;
     preparation.assertCurrent();
     // 不在此处 persist：暂停/等审批时 start 会提前返回，终态由 done/error 事件落库
@@ -1368,6 +1481,7 @@ async function runAgentSinglePhase(
     return {
       ok: true,
       text: collectedText,
+      routeChoice,
       doneReason: phaseDoneReason,
       // 计划段因无进展被提前收尾：编排层据此给出可辨认的收尾说明
       ...(planGuardTripped ? { code: "plan_stalled" } : {}),
@@ -1382,7 +1496,7 @@ async function runAgentSinglePhase(
       emitTo({ type: "done", sessionId: request.sessionId, reason: "error" });
       await repositoryCompletion;
     }
-    return { ok: false, error: message };
+    return { ok: false, error: message, ...(!usageProviderId && request.taskScope ? { code: "config_changed" } : {}) };
   }
 }
 
@@ -1425,7 +1539,7 @@ export function startLarkChat(
       workspaceId = "common";
       workspaceRoot = "";
     }
-    const session = createSession(workspaceId);
+    const session = createSession(workspaceId, undefined, "lark");
     const request: AgentRunRequest = {
       sessionId: session.id,
       workspaceId,

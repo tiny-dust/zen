@@ -17,6 +17,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ConfirmDialog from "@/components/base/ConfirmDialog.vue";
+import TaskRunSummary from "./TaskRunSummary.vue";
 import TaskPlanPanel from "@/components/tasks/TaskPlanPanel.vue";
 import { Tag } from "@/components/ui/tag";
 import { Button } from "@/components/ui/button";
@@ -497,7 +498,10 @@ function toggleDependency(id: string): void {
 
       <dl class="m-0 grid grid-cols-[auto_minmax(0,1fr)] wrap-anywhere gap-x-2 gap-y-0.5 text-[11px]">
         <dt class="text-[var(--color-mut)]">{{ t("tasks.detail.metaExecutor") }}</dt>
-        <dd class="m-0 truncate text-[var(--color-txt)]">{{ t(executorLabel(task.executor).key) }}</dd>
+        <dd class="m-0 text-[var(--color-txt)]">
+          {{ t(executorLabel(task.executor).key) }}
+          <TaskRunSummary v-if="task.executor.kind === 'agent'" :selection="task.executor" />
+        </dd>
         <dt class="text-[var(--color-mut)]">{{ t("tasks.detail.metaTrigger") }}</dt>
         <dd class="m-0 truncate text-[var(--color-txt)]">
           {{ t(triggerLabel(task.trigger).key, triggerLabel(task.trigger).params ?? {}) }}
@@ -737,6 +741,7 @@ function toggleDependency(id: string): void {
                     {{ t("tasks.detail.openSession") }}<ExternalLink class="size-3" aria-hidden="true" />
                   </Button>
                 </div>
+                <TaskRunSummary v-if="attempt.selection" :selection="attempt.selection" :usage="attempt.usage" />
                 <p v-if="attempt.result?.summary" class="m-0 line-clamp-4 text-[11px] text-[var(--color-txt)]">
                   {{ attempt.result.summary }}
                 </p>

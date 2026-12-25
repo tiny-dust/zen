@@ -46,6 +46,13 @@ export interface ComposerAttachment {
 
 /** 运行中插入的排队消息：当前 run 结束后按顺序自动续发 */
 export interface QueuedMessage {
+  selection?: {
+    framework: import("@vela/shared").AgentFrameworkId;
+    autoAgent?: boolean;
+    runtimeCli: import("@vela/shared").CliRuntimeId | null;
+    providerId: string;
+    modelId: string;
+  };
   id: string;
   text: string;
   createdAt: number;

@@ -6,6 +6,7 @@ import { mcpToolWireName } from "@vela/shared";
 import type { ModelMessage } from "ai";
 import type {
   AgentStreamEvent,
+  LocalFrameworkId,
   BrowserAgentBridge,
   CuaAgentBridge,
   ExpertProfile,
@@ -20,6 +21,7 @@ import type {
   ProviderProtocol,
   ReasoningEffort,
   TaskItem,
+  TaskToolClass,
   WebSearchApiProviderId,
 } from "@vela/shared";
 
@@ -151,6 +153,12 @@ export interface AgentModelRuntime extends AgentProviderCredentials {
 }
 
 export interface AgentSessionConfig {
+  /** UI selection resolved by the trusted host for this run. Legacy sessions use Vela. */
+  framework?: LocalFrameworkId;
+  /** Stable throughout a single desktop invocation, independent of its prompt text. */
+  frameworkRunId?: string;
+  /** Optional task grant. Paths have already been mapped into the current worktree. */
+  taskScope?: { tools: TaskToolClass[]; paths: string[] };
   /** 等待模型响应的空闲上限（ms）；工具执行/用户等待不计时，不限制任务总时长。 */
   modelIdleTimeoutMs?: number;
   sessionId: string;

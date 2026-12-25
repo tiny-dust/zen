@@ -50,8 +50,8 @@ export const sessionApi = {
       return ipcRenderer.invoke("session:set-pair-mode", id, enabled);
     },
     /** 会话底座：null = API 模型；'claude'/'codex' = 本机外部 CLI */
-    setRuntimeCli(id: string, runtimeCli: string | null): Promise<void> {
-      return ipcRenderer.invoke("session:set-runtime-cli", id, runtimeCli);
+    setRuntimeCli(id: string, runtimeCli: string | null, framework?: import("@vela/shared").AgentFrameworkId): Promise<void> {
+      return ipcRenderer.invoke("session:set-runtime-cli", id, runtimeCli, framework);
     },
     /** 外部 CLI 续聊绑定（只读，按 CLI 取槽位）：null = 该底座还没绑定 */
     getCliBinding(id: string, runtime: CliRuntimeId): Promise<SessionCliBinding | null> {

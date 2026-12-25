@@ -16,6 +16,9 @@ export interface PersistedModelHistory {
  * 实现方自行容错（失败不抛出、不影响 run）。
  */
 export interface ModelHistoryStore {
+  /** Opaque SDK state. Host separates accounts, workspace, framework and session. */
+  loadFrameworkState?(): Promise<string | undefined>;
+  saveFrameworkState?(state: string): Promise<void>;
   append(messages: ModelMessage[]): void | Promise<void>;
   rewrite(history: PersistedModelHistory): void | Promise<void>;
 }

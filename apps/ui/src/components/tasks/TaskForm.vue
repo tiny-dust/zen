@@ -34,6 +34,10 @@ import {
 import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
 
+import { isLocalFrameworkId, type TaskRunSelection } from "@vela/shared";
+import TaskFrameworkFields from "./TaskFrameworkFields.vue";
+import TaskRunSummary from "./TaskRunSummary.vue";
+import { defaultFramework } from "@/stores/framework-default";
 import type { Task, TaskCategory, TaskInput, TaskPriority, TaskToolClass, TaskTrigger } from "@vela/shared";
 import type { TaskPrefill } from "@/lib/tasks";
 
@@ -54,7 +58,7 @@ const props = withDefaults(
   { prefill: null },
 );
 
-const emit = defineEmits<{
+const emitFormEvent = defineEmits<{
   "update:open": [value: boolean];
   created: [task: Task];
 }>();
@@ -84,6 +88,8 @@ function emptyForm() {
     date: "",
     time: "09:00",
     interval: "30",
+    selection: { framework: "vela" } as TaskRunSelection,
+    frameworkIssue: "",
     executor: "agent" as "agent" | "notify",
     notifyText: "",
     tools: ["read"] as TaskToolClass[],
@@ -120,12 +126,24 @@ const originChoice = computed<string>({
   get: () => form.originSessionId || "__none__",
   set: (value) => {
     form.originSessionId = value === "__none__" ? "" : value;
+    inheritSelection();
   },
 });
 
 const workspaceOptions = computed(() =>
   groups.value.filter((group) => !group.archived && group.kind === "workspace" && group.path),
 );
+
+function inheritSelection() {
+  const group = groups.value.find(row => row.sessions.some(item => item.id === form.originSessionId));
+  const source = group?.sessions.find(item => item.id === form.originSessionId);
+  const framework = isLocalFrameworkId(source?.framework) ? source.framework
+    : defaultFramework(group?.id ?? "common");
+  form.selection = {
+    framework,
+    ...(source?.modelId && source.modelProviderId ? { model: source.modelId, providerId: source.modelProviderId } : {}),
+  };
+}
 
 /** 预填只覆盖标题/目标/来源会话；其余字段（含触发方式）保持 emptyForm 的默认值 */
 function prefillForm(): Partial<ReturnType<typeof emptyForm>> {
@@ -147,6 +165,7 @@ watch(
       return;
     }
     Object.assign(form, emptyForm(), prefillForm());
+    inheritSelection();
     step.value = "form";
     error.value = "";
     void workspaceStore.refresh();
@@ -255,6 +274,9 @@ function buildInput(): { input: TaskInput } | { error: string } {
   if (form.executor === "agent" && !form.tools.length) {
     return { error: t("tasks.form.errTools") };
   }
+  if (form.executor === "agent" && form.frameworkIssue) return { error: form.frameworkIssue };
+  if (form.executor === "agent" && form.selection.framework !== "vela" &&
+      (!form.selection.providerId || !form.selection.model)) return { error: t("taskFramework.selectModel") };
   if (form.paths.some((path) => !ABSOLUTE_PATH.test(path))) {
     return { error: t("tasks.form.errPath") };
   }
@@ -263,6 +285,7 @@ function buildInput(): { input: TaskInput } | { error: string } {
     form.executor === "agent"
       ? {
           kind: "agent",
+          ...form.selection,
           tools: [...form.tools],
           doneWhen: form.doneWhen.trim() || undefined,
         }
@@ -313,8 +336,8 @@ async function submit(): Promise<void> {
     error.value = result.error;
     return;
   }
-  emit("created", result.task);
-  emit("update:open", false);
+  emitFormEvent("created", result.task);
+  emitFormEvent("update:open", false);
 }
 
 const preview = computed(() => {
@@ -326,6 +349,7 @@ const preview = computed(() => {
   return {
     trigger: t(triggerLabel(trigger).key, triggerLabel(trigger).params ?? {}),
     executor: t(executorLabel(executor).key),
+    selection: executor.kind === "agent" ? executor : null,
     level: t(grantLevelLabel(grant.level as 0 | 1 | 2 | 3).key),
     paths: grant.paths,
     days: form.grantDays,
@@ -334,7 +358,7 @@ const preview = computed(() => {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="(next) => emit('update:open', next)">
+  <Dialog :open="open" @update:open="(next) => emitFormEvent('update:open', next)">
     <DialogContent
       data-large-panel="true"
       class="flex max-h-[min(760px,calc(100vh-80px))] w-[min(720px,calc(100vw-48px))] flex-col gap-3 border border-[var(--color-line)] bg-[var(--color-popover)] p-4"
@@ -355,12 +379,12 @@ const preview = computed(() => {
             <p class="m-0 text-[11px] font-medium text-[var(--color-mut)]">{{ t("tasks.form.groupGoal") }}</p>
             <div class="flex flex-col gap-1">
               <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.titleField") }}</Label>
-              <Input v-model="form.title" class="h-8 text-[13px]" :placeholder="t('tasks.form.titlePlaceholder')" />
+              <Input v-model="form.title" :aria-label="t('tasks.form.titleField')" class="h-8 text-[13px]" :placeholder="t('tasks.form.titlePlaceholder')" />
             </div>
 
             <div class="flex flex-col gap-1">
               <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.goal") }}</Label>
-              <Textarea v-model="form.goal" class="min-h-24 text-[13px]" :placeholder="t('tasks.form.goalPlaceholder')" />
+              <Textarea v-model="form.goal" :aria-label="t('tasks.form.goal')" class="min-h-24 text-[13px]" :placeholder="t('tasks.form.goalPlaceholder')" />
             </div>
           </section>
 
@@ -433,7 +457,7 @@ const preview = computed(() => {
 
             <div v-if="form.executor === 'notify'" class="flex flex-col gap-1">
               <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.notify") }}</Label>
-              <Input v-model="form.notifyText" class="h-8 text-[13px]" :placeholder="t('tasks.form.notifyPlaceholder')" />
+              <Input v-model="form.notifyText" :aria-label="t('tasks.form.notify')" class="h-8 text-[13px]" :placeholder="t('tasks.form.notifyPlaceholder')" />
             </div>
           </section>
 
@@ -442,6 +466,7 @@ const preview = computed(() => {
             class="flex flex-col gap-2"
             data-testid="task-form-group-scope"
           >
+            <TaskFrameworkFields v-model="form.selection" :tools="form.tools" @issue="form.frameworkIssue = $event" />
             <p class="m-0 text-[11px] font-medium text-[var(--color-mut)]">{{ t("tasks.form.groupScope") }}</p>
             <div class="flex flex-col gap-1">
               <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.tools") }}</Label>
@@ -475,7 +500,7 @@ const preview = computed(() => {
                 </label>
               </div>
               <div class="flex items-center gap-1.5">
-                <Input v-model="form.pathDraft" class="h-8 text-[13px]" :placeholder="t('tasks.form.pathPlaceholder')" @keydown.enter.prevent="addPath" />
+                <Input v-model="form.pathDraft" :aria-label="t('tasks.form.paths')" class="h-8 text-[13px]" :placeholder="t('tasks.form.pathPlaceholder')" @keydown.enter.prevent="addPath" />
                 <Button variant="outline" size="sm" class="flex-none" @click="addPath">{{ t("tasks.form.addPath") }}</Button>
               </div>
               <div v-if="form.paths.length" class="flex flex-wrap gap-1">
@@ -497,7 +522,7 @@ const preview = computed(() => {
 
             <div class="flex flex-col gap-1">
               <Label class="text-[12px] text-[var(--color-mut)]">{{ t("tasks.form.doneWhen") }}</Label>
-              <Textarea v-model="form.doneWhen" class="min-h-16 text-[13px]" :placeholder="t('tasks.form.doneWhenPlaceholder')" />
+              <Textarea v-model="form.doneWhen" :aria-label="t('tasks.form.doneWhen')" class="min-h-16 text-[13px]" :placeholder="t('tasks.form.doneWhenPlaceholder')" />
             </div>
           </section>
 
@@ -574,7 +599,10 @@ const preview = computed(() => {
             </div>
             <div class="flex justify-between gap-2">
               <span class="text-[var(--color-mut)]">{{ t("tasks.form.who") }}</span>
-              <span class="text-[var(--color-txt)]">{{ preview.executor }}</span>
+              <span class="min-w-0 text-[var(--color-txt)]">
+                {{ preview.executor }}
+                <TaskRunSummary v-if="preview.selection" :selection="preview.selection" />
+              </span>
             </div>
             <div class="flex justify-between gap-2">
               <span class="text-[var(--color-mut)]">{{ t("tasks.grant.level") }}</span>
@@ -598,7 +626,7 @@ const preview = computed(() => {
       </div>
 
       <DialogFooter class="flex-none gap-1.5">
-        <Button variant="ghost" size="sm" @click="emit('update:open', false)">
+        <Button variant="ghost" size="sm" @click="emitFormEvent('update:open', false)">
           {{ t("tasks.form.cancel") }}
         </Button>
         <Button v-if="step === 'confirm'" variant="outline" size="sm" @click="step = 'form'">

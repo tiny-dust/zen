@@ -1,3 +1,4 @@
+import type { LocalFrameworkId } from "./agent-framework";
 import type { ScheduledTaskSchedule } from "./scheduler";
 
 /**
@@ -38,16 +39,21 @@ export type TaskTrigger =
 
 export type TaskEventSource = "app.run.finished";
 
+/** 持续任务只允许本地执行。旧记录缺失框架时沿用 Vela 内置路径。 */
+export interface TaskRunSelection {
+  framework: LocalFrameworkId;
+  providerId?: string;
+  model?: string | null;
+}
+
 export type TaskExecutor =
   | { kind: "notify"; text: string }
-  | {
+  | (Partial<TaskRunSelection> & {
       kind: "agent";
       tools: TaskToolClass[];
-      /** 空 = 用任务创建时的默认模型 */
-      model?: string | null;
       /** 完成标准，注入提示词并显示在详情 */
       doneWhen?: string;
-    };
+    });
 
 /** 授权：等级由能力推出（0 通知 / 1 只读 / 2 本机写入 / 3 可跑命令），到期或撤销后不再执行 */
 export interface TaskGrant {
@@ -75,6 +81,10 @@ export interface TaskError {
 export interface TaskUsage {
   inputTokens: number;
   outputTokens: number;
+  /** 计入 inputTokens 的缓存命中部分，缺报时为未知。 */
+  cachedInputTokens?: number;
+  /** 至少收到一次有效上报。旧记录缺失此字段，不能把零值解释为免费。 */
+  reported?: boolean;
 }
 
 /**
@@ -137,6 +147,8 @@ export interface TaskAttempt {
   startedAt: number;
   endedAt?: number;
   usage: TaskUsage;
+  /** 启动时冻结的本地执行配置，历史尝试及通知没有此字段。 */
+  selection?: TaskRunSelection;
   /** 本次执行复用的会话（Zen 每次执行落在独立会话里，可从侧栏回看完整过程） */
   sessionId?: string;
   result?: { summary: string };

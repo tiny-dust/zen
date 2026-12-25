@@ -49,6 +49,29 @@ function buttonByText(wrapper: ReturnType<typeof mount>, text: string) {
 }
 
 describe("ModelPicker 自动选择文案", () => {
+  it.each(["deep-agents", "deepseek-superagent-local"] as const)("%s 只展示工具模型，选中后保留 Vela 阶段与路由设置", async (framework) => {
+    const chat = useChatStore();
+    await chat.setSessionFramework(framework);
+    const models = useModelsStore();
+    models.setAutoRoute(true);
+    const available = [{ ...provider, models: [...provider.models,
+      { id: "m2", name: "Tool model", enabled: true, capabilities: { toolCall: true } },
+    ] }];
+    models.providers = available;
+    vi.mocked(window.vela!.models.list).mockResolvedValue(available);
+    const wrapper = mount(ModelPicker);
+    await wrapper.get("button").trigger("click");
+    await flushPromises();
+    const panel = wrapper.get('[role="listbox"]');
+    expect(panel.text()).not.toContain("自动选择模型");
+    expect(panel.text()).not.toContain("Reasoner");
+    await panel.findAll("button").find(row => row.text().includes("Tool model"))!.trigger("click");
+    await flushPromises();
+    expect(chat.pairMode).toBe(true);
+    expect(models.autoRoute).toBe(true);
+    expect(chat.activeModelSelection.modelId).toBe("m2");
+    wrapper.unmount();
+  });
   it("供应商被禁用后移出候选列表，当前筛选回到可用的供应商", async () => {
     const models = useModelsStore();
     const other: ProviderSummary = {

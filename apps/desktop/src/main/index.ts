@@ -1,3 +1,5 @@
+import { getSuperAgentConnection } from "./super-agent";
+import { cancelRemoteRun, inspectRemoteRun, interruptRemoteRuns, isRemoteRunActive } from "./framework-remote";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -142,7 +144,7 @@ app.on("second-instance", (_event, _argv, _cwd, data) => {
 });
 
 function isSessionBusy(sessionId: string): boolean {
-  if (isAgentPreparing(sessionId)) return true;
+  if (isAgentPreparing(sessionId) || isRemoteRunActive(sessionId)) return true;
   const state = sessions.get(sessionId)?.getRunState();
   return !!state && (state.runActive || state.waitingApproval || state.waitingAskCount > 0 || state.inserting);
 }
@@ -434,16 +436,35 @@ function registerIpc(): void {
     }
   });
 
+  ipcMain.handle("agent:super-connection", (_event, workspaceId: string) => {
+    const root = typeof workspaceId === "string" && workspaceId !== "common" && getWorkspace(workspaceId)?.path;
+    return root ? getSuperAgentConnection(root) : { available: false, reason: "请先选择已连接仓库的项目" };
+  });
+  ipcMain.handle("agent:super-inspect", async (_event, id: string, stop?: boolean) => {
+    if (typeof id !== "string" || !id) throw new Error("无效会话");
+    return inspectRemoteRun(id, stop === true);
+  });
+
   // run 主体抽到 agent-runner.ts（渲染层入口：send 回传 webContents，行为不变）
   ipcMain.handle("agent:run", async (event, request: AgentRunRequest) =>
-    runAgentRequest(request, {
+    runAgentRequest({ ...request, taskScope: undefined }, {
       sessions,
+      confirmRemote: async (detail) => {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        if (!parent || parent.isDestroyed()) return false;
+        const answer = await dialog.showMessageBox(parent, {
+          type: "warning", title: "DeepSeek Super-agent", message: "允许发送并交给远端服务执行？",
+          detail, buttons: ["取消", "发送并执行"], defaultId: 0, cancelId: 0,
+        });
+        return answer.response === 1;
+      },
       send: (streamEvent) => emit(event.sender, streamEvent),
     }),
   );
 
   ipcMain.handle("agent:cancel", async (_event, sessionId: string) => {
     await releaseManagedValidation(sessionId);
+    if (isRemoteRunActive(sessionId)) return cancelRemoteRun(sessionId);
     const preparing = cancelAgentPreparation(sessionId);
     const session = sessions.get(sessionId);
     if (!session) {
@@ -817,6 +838,7 @@ app.whenReady().then(async () => {
   registerGitIpc();
   registerShellIpc(() => mainWindow?.webContents);
   registerAgentIpc(broadcast, async (mode) => {
+    if (mode !== "full") interruptRemoteRuns();
     await Promise.all([
       updateAgentProcessesPermissionMode(mode),
       stopCliRunsForPermissionChange(),
@@ -935,6 +957,7 @@ app.on("before-quit", (event) => {
   quitCleanupStarted = true;
   shutdownComputerUse();
   cancelAllAgentPreparations();
+  interruptRemoteRuns();
   // Stop producers first; will-quit does not wait for promises and can orphan detached commands.
   remote.shutdown();
   shutdownLark();

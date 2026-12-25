@@ -3,6 +3,7 @@ import { IconWaveSine as AudioLines, IconBan as Ban, IconCheck as Check, IconAle
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import AutoRouteSummary from "@/components/chat/AutoRouteSummary.vue";
 import AssistantReply from "@/components/chat/AssistantReply.vue";
 import ContextCompactCard from "@/components/chat/ContextCompactCard.vue";
 import ToolCallCard from "@/components/chat/ToolCallCard.vue";
@@ -485,6 +486,7 @@ async function ocrAttachment(path: string) {
       </Attachments>
     </div>
 
+    <AutoRouteSummary v-if="message.meta?.autoRoute" :route="message.meta.autoRoute" />
     <!-- Hover and keyboard focus reveal actions without moving the message content. -->
     <div class="message-actions flex items-center gap-1 pr-1 text-[var(--color-dim)]">
       <time

@@ -44,6 +44,8 @@ vi.mock("@vela/agent-core", () => ({
   },
   runMockAgent: vi.fn(),
 }));
+// The unit test must not discover plugins installed in the developer's home directory.
+vi.mock("./codex-plugins", () => ({ pluginSkillPaths: async (paths: string[]) => paths }));
 vi.mock("@vela/skills", () => ({ prepareSkillContext: vi.fn(async () => ({ skills: [], skillRouter: "" })) }));
 vi.mock("./user-ipc", () => ({ loadAppSettings: vi.fn(async () => ({})) }));
 vi.mock("./memory-conversations", () => ({
@@ -134,6 +136,26 @@ describe("runAgentRequest 跨模型历史回放", () => {
       ],
       instructions: "[上下文已压缩] 上轮摘要",
     };
+  });
+
+  it("本地 Super-agent 复用用户消息标识，不转发原生历史、远端工单内容或确认请求", async () => {
+    vi.mocked(listProviders).mockResolvedValueOnce([{
+      id: "p-openai", name: "Example", protocol: "openai-chat", baseUrl: "https://example.invalid",
+      hasApiKey: true, apiKeyMask: "", enabled: true, createdAt: 1, updatedAt: 1,
+      models: [{ id: "tool-model", name: "Tool model", enabled: true, capabilities: { toolCall: true } }],
+    }]);
+    const confirmRemote = vi.fn();
+    const framework = "deepseek-superagent-local";
+    const result = await runAgentRequest({
+      sessionId: "s1", workspaceId: "w1", workspaceRoot: "", userMessage: "新任务",
+      display: { id: "m-local", content: "新任务" }, providerId: "p-openai", model: "tool-model", framework,
+      history: [{ role: "assistant", content: "远端工单回复" }],
+    }, { sessions: new Map(), confirmRemote });
+    expect(result.ok, result.error).toBe(true);
+    expect(state.configs[0]).toMatchObject({ framework, frameworkRunId: "m-local", model: "tool-model" });
+    expect(state.starts[0]).toEqual(["新任务", [], undefined, undefined]);
+    expect(loadSessionModelHistory).not.toHaveBeenCalled();
+    expect(confirmRemote).not.toHaveBeenCalled();
   });
 
   it("每轮读取当前 MCP 工具和所选模型，但原样传递已压缩历史与 Anthropic thinking 元数据", async () => {

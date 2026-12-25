@@ -190,7 +190,7 @@ export async function advanceItem(options: {
       (group) => group.kind === "workspace" && group.path === workspacePath,
     );
     const workspaceId = (existing ?? createWorkspace(workspacePath)).id;
-    const sessionId = createSession(workspaceId).id;
+    const sessionId = createSession(workspaceId, undefined, "lark").id;
     // 先记下 id：后面的 rename / setMode 抛错时才能把半成品会话清掉
     opened = { workspaceId, sessionId };
     renameSession(sessionId, item.title.slice(0, 40));

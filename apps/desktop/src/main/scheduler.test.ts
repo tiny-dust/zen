@@ -143,6 +143,7 @@ describe("scheduled task target session", () => {
     runScheduledTaskNow(task.id);
     await flush();
     expect(state.create).toHaveBeenCalledTimes(1);
+    expect(state.create).toHaveBeenCalledWith("common", undefined, "automation");
     expect(state.run).toHaveBeenCalledTimes(2);
     expect(state.run.mock.calls[1]?.[0]).toMatchObject({
       sessionId: "new-session", workspaceId: "common", history: [{ role: "assistant", content: "new reply" }],

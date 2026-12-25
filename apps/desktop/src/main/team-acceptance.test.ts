@@ -308,8 +308,9 @@ describe("T4 边界：权限 / 并发 / 审批不受团队影响", () => {
     // teams 在 runner 里只出现在：加载快照、传给 AgentSession 两处（导入用的是 loadTeams）
     const teamMentions = runner.match(/\bteams\b/g) ?? [];
     expect(teamMentions).toHaveLength(2);
-    // 团队名单常驻注入（不再随专家模式开关），Expert 模式只决定是否硬性要求派发
-    expect(runner).toContain("const teams = await preparation.wait(() => loadTeams().catch(() => []));");
+    // 原生对话的团队不随专家模式开关。独立框架、受限后台任务和 Auto 只读决策阶段不加载团队。
+    expect(runner).toContain("const nativeCollaboration = !localFramework && !request.taskScope && !phase.routeChoices;");
+    expect(runner).toContain("const teams = !nativeCollaboration ? [] : await preparation.wait(() => loadTeams().catch(() => []));");
   });
 
   it("并发上限与调度器不读团队配置", () => {

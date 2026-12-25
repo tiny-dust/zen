@@ -259,9 +259,9 @@ export function registerSessionIpc(
   });
 
   // 会话底座：null = API 模型（旧行为）；非法值在 workspace-db 内被忽略
-  ipcMain.handle("session:set-runtime-cli", (_event, id: string, runtimeCli: string | null) => {
+  ipcMain.handle("session:set-runtime-cli", (_event, id: string, runtimeCli: string | null, framework?: unknown) => {
     if (typeof id === "string" && id.trim()) {
-      setSessionRuntimeCli(id, typeof runtimeCli === "string" ? runtimeCli : null);
+      setSessionRuntimeCli(id, typeof runtimeCli === "string" ? runtimeCli : null, framework);
     }
   });
 

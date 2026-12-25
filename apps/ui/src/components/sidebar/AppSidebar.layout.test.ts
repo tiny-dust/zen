@@ -194,6 +194,22 @@ describe("SessionRow 两行式与会话选中态", () => {
     wrapper.unmount();
   });
 
+  it("来源保留在标题按钮内，待确认和批量选择仍能独立操作", async () => {
+    useSessionStatusStore(pinia).set("s-auto", "needs_action");
+    const session = { ...sessionOf({ id: "s-auto", title: "每日构建".repeat(50) }), source: "automation" as const };
+    const wrapper = mount(SessionRow, { props: { session, active: false }, global: { plugins: [pinia] } });
+    expect(wrapper.get("[data-session-title]").text()).toBe(session.title);
+    expect(wrapper.get('[role="status"]').text()).toBe(t("sidebar.pendingConfirm"));
+    const badge = wrapper.get('[data-session-source="automation"]');
+    await badge.trigger("click");
+    expect(wrapper.emitted("open")).toHaveLength(1);
+    await wrapper.setProps({ batchMode: true });
+    await badge.trigger("click");
+    expect(wrapper.emitted("toggle-select")).toHaveLength(1);
+    expect(wrapper.emitted("open")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it("当前选中行常显「更多」，未选中行默认隐藏", () => {
     const session = sessionOf({ id: "s-1", title: "会话一" });
     const active = mount(SessionRow, {

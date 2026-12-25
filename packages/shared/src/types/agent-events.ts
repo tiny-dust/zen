@@ -176,6 +176,9 @@ type AgentStreamEventBody =
   | {
       type: "usage";
       sessionId: string;
+      agentId?: string;
+      providerId?: string;
+      modelId?: string;
       inputTokens: number;
       outputTokens: number;
       /** 缓存命中的输入 tokens（Anthropic cacheRead / OpenAI cached）：供应商不支持时缺省 */
@@ -194,6 +197,7 @@ type AgentStreamEventBody =
       type: "phase_start";
       sessionId: string;
       phase: "plan" | "act";
+      autoRoute?: import("./agent-framework").PlanRouteDecision & { messageId: string };
       /** 该阶段实际使用的模型（主进程选模结果，非渲染层推断）；旧事件缺省 */
       model?: PhaseModelInfo;
     }

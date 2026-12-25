@@ -108,7 +108,7 @@ export function recordProviderUsage(
     `).run(
       at, day, providerId, accountKey, modelId, sessionId,
       // 主对话的一步记为 api；摘要/修复这类辅助请求记各自的来源，便于在明细里区分开销
-      usage.source ?? "api",
+      usage.source ?? (usage.agentId ? "subagent" : "api"),
       inputTokens, outputTokens, cachedInputTokens,
     );
   })();

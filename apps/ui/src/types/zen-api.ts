@@ -467,7 +467,9 @@ export interface VelaApi {
     usageLedger(filter?: UsageLedgerFilter): Promise<UsageLedger>;
   };
   agent: {
-    run(request: AgentRunRequest): Promise<{ ok: boolean; error?: string }>;
+    superConnection?(workspaceId: string): Promise<import("@vela/shared").SuperAgentConnection>;
+    inspectSuperRun?(id: string, stop?: boolean): Promise<{ state: string; ticketId?: string; text?: string }>;
+    run(request: AgentRunRequest): Promise<{ ok: boolean; code?: string; error?: string }>;
     cancel(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     pause(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     resume(sessionId: string): Promise<{ ok: boolean; error?: string }>;
@@ -744,7 +746,7 @@ export interface VelaApi {
     /** P/A 双模型开关（会话级）；关闭后只用会话模型，阶段模型配置保留 */
     setPairMode(id: string, enabled: boolean): Promise<void>;
     /** 会话底座：null = API 模型；'claude'/'codex' = 本机外部 CLI（未安装时 main 侧忽略） */
-    setRuntimeCli(id: string, runtimeCli: string | null): Promise<void>;
+    setRuntimeCli(id: string, runtimeCli: string | null, framework?: import("@vela/shared").AgentFrameworkId): Promise<void>;
     /** 外部 CLI 续聊绑定（只读，按 CLI 取槽位）：null = 该底座还没绑定 */
     getCliBinding(id: string, runtime: CliRuntimeId): Promise<SessionCliBinding | null>;
     /** 该会话全部 CLI 槽位（key = 产生厂商会话的 CLI）；空对象 = 都没有绑定 */

@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 import { Notification } from "electron";
 
-import { dependencyCycle, isValidSchedule, taskContractFingerprint } from "@vela/shared";
+import { dependencyCycle, isGrantBlocked, isLocalAgentFramework, isLocalFrameworkId, isValidSchedule, taskContractFingerprint } from "@vela/shared";
 
+import { cancelAgentPreparation, isAgentPreparing } from "../agent-preparation";
 import { runAgentRequest } from "../agent-runner";
 import { getDb } from "../model-db-connection";
 import { createSessionWorktree } from "../session-worktree";
-import { createSession, getSession, getWorkspace, renameSession, setSessionMode } from "../workspace-db";
+import { createSession, getSession, getWorkspace, renameSession, setSessionMode, setSessionModel, setSessionRuntimeCli } from "../workspace-db";
 
 import { TaskStore } from "./store";
 import { TaskRuntime, setActiveTaskRuntime } from "./runtime";
@@ -17,6 +18,7 @@ import { TaskRuntime, setActiveTaskRuntime } from "./runtime";
 import type { TaskExecutorAdapter, TaskExecutorResult } from "./runtime";
 import type { AgentSessionHandle as AgentSession } from "../agent-process-types";
 import type {
+  AgentDoneReason,
   Task,
   TaskAttempt,
   TaskCategory,
@@ -31,6 +33,7 @@ import type {
   TaskQueueInfo,
   TaskToolClass,
   TaskTrigger,
+  TaskUsage,
 } from "@vela/shared";
 
 /**
@@ -105,7 +108,14 @@ function normalizeExecutor(value: unknown): { value: TaskExecutor } | { error: s
   if (!isRecord(value)) {
     return { error: "invalid task executor" };
   }
+  if (value.runtimeCli !== undefined || value.connectionId !== undefined ||
+      (value.framework !== undefined && !isLocalFrameworkId(value.framework))) {
+    return { error: "unsupported task framework" };
+  }
   if (value.kind === "notify") {
+    if (value.framework !== undefined || value.providerId !== undefined || value.model != null) {
+      return { error: "notification tasks cannot select a framework or model" };
+    }
     const text = trimText(value.text);
     if (!text) {
       return { error: "notify text is required" };
@@ -127,12 +137,21 @@ function normalizeExecutor(value: unknown): { value: TaskExecutor } | { error: s
       tools.push(item as TaskToolClass);
     }
   }
-  const model = value.model === undefined || value.model === null ? undefined : trimText(value.model);
-  if (model === null) {
+  const model = value.model == null ? undefined : trimText(value.model);
+  const providerId = value.providerId === undefined ? undefined : trimText(value.providerId);
+  if (model === null || model === "" || providerId === null || providerId === "") {
     return { error: "invalid executor model" };
   }
+  // 旧版创建的 Vela 任务没有 providerId；独立框架不允许隐式读取下次启动时的全局选择。
+  const localFramework = isLocalAgentFramework(value.framework);
+  if ((providerId || localFramework) && (!providerId || !model)) {
+    return { error: "task framework requires an explicit provider and model" };
+  }
+  if (localFramework && tools.includes("shell")) {
+    return { error: "当前框架的后台任务无法隔离终端命令，请移除终端权限" };
+  }
   const doneWhen = value.doneWhen === undefined ? undefined : trimText(value.doneWhen) ?? undefined;
-  return { value: { kind: "agent", tools, model: model ?? null, doneWhen } };
+  return { value: { kind: "agent", tools, framework: value.framework, providerId, model: model ?? null, doneWhen } };
 }
 
 /** 授权等级必须与能力自洽由调用方用 requiredGrantLevel 校验 */
@@ -163,11 +182,15 @@ function normalizeGrant(value: unknown): { value: Omit<TaskGrant, "grantedAt"> }
   const paths: string[] = [];
   for (const item of value.paths) {
     const path = trimText(item);
-    if (!path || !isAbsolute(path) || !existsSync(path)) {
+    if (!path || !isAbsolute(path)) {
       return { error: "grant path must be an existing absolute path" };
     }
-    if (!paths.includes(path)) {
-      paths.push(path);
+    try {
+      const resolved = realpathSync(path);
+      if (!statSync(resolved).isDirectory()) return { error: "grant path must be a directory" };
+      if (!paths.includes(resolved)) paths.push(resolved);
+    } catch {
+      return { error: "grant path must be an existing absolute path" };
     }
   }
   const expiresAt = optionalNumber(value.expiresAt);
@@ -266,7 +289,7 @@ export function validateTaskInput(input: unknown): { value: TaskInput } | { erro
   let maxRetries = DEFAULT_MAX_RETRIES;
   if (input.budget !== undefined) {
     const budget = input.budget;
-    if (!isRecord(budget) || budget.maxRetries === undefined) {
+    if (!isRecord(budget) || budget.maxRetries === undefined || Object.keys(budget).some((key) => key !== "maxRetries")) {
       return { error: "invalid task budget" };
     }
     if (
@@ -310,24 +333,23 @@ function showNotification(title: string, body: string): void {
   }
 }
 
-/**
- * 能力约束只写在提示词里（不假装是内核沙箱）：真正拦得住的是执行器本身的能力，
- * 本仓没有给 agent 单独裁剪工具的入口，所以这里只做明确告知。
- */
-function buildTaskPrompt(task: Task, note?: string): string {
+/** 提示词展示与实际下发的 taskScope 一致，授权仍由工具层执行。 */
+function buildTaskPrompt(task: Task, tools: TaskToolClass[], paths: string[], note?: string): string {
   const lines = [task.goal.trim()];
   if (task.executor.kind === "agent") {
     const doneWhen = task.executor.doneWhen?.trim();
     if (doneWhen) {
       lines.push(`完成标准：${doneWhen}`);
     }
-    if (task.grant.paths.length > 0) {
-      lines.push(`可读写目录：${task.grant.paths.join("、")}`);
+    if (paths.length > 0 && tools.some((tool) => tool !== "web")) {
+      lines.push(`已授权目录：${paths.join("、")}`);
+    } else {
+      lines.push("未授权文件目录，不要访问本地文件。");
     }
-    if (!task.executor.tools.includes("shell")) {
+    if (!paths.length || !tools.includes("shell")) {
       lines.push("不要执行 shell 命令。");
     }
-    if (!task.executor.tools.includes("file_write")) {
+    if (!paths.length || !tools.includes("file_write")) {
       lines.push("不要写文件。");
     }
   }
@@ -368,38 +390,76 @@ function sessionSummary(sessionId: string): string {
     : content;
 }
 
-/** 任务落在哪个工作区：从来源会话继承，否则用公共工作区 */
-function resolveWorkspaceId(task: Task): string {
-  if (!task.originConversationId) {
-    return "common";
-  }
-  return getSession(task.originConversationId)?.session.workspaceId ?? "common";
+function containsDirectory(parent: string, child: string): boolean {
+  const suffix = relative(parent, child);
+  return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
+}
+
+/** 只把原授权与项目相交的目录映射到工作树，不能让任务回写源仓库或通过符号链接扩权。 */
+function taskPaths(paths: string[], project: string | null, worktree?: string): string[] {
+  if (!paths.length || !project) return paths;
+  const root = realpathSync(project);
+  const target = worktree ? realpathSync(worktree) : root;
+  return [...new Set(paths.map((path) => {
+    if (containsDirectory(path, root)) return target;
+    if (!containsDirectory(root, path)) throw new Error("授权目录不在任务项目中");
+    const mapped = join(target, relative(root, path));
+    if (realpathSync(mapped) !== mapped || !statSync(mapped).isDirectory()) {
+      throw new Error("任务工作树中的授权目录无效");
+    }
+    return mapped;
+  }))];
 }
 
 function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAdapter {
+  const waiting = new Map<string, () => void>();
   return {
     async run(task, handle) {
-      if (task.executor.kind === "notify") {
-        showNotification(task.title, task.executor.text);
-        return { ok: true, summary: task.executor.text };
+      // 任务可能来自旧数据库或其他版本，重启与重试均需重新核对，不把未知框架转成内置执行。
+      const checked = normalizeExecutor(task.executor);
+      if ("error" in checked) {
+        return { ok: false, error: { code: "config_changed", message: "任务执行框架或模型配置不可用" } };
       }
-      const workspaceId = resolveWorkspaceId(task);
+      const executor = checked.value;
+      if (executor.kind === "notify") {
+        showNotification(task.title, executor.text);
+        return { ok: true, summary: executor.text };
+      }
+      const grant = normalizeGrant(task.grant);
+      if ("error" in grant || grant.value.level < requiredGrantLevel(executor) ||
+          task.grant.paths.some((path, index) => path !== grant.value.paths[index])) {
+        return { ok: false, error: { code: "grant_denied", message: "任务工具权限或目录已失效" } };
+      }
+      const origin = task.originConversationId ? getSession(task.originConversationId) : undefined;
+      if (task.originConversationId && !origin) {
+        return { ok: false, error: { code: "config_changed", message: "任务来源会话已不可用" } };
+      }
+      const workspaceId = origin?.session.workspaceId ?? "common";
       const workspacePath = getWorkspace(workspaceId)?.path ?? null;
+      if (workspaceId !== "common" && !workspacePath) {
+        return { ok: false, error: { code: "config_changed", message: "任务工作区已不可用" } };
+      }
       // 锚会话：首次执行建一次并立刻落库；重试 / 继续修改 / 重启恢复都复用它，
       // 任务 worktree 也挂在这个会话下，重做时状态机会清掉它换新的。
       let sessionId = task.anchorSessionId;
+      if (sessionId) {
+        const anchor = getSession(sessionId)?.session;
+        if (!anchor || anchor.archived || (anchor.workspaceId ?? "common") !== workspaceId) {
+          return { ok: false, error: { code: "config_changed", message: "原任务会话不可用或工作区已变更，请重做任务" } };
+        }
+      }
       if (!sessionId) {
-        const session = createSession(workspaceId);
+        const session = createSession(workspaceId, undefined, "automation");
         sessionId = session.id;
         handle.setAnchorSession(sessionId);
         renameSession(sessionId, `任务 · ${task.title}`);
       }
       // 规划段：只读产出计划，不建 worktree、不写文件；执行段才创建/复用 worktree
       const planning = handle.cause === "plan";
-      setSessionMode(sessionId, planning ? "plan" : "interactive");
+      let worktree: string | undefined;
       if (!planning && workspacePath) {
         try {
-          await createSessionWorktree(sessionId);
+          worktree = (await createSessionWorktree(sessionId)).path;
         } catch (error) {
           return {
             ok: false,
@@ -407,10 +467,32 @@ function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAd
           };
         }
       }
+      if (!handle.isCurrent()) return { ok: false, error: { code: "cancelled", message: "任务已停止" } };
+      if (isGrantBlocked(task.grant, Date.now())) {
+        return { ok: false, error: { code: "grant_expired", message: "任务授权已过期或撤销" } };
+      }
+      if (task.anchorSessionId && (isAgentPreparing(sessionId) || sessions.get(sessionId)?.getRunState().runActive)) {
+        return { ok: false, error: { code: "session_busy", message: "任务会话仍在运行" } };
+      }
+      const tools = executor.tools.filter((tool) => !planning || tool === "read" || tool === "web");
+      let paths: string[];
+      try {
+        paths = taskPaths(grant.value.paths, workspacePath, worktree);
+      } catch (error) {
+        return { ok: false, error: { code: "grant_denied", message: errorMessage(error) } };
+      }
+      // Opening the task transcript in chat should show the executor that actually ran.
+      if (executor.framework) setSessionRuntimeCli(sessionId, null, executor.framework);
+      if (executor.providerId && executor.model) setSessionModel(sessionId, executor.providerId, executor.model);
+      setSessionMode(sessionId, planning ? "plan" : "interactive");
       handle.setSession(sessionId);
-      // 流里的 usage 事件累计到执行记录（后台运行不推 UI，只算用量）
-      const usage = { inputTokens: 0, outputTokens: 0 };
+      const usage: TaskUsage = { inputTokens: 0, outputTokens: 0, reported: false };
       let planText = "";
+      let reason: AgentDoneReason | undefined;
+      let failure: string | undefined;
+      let wake!: () => void;
+      const settled = new Promise<void>((resolve) => { wake = resolve; });
+      waiting.set(sessionId, wake);
       try {
         const result = await runAgentRequest(
           {
@@ -418,15 +500,35 @@ function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAd
             workspaceId,
             // main 侧按 workspaceId 解析实际目录（有 worktree 时自动切目录），该字段仅对齐渲染层口径
             workspaceRoot: workspacePath ?? "",
-            userMessage: buildTaskPrompt(task, handle.note),
+            framework: executor.framework ?? "vela",
+            providerId: executor.providerId,
+            model: executor.model ?? undefined,
+            taskScope: { tools, paths },
+            background: true,
+            autoPlan: false,
+            userMessage: buildTaskPrompt(task, tools, paths, handle.note),
             history: [],
           },
           {
             sessions,
             send: (event) => {
+              if (!handle.isCurrent()) return;
+              if (event.type === "done" && event.sessionId === sessionId && !event.phase) {
+                reason = event.reason;
+                wake();
+              }
+              if (event.type === "error") failure = event.message;
               if (event.type === "usage") {
+                if (![event.inputTokens, event.outputTokens].every((n) => Number.isSafeInteger(n) && n >= 0)) return;
+                const cached = event.cachedInputTokens;
+                // 只要任一步未上报缓存命中量，整次的缓存合计就未知。
+                usage.cachedInputTokens = cached !== undefined && Number.isSafeInteger(cached) &&
+                  cached >= 0 && cached <= event.inputTokens && (!usage.reported || usage.cachedInputTokens !== undefined)
+                  ? (usage.cachedInputTokens ?? 0) + cached : undefined;
                 usage.inputTokens += event.inputTokens;
                 usage.outputTokens += event.outputTokens;
+                usage.reported = true;
+                handle.recordUsage(usage);
               }
               // 规划段的模型正文就是计划原文（只收 delta，不含工具/推理文本）
               if (planning && event.type === "delta") {
@@ -435,12 +537,16 @@ function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAd
             },
           },
         );
-        if (!result.ok) {
+        // Agent 可以在暂停/等待审批时提前返回，只有真正结束才交付。
+        if (result.ok && !reason && sessions.get(sessionId)?.getRunState().runActive) await settled;
+        if (!result.ok || (reason && reason !== "stop")) {
+          const cancelled = reason === "cancelled" || result.code === "preparation_cancelled" ||
+            result.code === "preparation_superseded";
           return {
             ok: false,
             error: {
-              code: planning ? "plan_failed" : "agent_failed",
-              message: result.error ?? (planning ? "agent plan failed" : "agent run failed"),
+              code: cancelled ? "cancelled" : result.code ?? (planning ? "plan_failed" : "agent_failed"),
+              message: result.error ?? failure ?? (planning ? "agent plan failed" : "agent run failed"),
             },
             usage,
           };
@@ -452,8 +558,9 @@ function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAd
         }
         return { ok: true, summary: sessionSummary(sessionId), usage };
       } finally {
+        if (waiting.get(sessionId) === wake) waiting.delete(sessionId);
         // 规划段结束把会话切回 interactive，避免执行段/用户查看还停在只读计划模式
-        if (planning) {
+        if (planning && handle.isCurrent()) {
           setSessionMode(sessionId, "interactive");
         }
       }
@@ -462,7 +569,8 @@ function createTaskExecutor(sessions: Map<string, AgentSession>): TaskExecutorAd
       if (!sessionId) {
         return;
       }
-      void sessions.get(sessionId)?.cancel().catch(() => undefined);
+      waiting.get(sessionId)?.();
+      if (!cancelAgentPreparation(sessionId)) void sessions.get(sessionId)?.cancel().catch(() => undefined);
     },
   };
 }
@@ -565,6 +673,19 @@ export function updateTask(patch: unknown): Task | { error: string } | null {
   if (!current) {
     return null;
   }
+  // 排队中（含重试退避）或运行中的任务继续使用原契约。撤销授权是例外，先终止原执行。
+  if (current.status === "running" || current.status === "queued") {
+    // 撤销不新增任何权限，即便授权目录被移走也必须允许立即停止。
+    const revokedAt = isRecord(patch.grant) ? optionalNumber(patch.grant.revokedAt) : undefined;
+    if (revokedAt == null) {
+      return { error: "请先停止任务再修改执行配置" };
+    }
+    const stopped = requireRuntime().cancel(current.id);
+    if (!stopped) return { error: "无法停止原任务" };
+    return requireRuntime().update({
+      ...stopped, grant: { ...stopped.grant, revokedAt }, updatedAt: Date.now(),
+    });
+  }
   const merged = {
     title: patch.title ?? current.title,
     goal: patch.goal ?? current.goal,
@@ -610,6 +731,21 @@ export function updateTask(patch: unknown): Task | { error: string } | null {
     grant: patch.grant ? { ...parsed.value.grant, grantedAt: Date.now() } : current.grant,
     updatedAt: Date.now(),
   };
+  // 模型历史、SDK 检查点及工作树均隶属原来的执行会话。下一次换框架或来源必须新建锚会话。
+  const old = current.executor;
+  const updated = next.executor;
+  const moved = current.originConversationId !== next.originConversationId;
+  if (moved || old.kind !== updated.kind ||
+      (old.kind === "agent" && updated.kind === "agent" &&
+        ((old.framework ?? "vela") !== (updated.framework ?? "vela") ||
+          old.providerId !== updated.providerId || old.model !== updated.model))) {
+    next.anchorSessionId = undefined;
+    if (moved) next.plan = undefined;
+    if (next.status === "waiting_user" || next.status === "awaiting_accept") {
+      next.status = "idle";
+      next.wait = undefined;
+    }
+  }
   return requireRuntime().update(next);
 }
 

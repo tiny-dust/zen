@@ -20,6 +20,12 @@ import type {
 
 export const agentApi = {
   agent: {
+    superConnection(workspaceId: string) {
+      return ipcRenderer.invoke("agent:super-connection", workspaceId);
+    },
+    inspectSuperRun(id: string, stop?: boolean) {
+      return ipcRenderer.invoke("agent:super-inspect", id, stop);
+    },
     run(request: AgentRunRequest): Promise<{ ok: boolean; error?: string }> {
       return ipcRenderer.invoke("agent:run", request);
     },

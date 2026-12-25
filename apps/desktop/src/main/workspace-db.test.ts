@@ -3,23 +3,38 @@
 // - 写入校验（非法 runtime/state/空 id/sessionId 不落库）、mark 只改指定槽、clear 按槽或全部；
 // - 脏 JSON 不崩；旧库（无该列）补列后旧行可读、可写。
 import Database from "better-sqlite3";
+import { frameworkStateStore } from "./framework-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  appendMessage,
   clearSessionCliBinding,
+  clearSessionModelHistory,
+  createSession,
   getSession,
+  getSessionRecord,
   getSessionCliBinding,
   listSessionCliBindings,
+  listWorkspaceGroups,
   markSessionCliBinding,
+  renameSession,
+  searchSessions,
   setCurrentUserId,
+  setSessionArchived,
   setSessionCliBinding,
   setSessionRuntimeCli,
+  updateSessionAutoRoute,
 } from "./workspace-db";
 
 // 内存库替换真实连接：workspace-db 全部数据访问都经 getDb（见 model-db-connection.ts）
 let conn: Database.Database;
 vi.mock("./model-db-connection", () => ({
   getDb: () => conn,
+}));
+
+vi.mock("./secret", () => ({
+  encryptSecret: async (value: string) => "sealed:" + value,
+  decryptSecret: async (value: string) => value.slice(7),
 }));
 
 /** 旧版 chat_sessions 表结构：没有 cli_session_bindings 列 */
@@ -99,6 +114,127 @@ afterEach(() => {
   conn.close();
   setCurrentUserId(null);
   vi.clearAllMocks();
+});
+
+describe("会话创建来源", () => {
+  it("只在首次创建时写入，改名、归档、搜索和恢复保持一致", () => {
+    conn.exec("ALTER TABLE chat_sessions ADD COLUMN pair_mode INTEGER NOT NULL DEFAULT 0");
+    expect(createSession("common", "s", "lark").source).toBe("lark");
+    expect(createSession("common", "s", "automation").source).toBe("lark");
+    expect(createSession("common", "task", "automation").source).toBe("automation");
+    expect(createSession("common", "manual").source).toBeUndefined();
+    expect(createSession("common", "manual", "automation").source).toBeUndefined();
+    renameSession("s", "排查构建");
+    setSessionArchived("s", true);
+    const group = listWorkspaceGroups()[0]!;
+    expect(group.sessions.find(s => s.id === "s")).toMatchObject({ archived: true, source: "lark" });
+    expect(searchSessions("排查构建")[0]).toMatchObject({ id: "s", source: "lark" });
+    expect(getSession("s")?.session.source).toBe("lark");
+    expect(getSessionRecord("task")?.source).toBe("automation");
+    conn.prepare("UPDATE chat_sessions SET creation_source = 'other' WHERE id = 's'").run();
+    expect(getSessionRecord("s")?.source).toBeUndefined();
+  });
+
+  it("旧库只回填专属关联，不根据标题、定时任务目标或任务发起会话推断", () => {
+    for (const id of ["lark", "task", "previous", "manual"]) insertSession(id);
+    conn.exec(`
+      UPDATE chat_sessions SET title = '任务 · 飞书' WHERE id = 'manual';
+      CREATE TABLE wi_items (session_id TEXT);
+      INSERT INTO wi_items VALUES ('lark');
+      CREATE TABLE tasks (anchor_session_id TEXT, origin_conversation_id TEXT);
+      INSERT INTO tasks VALUES ('task', 'manual');
+      CREATE TABLE task_attempts (session_id TEXT);
+      INSERT INTO task_attempts VALUES ('previous');
+      CREATE TABLE scheduled_tasks (target_session_id TEXT);
+      INSERT INTO scheduled_tasks VALUES ('manual');
+      CREATE TABLE scheduled_task_runs (session_id TEXT);
+      INSERT INTO scheduled_task_runs VALUES ('manual');
+    `);
+    expect(getSessionRecord("lark")?.source).toBe("lark");
+    expect(getSessionRecord("task")?.source).toBe("automation");
+    expect(getSessionRecord("previous")?.source).toBe("automation");
+    expect(searchSessions("任务 · 飞书")[0]?.source).toBeUndefined();
+    expect(getSessionRecord("lark")?.updatedAt).toBe(1);
+  });
+});
+
+it("Plan 决策仅覆盖本人指定用户消息的 Auto 元数据，保留原内容与附件", () => {
+  const initial = { framework: "vela", collaborationEnabled: false };
+  const extras = { attachments: [{ name: "file" }], skills: [{ name: "ref" }] };
+  const message = { id: "m", role: "user" as const, content: "原文", createdAt: 1, meta: { autoRoute: initial, ...extras } };
+  for (const id of ["first", "other"]) {
+    insertSession(id);
+    appendMessage(id, message);
+  }
+  appendMessage("first", { ...message, id: "manual", meta: extras });
+  appendMessage("first", { ...message, id: "assistant", role: "assistant" });
+  const final = { framework: "deep-agents", collaborationEnabled: false, modelId: "pro" };
+  setCurrentUserId("different");
+  updateSessionAutoRoute("first", "m", final);
+  setCurrentUserId(null);
+  const read = () => getSession("first")!.messages;
+  expect(read()[0]?.meta).toEqual(message.meta);
+  for (const id of ["m", "manual", "assistant"]) updateSessionAutoRoute("first", id, final);
+  expect(read()[0]).toMatchObject({
+    ...message, meta: { autoRoute: final, framework: "deep-agents", ...extras },
+  });
+  expect(read()[1]?.meta).toEqual(extras);
+  expect(read()[2]?.meta).toEqual(message.meta);
+  expect(getSession("other")!.messages[0]?.meta).toEqual(message.meta);
+  updateSessionAutoRoute("first", "m", { ...final, framework: "deepseek-superagent" });
+  expect(read()[0]?.meta?.framework).toBe("deep-agents");
+  updateSessionAutoRoute("first", "m", initial);
+  expect(read()[0]?.meta).toEqual(message.meta);
+  conn.exec("UPDATE chat_messages SET meta_json = 'invalid' WHERE session_id = 'first' AND id = 'm'");
+  expect(() => updateSessionAutoRoute("first", "m", final)).not.toThrow();
+});
+
+it("隔离不同模型的检查点，清理分叉历史时保留待核对的远程工单", async () => {
+  insertSession("session");
+  conn.exec(`
+    CREATE TABLE session_framework_state (session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
+      scope TEXT, state TEXT, PRIMARY KEY(session_id, scope));
+    CREATE TABLE session_model_messages (session_id TEXT);
+    CREATE TABLE session_model_instructions (session_id TEXT);
+  `);
+  const scope = ["deep-agents", "project", "p1", "m1"];
+  const deep = frameworkStateStore("session", scope, () => true);
+  const local = frameworkStateStore("session", ["deepseek-superagent-local", ...scope.slice(1)], () => true);
+  const remote = frameworkStateStore("session", ["deepseek-superagent", "project"], () => true);
+  await deep.saveFrameworkState("checkpoint");
+  await local.saveFrameworkState("local-ticket");
+  await remote.saveFrameworkState("pending");
+  expect(await local.loadFrameworkState()).toBe("local-ticket");
+  expect(await deep.loadFrameworkState()).toBe("checkpoint");
+  expect(await frameworkStateStore("session", [...scope.slice(0, -1), "m2"], () => true).loadFrameworkState()).toBeUndefined();
+  await expect(frameworkStateStore("session", scope, () => false).saveFrameworkState("late")).rejects.toThrow();
+  expect(await deep.loadFrameworkState()).toBe("checkpoint");
+  clearSessionModelHistory("session");
+  expect(await deep.loadFrameworkState()).toBeUndefined();
+  expect(await local.loadFrameworkState()).toBeUndefined();
+  expect(await remote.loadFrameworkState()).toBe("pending");
+  conn.prepare("DELETE FROM chat_sessions WHERE id=?").run("session");
+  expect(await remote.loadFrameworkState()).toBeUndefined();
+});
+
+it("旧会话保留原执行者，框架和 CLI 互斥，拒绝未知值", () => {
+  insertSession("framework");
+  const read = () => getSession("framework")!.session;
+  expect(read().framework).toBeUndefined();
+  setSessionRuntimeCli("framework", "codex");
+  expect(read().runtimeCli).toBe("codex");
+  setSessionRuntimeCli("framework", null, "openai-agents");
+  expect(read()).toMatchObject({ framework: "openai-agents", runtimeCli: null });
+  expect(() => setSessionRuntimeCli("framework", "claude", "deep-agents")).toThrow();
+  expect(() => setSessionRuntimeCli("framework", null, "unknown")).toThrow();
+  expect(read().framework).toBe("openai-agents");
+  setSessionRuntimeCli("framework", null, "deepseek-superagent");
+  expect(read().framework).toBe("deepseek-superagent");
+  setSessionRuntimeCli("framework", null, "deepseek-superagent-local");
+  expect(read()).toMatchObject({ framework: "deepseek-superagent-local", runtimeCli: null });
+  expect(() => setSessionRuntimeCli("framework", "codex", "deepseek-superagent-local")).toThrow();
+  setSessionRuntimeCli("framework", null);
+  expect(read().framework).toBeUndefined();
 });
 
 describe("cli 续聊绑定读写", () => {

@@ -1,3 +1,5 @@
+import type { AgentFrameworkId } from "./agent-framework";
+import type { TaskToolClass } from "./task";
 import type { CliRuntimeId } from "./cli-runtime";
 import type { ReasoningEffort } from "./model";
 import type {
@@ -288,7 +290,7 @@ export function applyStreamToMessage(message: ChatMessage, event: AgentStreamEve
     run.startedAt ??= now;
   } else if (event.type === "usage") {
     // 辅助请求（摘要/修复）的用量不是本条回复的用量，不覆盖
-    if (!event.source) {
+    if (!event.source && !event.agentId) {
       run.usage = { inputTokens: event.inputTokens, outputTokens: event.outputTokens };
     }
   } else if (event.type === "error") {
@@ -361,6 +363,11 @@ export interface AttachmentRef {
 }
 
 export interface AgentRunRequest {
+  framework?: AgentFrameworkId;
+  /** 已排队的单次请求不可重新解析为后来选择的模型。 */
+  fixedModel?: boolean;
+  /** Only trusted task dispatch may populate this, never the renderer. */
+  taskScope?: { tools: TaskToolClass[]; paths: string[] };
   sessionId: string;
   userMessage: string;
   workspaceRoot: string;
@@ -388,6 +395,8 @@ export interface AgentRunRequest {
    * 产出一份计划再交给执行模型落地。显式 false 关闭。
    */
   autoPlan?: boolean;
+  /** Opt-in chat Auto. These constraints can narrow but never widen the host's choices. */
+  planRouting?: { nativeOnly?: boolean; team?: boolean };
   /** 本轮用外部 CLI 执行；缺省走 API 模型。不支持的能力（审批/工具事件）由 main 明确拒绝或降级 */
   runtimeCli?: CliRuntimeId;
   /**

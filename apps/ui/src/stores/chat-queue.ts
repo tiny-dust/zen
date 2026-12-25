@@ -10,6 +10,7 @@ export interface MessageQueueOptions {
   attachments: Ref<ComposerAttachment[]>;
   elementMarks: Ref<ComposerElementMark[]>;
   isRunning: ComputedRef<boolean>;
+  selection?: () => QueuedMessage["selection"];
   send: (item: QueuedMessage, take: () => boolean) => Promise<void>;
 }
 
@@ -39,6 +40,7 @@ export function createMessageQueue(options: MessageQueueOptions) {
       ...queuedMessages.value,
       {
         id: uuid(),
+        ...(options.selection ? { selection: options.selection() } : {}),
         text,
         createdAt: Date.now(),
         ...(attachments?.length ? { attachments: copyAttachments(attachments) } : {}),

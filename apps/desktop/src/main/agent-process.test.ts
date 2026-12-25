@@ -54,6 +54,34 @@ function computerUseBridge() {
   } satisfies CuaAgentBridge;
 }
 
+it("forwards local Super-agent identity, scope and checkpoint callbacks across the worker boundary", async () => {
+  let saved: string | undefined;
+  const { session, child } = setup({
+    framework: "deepseek-superagent-local", frameworkRunId: "msg-1",
+    taskScope: { tools: ["read"], paths: [] },
+    modelHistoryStore: {
+      append: vi.fn(), rewrite: vi.fn(),
+      loadFrameworkState: async () => saved,
+      saveFrameworkState: async (state) => { saved = state; },
+    },
+  }, { startupMs: 2000, heartbeatMs: 2000 });
+  const initialized = vi.fn();
+  child.rpc.handle("session.init", ([config]) => initialized(structuredClone(config)));
+  const start = session.start("Inspect project").catch(() => undefined);
+  child.ready();
+  await vi.waitFor(() => expect(initialized).toHaveBeenCalledOnce());
+  const config = initialized.mock.calls[0]?.[0];
+  expect(config).toMatchObject({
+    framework: "deepseek-superagent-local", frameworkRunId: "msg-1", taskScope: { tools: ["read"], paths: [] },
+    bridges: { modelHistoryStore: expect.arrayContaining(["loadFrameworkState", "saveFrameworkState"]) },
+  });
+  expect(config).not.toHaveProperty("modelHistoryStore");
+  await child.rpc.call("modelHistoryStore.saveFrameworkState", ["ticket"]);
+  await expect(child.rpc.call("modelHistoryStore.loadFrameworkState", [])).resolves.toBe("ticket");
+  session.dispose();
+  await start;
+});
+
 describe("Computer Use across the Agent process boundary", () => {
   it("registers scoped app tools but keeps run lifecycle hooks inaccessible to its worker", async () => {
     const bridge = computerUseBridge();

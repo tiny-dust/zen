@@ -1,4 +1,5 @@
 import { uuid } from "rattail";
+import { applyPlanRoute } from "./chat-auto";
 
 import type { AgentStreamEvent, ChatMessage } from "@vela/shared";
 import { applyStreamToMessage } from "@vela/shared";
@@ -49,6 +50,10 @@ export class BackgroundTranscripts {
       this.transcripts.set(sessionId, transcript);
     }
     switch (event.type) {
+      case "phase_start":
+        if (event.autoRoute) applyPlanRoute(transcript.messages, event.autoRoute);
+        transcript.breakBubble = true;
+        return;
       case "insert_started":
         // 插入 run 开始：其输出另起新气泡，不并进原 run 的回复
       case "original_resumed":

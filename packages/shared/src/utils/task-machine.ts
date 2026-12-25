@@ -1,3 +1,4 @@
+import { isLocalAgentFramework } from "../types/agent-framework";
 import type {
   Task,
   TaskAttempt,
@@ -107,12 +108,28 @@ const NON_RETRYABLE = new Set([
   "config_changed",
   "invalid_input",
   "cancelled",
+  "write_unconfirmed",
   // 规划 attempt 没有正文：重试只会再花一次成本，交给用户/编辑后重跑
   "empty_plan",
 ]);
 
 export function isRetryableError(error: TaskError): boolean {
   return !NON_RETRYABLE.has(error.code);
+}
+
+/** 本地框架进入写入阶段后，重启只能证明上次未正常结束，不能据此再执行一次。 */
+function adapterWriteStarted(task: Task, attempt: TaskAttempt): boolean {
+  const framework = attempt.selection?.framework;
+  return isLocalAgentFramework(framework) &&
+    !!attempt.sessionId && attempt.cause !== "plan" &&
+    task.executor.kind === "agent" && task.executor.tools.includes("file_write");
+}
+
+function unconfirmedWrite(detail?: string): TaskError {
+  return {
+    code: "write_unconfirmed",
+    message: `写入结果未确认，请先核对任务目录中的改动再重新运行。${detail ?? ""}`,
+  };
 }
 
 /** 第 retry 次重试（从 1 起）前等多久：2^retry 秒，封顶 60 秒 */
@@ -219,7 +236,7 @@ function giveUp(task: Task, at: number, error: TaskError, effects: TaskEffect[])
     ackedAt: undefined,
     updatedAt: at,
   };
-  if (!isRecurringTrigger(task.trigger)) {
+  if (error.code === "write_unconfirmed" || !isRecurringTrigger(task.trigger)) {
     next.status = "failed";
     next.endedAt = at;
     return next;
@@ -353,6 +370,11 @@ export function transition(
         startedAt: event.at,
         usage: { inputTokens: 0, outputTokens: 0 },
       };
+      if (task.executor.kind === "agent") {
+        const { framework = "vela", providerId, model } = task.executor;
+        started.selection = { framework, providerId, model };
+        started.usage.reported = false;
+      }
       return ok(next, started, [{ kind: "start_attempt", attemptId: event.attemptId, gen }]);
     }
 
@@ -396,24 +418,27 @@ export function transition(
       const failed = copyAttempt(attempt);
       failed.status = "failed";
       failed.endedAt = event.at;
-      failed.error = event.error;
+      const error = isRetryableError(event.error) && adapterWriteStarted(task, attempt)
+        ? unconfirmedWrite(event.error.message)
+        : event.error;
+      failed.error = error;
       if (event.usage) {
         failed.usage = event.usage;
       }
       const effects: TaskEffect[] = [{ kind: "release_slot", gen: event.gen }];
-      if (isRetryableError(event.error) && task.retryCount < task.budget.maxRetries) {
+      if (isRetryableError(error) && task.retryCount < task.budget.maxRetries) {
         const retry = task.retryCount + 1;
         const next: Task = {
           ...task,
           retryCount: retry,
-          lastError: event.error,
+          lastError: error,
           nextRunAt: event.at + retryBackoffMs(retry),
           updatedAt: event.at,
         };
         return ok(enqueue(next, event.at, effects, "retry"), failed, effects);
       }
       effects.push({ kind: "deliver", what: "error" });
-      return ok(giveUp(task, event.at, event.error, effects), failed, effects);
+      return ok(giveUp(task, event.at, error, effects), failed, effects);
     }
 
     case "cancel": {
@@ -588,7 +613,11 @@ export function transition(
         nextRunAt: undefined,
         updatedAt: event.at,
       };
-      // 已批准的写型任务重启后直接续跑；未批准 / 规划中的重新规划
+      if (adapterWriteStarted(task, attempt)) {
+        interrupted.error = unconfirmedWrite();
+        return ok(giveUp(next, event.at, interrupted.error, effects), interrupted, effects);
+      }
+      // 既有内置任务的重启语义不变，未批准 / 规划中的重新规划。
       return ok(enqueue(next, event.at, effects, "resume"), interrupted, effects);
     }
 

@@ -128,6 +128,9 @@ export class WorkspaceCoordinator {
                 const isManualIdleOverride =
                   request.ownerId === "manual" &&
                   request.kind !== "command" &&
+                  // Between tool calls, uncommitted agent edits still belong to the session.
+                  // Manual Git operations may reconcile them, a file write must not replace them.
+                  !(request.kind === "file" && claim.dirtyOwned) &&
                   claim.activeOperations === 0 &&
                   !claim.recoveryRequired;
                 if (!isManualIdleOverride && (claim.ownerId !== request.ownerId || claim.recoveryRequired)) {

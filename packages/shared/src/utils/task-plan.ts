@@ -45,7 +45,7 @@ function fnv1a(text: string): string {
 }
 
 /**
- * 任务契约指纹：标题 / 目标 / 能力 / 模型 / 完成标准 / 依赖 / 验收方式 / 授权等级与目录。
+ * 任务契约指纹：标题 / 目标 / 能力 / 框架与模型 / 完成标准 / 依赖 / 验收方式 / 授权等级与目录。
  * 其中数组按字典序排序，避免顺序差异造成无意义的失效。
  */
 export function taskContractFingerprint(
@@ -61,6 +61,10 @@ export function taskContractFingerprint(
           `doneWhen:${(executor.doneWhen ?? "").trim()}`,
         ]
       : ["kind:notify"];
+  // 未选择模型供应商的旧内置任务保留原指纹；显式变更运行框架或供应商须重新批准。
+  if (executor.kind === "agent" && (executor.providerId || (executor.framework && executor.framework !== "vela"))) {
+    parts.push(`runner:${JSON.stringify([executor.framework ?? "vela", executor.providerId])}`);
+  }
   parts.push(
     `title:${task.title.trim()}`,
     `goal:${task.goal.trim()}`,

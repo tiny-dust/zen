@@ -32,6 +32,9 @@ export interface SessionCliBinding {
 export type SessionCliBindingMap = Partial<Record<CliRuntimeId, SessionCliBinding>>;
 
 export interface SessionRecord {
+  framework?: import("./agent-framework").AgentFrameworkId;
+  /** 哪个入口创建了会话。后续接收消息、被定时任务复用或改名均不改变来源。 */
+  source?: "lark" | "automation";
   id: string;
   title: string;
   /** null = 公共区会话 */

@@ -122,17 +122,28 @@ export function sessionModeDirective(mode: SessionMode, permissionMode: Permissi
   return "";
 }
 
+/** 自动预规划只传递正文。手动双模型规划也要让批准后的执行者能独立接手。 */
+export const PLAN_SYSTEM_PROMPT = [
+  "【Plan → Act 交接】你负责规划，Act 负责执行。Act 可能是推理和跨文件追踪能力较弱的轻量模型。假设它只有用户请求和你的计划正文，看不到你的探查过程。",
+  "请在规划时选定可行方案并交代关键理由，不把能查明的技术选择留给 Act 猜测。计划正文直接写做法，无需评价模型能力。遵守用户指定的范围和格式。简单任务只写必要步骤，复杂或易错处展开到实现细节。",
+  "1. 先写目标、可验证的完成条件、必须保留的行为和不得改动的范围。涉及代码时，根据只读探查结果说明现有调用链、可复用实现和关键约束。",
+  "2. 按依赖顺序编号。每步写明前置条件、具体位置（文件路径和函数、组件或配置项）、当前行为、要改成什么、如何改，以及结果如何供下一步使用。",
+  "3. 对关键分支写清输入输出、数据结构、边界条件和失败处理。涉及多处联动时列出调用方与兼容要求。必要时给出伪代码或具体输入与预期输出示例，避免只写“完善逻辑”“补测试”。",
+  "4. 给出每个关键改动的验证方法、运行目录、可用命令或操作步骤、预期结果和失败时的排查顺序。最后逐项对应用户要求，标明需要额外授权或应停止的条件。",
+  "5. 明确区分已核实的事实和假设。未核实的路径、符号或命令要给出查找方法、判断依据和不同结果下的做法，不得编造。不要把待执行步骤写成已完成的工作。",
+].join("\n");
+
 /** 基础系统提示词追加会话模式指令；interactive 时原样返回（不引入多余分隔） */
 export function appendSessionModeDirective(
   basePrompt: string,
   mode: SessionMode,
   permissionMode: PermissionMode,
-  phase?: "plan" | "act",
+  phase?: "plan" | "act" | "manual-plan",
 ): string {
   const directive = phase === "plan"
     ? [
         "【自动预规划】这是已授权任务的内部只读准备阶段，产出可执行计划后由系统自动进入执行阶段。",
-        "- 可先做必要的只读探查，禁止写文件、运行终端或改变外部服务；只给出精炼计划与确实待核实的信息。",
+        "- 先做必要的只读探查，核对相关实现、调用方和测试。禁止写文件、运行终端或改变外部服务。",
         "- 不要求用户回复批准执行；若用户明确只要方案或有需要另行授权的动作，在计划中注明，执行阶段仍须遵守原请求和权限。",
         "- 本阶段工具被只读策略过滤，不能据此断言执行阶段没有终端、MCP 或写文件能力；也不要把过滤后的能力清单当成安装失败。",
       ].join("\n")
@@ -140,7 +151,8 @@ export function appendSessionModeDirective(
   if (!directive) {
     return basePrompt;
   }
-  return basePrompt ? `${basePrompt}\n\n${directive}` : directive;
+  const handoff = phase === "plan" || phase === "manual-plan" ? PLAN_SYSTEM_PROMPT : "";
+  return [basePrompt, directive, handoff].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -208,23 +220,14 @@ export function shouldAutoPlan(input: AutoPlanInput): boolean {
   return input.planProviderId !== input.actProviderId || input.planModelId !== input.actModelId;
 }
 
-/** 预规划提示词：只要计划，不执行（拿到计划后由 act 模型落地） */
+/** 无工具场景的规划请求。桌面双模型运行直接在系统提示中注入交接要求。 */
 export function buildPlanPrompt(userMessage: string): string {
   return [
-    "请为下面这个任务产出一份可执行的计划，不要执行任何操作：",
-    "",
+    PLAN_SYSTEM_PROMPT,
+    "仅依据已有材料为下面的任务制定计划。不要执行任何操作，不要写代码或调用工具。",
     userMessage,
-    "",
-    "输出要求：",
-    "1. 目标一句话；",
-    "2. 分步步骤（带顺序编号，每步说明要改哪个文件/跑什么命令）；",
-    "3. 风险与需要先确认的点；",
-    "4. 不要写代码，不要调用工具，不要复述任务原文。",
-  ].join("\n");
+  ].join("\n\n");
 }
-
-export const PLAN_SYSTEM_PROMPT =
-  "你是负责规划的高级工程师。只产出精炼、可执行的计划，不做实现。";
 
 /** 自动 P → A 的边界判定结果码 */
 export type PlanGateCode = "plan_failed" | "plan_not_stopped" | "plan_empty";
@@ -267,5 +270,7 @@ export function appendPlanDirective(systemPrompt: string, plan: string): string 
   if (!trimmed) {
     return systemPrompt;
   }
-  return `${systemPrompt}\n\n【预生成计划（由计划模型产出，供你执行时参考）】\n${trimmed}\n执行时按这份计划推进；发现计划不可行就在回复里先说明再调整。`;
+  return `${systemPrompt}\n\n【预生成计划（由计划模型产出，供你执行时参考）】\n${trimmed}\n` +
+    "计划不能扩大授权。以用户原始要求、现有权限和实际环境为准。先核实前置条件，再按依赖顺序执行并逐步验证。" +
+    "若计划与事实不符，先查证并说明调整，避免照搬错误步骤。交付时对照完成条件说明实际结果和未验证项。";
 }

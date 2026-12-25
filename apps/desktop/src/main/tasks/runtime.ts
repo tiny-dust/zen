@@ -4,6 +4,7 @@ import {
   TASK_AUTO_ARCHIVE_MS,
   TASK_MAX_CONCURRENT,
   dependencyCycle,
+  isGrantBlocked,
   isTaskDue,
   isTerminalStatus,
   planApprovalBlocker,
@@ -36,7 +37,7 @@ export interface TaskExecutorResult {
   ok: boolean;
   summary?: string;
   error?: TaskError;
-  /** 本次执行的 token 用量（执行器拿得到就回填，拿不到记 0） */
+  /** 本次执行已有的用量上报。缺报与真实零用量分开。 */
   usage?: TaskUsage;
   /** 规划 attempt 产出的计划正文（只读规划段的结果，执行段不返回） */
   plan?: string;
@@ -45,6 +46,9 @@ export interface TaskExecutorResult {
 export interface TaskExecutionHandle {
   attemptId: string;
   cause: TaskAttempt["cause"];
+  /** 取消或重启后，准备阶段的异步回调不得再发起模型调用。 */
+  isCurrent(): boolean;
+  recordUsage(usage: TaskUsage): void;
   /** 退回重做 / 补充信息时带给执行者的说明 */
   note?: string;
   /** 建好会话后回填到执行记录上，页面据此跳转查看完整过程 */
@@ -207,6 +211,11 @@ export class TaskRuntime {
       this.catchUpTimer = null;
     }
     this.queue = [];
+    for (const taskId of this.running.keys()) {
+      const task = this.store.get(taskId);
+      if (!task?.lastAttemptId) continue;
+      this.executor.stop?.(task, this.store.getAttempt(task.lastAttemptId)?.sessionId ?? null);
+    }
     this.running.clear();
     this.pending.clear();
     this.eventFiredAt.clear();
@@ -533,6 +542,12 @@ export class TaskRuntime {
     if (!this.started) {
       return;
     }
+    // 等待审批中的会话也可能越过授权期限，需要显式停止而非仅在下次启动拦截。
+    const at = this.nowFn();
+    for (const taskId of this.running.keys()) {
+      const task = this.store.get(taskId);
+      if (task && isGrantBlocked(task.grant, at)) this.apply(task, { type: "cancel", at, gen: task.gen });
+    }
     this.runDueSchedules();
     this.pump();
     this.autoArchive();
@@ -672,19 +687,26 @@ export class TaskRuntime {
 
   private async execute(task: Task, attemptId: string, pendingRun: PendingRun): Promise<void> {
     this.broadcast({ type: "run", taskId: task.id, attemptId, phase: "started" });
+    const isCurrent = () => this.started && this.running.get(task.id) === task.gen;
     let outcome: TaskExecutorResult;
     try {
       outcome = await this.executor.run(task, {
         attemptId,
         cause: pendingRun.cause,
+        isCurrent,
+        recordUsage: (usage) => {
+          if (isCurrent()) this.store.updateUsage(attemptId, usage);
+        },
         note: pendingRun.note,
         setSession: (sessionId) => {
+          if (!isCurrent()) return;
           const attempt = this.store.getAttempt(attemptId);
           if (attempt && attempt.sessionId !== sessionId) {
             this.store.insertAttempt({ ...attempt, sessionId });
           }
         },
         setAnchorSession: (sessionId) => {
+          if (!isCurrent()) return;
           const latest = this.store.get(task.id);
           if (latest && latest.anchorSessionId !== sessionId) {
             this.store.update({ ...latest, anchorSessionId: sessionId });
@@ -700,6 +722,7 @@ export class TaskRuntime {
     }
 
     // 判活：执行期间可能被取消 / 重启，旧回报一律作废
+    if (!this.started) return;
     const latest = this.store.get(task.id);
     if (!latest || latest.gen !== task.gen || latest.status !== "running") {
       if (this.running.get(task.id) === task.gen) {
@@ -744,13 +767,14 @@ export class TaskRuntime {
         usage: outcome.usage,
       });
     } else {
-      this.apply(latest, {
+      const result = this.apply(latest, {
         type: "failed",
         at,
         gen: task.gen,
         error: outcome.error ?? { code: "agent_failed", message: "agent run failed" },
         usage: outcome.usage,
       });
+      if (result.ok && result.task.lastError) outcome.error = result.task.lastError;
     }
     this.broadcast({
       type: "run",

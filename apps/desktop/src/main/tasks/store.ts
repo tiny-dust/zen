@@ -63,6 +63,9 @@ interface AttemptRow {
   ended_at: number | null;
   input_tokens: number;
   output_tokens: number;
+  cached_input_tokens: number | null;
+  usage_reported: number | null;
+  selection_json: string | null;
   session_id: string | null;
   result_summary: string | null;
   error_json: string | null;
@@ -149,7 +152,13 @@ function toAttempt(row: AttemptRow): TaskAttempt {
     status: row.status as TaskAttempt["status"],
     startedAt: row.started_at,
     endedAt: row.ended_at ?? undefined,
-    usage: { inputTokens: row.input_tokens, outputTokens: row.output_tokens },
+    usage: {
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      cachedInputTokens: row.cached_input_tokens ?? undefined,
+      reported: row.usage_reported === null ? undefined : row.usage_reported === 1,
+    },
+    selection: parseJson<TaskAttempt["selection"]>(row.selection_json) ?? undefined,
     sessionId: row.session_id ?? undefined,
     result: row.result_summary === null ? undefined : { summary: row.result_summary },
     error: parseJson<TaskError>(row.error_json) ?? undefined,
@@ -246,6 +255,17 @@ export class TaskStore {
     for (const [name, type] of missing) {
       if (!columns.some((column) => column.name === name)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+      }
+    }
+    // 历史执行未记录框架及缓存信息，保留空值，不从当前任务反推。
+    const attempts = this.db.prepare("PRAGMA table_info(task_attempts)").all() as Array<{ name: string }>;
+    for (const [name, type] of [
+      ["selection_json", "TEXT"],
+      ["cached_input_tokens", "INTEGER"],
+      ["usage_reported", "INTEGER"],
+    ] as const) {
+      if (!attempts.some((column) => column.name === name)) {
+        this.db.exec(`ALTER TABLE task_attempts ADD COLUMN ${name} ${type}`);
       }
     }
   }
@@ -383,8 +403,8 @@ export class TaskStore {
       .prepare(
         `INSERT OR REPLACE INTO task_attempts
          (id, task_id, gen, cause, status, started_at, ended_at, input_tokens, output_tokens,
-          session_id, result_summary, error_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          session_id, result_summary, error_json, selection_json, cached_input_tokens, usage_reported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         attempt.id,
@@ -399,12 +419,25 @@ export class TaskStore {
         attempt.sessionId ?? null,
         attempt.result?.summary ?? null,
         attempt.error ? JSON.stringify(attempt.error) : null,
+        attempt.selection ? JSON.stringify(attempt.selection) : null,
+        attempt.usage.cachedInputTokens ?? null,
+        attempt.usage.reported === undefined ? null : Number(attempt.usage.reported),
       );
     this.trimAttempts(attempt.taskId);
   }
 
   updateAttempt(attempt: TaskAttempt): void {
     this.insertAttempt(attempt);
+  }
+
+  /** 按步保存累计值。取消或进程中断也能保留已发生的消耗。 */
+  updateUsage(id: string, usage: TaskAttempt["usage"]): void {
+    this.db.prepare(`UPDATE task_attempts SET
+      input_tokens = ?, output_tokens = ?, cached_input_tokens = ?, usage_reported = ?
+      WHERE id = ? AND status = 'running'`).run(
+      usage.inputTokens, usage.outputTokens, usage.cachedInputTokens ?? null,
+      usage.reported === undefined ? null : Number(usage.reported), id,
+    );
   }
 
   /** 秒级任务防表无限增长：只留最近 KEEP_ATTEMPTS 条 */
