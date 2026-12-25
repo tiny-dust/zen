@@ -126,8 +126,12 @@ const isCompactBar = computed(() => {
   return bottomBarWidth.value > 0 && bottomBarWidth.value < FULL_BAR_MIN_WIDTH;
 });
 
-/** 计划模式批准按钮：计划产出后（最后一条是 assistant）且空闲时显示 */
-const showPlanApproval = computed(
+/**
+ * 计划已产出、等待批准：plan 模式 + 空闲 + 最后一条是 assistant。
+ * 不再放独立「批准执行」按钮，而是与建议回复共用 placeholder 机制：
+ * placeholder 直接是批准指令，Tab 一键填入正文，由用户自己回车发送。
+ */
+const planApprovalReady = computed(
   () =>
     sessionMode.value === "plan" &&
     !isRunning.value &&
@@ -257,12 +261,20 @@ const composing = ref(false);
 const replySuggestionText = computed(() => chatStore.replySuggestion?.text ?? "");
 
 /**
+ * 输入框 placeholder 的建议文本：计划待批准时优先用「批准执行」，
+ * 其余时候用后端在会话正常结束后生成的下一步建议。
+ */
+const composerSuggestionText = computed(() =>
+  planApprovalReady.value ? PLAN_APPROVAL_MESSAGE : replySuggestionText.value,
+);
+
+/**
  * 是否把建议显示为 placeholder：除了「有建议」，还要求本轮确实适合接着输入——
  * 空闲、末条是助手回复、输入框为空、没有附件/元素标注/排队消息、没有待审批/提问、
  * @ / 菜单未开、没有在输入法组字。任一不满足就回落到普通 placeholder。
  */
 const showReplySuggestion = computed(() => {
-  if (!replySuggestionText.value) {
+  if (!composerSuggestionText.value) {
     return false;
   }
   if (status.value !== "idle") {
@@ -289,7 +301,7 @@ const composerPlaceholder = computed(() => {
     return t("chat.placeholderRunning");
   }
   // 建议文本同时是输入框的 placeholder 与可访问名称（ComposerEditor 的 aria-label 取该值）
-  return showReplySuggestion.value ? replySuggestionText.value : t("composerSurface.placeholder");
+  return showReplySuggestion.value ? composerSuggestionText.value : t("composerSurface.placeholder");
 });
 
 /** 斜杠命令帮助弹窗：列出全部本地命令 */
@@ -348,29 +360,6 @@ async function onComposerAction(action: ComposerAction) {
   triggers.evaluate();
 }
 
-/**
- * 计划批准：只把批准指令填进正文（可编辑、不发送、不直接批准），
- * 由用户自己按回车/点发送——文案与 main 侧判定同为 PLAN_APPROVAL_MESSAGE。
- * 指令必须落在正文开头：main 与 store 都按 `trim().startsWith(PLAN_APPROVAL_MESSAGE)` 判定，
- * 插到草稿中间（如「补充说明：批准执行」）手发时不会被识别为批准。
- * 正文已有该指令（开头或末尾，如「补充\n批准执行」）时不重复叠加。
- */
-function fillPlanApproval() {
-  const current = input.value;
-  const alreadyFilled =
-    current.trimStart().startsWith(PLAN_APPROVAL_MESSAGE) ||
-    current.trimEnd().endsWith(PLAN_APPROVAL_MESSAGE);
-  if (!alreadyFilled) {
-    // 正文为空：直接填指令；有草稿：指令放最前面，草稿原样留在下方，不清空、不动附件
-    input.value = current.trim()
-      ? `${PLAN_APPROVAL_MESSAGE}\n${current}`
-      : PLAN_APPROVAL_MESSAGE;
-  }
-  editorRef.value?.focus();
-  // 光标落尾：不打乱草稿内容，用户可直接回车发送（或继续在末尾补充）
-  editorRef.value?.setCaretSoon(input.value.length);
-}
-
 /** 只填入草稿，保留键盘焦点与发送决定。 */
 function startDraft(prompt: string) {
   if (hasDraft.value || isRunning.value) return;
@@ -414,9 +403,9 @@ function onModelValue(value: string) {
 }
 
 /**
- * Tab 填入建议回复：只在建议正作为 placeholder 展示、编辑器聚焦且无选区时生效。
- * 命中后 preventDefault（不抢焦点导航），把建议写进正文（走 update:modelValue +
- * 草稿落盘）、作废该会话建议、光标置尾——不发送。
+ * Tab 填入 placeholder 建议（含计划批准的「批准执行」）：只在建议正作为 placeholder
+ * 展示、编辑器聚焦且无选区时生效。命中后 preventDefault（不抢焦点导航），把建议写进
+ * 正文（走 update:modelValue + 草稿落盘）、作废该会话建议、光标置尾——不发送。
  */
 function fillReplySuggestion(event: KeyboardEvent): void {
   if (!showReplySuggestion.value) {
@@ -429,7 +418,7 @@ function fillReplySuggestion(event: KeyboardEvent): void {
   if (selection && !selection.isCollapsed) {
     return;
   }
-  const text = replySuggestionText.value;
+  const text = composerSuggestionText.value;
   event.preventDefault();
   onModelValue(text);
   editorRef.value?.focus();
@@ -669,19 +658,6 @@ function removeAttachment(id: string) {
                 @click="startVoice"
               >
                 <Mic class="size-[18px]" />
-              </Button>
-              <!-- 计划模式批准：把「批准执行」填进正文（可编辑、不发送），由用户自己回车/点发送 -->
-              <Button
-                v-if="showPlanApproval"
-                variant="ghost"
-                class="items-center gap-1 rounded-lg text-[11px] text-[var(--color-accent)] transition-colors hover:bg-[var(--color-menu-hover)] hover:text-[var(--color-txt-strong)]"
-                :class="isCompactBar ? 'size-7 justify-center' : 'h-7 px-2'"
-                :aria-label="t('session-mode.sessionMode.plan.approve')"
-                :title="t('session-mode.sessionMode.plan.approveTitle')"
-                @click="fillPlanApproval"
-              >
-                <Check class="size-[18px]" aria-hidden="true" />
-                <span v-if="!isCompactBar" class="whitespace-nowrap">{{ t("session-mode.sessionMode.plan.approve") }}</span>
               </Button>
               <!-- 发送按钮位即运行状态位：运行中变停止，暂停时变继续 -->
               <Button

@@ -260,6 +260,23 @@ describe("browser navigation", () => {
     expect(store.busy).toBe(false);
   });
 
+  it("提交地址后立即离开新标签页进入加载视图，打开失败再退回历史页", async () => {
+    const { open } = navigationMock();
+    const reply = deferred<BrowserOpenResult>();
+    open.mockReturnValue(reply.promise);
+    const store = useBrowserStore();
+    expect(store.showHome).toBe(true);
+
+    const pending = store.openUrl("https://loading.test");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.showHome).toBe(false);
+
+    reply.resolve({ ok: false, url: "https://loading.test", title: "", error: "ERR_NAME_NOT_RESOLVED" });
+    await pending;
+    expect(store.showHome).toBe(true);
+    expect(store.navigationFailure?.url).toBe("https://loading.test");
+  });
+
   it("ignores old replies, including after switching away and back", async () => {
     const { open } = navigationMock();
     const oldReply = deferred<BrowserOpenResult>();

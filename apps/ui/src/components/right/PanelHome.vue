@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { IconArrowRight, IconCheck, IconWorld } from "@tabler/icons-vue";
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import BrowserSuggestions from "@/components/right/BrowserSuggestions.vue";
 import PanelToolIcon from "@/components/right/PanelToolIcon.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useBrowserStore } from "@/stores/browser";
+import { matchBrowserHistory } from "@/stores/browser-history";
 import { PANEL_TITLES, useRightPanelStore, type ManagedPanelKind } from "@/stores/right-panel";
 import { pluginPanels } from "@/lib/plugin-extensions";
 
@@ -24,8 +26,116 @@ const address = computed({
   set: (value: string) => { home.addressDraft = value; },
 });
 const input = ref<InstanceType<typeof Input>>();
+const launchArea = ref<HTMLElement | null>(null);
 const pending = ref(false);
 const failure = ref("");
+
+/** 与浏览器地址栏同一口径的历史联想 */
+const suggestions = computed(() => matchBrowserHistory(browser.history, address.value));
+const suggestOpen = ref(false);
+const suggestIndex = ref(-1);
+/** 输入时是否已自动高亮首条匹配 */
+const suggestSelected = ref(false);
+const hasSuggest = computed(() => suggestOpen.value && suggestions.value.length > 0);
+
+function closeSuggestions() {
+  suggestOpen.value = false;
+  suggestIndex.value = -1;
+  suggestSelected.value = false;
+}
+
+function openSuggestions() {
+  suggestOpen.value = true;
+  suggestIndex.value = -1;
+  suggestSelected.value = false;
+}
+
+function onFocusAddress() {
+  openSuggestions();
+  input.value?.select();
+}
+
+function onInputAddress() {
+  failure.value = "";
+  suggestOpen.value = true;
+  suggestSelected.value = false;
+  suggestIndex.value = -1;
+  void nextTick(() => {
+    if (suggestOpen.value && address.value.trim() && suggestions.value.length) {
+      suggestSelected.value = true;
+      suggestIndex.value = 0;
+    }
+  });
+}
+
+function onBlurAddress(event: FocusEvent) {
+  if (event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-browser-suggestions]")) {
+    return;
+  }
+  setTimeout(() => {
+    if (launchArea.value?.contains(document.activeElement)) {
+      return;
+    }
+    closeSuggestions();
+  }, 150);
+}
+
+function onKeydownAddress(event: KeyboardEvent) {
+  const has = hasSuggest.value;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const hit = has && suggestSelected.value
+      ? suggestions.value[suggestIndex.value] ?? suggestions.value[0]
+      : undefined;
+    if (hit) address.value = hit.url;
+    submit(hit?.url ?? address.value);
+    return;
+  }
+  if (event.key === "Tab" && has) {
+    const hit = suggestions.value[suggestIndex.value >= 0 ? suggestIndex.value : 0];
+    if (hit) {
+      event.preventDefault();
+      address.value = hit.url;
+      suggestSelected.value = false;
+      suggestIndex.value = -1;
+    }
+    return;
+  }
+  if (!has) {
+    return;
+  }
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    suggestSelected.value = true;
+    suggestIndex.value = (suggestIndex.value + 1) % suggestions.value.length;
+    return;
+  }
+  if (event.key === "ArrowUp") {
+    event.preventDefault();
+    suggestSelected.value = true;
+    suggestIndex.value = suggestIndex.value < 0
+      ? suggestions.value.length - 1
+      : (suggestIndex.value - 1 + suggestions.value.length) % suggestions.value.length;
+    return;
+  }
+  if (event.key === "Escape") {
+    // 先关联想，避免同一次 Esc 把起始页也关掉
+    event.stopPropagation();
+    closeSuggestions();
+  }
+}
+
+function submit(raw = address.value) {
+  const value = raw.trim();
+  if (!value) return;
+  closeSuggestions();
+  void launch("browser", value);
+}
+
+function pickSuggestion(url: string) {
+  address.value = url;
+  submit(url);
+}
 
 onMounted(() => {
   input.value?.focus();
@@ -61,17 +171,29 @@ async function launch(kind: typeof tools[number], url = "") {
 <template>
   <div class="panel-home" @keydown.esc.stop="panel.closeTab('home')">
     <div class="panel-home-inner">
-    <div class="launch-area">
-      <form class="launch-bar" @submit.prevent="address.trim() && launch('browser', address.trim())">
+    <div ref="launchArea" class="launch-area">
+      <form class="launch-bar" @submit.prevent="submit()">
         <IconWorld class="size-5 shrink-0 text-[var(--color-mut)]" aria-hidden="true" />
         <Input ref="input" v-model="address" type="text" variant="ghost" autocomplete="off"
           :spellcheck="false" autocapitalize="none" :aria-label="t('panels.launchAddress')"
-          :placeholder="t('panels.launchAddress')" @input="failure = ''" />
+          :placeholder="t('panels.launchAddress')"
+          @pointerdown="openSuggestions"
+          @focus="onFocusAddress"
+          @blur="onBlurAddress"
+          @input="onInputAddress"
+          @keydown="onKeydownAddress" />
         <Button type="submit" size="icon-sm" :disabled="!address.trim() || pending"
           :aria-label="t('panels.launchGo')" :title="t('panels.launchGo')">
           <IconArrowRight />
         </Button>
       </form>
+      <BrowserSuggestions
+        v-if="hasSuggest"
+        :suggestions="suggestions"
+        :active-index="suggestIndex"
+        :attached="false"
+        @pick="pickSuggestion"
+      />
       <p v-if="failure" role="alert" class="mt-2 text-[var(--color-err)]">{{ failure }}</p>
     </div>
     <section class="tool-grid" :aria-label="t('panels.panelAria')">
@@ -113,6 +235,7 @@ async function launch(kind: typeof tools[number], url = "") {
   margin-block: auto;
 }
 .launch-area {
+  position: relative;
   width: min(100%, 520px);
   flex: none;
   display: flex;

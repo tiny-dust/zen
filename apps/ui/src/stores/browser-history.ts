@@ -7,6 +7,7 @@ import { i18n } from "@/locales";
 import { siteKey } from "@/lib/site-url";
 
 const HISTORY_LIMIT = 50;
+const SUGGESTION_LIMIT = 8;
 /** 旧版全局历史 key：只供公共区首次迁移 */
 export const LEGACY_HISTORY_KEY = "zen.browser.history";
 
@@ -68,6 +69,34 @@ export function loadSessionHistory(sessionId: string): BrowserHistoryItem[] {
   return loadHistory(key);
 }
 
+/**
+ * 按输入匹配历史联想：空输入给最近 N 条，非空按 URL/主机前缀 → 标题前缀 → 包含 排序。
+ * 地址栏（BrowserPanel）与右侧起始页（PanelHome）共用同一口径。
+ */
+export function matchBrowserHistory(history: BrowserHistoryItem[], query: string): BrowserHistoryItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return history.slice(0, SUGGESTION_LIMIT);
+  }
+  const bare = q.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  return history
+    .map((item, index) => {
+      const url = item.url.toLowerCase();
+      const host = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+      const title = (item.title || "").toLowerCase();
+      let score = -1;
+      if (url.startsWith(q) || host.startsWith(bare)) score = 0;
+      else if (title.startsWith(q) || title.startsWith(bare)) score = 1;
+      else if (host.includes(bare) || url.includes(q)) score = 2;
+      else if (title.includes(q)) score = 3;
+      return { item, index, score };
+    })
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .slice(0, SUGGESTION_LIMIT)
+    .map((entry) => entry.item);
+}
+
 /** 浏览历史子域的依赖：联想要读当前输入，清空要提示 */
 export interface BrowserHistoryOptions {
   urlInput: Ref<string>;
@@ -82,29 +111,7 @@ export interface BrowserHistoryOptions {
 export function createBrowserHistory(options: BrowserHistoryOptions) {
   const { urlInput, panelNote, history, persist } = options;
 
-  const suggestions = computed(() => {
-    const q = urlInput.value.trim().toLowerCase();
-    if (!q) {
-      return history.value.slice(0, 8);
-    }
-    const bare = q.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
-    return history.value
-      .map((item, index) => {
-        const url = item.url.toLowerCase();
-        const host = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
-        const title = (item.title || "").toLowerCase();
-        let score = -1;
-        if (url.startsWith(q) || host.startsWith(bare)) score = 0;
-        else if (title.startsWith(q) || title.startsWith(bare)) score = 1;
-        else if (host.includes(bare) || url.includes(q)) score = 2;
-        else if (title.includes(q)) score = 3;
-        return { item, index, score };
-      })
-      .filter((entry) => entry.score >= 0)
-      .sort((a, b) => a.score - b.score || a.index - b.index)
-      .slice(0, 8)
-      .map((entry) => entry.item);
-  });
+  const suggestions = computed(() => matchBrowserHistory(history.value, urlInput.value));
 
   function pushHistory(url: string, title: string) {
     if (!url || url === "about:blank") {

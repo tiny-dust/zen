@@ -625,6 +625,7 @@ export const useBrowserStore = defineStore("browser", () => {
     }
     const sequence = ++navigationSequence;
     const scope = buckets.activeKey;
+    const wasHome = showHome.value;
     pendingOpens.set(scope, sequence);
     pageUrl.value ??= "";
     opening.value = url;
@@ -634,16 +635,30 @@ export const useBrowserStore = defineStore("browser", () => {
       urlInput.value = url;
     }
     ensurePanelVisible();
+    // 用户提交地址后立即进入页面视图，让原生视图随主进程加载直接出画面；
+    // 不能再停留在新标签页/历史列表等待 open() 完成。取消/下载/失败时再退回。
+    if (wasHome) {
+      showHome.value = false;
+    }
+    const revertHome = () => {
+      if (wasHome || !pageUrl.value) showHome.value = true;
+    };
     try {
       const result = await zen.open(url);
-      if (sequence !== navigationSequence || result.cancelled) {
+      if (sequence !== navigationSequence) {
+        return;
+      }
+      if (result.cancelled) {
+        revertHome();
         return;
       }
       if (result.download) {
+        revertHome();
         panelNote.value = i18n.global.t("app.browser.downloadRequested");
         return;
       }
       if (!result.ok) {
+        revertHome();
         failOpen(url, result.error || i18n.global.t("app.browser.openFailed"));
         return;
       }
@@ -658,6 +673,7 @@ export const useBrowserStore = defineStore("browser", () => {
       void syncBoundsHost();
     } catch (error) {
       if (sequence === navigationSequence) {
+        revertHome();
         failOpen(url, error instanceof Error ? error.message : i18n.global.t("app.browser.openAddressFailed"));
       }
     } finally {

@@ -8,6 +8,7 @@ import { useI18n } from "vue-i18n";
 import SiteFavicon from "@/components/brand/SiteFavicon.vue";
 import BrowserAnnotations from "@/components/right/BrowserAnnotations.vue";
 import BrowserImportDialog from "@/components/right/BrowserImportDialog.vue";
+import BrowserSuggestions from "@/components/right/BrowserSuggestions.vue";
 import { Button } from "@/components/ui/button";
 import { FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -531,35 +532,14 @@ watch(
             </Button>
           </div>
         </form>
-        <div
+        <BrowserSuggestions
           v-if="suggestOpen && suggestions.length"
           ref="suggestionLayer"
-          data-browser-suggestions
-          class="absolute top-full right-0 left-0 z-[var(--z-popup)] max-h-48 overflow-auto rounded-b-[var(--radius-sm)] border border-[var(--color-line)] bg-[var(--color-raise)] py-1 shadow-[var(--shadow-menu)]"
+          :suggestions="suggestions"
+          :active-index="suggestIndex"
           @focusout="onBlurSuggestions"
-        >
-          <Button
-            v-for="(item, index) in suggestions"
-            :key="item.url"
-            variant="ghost"
-            class="flex h-auto w-full flex-col items-start justify-start gap-0.5 rounded-none px-2.5 py-1.5 text-left font-normal"
-            :class="
-              index === suggestIndex
-                ? 'bg-[var(--color-menu-active)] hover:bg-[var(--color-menu-active)] dark:hover:bg-[var(--color-menu-active)]'
-                : 'hover:bg-[var(--color-menu-hover)] dark:hover:bg-[var(--color-menu-hover)]'
-            "
-            @mousedown.prevent
-            @click="pickSuggestion(item.url)"
-          >
-            <span class="max-w-full truncate text-[12px] text-[var(--color-txt-strong)]">{{
-              item.title || item.url
-            }}</span>
-            <span
-              class="max-w-full truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]"
-              >{{ item.url }}</span
-            >
-          </Button>
-        </div>
+          @pick="pickSuggestion"
+        />
       </div>
 
       <div class="browser-actions flex flex-none items-center gap-1">
