@@ -19,6 +19,7 @@ import { isWithinRoot, listEnabledMemory, matchProjectMemory } from "./memory";
 import { collectAdvanceMaterials } from "./materials";
 import type { AdvanceMaterialGap, AdvanceMaterials } from "./materials";
 import { readWorkIntegrationSettings } from "./settings";
+import { repositoryContextForItem } from "./repository-memory";
 import { getItem, updateItem } from "./store";
 
 /**
@@ -91,6 +92,8 @@ export async function advanceItem(options: {
   allowCreate?: boolean;
   /** 读文档实现（测试注入）；默认 lark-cli */
   readDoc?: (url: string) => Promise<FeishuDoc>;
+  /** 已有会话的处理：resume=沿用（默认），new=新开会话（旧会话保留） */
+  sessionStrategy?: "resume" | "new";
 }): Promise<AdvanceResult> {
   const trigger = options.trigger ?? "auto";
   const manual = trigger === "manual";
@@ -111,7 +114,11 @@ export async function advanceItem(options: {
     return { ok: false, reason: "daily_task" };
   }
   if (!manual) {
-    // 自动推进：未分类 / 待确认一律不接受，原因写进 blocked_reason 供界面显示
+    // 自动推进：未确认本人负责 / 未分类 / 待确认一律不接受，原因写进 blocked_reason 供界面显示
+    if (item.ownerSelf === false) {
+      updateItem(options.ownerOpenId, item.id, { blockedReason: "owner_unknown" });
+      return { ok: false, reason: "owner_unknown" };
+    }
     if (item.kind === null) {
       updateItem(options.ownerOpenId, item.id, { blockedReason: "kind_unclear" });
       return { ok: false, reason: "kind_unclear" };
@@ -124,8 +131,8 @@ export async function advanceItem(options: {
   }
   // 手动推进时信息可能还不完整：这类条目仍然只走计划模式，由计划先补齐目标
   const intentUnclear = item.kind === null || item.confirmReason === "intent_unclear";
-  // 已有执行会话：复用，不新建第二个
-  if (item.sessionId) {
+  // 已有执行会话：默认复用；用户明确选择「新开会话」时才另建（旧会话保留在侧栏）
+  if (item.sessionId && options.sessionStrategy !== "new") {
     return { ok: true, sessionId: item.sessionId };
   }
 
@@ -234,6 +241,7 @@ export async function advanceItem(options: {
         currentVersion: versionHint,
         intentUnclear,
         materials,
+        repositories: repositoryContextForItem(options.ownerOpenId, item.id),
       }),
       history: [],
     },
@@ -264,6 +272,8 @@ export function buildAdvanceMessage(
     currentVersion?: string | null;
     intentUnclear?: boolean;
     materials?: AdvanceMaterials;
+    /** 自动仓库记忆：工单关联仓库的本地版本/排期摘要（仅作参考，不切分支） */
+    repositories?: string[];
   } = {},
 ): string {
   const lines = [`任务：${item.title}`];
@@ -279,9 +289,18 @@ export function buildAdvanceMessage(
   if (item.upstreamVersion) {
     lines.push(`工单版本：${item.upstreamVersion}`);
   }
+  if (item.planVersion && item.planVersion !== item.upstreamVersion) {
+    lines.push(`工单计划版本：${item.planVersion}`);
+  }
   if (options.currentVersion) {
     lines.push(
       `项目当前版本：${options.currentVersion}（仅作上下文参考；不要切换分支、不要改动 git）`,
+    );
+  }
+  if (options.repositories?.length) {
+    lines.push(
+      `关联仓库记忆（仅作上下文参考，版本/分支/标签不等于工单排期；不要切换分支、不要改动 git）：`,
+      ...options.repositories.map((line) => `- ${line}`),
     );
   }
   if (options.intentUnclear) {

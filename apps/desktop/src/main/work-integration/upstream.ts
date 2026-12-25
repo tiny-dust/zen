@@ -1,5 +1,5 @@
 import { meegleErrorCode, MeegleError } from "./meegle";
-import { projectWorkItemKey } from "./project";
+import { isProjectItemActive, projectWorkItemKey } from "./project";
 import type { ProjectWorkItem, TrackedProjectState } from "./project";
 import { listTrackedProjectItems, updateProjectUpstream } from "./store";
 
@@ -86,18 +86,22 @@ export async function syncProjectUpstream(input: {
     report.checked += 1;
     const seen = seenByKey.get(`${entry.projectKey}|${entry.typeKey}|${entry.workItemId}`);
     if (seen) {
-      // 本轮读到了：仍在允许集合内，刷新快照与标题
+      // 本轮读到了：按该工单的实际状态口径计算 active（收集到 ≠ 可自动推进）
+      const active = isProjectItemActive(seen) && seen.relations.includes("owner");
       const { changed } = updateProjectUpstream({
         ownerOpenId: input.ownerOpenId,
         itemId: entry.itemId,
         status: seen.status,
-        active: true,
+        active,
         title: seen.title,
         version: seen.version ?? null,
         ...(input.now ? { now: input.now } : {}),
       });
-      if (changed && entry.upstreamActive === false) {
+      if (changed && active && entry.upstreamActive === false) {
         report.activated += 1;
+      }
+      if (changed && !active && entry.upstreamActive !== false) {
+        report.deactivated += 1;
       }
       continue;
     }

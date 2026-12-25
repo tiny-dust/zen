@@ -44,11 +44,20 @@ async function repositoryRootAt(directory: string): Promise<string | null> {
   }
 }
 
+export interface GitDiscoveryResult {
+  repositories: GitRepository[];
+  /** complete=扫全了；limited=触及目录/仓库上限；cancelled=被取消 */
+  state: "complete" | "limited" | "cancelled";
+}
+
 /**
- * 发现工作区下的独立仓库与 Git worktree（.git 可以是文件）。
+ * 发现工作区下的独立仓库与 Git worktree（.git 可以是文件），并报告是否扫全。
  * 扫描不跟随符号链接，避免越过所选目录或遇到循环；目录数和结果数设上限。
  */
-export async function discoverGitRepositories(root: string, signal?: AbortSignal): Promise<GitRepository[]> {
+export async function discoverGitRepositoriesDetailed(
+  root: string,
+  signal?: AbortSignal,
+): Promise<GitDiscoveryResult> {
   const scanRoot = await realpath(resolve(root));
   if (!(await stat(scanRoot)).isDirectory()) {
     throw new Error("Git 扫描路径不是目录");
@@ -67,37 +76,64 @@ export async function discoverGitRepositories(root: string, signal?: AbortSignal
 
   const pending = [scanRoot];
   let visited = 0;
-  for (let index = 0; index < pending.length; index += 1) {
-    signal?.throwIfAborted();
-    if (visited >= MAX_DIRECTORIES || repositories.size >= MAX_REPOSITORIES) break;
-    const directory = pending[index]!;
-    visited += 1;
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if (directory === scanRoot) throw error;
-      // 子目录不可读时，其它仓库仍可展示。
-      continue;
-    }
-
-    const marker = entries.find(
-      (entry) => entry.name === ".git" && (entry.isDirectory() || entry.isFile()),
-    );
-    // 已对扫描根运行过 rev-parse，不需要因 .git 标记再启动一次 Git。
-    if (marker && directory !== scanRoot) {
+  let state: GitDiscoveryResult["state"] = "complete";
+  try {
+    for (let index = 0; index < pending.length; index += 1) {
       signal?.throwIfAborted();
-      const repoPath = await repositoryRootAt(directory);
-      if (repoPath) repositories.set(repoPath, describeRepository(scanRoot, repoPath));
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
-        pending.push(resolve(directory, entry.name));
+      if (visited >= MAX_DIRECTORIES || repositories.size >= MAX_REPOSITORIES) {
+        state = "limited";
+        break;
+      }
+      const directory = pending[index]!;
+      visited += 1;
+      let entries;
+      try {
+        entries = await readdir(directory, { withFileTypes: true });
+      } catch (error) {
+        if (directory === scanRoot) throw error;
+        // 子目录不可读时，其它仓库仍可展示。
+        continue;
+      }
+
+      const marker = entries.find(
+        (entry) => entry.name === ".git" && (entry.isDirectory() || entry.isFile()),
+      );
+      // 已对扫描根运行过 rev-parse，不需要因 .git 标记再启动一次 Git。
+      if (marker && directory !== scanRoot) {
+        signal?.throwIfAborted();
+        const repoPath = await repositoryRootAt(directory);
+        if (repoPath) repositories.set(repoPath, describeRepository(scanRoot, repoPath));
+      }
+      for (const entry of entries) {
+        if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
+          pending.push(resolve(directory, entry.name));
+        }
       }
     }
+  } catch (error) {
+    if (signal?.aborted) {
+      return {
+        repositories: [...repositories.values()].sort((left, right) =>
+          left.relativePath.localeCompare(right.relativePath),
+        ),
+        state: "cancelled",
+      };
+    }
+    throw error;
   }
 
-  return [...repositories.values()].sort((left, right) =>
-    left.relativePath.localeCompare(right.relativePath),
-  );
+  return {
+    repositories: [...repositories.values()].sort((left, right) =>
+      left.relativePath.localeCompare(right.relativePath),
+    ),
+    state,
+  };
+}
+
+/**
+ * 发现工作区下的独立仓库与 Git worktree（.git 可以是文件）。
+ * 兼容入口：只返回仓库数组。
+ */
+export async function discoverGitRepositories(root: string, signal?: AbortSignal): Promise<GitRepository[]> {
+  return (await discoverGitRepositoriesDetailed(root, signal)).repositories;
 }

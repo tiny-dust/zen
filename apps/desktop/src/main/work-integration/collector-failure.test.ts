@@ -196,8 +196,11 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     // 成功批次也要留下第一次失败的原因码，方便解释「这次为什么少整理了一些」
     expect(run?.error).toBe("extract_failed:timeout");
     const items = listItems({ ownerOpenId: "ou_self" });
-    expect(items).toHaveLength(1);
-    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId(4));
+    // 基础工单全部入库；模型只补充整理，不决定是否入库
+    expect(items).toHaveLength(5);
+    const enriched = items.find((item) => item.sources[0]?.sourceId === projectSourceId(4));
+    expect(enriched?.goal).toBe("补齐登录模块单测");
+    expect(enriched?.status).toBe("todo");
   });
 
   it("两次都超时：最终 extract_failed:timeout，不写半截任务", async () => {
@@ -217,9 +220,12 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(false);
     expect(run?.error).toBe("extract_failed:timeout");
-    // 只读项目需求：消息统计口径恒为 0；一条任务都没有落库
+    // 只读项目需求：消息统计口径恒为 0；整理失败但基础工单保留为待确认
     expect(run?.messagesScanned).toBe(0);
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(3);
+    expect(items.every((item) => item.status === "pending_confirm")).toBe(true);
+    expect(items.every((item) => item.kind === null)).toBe(true);
   });
 
   it("非超时错误（HTTP 400）：不退避、不降载重试，直接落 extract_failed:http_400", async () => {
@@ -237,7 +243,7 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     expect(sleep).not.toHaveBeenCalled();
     expect(result.error).toBe("extract_failed:http_400");
     expect(listRuns("ou_self")[0]?.error).toBe("extract_failed:http_400");
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(2);
   });
 
   it("材料 120 条：预算降到 16000，保留最新材料且 sourceIndexes 仍映射到正确来源", async () => {
@@ -267,9 +273,12 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     expect(volumeLog).toMatch(/promptChars=\d+/);
 
     const items = listItems({ ownerOpenId: "ou_self" });
-    expect(items).toHaveLength(1);
-    // 编号截断后仍映射回最新那条消息，不挂到别的来源上
-    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId(119));
+    // 120 条基础工单全部入库；模型只返回 1 条也不影响其余 119 条
+    expect(items).toHaveLength(120);
+    // 编号截断后仍映射回最新那条，不挂到别的来源上
+    const enriched = items.find((item) => item.sources[0]?.sourceId === projectSourceId(119));
+    expect(enriched?.goal).toBe("补齐登录模块单测");
+    expect(enriched?.status).toBe("todo");
   });
 
   it("降载重试后材料编号重排：sourceIndexes 仍映射回最新那条消息", async () => {
@@ -289,9 +298,10 @@ describe("collector：整理调用失败的分类与降载重试", () => {
     });
 
     const items = listItems({ ownerOpenId: "ou_self" });
-    expect(items).toHaveLength(1);
-    expect(items[0]?.sources[0]?.sourceId).toBe(projectSourceId(39));
-    expect(items[0]?.sources[0]?.sourceName).toContain("#39#");
+    expect(items).toHaveLength(40);
+    const enriched = items.find((item) => item.sources[0]?.sourceId === projectSourceId(39));
+    expect(enriched?.sources[0]?.sourceName).toContain("#39#");
+    expect(enriched?.goal).toBe("补齐登录模块单测");
   });
 
   it("错误明细不含材料正文与凭据（脱敏后只进日志）", async () => {
@@ -368,7 +378,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
     );
     // 成功批次仍保留第一次的失败码，便于解释少整理的条目
     expect(listRuns("ou_self")[0]?.error).toBe("extract_failed:http_502");
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(1);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(5);
   });
 
   it("两次 502：只调 2 次，落 extract_failed:http_502，日志带 provider/model/status/attempt", async () => {
@@ -391,7 +401,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
     expect(run?.ok).toBe(false);
     expect(run?.error).toBe("extract_failed:http_502");
     expect(run?.messagesScanned).toBe(0);
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(3);
 
     const lines = warn.mock.calls.map((call) => String(call[0]));
     const first = lines.find((line) => line.includes("attempt=1"));
@@ -428,7 +438,7 @@ describe("collector：5xx 有界重试与失败日志", () => {
     expect(sleep).not.toHaveBeenCalled();
     expect(result.error).toBe("extract_failed:http_429");
     expect(listRuns("ou_self")[0]?.error).toBe("extract_failed:http_429");
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(1);
   });
 
   it("失败日志不含密钥、提示词与聊天正文", async () => {

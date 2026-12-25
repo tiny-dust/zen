@@ -1,7 +1,12 @@
 import { ipcRenderer } from "electron";
 
 import type {
+  WorkAdvanceSessionStrategy,
   WorkCollectEvent,
+  WorkItemPageQuery,
+  WorkItemPageResult,
+  WorkRepositoryMemory,
+  WorkRepositoryUpdateInput,
   WorkCollectRun,
   WorkDocSource,
   WorkExtractModelCheckResult,
@@ -112,6 +117,10 @@ export const workIntegrationApi = {
     listItems(filter?: WorkItemFilter): Promise<WorkItem[]> {
       return ipcRenderer.invoke("wi:items:list", filter);
     },
+    /** 完整列表分页：projectKind / dateRange 等服务端过滤后再分页 */
+    listItemsPage(input?: WorkItemPageQuery): Promise<WorkItemPageResult> {
+      return ipcRenderer.invoke("wi:items:page", input);
+    },
     setItemStatus(itemId: string, status: WorkItemStatus): Promise<WorkItem | null> {
       return ipcRenderer.invoke("wi:items:set-status", { itemId, status });
     },
@@ -126,14 +135,17 @@ export const workIntegrationApi = {
     assignWorkspace(itemId: string, workspacePath: string): Promise<WorkItem | null> {
       return ipcRenderer.invoke("wi:items:assign-workspace", { itemId, workspacePath });
     },
-    advance(itemId: string): Promise<{
+    advance(
+      itemId: string,
+      sessionStrategy: WorkAdvanceSessionStrategy = "resume",
+    ): Promise<{
       ok: boolean;
       sessionId?: string;
       reason?: string;
       /** 推进时带入的材料概况（文档篇数与缺口），供界面解释「缺文档/无权限」 */
       materials?: unknown;
     }> {
-      return ipcRenderer.invoke("wi:items:advance", { itemId });
+      return ipcRenderer.invoke("wi:items:advance", { itemId, sessionStrategy });
     },
     /**
      * 「整理用模型」连通性自检：用户点「测试」才调用，一次极小补全（16 token / 20s）。
@@ -154,6 +166,16 @@ export const workIntegrationApi = {
     },
     removeMemory(id: string): Promise<{ ok: boolean }> {
       return ipcRenderer.invoke("wi:memory-remove", { id });
+    },
+    /* 自动仓库记忆：只读扫描授权工作根，记录仓库事实与工单关联 */
+    listRepositories(): Promise<WorkRepositoryMemory> {
+      return ipcRenderer.invoke("wi:repositories:list");
+    },
+    refreshRepositories(): Promise<WorkRepositoryMemory> {
+      return ipcRenderer.invoke("wi:repositories:refresh");
+    },
+    updateRepository(input: WorkRepositoryUpdateInput): Promise<{ ok: boolean }> {
+      return ipcRenderer.invoke("wi:repositories:update", input);
     },
     onChanged(handler: (status: WorkIntegrationStatus) => void): () => void {
       const listener = (_event: Electron.IpcRendererEvent, status: WorkIntegrationStatus) => {

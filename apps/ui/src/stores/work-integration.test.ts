@@ -109,6 +109,11 @@ function installApi(overrides: Partial<WorkApi> = {}) {
     assignWorkspace: vi.fn(async () => null),
     advance: vi.fn(async () => ({ ok: true })),
     listMemory: vi.fn(async () => []),
+    listRepositories: vi.fn(async () => ({
+      repositories: [],
+      links: [],
+      scan: { state: "complete", scannedAt: null, note: null },
+    })),
     saveMemory: vi.fn(async () => ({ ok: true as const, entry: { id: "m1" } })),
     removeMemory: vi.fn(async () => ({ ok: true })),
     onChanged: vi.fn(() => () => {}),
@@ -125,8 +130,6 @@ beforeEach(() => {
   // 折叠状态存本机 localStorage；每个用例从干净状态开始
   localStorage.clear();
 });
-
-const EXPANDED_SECTIONS_KEY = "zen.workIntegration.expandedSections";
 
 afterEach(() => {
   delete (window as unknown as { vela?: unknown }).vela;
@@ -224,10 +227,119 @@ describe("useWorkIntegrationStore", () => {
     expect(api.listItems).toHaveBeenLastCalledWith({ status: "pending_confirm" });
 
     await store.setRange("week");
-    const [filter] = api.listItems.mock.calls.at(-1) as unknown as [{ from?: number; status?: string }];
+    const [filter] = api.listItems.mock.calls.at(-1) as unknown as [
+      { dateRange?: { field: string; from?: number; toExclusive?: number }; status?: string },
+    ];
     expect(filter.status).toBe("pending_confirm");
-    expect(typeof filter.from).toBe("number");
+    expect(filter.dateRange?.field).toBe("schedule");
+    expect(typeof filter.dateRange?.from).toBe("number");
     expect(store.itemFilter).toBe("pending_confirm");
+  });
+
+  it("类型页签透传 projectKind；时间口径切换后用新口径重查", async () => {
+    const api = installApi();
+    const store = useWorkIntegrationStore();
+    await store.refresh();
+
+    await store.setProjectKind("defect");
+    expect(api.listItems).toHaveBeenLastCalledWith({ status: "unhandled", projectKind: "defect" });
+
+    await store.setRange("today");
+    await store.setDateField("upstreamUpdated");
+    const [filter] = api.listItems.mock.calls.at(-1) as unknown as [
+      { dateRange?: { field: string; from?: number } },
+    ];
+    expect(filter.dateRange?.field).toBe("upstreamUpdated");
+    expect(typeof filter.dateRange?.from).toBe("number");
+  });
+
+  it("自定义日期按本地自然日 [开始, 结束次日) 提交；非法范围不查询并给错误", async () => {
+    const api = installApi();
+    const store = useWorkIntegrationStore();
+    await store.refresh();
+
+    await expect(store.setCustomRange("2026-12-01", "2026-12-31")).resolves.toBe(true);
+    const [filter] = api.listItems.mock.calls.at(-1) as unknown as [
+      { dateRange?: { field: string; from?: number; toExclusive?: number } },
+    ];
+    expect(filter.dateRange).toEqual({
+      field: "schedule",
+      from: new Date(2026, 11, 1).getTime(),
+      toExclusive: new Date(2027, 0, 1).getTime(),
+    });
+
+    const calls = api.listItems.mock.calls.length;
+    await expect(store.setCustomRange("2026-12-31", "2026-12-01")).resolves.toBe(false);
+    expect(store.dateRangeError).toBe("invalid_range");
+    expect(api.listItems.mock.calls.length).toBe(calls);
+
+    await store.clearDateRange();
+    expect(store.range).toBe("all");
+    expect(store.dateRangeError).toBe("");
+    expect(api.listItems).toHaveBeenLastCalledWith({ status: "unhandled" });
+  });
+
+  it("完整列表分页：加载更多追加并带游标；旧请求晚到不覆盖新筛选结果", async () => {
+    let resolveOld!: (value: unknown) => void;
+    const listItemsPage = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce({ ok: true, items: [itemOf({ id: "new-1" })], nextCursor: "c2" })
+      .mockResolvedValueOnce({ ok: true, items: [itemOf({ id: "new-2" })], nextCursor: null });
+    installApi({ listItemsPage: listItemsPage as never });
+    const store = useWorkIntegrationStore();
+    const firstLoad = store.refresh();
+    await Promise.resolve();
+    await store.setProjectKind("requirement");
+    resolveOld({ ok: true, items: [itemOf({ id: "old-1" })], nextCursor: null });
+    await firstLoad;
+
+    expect(store.items.map((item) => item.id)).toEqual(["new-1"]);
+    expect(store.nextCursor).toBe("c2");
+
+    await store.loadMore();
+    expect(listItemsPage.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: "c2", projectKind: "requirement" });
+    expect(store.items.map((item) => item.id)).toEqual(["new-1", "new-2"]);
+    expect(store.nextCursor).toBeNull();
+  });
+
+  it("自动仓库记忆：加载、刷新、人工纠正关联", async () => {
+    const repoMemory = {
+      repositories: [
+        {
+          id: "repo-1",
+          path: "/tmp/ws/app",
+          relativePath: "app",
+          name: "app",
+          branch: "main",
+          head: "abc123",
+          tag: null,
+          lastCommitAt: 100,
+          firstScannedAt: 100,
+          lastScannedAt: 200,
+          available: true,
+          ignored: false,
+          scanComplete: true,
+          scanNote: null,
+        },
+      ],
+      links: [],
+      scan: { state: "complete" as const, scannedAt: 200, note: null },
+    };
+    const api = installApi({
+      listRepositories: vi.fn(async () => repoMemory),
+      refreshRepositories: vi.fn(async () => ({ ...repoMemory, scan: { state: "complete" as const, scannedAt: 300, note: null } })),
+      updateRepository: vi.fn(async () => ({ ok: true })),
+    });
+    const store = useWorkIntegrationStore();
+    await store.refresh();
+    expect(api.listRepositories).toHaveBeenCalled();
+    expect(store.repositories.repositories).toHaveLength(1);
+
+    await store.refreshRepositories();
+    expect(api.refreshRepositories).toHaveBeenCalled();
+    await store.updateRepository({ repositoryId: "repo-1", itemId: "item-1", linked: false });
+    expect(api.updateRepository).toHaveBeenCalledWith({ repositoryId: "repo-1", itemId: "item-1", linked: false });
   });
 
   it("删除与改分类都走对应 IPC，并重新拉列表", async () => {
@@ -242,6 +354,16 @@ describe("useWorkIntegrationStore", () => {
     await store.setItemKind("item-1", "daily");
     expect(api.setItemKind).toHaveBeenCalledWith("item-1", "daily");
     expect(api.listItems.mock.calls.length).toBe(listCalls + 2);
+  });
+
+  it("推进透传会话策略：默认延续已有会话，新开会话显式传 new", async () => {
+    const api = installApi({ advance: vi.fn(async () => ({ ok: true, sessionId: "s1" })) });
+    const store = useWorkIntegrationStore();
+
+    await store.advance("item-1");
+    expect(api.advance).toHaveBeenLastCalledWith("item-1", "resume");
+    await store.advance("item-1", "new");
+    expect(api.advance).toHaveBeenLastCalledWith("item-1", "new");
   });
 
   it("删除失败（非本人任务）返回 false，不假装成功", async () => {
@@ -461,38 +583,6 @@ describe("useWorkIntegrationStore", () => {
     expect(store.itemFilter).toBe("todo");
   });
 
-  it("折叠分区默认折叠，按「账号 + Tab + 分区」记在本机；换号不串", async () => {
-    installApi();
-    let store = useWorkIntegrationStore();
-    await store.refresh();
-
-    expect(store.accountScope).toBe("ou_me");
-    expect(store.isSectionExpanded("todo", "code")).toBe(false);
-
-    store.setSectionExpanded("todo", "code", true);
-    expect(store.isSectionExpanded("todo", "code")).toBe(true);
-    // Tab 之间互相独立
-    expect(store.isSectionExpanded("advancing", "code")).toBe(false);
-    // 不同分区互相独立
-    expect(store.isSectionExpanded("todo", "daily")).toBe(false);
-    expect(JSON.parse(localStorage.getItem(EXPANDED_SECTIONS_KEY) ?? "{}")).toEqual({
-      ou_me: { "todo:code": true },
-    });
-
-    // 同一台机器换账号：新 pinia + 新 store，只有 localStorage 能带过来
-    const otherAuth = { ...statusOf().auth, userOpenId: "ou_other", userName: "李四" };
-    installApi({ status: vi.fn(async () => statusOf({ auth: otherAuth })) });
-    setActivePinia(createPinia());
-    store = useWorkIntegrationStore();
-    await store.refresh();
-
-    expect(store.accountScope).toBe("ou_other");
-    expect(store.isSectionExpanded("todo", "code")).toBe(false);
-    const stored = JSON.parse(localStorage.getItem(EXPANDED_SECTIONS_KEY) ?? "{}");
-    expect(stored.ou_me).toEqual({ "todo:code": true });
-    expect(stored.ou_other).toBeUndefined();
-  });
-
   it("setSchedule 严格保存：成功回写 settings；失败保留原因码且配置不变", async () => {
     const api = installApi();
     const store = useWorkIntegrationStore();
@@ -546,20 +636,5 @@ describe("useWorkIntegrationStore", () => {
     });
   });
 
-  it("再收起分区会清掉对应记录；存储损坏时退回默认折叠", async () => {
-    installApi();
-    let store = useWorkIntegrationStore();
-    await store.refresh();
 
-    store.setSectionExpanded("todo", "daily", true);
-    store.setSectionExpanded("todo", "daily", false);
-    expect(store.isSectionExpanded("todo", "daily")).toBe(false);
-    expect(JSON.parse(localStorage.getItem(EXPANDED_SECTIONS_KEY) ?? "{}")).toEqual({ ou_me: {} });
-
-    // 存储被写坏（手工改过 / 旧版本残留）时不能抛错，按默认折叠处理
-    localStorage.setItem(EXPANDED_SECTIONS_KEY, "{not-json");
-    setActivePinia(createPinia());
-    store = useWorkIntegrationStore();
-    expect(store.isSectionExpanded("todo", "daily")).toBe(false);
-  });
 });

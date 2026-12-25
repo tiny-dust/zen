@@ -4,7 +4,7 @@ import type {
   WorkIntegrationSettings,
   WorkSourceStatus,
 } from "@vela/shared";
-import { WORK_PROJECT_NOT_CONFIGURED } from "@vela/shared";
+import { isWorkItemKind, WORK_PROJECT_NOT_CONFIGURED } from "@vela/shared";
 
 import { readLarkAuthSnapshot } from "../lark/auth";
 import { fetchMinuteArtifacts, searchMinutes } from "../lark/read";
@@ -23,6 +23,7 @@ import {
 import type { ExtractInput, ExtractReply, RawMinutes, RawProjectItem } from "./extract";
 import { matchMeetingsToItems } from "./meetings";
 import {
+  isProjectItemActive,
   projectFailureHint,
   projectWorkItemKey,
   readProjectWorkItems,
@@ -34,13 +35,14 @@ import { readWorkIntegrationSettings } from "./settings";
 import { errorCodeOf, statusOfError } from "./sources";
 import { syncProjectUpstream } from "./upstream";
 import {
+  applyProjectEnrichment,
   attachItemEvidence,
   findItemIdByProjectSource,
   finishRun,
+  ingestProjectWorkItem,
   listAutoAdvanceCandidates,
   mergeDuplicateItems,
   startRun,
-  upsertItem,
   WORK_AUTO_ADVANCE_LIMIT,
 } from "./store";
 
@@ -426,9 +428,101 @@ function toRawProjectItem(item: ProjectWorkItem, projectName: string | null): Ra
     planDates: item.planDates ?? [],
     relation: relationLabel(item.relations),
     ownerSummary: item.ownerSummary,
+    owners: item.owners ?? [],
+    active: item.active === true,
     updatedAt: item.updatedAt,
     url: item.url,
   };
+}
+
+/** 项目工单 → 来源记录（确定性入库与模型整理共用同一份来源口径） */
+function projectSourceOf(entry: RawProjectItem): {
+  kind: "project";
+  sourceId: string;
+  sourceName: string;
+  authorName: string | null;
+  sentAt: number | null;
+  excerpt: string;
+  url: string;
+} {
+  const kindLabel = entry.kind === "defect" ? "缺陷" : entry.kind === "task" ? "任务" : "需求";
+  return {
+    kind: "project" as const,
+    sourceId: entry.key,
+    sourceName: `飞书项目·${kindLabel}·${entry.title}`,
+    authorName: entry.ownerSummary,
+    sentAt: entry.updatedAt,
+    excerpt: sanitizeOutbound(
+      `状态：${entry.status ?? "未知"}；类型：${kindLabel}；版本：${entry.version ?? "未知"}` +
+        (entry.planVersion ? `；计划版本：${entry.planVersion}` : "") +
+        (entry.planDates?.length
+          ? `；约定日期：${entry.planDates.map((date) => `${date.label}=${(() => { const d = new Date(date.at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })()}`).join("、")}` : "") +
+        (entry.owners?.length ? `；负责人：${entry.owners.map((owner) => owner.name).join("、")}` : entry.ownerSummary ? `；负责人：${entry.ownerSummary}` : "") +
+        `；关联：${entry.relation}；链接：${entry.url}`,
+      420,
+    ),
+    url: entry.url,
+  };
+}
+
+/**
+ * 确定性入库：本轮读到的每张飞书工单都落一条本地任务，不依赖模型是否返回。
+ * 已删除墓碑不复活；人工状态/会话/目录不覆盖；模型后续只补充目标描述与分类。
+ */
+function ingestProjectItems(input: {
+  ownerOpenId: string;
+  items: ProjectWorkItem[];
+  projectName: string | null;
+  now: number;
+}): { created: number; merged: number; skipped: number; changed: number } {
+  let created = 0;
+  let merged = 0;
+  let skipped = 0;
+  let changed = 0;
+  for (const item of input.items) {
+    const raw = toRawProjectItem(item, input.projectName);
+    const source = projectSourceOf(raw);
+    const dates = (item.planDates ?? []).map((entry) => ({
+      label: entry.label,
+      at: entry.at,
+      source: entry.source,
+    }));
+    const planStartAt = dates.length ? Math.min(...dates.map((entry) => entry.at)) : null;
+    const planEndAt = dates.length ? Math.max(...dates.map((entry) => entry.at)) : null;
+    const result = ingestProjectWorkItem({
+      ownerOpenId: input.ownerOpenId,
+      key: raw.key,
+      title: raw.title,
+      projectKind: raw.kind,
+      projectTypeName: raw.kind === "defect" ? "缺陷" : raw.kind === "task" ? "任务" : "需求",
+      owners: raw.owners ?? (raw.ownerSummary ? raw.ownerSummary.split("、").map((name) => ({ key: null, name })) : []),
+      ownerSelf: raw.relation.includes("负责"),
+      status: raw.status,
+      active: item.active === true || (item.active === undefined && isProjectItemActive(item)),
+      version: raw.version,
+      planVersion: raw.planVersion ?? null,
+      planDates: dates,
+      planStartAt,
+      planEndAt,
+      dueAt: planEndAt ?? planStartAt,
+      dateSource: dates.length ? "schedule" : null,
+      updatedAt: raw.updatedAt,
+      projectName: input.projectName,
+      url: raw.url,
+      sourceName: source.sourceName,
+      excerpt: source.excerpt,
+      now: input.now,
+    });
+    if (result.skippedDeleted) {
+      skipped += 1;
+    } else if (result.created) {
+      created += 1;
+    } else {
+      merged += 1;
+      if (result.changed) changed += 1;
+    }
+  }
+  return { created, merged, skipped, changed };
 }
 
 /**
@@ -487,6 +581,7 @@ export async function collectNow(options: {
     const materials: Materials = { projectItems: [], minutes: [] };
     const sources: WorkSourceStatus[] = [];
     const failureCodes: string[] = [];
+    let ingest = { created: 0, merged: 0, skipped: 0, changed: 0 };
 
     /**
      * 项目来源门禁：已选空间才真的发请求；只留旧链接（没迁移成空间）时如实报
@@ -530,6 +625,19 @@ export async function collectNow(options: {
       const newestFirst = [...items].sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
       materials.projectItems.push(...newestFirst.map((item) => toRawProjectItem(item, projectName)));
       sources.push({ id: "feishu_project", status: "ok", count: items.length, reason: null });
+      // 先按结构化数据完整入库：模型是否返回不影响工单落库，模型漏项/失败只影响补充整理。
+      ingest = ingestProjectItems({
+        ownerOpenId: auth.userOpenId,
+        items,
+        projectName,
+        now,
+      });
+      if (ingest.created || ingest.changed || ingest.skipped) {
+        console.info(
+          `[work-integration] 基础入库 created=${ingest.created} merged=${ingest.merged}` +
+            ` changed=${ingest.changed} skipped=${ingest.skipped}`,
+        );
+      }
       // 上游状态同步：本轮读到的工单刷新快照；已跟踪但本轮没读到的按工单 ID 有界复查，
       // 以区分「状态变了」与「权限变化 / 查询失败」（复查失败不改快照，不冒充已完成）。
       const upstream = await syncProjectUpstream({
@@ -608,6 +716,7 @@ export async function collectNow(options: {
       materials,
       sources,
       projectError,
+      ingest,
       deps,
       emitRun,
     });
@@ -642,10 +751,12 @@ async function persistMaterials(args: {
   sources: WorkSourceStatus[];
   /** 项目读取失败的原因码（meegle_* / state_filter_unverified）；null 表示项目来源正常 */
   projectError: string | null;
+  /** 确定性入库结果：模型失败时这些工单仍然保留 */
+  ingest: { created: number; merged: number; skipped: number; changed: number };
   deps: CollectorDeps;
   emitRun: (event: Omit<WorkCollectEvent, "runId">) => void;
 }): Promise<{ ok: boolean; error?: string; itemsNew: number; itemsMerged: number }> {
-  const { runId, settings, materials, sources, projectError, deps, emitRun } = args;
+  const { runId, settings, materials, sources, projectError, ingest, deps, emitRun } = args;
 
   emitRun({
     phase: "extracting",
@@ -659,14 +770,20 @@ async function persistMaterials(args: {
       finishRun(runId, {
         ok: false,
         error: projectError,
+        itemsNew: ingest.created,
+        itemsMerged: ingest.merged,
+        itemsSkipped: ingest.skipped,
         sources,
       });
       emitRun({ phase: "error", detail: projectError });
-      return { ok: false, error: projectError, itemsNew: 0, itemsMerged: 0 };
+      return { ok: false, error: projectError, itemsNew: ingest.created, itemsMerged: ingest.merged };
     }
     finishRun(runId, {
       ok: true,
       messagesScanned: 0,
+      itemsNew: 0,
+      itemsMerged: 0,
+      itemsSkipped: 0,
       sources,
     });
     emitRun({ phase: "done" });
@@ -693,14 +810,23 @@ async function persistMaterials(args: {
   logPromptVolume(input, prompt, "首次");
   /** 两次调用都失败时落库的原因码：`extract_failed:<code>` */
   const failExtract = (code: string) => {
+    // 模型整理失败不清掉基础工单：本轮读到的工单已经入库（待确认，不自动推进）
     finishRun(runId, {
       ok: false,
       error: code,
       messagesScanned: 0,
+      itemsNew: ingest.created,
+      itemsMerged: ingest.merged,
+      itemsSkipped: ingest.skipped,
       sources,
     });
     emitRun({ phase: "error", detail: code });
-    return { ok: false as const, error: code, itemsNew: 0, itemsMerged: 0 };
+    return {
+      ok: false as const,
+      error: code,
+      itemsNew: ingest.created,
+      itemsMerged: ingest.merged,
+    };
   };
   /** 降载重试成功时也要留住第一次的失败原因，便于解释「这次为什么少整理了一些」 */
   let degradedFrom: string | null = null;
@@ -801,39 +927,25 @@ async function persistMaterials(args: {
       ok: false,
       error,
       messagesScanned: 0,
+      itemsNew: ingest.created,
+      itemsMerged: ingest.merged,
+      itemsSkipped: ingest.skipped,
       sources,
     });
     emitRun({ phase: "error", detail: error });
-    return { ok: false, error, itemsNew: 0, itemsMerged: 0 };
+    return { ok: false, error, itemsNew: ingest.created, itemsMerged: ingest.merged };
   }
   const drafts = parsed.drafts;
   // 映射一律用「实际发出去的那份材料」：降载重试后编号从 0 重排，用同一份数组才不会错位
   const inputProjects = input.projectItems ?? [];
   const refs = sourceRefsOf(input);
-  let created = 0;
-  let merged = 0;
-  let changed = 0;
-  let skipped = 0;
-  const sourceOf = (entry: RawProjectItem) => {
-    const kindLabel = entry.kind === "defect" ? "缺陷" : entry.kind === "task" ? "任务" : "需求";
-    return {
-      kind: "project" as const,
-      sourceId: entry.key,
-      sourceName: `飞书项目·${kindLabel}·${entry.title}`,
-      authorName: entry.ownerSummary,
-      sentAt: entry.updatedAt,
-      excerpt: sanitizeOutbound(
-        `状态：${entry.status ?? "未知"}；类型：${kindLabel}；版本：${entry.version ?? "未知"}` +
-          (entry.planVersion ? `；计划版本：${entry.planVersion}` : "") +
-          (entry.planDates?.length
-            ? `；约定日期：${entry.planDates.map((date) => `${date.label}=${(() => { const d = new Date(date.at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })()}`).join("、")}`
-            : "") +
-          `；关联：${entry.relation}；链接：${entry.url}`,
-        320,
-      ),
-      url: entry.url,
-    };
-  };
+  const created = ingest.created;
+  const merged = ingest.merged;
+  const skipped = ingest.skipped;
+  const changed = ingest.changed;
+  const baseCounts = { created, merged, skipped, changed };
+  let enriched = 0;
+  let enrichmentSkipped = 0;
   for (const draft of drafts) {
     const referenced = draft.sourceIndexes
       .map((index) => {
@@ -841,54 +953,47 @@ async function persistMaterials(args: {
         return ref?.kind === "project" ? inputProjects[ref.index] ?? null : null;
       })
       .filter((entry): entry is RawProjectItem => entry !== null);
-    // 模型漏填 sourceIndexes 时按标题兜底绑定；仍绑定不上就跳过，
-    // 绝不让项目工单的草稿退化成无来源任务，导致同一工单重复建任务。
-    let entries = referenced;
-    if (!entries.length) {
-      const byTitle = inputProjects.find((entry) => entry.title === draft.title);
-      const fallback = byTitle ?? (inputProjects.length === 1 ? inputProjects[0]! : null);
-      entries = fallback ? [fallback] : [];
+    // 只接受唯一、有效的工单关联：越界/多工单混成一条都拒绝；模型漏填时只在标题唯一匹配时兜底
+    let projectEntry: RawProjectItem | null = null;
+    if (referenced.length === 1) {
+      projectEntry = referenced[0]!;
+    } else if (referenced.length === 0) {
+      const sameTitle = inputProjects.filter((entry) => entry.title === draft.title);
+      projectEntry =
+        sameTitle.length === 1
+          ? sameTitle[0]!
+          : inputProjects.length === 1
+            ? inputProjects[0]!
+            : null;
     }
-    if (!entries.length) {
-      skipped += 1;
+    if (!projectEntry) {
+      enrichmentSkipped += 1;
       continue;
     }
-    const projectEntry = entries[0]!;
-    // 用户明确要求：未确认负责人的任务不要统计/收集，只统计跟我相关的任务、需求、缺陷等数据
-    const isOwnerKnownAndSelf = draft.ownerSelf === true || projectEntry.relation.includes("负责");
-    const isOwnerIdentified = Boolean(draft.ownerName || projectEntry.ownerSummary);
-    if (!isOwnerKnownAndSelf || !isOwnerIdentified) {
-      skipped += 1;
+    const itemId = findItemIdByProjectSource(args.ownerOpenId, projectEntry.key);
+    if (!itemId) {
+      enrichmentSkipped += 1;
       continue;
     }
-    const draftSources = entries.map(sourceOf);
-    const result = upsertItem({
+    // 模型只补充非权威字段（目标描述 / 旧分类）并把「待整理」推进到待推进；
+    // 标题、负责人、状态、版本、日期都保持飞书来源，人工状态不覆盖。
+    const applied = applyProjectEnrichment({
       ownerOpenId: args.ownerOpenId,
-      draft: { ...draft, relatedItemId: null, relation: "new" as const },
-      sources: draftSources,
-      selfName: args.selfName,
-      ...(projectEntry
-        ? {
-            upstream: {
-              status: projectEntry.status,
-              active: true,
-              version: projectEntry.version ?? null,
-            },
-          }
-        : {}),
+      itemId,
+      goal: draft.goal,
+      kind: isWorkItemKind(draft.kind) ? draft.kind : null,
+      intentClear: draft.intentClear === true,
     });
-    if (result.skippedDeleted) {
-      // 命中已删除项的墓碑：不恢复、不重建，单独计数方便解释「为什么这条没回来」
-      skipped += 1;
-    } else if (result.created) {
-      created += 1;
+    if (applied) {
+      enriched += 1;
     } else {
-      merged += 1;
-      if (result.changed) {
-        changed += 1;
-      }
+      enrichmentSkipped += 1;
     }
   }
+  console.info(
+    `[work-integration] 整理补充 enriched=${enriched} skipped=${enrichmentSkipped}` +
+      ` baseCreated=${baseCounts.created} baseMerged=${baseCounts.merged}`,
+  );
 
   if (changed) {
     // 只记条数：变更摘要已写进任务的 changeNote，日志里不放正文

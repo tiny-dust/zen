@@ -57,12 +57,16 @@ export interface ProjectWorkItem {
   version?: string | null;
   /** 计划版本（优先于实际/影响版本的独立展示） */
   planVersion?: string | null;
-  /** 计划版本中约定的日期（来自工单日期字段或版本名称内嵌日期） */
-  planDates?: Array<{ label: string; at: number }>;
+  /** 计划版本中约定的日期 / 排期 / 里程碑（带来源类别） */
+  planDates?: Array<{ label: string; at: number; source?: string }>;
   /** 本人与该工单的关系（可能同时是负责+参与） */
   relations: ProjectWorkItemRelation[];
   /** 当前负责人摘要（`current_status_operator` 的姓名，未知为 null） */
   ownerSummary: string | null;
+  /** 完整负责人列表（按 user key 去重，不截断） */
+  owners?: Array<{ key: string | null; name: string }>;
+  /** 是否属于可自动推进的活跃状态（未知/暂停/未开始/终止均为 false） */
+  active?: boolean;
   /** 更新时间（date 字段按本地零点解析），未知为 null */
   updatedAt: number | null;
   /** 工单链接 */
@@ -416,7 +420,7 @@ export function buildProjectWorkItemMql(input: ProjectMqlInput): string {
   }
   const select: string[] = [...BASE_SELECT_FIELDS];
   for (const field of input.selectFields ?? []) {
-    if (/^[A-Za-z0-9_]+$/.test(field) && !select.includes(field)) {
+    if (/^[^`\s]+$/.test(field) && !select.includes(field)) {
       select.push(field);
     }
   }
@@ -480,26 +484,36 @@ function statusOf(value: unknown): string | null {
   return typeof first?.key === "string" ? first.key : null;
 }
 
-/** 当前负责人：`{user_value_list:[{name_cn,name_en,user_key}]}` → 「张三、李四」 */
-function ownerSummaryOf(value: unknown): string | null {
+/** 当前负责人：`{user_value_list:[{name_cn,name_en,user_key}]}` → 完整列表（按 key 去重，不截断） */
+function ownersOf(value: unknown): Array<{ key: string | null; name: string }> {
   const record = value as { user_value_list?: unknown } | null;
   const list = record?.user_value_list;
   if (!Array.isArray(list)) {
-    return null;
+    return [];
   }
-  const names: string[] = [];
+  const owners: Array<{ key: string | null; name: string }> = [];
+  const seen = new Set<string>();
   for (const entry of list) {
-    const user = entry as { name_cn?: unknown; name_en?: unknown };
+    const user = entry as { name_cn?: unknown; name_en?: unknown; user_key?: unknown };
     const name =
       typeof user?.name_cn === "string" && user.name_cn.trim()
         ? user.name_cn.trim()
         : typeof user?.name_en === "string" && user.name_en.trim()
           ? user.name_en.trim()
           : null;
-    if (name && !names.includes(name)) {
-      names.push(name);
-    }
+    if (!name) continue;
+    const key = typeof user?.user_key === "string" && user.user_key.trim() ? user.user_key.trim() : null;
+    const dedupe = key ? `k:${key}` : `n:${name}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    owners.push({ key, name });
   }
+  return owners;
+}
+
+function ownerSummaryOf(value: unknown): string | null {
+  const owners = ownersOf(value);
+  const names = owners.map((entry) => entry.name);
   return names.length ? names.slice(0, 5).join("、") : null;
 }
 
@@ -572,6 +586,7 @@ export function mergeProjectWorkItems(
         planVersion: existing.planVersion ?? item.planVersion,
         planDates: existing.planDates?.length ? existing.planDates : item.planDates,
         ownerSummary: existing.ownerSummary ?? item.ownerSummary,
+        owners: existing.owners?.length ? existing.owners : item.owners,
         updatedAt: existing.updatedAt ?? item.updatedAt,
         title: existing.title || item.title,
         relations: [...relations],
@@ -585,8 +600,10 @@ export function mergeProjectWorkItems(
 
 /** 单页条数：CLI 固定每页 50，写成常量用于计算总页数 */
 const PAGE_SIZE = 50;
-/** 翻页上限（40 页 = 2000 条）：超过说明过滤条件失效，宁可报失败也不打满接口 */
-const MAX_PAGES = 40;
+/** 翻页上限（200 页 = 10000 条）：保护性上限，触及则报告未完整读取 */
+const MAX_PAGES = 200;
+/** 单条 MQL 翻页总耗时保护 */
+const QUERY_TIME_BUDGET_MS = 120_000;
 
 interface QueryPage {
   rows: unknown[];
@@ -631,12 +648,40 @@ async function queryRowsByMql(
   projectKey: string,
   mql: string,
 ): Promise<unknown[]> {
+  const startedAt = Date.now();
+  const rows: unknown[] = [];
+  const seenIds = new Set<string>();
+  const appendRows = (pageRows: unknown[], pageNum: number): number => {
+    let added = 0;
+    for (const row of pageRows) {
+      const id = idOf(fieldsOfRow(row).get("work_item_id"));
+      if (id) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      rows.push(row);
+      added += 1;
+    }
+    if (pageRows.length > 0 && added === 0) {
+      throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, `duplicate_page_${pageNum}`);
+    }
+    return added;
+  };
   const first = parseQueryPage(
-    await meegleJson(exec, ["workitem", "query", "--project-key", projectKey, "--mql", mql]),
+    await meegleJson(exec, [
+      "workitem",
+      "query",
+      "--project-key",
+      projectKey,
+      "--mql",
+      mql,
+      // 首查携带 FindAborted，终止/取消的工作项也进入收集（只读）
+      "--features",
+      JSON.stringify({ FindAborted: "true" }),
+    ]),
   );
-  const rows = [...first.rows];
+  appendRows(first.rows, 1);
   if (first.total === null || first.total <= rows.length) {
-    // 首页就已经拿全（或服务端没给总数但首页不足一页）
     if (first.total === null && rows.length >= PAGE_SIZE) {
       throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, "missing_total");
     }
@@ -650,6 +695,9 @@ async function queryRowsByMql(
     throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, "too_many_pages");
   }
   for (let pageNum = 2; pageNum <= pages; pageNum += 1) {
+    if (Date.now() - startedAt > QUERY_TIME_BUDGET_MS) {
+      throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, "time_budget_exceeded");
+    }
     const page = parseQueryPage(
       await meegleJson(exec, [
         "workitem",
@@ -665,7 +713,7 @@ async function queryRowsByMql(
     if (!page.rows.length) {
       throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, `empty_page_${pageNum}`);
     }
-    rows.push(...page.rows);
+    appendRows(page.rows, pageNum);
   }
   if (rows.length !== first.total) {
     throw new MeegleError(MEEGLE_QUERY_INCOMPLETE, `got_${rows.length}_of_${first.total}`);
@@ -707,6 +755,8 @@ interface TypeFieldMeta {
   stateOptions: string[] | null;
   versionFields: VersionField[];
   planDateFields: VersionField[];
+  /** 排期类字段（type=schedule）：MQL 用 `__字段名_开始时间/结束时间` 读取 */
+  scheduleFields: VersionField[];
 }
 
 const fieldMetaCache = new Map<string, MetaCacheEntry<TypeFieldMeta>>();
@@ -795,18 +845,37 @@ async function fieldMetaOf(
   if (cached && now - cached.at < META_CACHE_TTL_MS) {
     return cached.value;
   }
-  const body = await meegleJson(exec, [
-    "workitem",
-    "meta-fields",
-    "--project-key",
-    projectKey,
-    "--work-item-type",
-    typeKey,
-  ]);
-  const list = Array.isArray(body["list"]) ? (body["list"] as unknown[]) : [];
+  // 字段配置按页返回，第二页以后也可能有排期/日期字段：逐页读全后再缓存
+  const list: unknown[] = [];
+  const seenFieldKeys = new Set<string>();
+  for (let pageNum = 1; pageNum <= 20; pageNum += 1) {
+    const body = await meegleJson(exec, [
+      "workitem",
+      "meta-fields",
+      "--project-key",
+      projectKey,
+      "--work-item-type",
+      typeKey,
+      "--page-num",
+      String(pageNum),
+    ]);
+    const page = Array.isArray(body["list"]) ? (body["list"] as unknown[]) : [];
+    let added = 0;
+    for (const entry of page) {
+      const record = entry as { field_key?: unknown; field_name?: unknown };
+      const fieldKey = typeof record?.field_key === "string" ? record.field_key.trim() : "";
+      const dedupeKey = fieldKey || `__anon_${list.length}`;
+      if (seenFieldKeys.has(dedupeKey)) continue;
+      seenFieldKeys.add(dedupeKey);
+      list.push(entry);
+      added += 1;
+    }
+    if (page.length < 50 || added === 0) break;
+  }
   let stateOptions: string[] | null = null;
   const versionFields: VersionField[] = [];
   const planDateFields: VersionField[] = [];
+  const scheduleFields: VersionField[] = [];
   for (const entry of list) {
     const record = entry as {
       field_key?: unknown;
@@ -839,13 +908,22 @@ async function fieldMetaOf(
     if (isVersionField) {
       versionFields.push({ key, name });
     }
+    const isScheduleField =
+      typeName.includes("schedule") &&
+      !name.includes("流程") &&
+      /^[A-Za-z0-9_]+$/.test(key);
+    if (isScheduleField) {
+      scheduleFields.push({ key, name });
+      const already = planDateFields.some((entry) => entry.key === key);
+      if (!already) planDateFields.push({ key, name });
+    }
     const isPlanDateField =
-      /(计划版本|约定|计划.*(日期|时间|开始|结束|完成|交付|发布|提测|上线)|(发布|提测|上线|交付|截止)(日期|时间))/.test(name) &&
+      /(计划版本|约定|计划.*(日期|时间|开始|结束|完成|交付|发布|提测|上线)|(发布|提测|上线|交付|截止)(日期|时间)|排期|里程碑|工期|开始时间|结束时间)/.test(name) &&
       !name.includes("流程") &&
       key !== "template_version" &&
       /^[A-Za-z0-9_]+$/.test(key) &&
-      (typeName.includes("date") || typeName.includes("time") || typeName.includes("text") || typeName.includes("select"));
-    if (isPlanDateField) {
+      (typeName.includes("date") || typeName.includes("time") || typeName.includes("text") || typeName.includes("select") || isScheduleField);
+    if (isPlanDateField && !planDateFields.some((entry) => entry.key === key)) {
       planDateFields.push({ key, name });
     }
   }
@@ -853,7 +931,8 @@ async function fieldMetaOf(
   const value: TypeFieldMeta = {
     stateOptions,
     versionFields: versionFields.slice(0, 6),
-    planDateFields: planDateFields.slice(0, 8),
+    planDateFields: planDateFields.slice(0, 12),
+    scheduleFields: scheduleFields.slice(0, 6),
   };
   fieldMetaCache.set(cacheKey, { at: now, value });
   return value;
@@ -976,25 +1055,46 @@ function dateOfValue(value: unknown): number | null {
   return null;
 }
 
-/** 计划版本约定日期：字段值或计划版本名称中的日期 */
+/** 计划日期：date/precise_date 日期字段 + schedule 排期开始/结束 + 计划版本内嵌日期（标注参考） */
 function planDatesOf(
   fields: Map<string, unknown>,
   planDateFields: readonly VersionField[],
   planVersion: string | null,
-): Array<{ label: string; at: number }> {
-  const result: Array<{ label: string; at: number }> = [];
-  const push = (label: string, at: number | null) => {
+  scheduleFields: readonly VersionField[] = [],
+): Array<{ label: string; at: number; source: string }> {
+  const result: Array<{ label: string; at: number; source: string }> = [];
+  const push = (label: string, at: number | null, source: string) => {
     if (at == null || result.some((item) => item.label === label && item.at === at)) return;
-    result.push({ label, at });
+    result.push({ label, at, source });
   };
+  const sourceOfLabel = (name: string): string => {
+    if (/开始|start/i.test(name)) return "schedule_start";
+    if (/结束|截止|完成|交付|发布|上线|due|end/i.test(name)) return "schedule_end";
+    if (/里程碑|milestone/i.test(name)) return "milestone";
+    return "schedule_date";
+  };
+  const scheduleKeys = new Set(scheduleFields.map((field) => field.key));
   for (const field of planDateFields) {
-    push(field.name, dateOfValue(fields.get(field.key)));
+    if (scheduleKeys.has(field.key)) {
+      const startRaw = fields.get(`__${field.key}_开始时间`) ?? fields.get(`__${field.key}_start`);
+      const endRaw = fields.get(`__${field.key}_结束时间`) ?? fields.get(`__${field.key}_end`);
+      const start = dateOfValue(startRaw);
+      const end = dateOfValue(endRaw);
+      if (start != null) push(`${field.name}（开始）`, start, "schedule_start");
+      if (end != null) push(`${field.name}（结束）`, end, "schedule_end");
+      if (start == null && end == null) {
+        const single = dateOfValue(fields.get(field.key));
+        if (single != null) push(field.name, single, sourceOfLabel(field.name));
+      }
+      continue;
+    }
+    push(field.name, dateOfValue(fields.get(field.key)), sourceOfLabel(field.name));
   }
   if (planVersion) {
     const embedded = parseDateText(planVersion);
-    if (embedded != null) push("计划版本", embedded);
+    if (embedded != null) push("计划版本（参考）", embedded, "plan_version");
   }
-  return result.sort((a, b) => a.at - b.at).slice(0, 6);
+  return result.sort((a, b) => a.at - b.at).slice(0, 12);
 }
 
 /* ---------------- 对外入口 ---------------- */
@@ -1047,77 +1147,79 @@ export async function readProjectWorkItems(input: {
   if (!types.length) {
     throw new MeegleError(MEEGLE_TYPE_UNRESOLVED, `no_${kinds.join("_or_")}_type`);
   }
-  // 链接里的类型段优先用 api_name：真实链接是 /ips_project/cpxq/detail/...，
-  // 十六进制 type_key 只在 api_name 缺失时兜底（url decode 对两种写法都能解析）
   const urlTypeOf = (typeKey: string): string =>
     metaTypes.find((entry) => entry.typeKey === typeKey)?.apiName ?? typeKey;
 
-  // 口径逐个类型确认；任一类认不出就整体失败（不能对某一类「全量」读取）
+  // 字段元数据按类型读取（状态选项只用于计算「可自动推进」资格，不再限制收集范围）
   const planByType = new Map<string, ProjectMqlInput>();
   const metaByType = new Map<string, TypeFieldMeta>();
   for (const type of types) {
     const fieldMeta = await fieldMetaOf(exec, projectKey, type.typeKey, now);
-    const stateOptions = fieldMeta.stateOptions;
-    if (!stateOptions) {
-      throw new MeegleError(STATE_FILTER_UNVERIFIED, `${type.typeKey}:no_state_field`);
-    }
-    const includeStateLabels = allowedStateLabelsOf(type.kind, stateOptions);
-    if (!includeStateLabels) {
-      throw new MeegleError(
-        STATE_FILTER_UNVERIFIED,
-        type.kind === "defect"
-          ? `${type.typeKey}:no_confirmed_state`
-          : `${type.typeKey}:no_active_state`,
-      );
-    }
+    const scheduleSelects = fieldMeta.scheduleFields.flatMap((field) => [
+      `__${field.key}_开始时间`,
+      `__${field.key}_结束时间`,
+    ]);
     metaByType.set(type.typeKey, fieldMeta);
     planByType.set(type.typeKey, {
       projectKey,
       typeKey: type.typeKey,
       relation: "owner",
-      includeStateLabels,
-      selectFields: [...fieldMeta.versionFields, ...fieldMeta.planDateFields].map((field) => field.key),
+      selectFields: [
+        ...fieldMeta.versionFields.map((field) => field.key),
+        ...fieldMeta.planDateFields
+          .filter((field) => !fieldMeta.scheduleFields.some((s) => s.key === field.key))
+          .map((field) => field.key),
+        ...scheduleSelects,
+      ],
     });
   }
 
-  const groups: Array<{ relation: ProjectWorkItemRelation; items: ProjectWorkItem[] }> = [];
+  // 只读「负责人包含我」的工单：不加状态白名单，暂停/待确认/完成/终止也都收集；
+  // 是否可自动推进由每条的 active（状态口径）单独决定，不在收集阶段丢弃。
+  const items: ProjectWorkItem[] = [];
   for (const type of types) {
     const plan = planByType.get(type.typeKey)!;
-    const versionFields = metaByType.get(type.typeKey)?.versionFields ?? [];
-    const planDateFields = metaByType.get(type.typeKey)?.planDateFields ?? [];
-    for (const relation of ["owner", "participant"] as const) {
-      const rows = await queryAllPages(exec, { ...plan, relation });
-      const items: ProjectWorkItem[] = [];
-      for (const row of rows) {
-        const fields = fieldsOfRow(row);
-        const id = idOf(fields.get("work_item_id"));
-        const title = stringOf(fields.get("name"));
-        if (!id || !title) {
-          // 缺 ID 的行无法去重也无法链接，直接跳过（不当成有效工单）
-          continue;
-        }
-        const version = versionOf(fields, versionFields);
-        const planVersion = planVersionOf(fields, versionFields, version);
-        items.push({
-          projectKey,
-          typeKey: type.typeKey,
-          id,
-          title: title.trim().slice(0, 200),
-          kind: type.kind,
-          status: statusOf(fields.get("work_item_status")),
-          version,
-          planVersion,
-          planDates: planDatesOf(fields, planDateFields, planVersion),
-          relations: [relation],
-          ownerSummary: ownerSummaryOf(fields.get("current_status_operator")),
-          updatedAt: updatedAtOf(fields.get("updated_at")),
-          url: projectWorkItemUrl({ projectKey, typeKey: urlTypeOf(type.typeKey), id }),
-        });
+    const meta = metaByType.get(type.typeKey)!;
+    const allowed = meta.stateOptions ? allowedStateLabelsOf(type.kind, meta.stateOptions) : null;
+    const rows = await queryAllPages(exec, plan);
+    for (const row of rows) {
+      const fields = fieldsOfRow(row);
+      const id = idOf(fields.get("work_item_id"));
+      const title = stringOf(fields.get("name"));
+      if (!id || !title) {
+        // 缺 ID 的行无法去重也无法链接，直接跳过（不当成有效工单）
+        continue;
       }
-      groups.push({ relation, items });
+      const status = statusOf(fields.get("work_item_status"));
+      const version = versionOf(fields, meta.versionFields);
+      const planVersion = planVersionOf(fields, meta.versionFields, version);
+      const owners = ownersOf(fields.get("current_status_operator"));
+      items.push({
+        projectKey,
+        typeKey: type.typeKey,
+        id,
+        title: title.trim().slice(0, 200),
+        kind: type.kind,
+        status,
+        version,
+        planVersion,
+        planDates: planDatesOf(fields, meta.planDateFields, planVersion, meta.scheduleFields),
+        relations: ["owner"],
+        ownerSummary: ownerSummaryOf(fields.get("current_status_operator")),
+        owners,
+        active: status !== null && Boolean(allowed) && allowed!.includes(status) && !isExcludedStateLabel(status),
+        updatedAt: updatedAtOf(fields.get("updated_at")),
+        url: projectWorkItemUrl({ projectKey, typeKey: urlTypeOf(type.typeKey), id }),
+      });
     }
   }
-  return mergeProjectWorkItems(groups);
+  // 同空间多类型/多页可能重复返回同一工单：按稳定身份去重
+  const byKey = new Map<string, ProjectWorkItem>();
+  for (const item of items) {
+    const key = projectWorkItemKey(item);
+    if (!byKey.has(key)) byKey.set(key, item);
+  }
+  return [...byKey.values()];
 }
 
 /** 已跟踪工单的复查结果（只用来同步上游快照，不参与去重） */
@@ -1193,19 +1295,9 @@ export async function readTrackedProjectStates(input: {
       continue;
     }
     const fieldMeta = await fieldMetaOf(exec, projectKey, type.typeKey, now);
-    const stateOptions = fieldMeta.stateOptions;
-    if (!stateOptions) {
-      throw new MeegleError(STATE_FILTER_UNVERIFIED, `${type.typeKey}:no_state_field`);
-    }
-    const allowed = allowedStateLabelsOf(type.kind, stateOptions);
-    if (!allowed) {
-      throw new MeegleError(
-        STATE_FILTER_UNVERIFIED,
-        type.kind === "defect"
-          ? `${type.typeKey}:no_confirmed_state`
-          : `${type.typeKey}:no_active_state`,
-      );
-    }
+    const allowed = fieldMeta.stateOptions
+      ? allowedStateLabelsOf(type.kind, fieldMeta.stateOptions)
+      : null;
     const select = ["work_item_id", "name", "work_item_status", "updated_at"];
     for (const field of fieldMeta.versionFields) {
       if (!select.includes(field.key)) {
@@ -1235,7 +1327,7 @@ export async function readTrackedProjectStates(input: {
           title: title ? title.trim().slice(0, 200) : null,
           status,
           active:
-            status === null ? true : allowed.includes(status) && !isExcludedStateLabel(status),
+            status !== null && Boolean(allowed) && allowed!.includes(status) && !isExcludedStateLabel(status),
           version: versionOf(fields, fieldMeta.versionFields),
           updatedAt: updatedAtOf(fields.get("updated_at")),
         });
@@ -1243,6 +1335,18 @@ export async function readTrackedProjectStates(input: {
     }
   }
   return results;
+}
+
+/** 判断一张工单是否属于可自动推进的活跃状态；active 缺省时按状态名口径兜底 */
+export function isProjectItemActive(
+  item: Pick<ProjectWorkItem, "kind" | "status" | "active">,
+): boolean {
+  if (typeof item.active === "boolean") return item.active;
+  const status = item.status;
+  if (!status) return false;
+  if (isExcludedStateLabel(status) || isBacklogStateLabel(status)) return false;
+  if (item.kind === "defect") return isDefectConfirmedStateLabel(status);
+  return true;
 }
 
 /** 项目读取失败码 → 可执行提示（人可读、不含凭据；界面与收集记录共用） */

@@ -1048,6 +1048,30 @@ describe("advance：自动推进必须只读计划模式", () => {
     expect(listItems({ ownerOpenId: "ou_self" })[0]?.status).toBe("advancing");
   });
 
+  it("已有会话默认沿用；选择新开会话时另建并把任务改挂到新会话", async () => {
+    state.settings = baseSettings({ workspacePath: tmpdir() });
+    advanceState.setSessionMode.mockClear();
+    advanceState.runAgentRequest.mockClear();
+    const { itemId } = upsertItem({ ownerOpenId: "ou_self", draft, selfName: "张三", sources: [] });
+    updateItem("ou_self", itemId, { sessionId: "s-old" });
+
+    const resumed = await advanceItem({ ownerOpenId: "ou_self", itemId, trigger: "manual" });
+    expect(resumed).toMatchObject({ ok: true, sessionId: "s-old" });
+    expect(advanceState.setSessionMode).not.toHaveBeenCalled();
+    expect(advanceState.runAgentRequest).not.toHaveBeenCalled();
+
+    const fresh = await advanceItem({
+      ownerOpenId: "ou_self",
+      itemId,
+      trigger: "manual",
+      sessionStrategy: "new",
+    });
+    expect(fresh).toMatchObject({ ok: true, sessionId: "s-advance" });
+    expect(advanceState.setSessionMode).toHaveBeenCalledWith("s-advance", "plan");
+    expect(advanceState.runAgentRequest).toHaveBeenCalledTimes(1);
+    expect(getItem("ou_self", itemId)?.sessionId).toBe("s-advance");
+  });
+
   it("目录缺失时仍按原样拦截，不建会话", async () => {
     advanceState.setSessionMode.mockClear();
     state.settings = baseSettings({ workspacePath: "/definitely/not/here" });
@@ -1619,7 +1643,10 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
       status: "ok",
       count: 1,
     });
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    // 基础工单仍保留（待确认），模型漏项不决定是否入库
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.status).toBe("pending_confirm");
   });
 
   it("模型返回缺 items 的 JSON → extract_missing_items，不写成成功", async () => {
@@ -1633,10 +1660,11 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toBe("extract_missing_items");
     expect(listRuns("ou_self")[0]?.ok).toBe(false);
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(1);
+    expect(listItems({ ownerOpenId: "ou_self" })[0]?.status).toBe("pending_confirm");
   });
 
-  it("合法空 items 仍算成功 0 条", async () => {
+  it("合法空 items：整理成功但未补充任何条目，基础工单仍入库为待确认", async () => {
     const result = await collectNow({
       trigger: "manual",
       deps: projectDeps(
@@ -1645,10 +1673,13 @@ describe("collector：模型输出解析失败不能记成成功 0 条", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(result.itemsNew).toBe(0);
+    expect(result.itemsNew).toBe(1);
     const run = listRuns("ou_self")[0];
     expect(run?.ok).toBe(true);
     expect(run?.error).toBeNull();
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.status).toBe("pending_confirm");
   });
 });
 
@@ -1715,9 +1746,12 @@ describe("collector：输出预算、截断重试与抢救", () => {
     expect(run?.ok).toBe(true);
     expect(run?.error).toBe("extract_truncated_salvaged");
     expect(run?.itemsNew).toBe(1);
-    expect(listItems({ ownerOpenId: "ou_self" }).map((item) => item.title)).toEqual([
-      "补齐登录模块的单测",
-    ]);
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(1);
+    // 标题以飞书工单为准，模型只补目标描述与分类
+    expect(items[0]?.title).toBe("登录页偶发白屏");
+    expect(items[0]?.goal).toBe("目标一");
+    expect(items[0]?.kind).toBe("code");
   });
 
   it("截断且没有任何完整条目可救：extract_truncated，不写半截任务", async () => {
@@ -1731,9 +1765,11 @@ describe("collector：输出预算、截断重试与抢救", () => {
     expect(extract).toHaveBeenCalledTimes(2);
     expect(result.ok).toBe(false);
     expect(result.error).toBe("extract_truncated");
-    expect(result.itemsNew).toBe(0);
+    expect(result.itemsNew).toBe(1);
     expect(listRuns("ou_self")[0]?.error).toBe("extract_truncated");
-    expect(listItems({ ownerOpenId: "ou_self" })).toHaveLength(0);
+    const items = listItems({ ownerOpenId: "ou_self" });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.status).toBe("pending_confirm");
   });
 
   it("finishReason=length 但 JSON 完整可解析：不误报截断、不重试", async () => {

@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 
 import type {
+  ProjectWorkItemKind,
   WorkCollectRun,
   WorkItem,
   WorkItemConfirmReason,
+  WorkItemDateRange,
   WorkItemFilter,
   WorkItemKind,
+  WorkItemOwner,
+  WorkItemPlanDate,
   WorkItemSource,
   WorkItemStatus,
   WorkItemStatusGroup,
@@ -13,6 +17,8 @@ import type {
 } from "@vela/shared";
 import {
   canTransitionWorkItem,
+  isProjectWorkItemKind,
+  isWorkItemDateField,
   isWorkItemKind,
   isWorkItemStatusGroup,
   WORK_ITEM_ADVANCING_STATUSES,
@@ -76,6 +82,16 @@ export function ensureWorkIntegrationTables(): void {
       upstream_status TEXT,
       upstream_version TEXT,
       upstream_active INTEGER,
+      project_kind TEXT,
+      project_type_name TEXT,
+      plan_version TEXT,
+      owners TEXT,
+      owner_self INTEGER,
+      upstream_updated_at INTEGER,
+      plan_start_at INTEGER,
+      plan_end_at INTEGER,
+      plan_dates TEXT,
+      date_source TEXT,
       first_seen_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
@@ -129,6 +145,17 @@ export function ensureWorkIntegrationTables(): void {
   addItemColumn("upstream_status", "TEXT");
   addItemColumn("upstream_version", "TEXT");
   addItemColumn("upstream_active", "INTEGER");
+  // 飞书结构化类型（需求/缺陷/任务）与完整负责人、排期字段；旧数据保持 NULL（不猜分类）
+  addItemColumn("project_kind", "TEXT");
+  addItemColumn("project_type_name", "TEXT");
+  addItemColumn("plan_version", "TEXT");
+  addItemColumn("owners", "TEXT");
+  addItemColumn("owner_self", "INTEGER");
+  addItemColumn("upstream_updated_at", "INTEGER");
+  addItemColumn("plan_start_at", "INTEGER");
+  addItemColumn("plan_end_at", "INTEGER");
+  addItemColumn("plan_dates", "TEXT");
+  addItemColumn("date_source", "TEXT");
   ensured = true;
 }
 
@@ -168,6 +195,16 @@ interface ItemRow {
   upstream_status: string | null;
   upstream_version: string | null;
   upstream_active: number | null;
+  project_kind: string | null;
+  project_type_name: string | null;
+  plan_version: string | null;
+  owners: string | null;
+  owner_self: number | null;
+  upstream_updated_at: number | null;
+  plan_start_at: number | null;
+  plan_end_at: number | null;
+  plan_dates: string | null;
+  date_source: string | null;
   first_seen_at: number;
   last_seen_at: number;
 }
@@ -855,6 +892,265 @@ export function upsertItem(input: {
   return { itemId, created: !existing, skippedDeleted: false, changed: false };
 }
 
+/** 确定性入库：一张飞书工单 → 一条本地任务（不依赖模型；模型只做后续补充整理） */
+export interface ProjectIngestInput {
+  ownerOpenId: string;
+  /** 项目工单来源键：projectKey|typeKey|id */
+  key: string;
+  title: string;
+  projectKind: ProjectWorkItemKind;
+  projectTypeName: string | null;
+  owners: WorkItemOwner[];
+  ownerSelf: boolean;
+  status: string | null;
+  active: boolean;
+  version: string | null;
+  planVersion: string | null;
+  planDates: WorkItemPlanDate[];
+  planStartAt: number | null;
+  planEndAt: number | null;
+  dueAt: number | null;
+  dateSource: "schedule" | "due" | null;
+  updatedAt: number | null;
+  projectName: string | null;
+  url: string;
+  sourceName: string;
+  excerpt: string;
+  now: number;
+}
+
+export function ingestProjectWorkItem(input: ProjectIngestInput): {
+  itemId: string;
+  created: boolean;
+  skippedDeleted: boolean;
+  changed: boolean;
+} {
+  ensureWorkIntegrationTables();
+  const db = getDb();
+  const findByIdentity = db.prepare(
+    `SELECT i.id, i.deleted_at FROM wi_sources s JOIN wi_items i ON i.id = s.item_id
+     WHERE i.owner_open_id = ? AND s.kind = 'project' AND s.source_id = ?
+     ORDER BY i.first_seen_at ASC, i.id ASC LIMIT 1`,
+  );
+  const bySource = findByIdentity.get(input.ownerOpenId, input.key) as
+    | { id: string; deleted_at: number | null }
+    | undefined;
+  const dedupeKey = `${PROJECT_DEDUPE_PREFIX}${input.key}`;
+  const byKey = db
+    .prepare("SELECT id, deleted_at FROM wi_items WHERE owner_open_id = ? AND dedupe_key = ?")
+    .get(input.ownerOpenId, dedupeKey) as { id: string; deleted_at: number | null } | undefined;
+  const existing = bySource ?? byKey;
+  const ownersJson = JSON.stringify(input.owners);
+  const datesJson = JSON.stringify(input.planDates);
+  const ownerName = input.owners.length
+    ? input.owners.map((entry) => entry.name).join("、")
+    : null;
+  const goal = buildDeterministicGoal(input);
+  const source: Omit<WorkItemSource, "id"> = {
+    kind: "project",
+    sourceId: input.key,
+    sourceName: input.sourceName,
+    authorName: ownerName,
+    sentAt: input.updatedAt,
+    excerpt: input.excerpt,
+    url: input.url,
+  };
+  const inactiveReason = input.status
+    ? `${UPSTREAM_INACTIVE_PREFIX}:${input.status}`
+    : UPSTREAM_INACTIVE_PREFIX;
+
+  if (existing) {
+    if (existing.deleted_at !== null) {
+      return { itemId: existing.id, created: false, skippedDeleted: true, changed: false };
+    }
+    const row = db
+      .prepare(
+        `SELECT title, goal, upstream_status, upstream_version, upstream_active,
+                project_kind, project_type_name, plan_version, owners, owner_self,
+                plan_start_at, plan_end_at, plan_dates, date_source, due_at, upstream_updated_at
+         FROM wi_items WHERE id = ?`,
+      )
+      .get(existing.id) as
+      | {
+          title: string;
+          goal: string;
+          upstream_status: string | null;
+          upstream_version: string | null;
+          upstream_active: number | null;
+          project_kind: string | null;
+          project_type_name: string | null;
+          plan_version: string | null;
+          owners: string | null;
+          owner_self: number | null;
+          plan_start_at: number | null;
+          plan_end_at: number | null;
+          plan_dates: string | null;
+          date_source: string | null;
+          due_at: number | null;
+          upstream_updated_at: number | null;
+        }
+      | undefined;
+    if (!row) {
+      return { itemId: existing.id, created: false, skippedDeleted: true, changed: false };
+    }
+    // blocked_reason 里我们写的「上游已停推」按新 active 状态维护；其它原因码不动
+    const blockedRow = db
+      .prepare("SELECT blocked_reason FROM wi_items WHERE id = ?")
+      .get(existing.id) as { blocked_reason: string | null } | undefined;
+    const blockedReason = input.active
+      ? blockedRow?.blocked_reason?.startsWith(UPSTREAM_INACTIVE_PREFIX)
+        ? null
+        : (blockedRow?.blocked_reason ?? null)
+      : (blockedRow?.blocked_reason ?? inactiveReason);
+    db.prepare(
+      `UPDATE wi_items SET
+         title = ?, goal = CASE WHEN goal = '' THEN ? ELSE goal END,
+         owner_name = COALESCE(?, owner_name),
+         due_at = ?, project_hint = COALESCE(?, project_hint),
+         upstream_status = ?, upstream_version = ?, upstream_active = ?,
+         project_kind = ?, project_type_name = ?, plan_version = ?,
+         owners = ?, owner_self = ?,
+         upstream_updated_at = COALESCE(?, upstream_updated_at),
+         plan_start_at = ?, plan_end_at = ?, plan_dates = ?, date_source = ?,
+         blocked_reason = ?, last_seen_at = ?, updated_at = ?
+       WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
+    ).run(
+      input.title,
+      goal,
+      ownerName,
+      input.dueAt,
+      input.projectName,
+      input.status,
+      input.version,
+      input.active ? 1 : 0,
+      input.projectKind,
+      input.projectTypeName,
+      input.planVersion,
+      ownersJson,
+      input.ownerSelf ? 1 : 0,
+      input.updatedAt,
+      input.planStartAt,
+      input.planEndAt,
+      datesJson,
+      input.dateSource,
+      blockedReason,
+      input.now,
+      input.now,
+      existing.id,
+      input.ownerOpenId,
+    );
+    insertItemSources(existing.id, [source], input.now);
+    const changed =
+      row.title !== input.title ||
+      row.upstream_status !== input.status ||
+      row.upstream_version !== input.version ||
+      row.project_kind !== input.projectKind ||
+      row.project_type_name !== input.projectTypeName ||
+      row.plan_version !== input.planVersion ||
+      row.owners !== ownersJson ||
+      row.plan_start_at !== input.planStartAt ||
+      row.plan_end_at !== input.planEndAt ||
+      row.plan_dates !== datesJson ||
+      row.due_at !== input.dueAt ||
+      (input.updatedAt !== null && row.upstream_updated_at !== input.updatedAt) ||
+      row.owner_self !== (input.ownerSelf ? 1 : 0);
+    return { itemId: existing.id, created: false, skippedDeleted: false, changed };
+  }
+
+  const itemId = randomUUID();
+  db.prepare(
+    `INSERT INTO wi_items (id, owner_open_id, dedupe_key, title, goal, status, owner_name,
+       due_at, project_hint, kind, confirm_reason, upstream_status, upstream_version,
+       upstream_active, project_kind, project_type_name, plan_version, owners, owner_self,
+       upstream_updated_at, plan_start_at, plan_end_at, plan_dates, date_source,
+       blocked_reason, first_seen_at, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'pending_confirm', ?, ?, ?, NULL, 'intent_unclear', ?, ?, ?,
+       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    itemId,
+    input.ownerOpenId,
+    dedupeKey,
+    input.title,
+    goal,
+    ownerName,
+    input.dueAt,
+    input.projectName,
+    input.status,
+    input.version,
+    input.active ? 1 : 0,
+    input.projectKind,
+    input.projectTypeName,
+    input.planVersion,
+    ownersJson,
+    input.ownerSelf ? 1 : 0,
+    input.updatedAt,
+    input.planStartAt,
+    input.planEndAt,
+    datesJson,
+    input.dateSource,
+    input.active ? null : inactiveReason,
+    input.now,
+    input.now,
+    input.now,
+    input.now,
+  );
+  insertItemSources(itemId, [source], input.now);
+  return { itemId, created: true, skippedDeleted: false, changed: false };
+}
+
+/** 不用模型也能读的目标描述：只拼结构化事实，不凭空推断意图 */
+function buildDeterministicGoal(input: ProjectIngestInput): string {
+  const kindLabel =
+    input.projectKind === "defect" ? "缺陷" : input.projectKind === "task" ? "任务" : "需求";
+  const lines = [
+    `处理飞书${kindLabel}：${input.title}`,
+    input.status ? `当前状态：${input.status}` : null,
+    input.version ? `关联版本：${input.version}` : null,
+    input.planDates.length
+      ? `排期：${input.planDates
+          .map((entry) => {
+            const d = new Date(entry.at);
+            return `${entry.label}=${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          })
+          .join("、")}`
+      : null,
+    `工单链接：${input.url}`,
+  ];
+  return lines.filter((line): line is string => Boolean(line)).join("\n").slice(0, 600);
+}
+
+/**
+ * 模型补充整理：只写非权威字段（goal / kind），并按可靠度把「等待整理」推进到 todo。
+ * 标题、类型、负责人、状态、版本、日期仍以飞书为准；已有人工状态（done/advancing 等）不动。
+ */
+export function applyProjectEnrichment(input: {
+  ownerOpenId: string;
+  itemId: string;
+  goal: string;
+  kind: WorkItemKind | null;
+  intentClear: boolean;
+  now?: number;
+}): boolean {
+  ensureWorkIntegrationTables();
+  const now = input.now ?? Date.now();
+  const goal = input.goal.trim().slice(0, 600);
+  const promote = input.intentClear && input.kind !== null;
+  const result = getDb()
+    .prepare(
+      `UPDATE wi_items SET
+         goal = CASE WHEN ? != '' THEN ? ELSE goal END,
+         kind = COALESCE(?, kind),
+         status = CASE WHEN status = 'pending_confirm' AND confirm_reason = 'intent_unclear' AND ? = 1
+           THEN 'todo' ELSE status END,
+         confirm_reason = CASE WHEN status = 'pending_confirm' AND confirm_reason = 'intent_unclear' AND ? = 1
+           THEN NULL ELSE confirm_reason END,
+         updated_at = ?
+       WHERE id = ? AND owner_open_id = ? AND deleted_at IS NULL`,
+    )
+    .run(goal, goal, input.kind, promote ? 1 : 0, promote ? 1 : 0, now, input.itemId, input.ownerOpenId);
+  return result.changes > 0;
+}
+
 /** 历史合并要读的列（比读路径多 dedupe_key / owner_open_id） */
 interface MergeRow {
   id: string;
@@ -1096,6 +1392,131 @@ function sourcesOf(itemIds: string[]): Map<string, WorkItemSource[]> {
   return map;
 }
 
+function parseOwners(raw: string | null): WorkItemOwner[] | null {
+  if (!raw) return null;
+  try {
+    const list = JSON.parse(raw) as unknown;
+    if (!Array.isArray(list)) return null;
+    const out: WorkItemOwner[] = [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as { key?: unknown; name?: unknown };
+      const name = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (!name) continue;
+      out.push({ key: typeof rec.key === "string" && rec.key ? rec.key : null, name });
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function parsePlanDates(raw: string | null): WorkItemPlanDate[] | null {
+  if (!raw) return null;
+  try {
+    const list = JSON.parse(raw) as unknown;
+    if (!Array.isArray(list)) return null;
+    return list
+      .filter((entry): entry is WorkItemPlanDate => {
+        const rec = entry as { label?: unknown; at?: unknown } | null;
+        return Boolean(rec) && typeof rec?.label === "string" && typeof rec?.at === "number" && Number.isFinite(rec.at);
+      })
+      .map((entry) => ({ ...entry }));
+  } catch {
+    return null;
+  }
+}
+
+/** 筛选条件构建：列表与分页共用，避免两处各定义一套时间/分类口径 */
+function buildItemWhere(input: { ownerOpenId: string } & Omit<WorkItemFilter, "limit">): {
+  clauses: string[];
+  params: Array<string | number>;
+} {
+  const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
+  const params: Array<string | number> = [input.ownerOpenId];
+  if (input.status) {
+    if (isWorkItemStatusGroup(input.status)) {
+      const group = statusGroupClause(input.status);
+      if (group) {
+        clauses.push(group.sql);
+        params.push(...group.params);
+      }
+    } else {
+      clauses.push("status = ?");
+      params.push(input.status);
+    }
+  }
+  if (input.excludeOwnerUnknown) {
+    clauses.push("(confirm_reason IS NULL OR confirm_reason != 'owner_unknown')");
+  }
+  if (input.kind) {
+    if (input.kind === "unclassified") {
+      clauses.push("kind IS NULL");
+    } else {
+      clauses.push("kind = ?");
+      params.push(input.kind);
+    }
+  }
+  if (input.projectKind) {
+    if (input.projectKind === "unclassified") {
+      clauses.push("project_kind IS NULL");
+    } else {
+      clauses.push("project_kind = ?");
+      params.push(input.projectKind);
+    }
+  }
+  if (input.from !== undefined) {
+    clauses.push("COALESCE(due_at, first_seen_at) >= ?");
+    params.push(input.from);
+  }
+  if (input.to !== undefined) {
+    clauses.push("COALESCE(due_at, first_seen_at) <= ?");
+    params.push(input.to);
+  }
+  const range: WorkItemDateRange | undefined = input.dateRange;
+  if (range && isWorkItemDateField(range.field)) {
+    const field = range.field;
+    const validRange =
+      (range.from === undefined || Number.isFinite(range.from)) &&
+      (range.toExclusive === undefined || Number.isFinite(range.toExclusive));
+    if (validRange) {
+      if (field === "schedule") {
+        const startExpr = "COALESCE(plan_start_at, due_at)";
+        const endExpr = "COALESCE(plan_end_at, plan_start_at, due_at)";
+        clauses.push(`${startExpr} IS NOT NULL AND ${endExpr} IS NOT NULL`);
+        if (range.from !== undefined) {
+          clauses.push(`${endExpr} >= ?`);
+          params.push(range.from);
+        }
+        if (range.toExclusive !== undefined) {
+          clauses.push(`${startExpr} < ?`);
+          params.push(range.toExclusive);
+        }
+      } else if (field === "upstreamUpdated") {
+        clauses.push("upstream_updated_at IS NOT NULL");
+        if (range.from !== undefined) {
+          clauses.push("upstream_updated_at >= ?");
+          params.push(range.from);
+        }
+        if (range.toExclusive !== undefined) {
+          clauses.push("upstream_updated_at < ?");
+          params.push(range.toExclusive);
+        }
+      } else {
+        if (range.from !== undefined) {
+          clauses.push("first_seen_at >= ?");
+          params.push(range.from);
+        }
+        if (range.toExclusive !== undefined) {
+          clauses.push("first_seen_at < ?");
+          params.push(range.toExclusive);
+        }
+      }
+    }
+  }
+  return { clauses, params };
+}
+
 /** 已删除项不出现在任何读路径（列表 / 详情 / 手机分页 / 推进） */
 function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
   return {
@@ -1121,6 +1542,16 @@ function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
     upstreamStatus: row.upstream_status,
     upstreamVersion: row.upstream_version ?? null,
     upstreamActive: row.upstream_active === null ? null : row.upstream_active === 1,
+    projectKind: isProjectWorkItemKind(row.project_kind) ? row.project_kind : null,
+    projectTypeName: row.project_type_name ?? null,
+    planVersion: row.plan_version ?? null,
+    owners: parseOwners(row.owners),
+    ownerSelf: row.owner_self === null ? null : row.owner_self === 1,
+    upstreamUpdatedAt: row.upstream_updated_at ?? null,
+    planStartAt: row.plan_start_at ?? null,
+    planEndAt: row.plan_end_at ?? null,
+    planDates: parsePlanDates(row.plan_dates),
+    dateSource: row.date_source === "schedule" || row.date_source === "due" ? row.date_source : null,
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
     sources,
@@ -1129,43 +1560,7 @@ function toItem(row: ItemRow, sources: WorkItemSource[]): WorkItem {
 
 export function listItems(input: { ownerOpenId: string } & WorkItemFilter): WorkItem[] {
   ensureWorkIntegrationTables();
-  const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
-  const params: Array<string | number> = [input.ownerOpenId];
-  // 状态筛选：接受状态分组（界面 Tab）或具体状态；"all" 不过滤
-  if (input.status) {
-    if (isWorkItemStatusGroup(input.status)) {
-      const group = statusGroupClause(input.status);
-      if (group) {
-        clauses.push(group.sql);
-        params.push(...group.params);
-      }
-    } else {
-      clauses.push("status = ?");
-      params.push(input.status);
-    }
-  }
-  if (input.excludeOwnerUnknown) {
-    clauses.push("(confirm_reason IS NULL OR confirm_reason != 'owner_unknown')");
-  }
-  if (input.kind) {
-    if (input.kind === "unclassified") {
-      clauses.push("kind IS NULL");
-    } else {
-      clauses.push("kind = ?");
-      params.push(input.kind);
-    }
-  }
-  if (input.from !== undefined) {
-    // 截止时间优先，无截止时间按首次采集时间归属
-    clauses.push("COALESCE(due_at, first_seen_at) >= ?");
-    params.push(input.from);
-  }
-  if (input.to !== undefined) {
-    clauses.push("COALESCE(due_at, first_seen_at) <= ?");
-    params.push(input.to);
-  }
-  // 业务优先级在 SQL 里排序：先分组（未操作 → 待推进 → 推进中 → 已完成），
-  // 同组内按最近一次收集时间倒序；否则 LIMIT 会先被时间挤掉，重要任务漏出列表。
+  const { clauses, params } = buildItemWhere(input);
   const rows = getDb()
     .prepare(
       `SELECT * FROM (
@@ -1241,7 +1636,13 @@ function decodeCursor(raw: string): { priority: number; lastSeenAt: number; id: 
  */
 export function listItemsPage(
   ownerOpenId: string,
-  input: { cursor?: string; limit?: number; status?: WorkItemStatusGroup } = {},
+  input: {
+    cursor?: string;
+    limit?: number;
+    status?: WorkItemStatusGroup;
+    projectKind?: WorkItemFilter["projectKind"];
+    dateRange?: WorkItemDateRange;
+  } = {},
 ):
   | { ok: true; items: WorkItem[]; nextCursor: string | null }
   | { ok: false; reason: "invalid_cursor" } {
@@ -1250,14 +1651,13 @@ export function listItemsPage(
     WORK_ITEMS_PAGE_MAX,
     Math.max(1, Math.trunc(input.limit ?? WORK_ITEMS_PAGE_DEFAULT)),
   );
-  const clauses = ["owner_open_id = ?", "deleted_at IS NULL"];
-  const params: Array<string | number> = [ownerOpenId];
-  // 分组与 listItems 共用同一套条件：unhandled 是集合，其余与具体状态同名
-  const group = input.status ? statusGroupClause(input.status) : null;
-  if (group) {
-    clauses.push(group.sql);
-    params.push(...group.params);
-  }
+  // 分组 / 类型 / 时间口径与 listItems 共用同一套条件，在排序分页前生效
+  const { clauses, params } = buildItemWhere({
+    ownerOpenId,
+    ...(input.status ? { status: input.status } : {}),
+    ...(input.projectKind ? { projectKind: input.projectKind } : {}),
+    ...(input.dateRange ? { dateRange: input.dateRange } : {}),
+  });
   let cursorClause = "1 = 1";
   if (input.cursor !== undefined) {
     const cursor = decodeCursor(input.cursor);
@@ -1493,6 +1893,7 @@ export function listAutoAdvanceCandidates(
        WHERE owner_open_id = ? AND deleted_at IS NULL
          AND kind = 'code'
          AND status IN ('todo', 'failed')
+         AND (owner_self IS NULL OR owner_self = 1)
          AND session_id IS NULL
          AND blocked_reason IS NULL
          AND (upstream_active IS NULL OR upstream_active <> 0)

@@ -48,6 +48,32 @@ export function isWorkItemKind(value: unknown): value is WorkItemKind {
   return typeof value === "string" && (WORK_ITEM_KINDS as string[]).includes(value);
 }
 
+/**
+ * 飞书项目结构化工作项类型（需求 / 缺陷 / 任务）。
+ * 与历史 `WorkItemKind`（code / daily）是两套口径：前者来自飞书类型字段，后者仅保留给旧数据与推进门禁。
+ */
+export type ProjectWorkItemKind = "requirement" | "defect" | "task";
+
+export const PROJECT_WORK_ITEM_KINDS: ProjectWorkItemKind[] = ["requirement", "defect", "task"];
+
+export function isProjectWorkItemKind(value: unknown): value is ProjectWorkItemKind {
+  return typeof value === "string" && (PROJECT_WORK_ITEM_KINDS as string[]).includes(value);
+}
+
+/** 工单负责人（结构化保存，按 user key 去重，不截断） */
+export interface WorkItemOwner {
+  key: string | null;
+  name: string;
+}
+
+/** 工单上的明确日期（排期 / 里程碑 / 截止等），保留原字段名与来源 */
+export interface WorkItemPlanDate {
+  label: string;
+  at: number;
+  /** schedule_start / schedule_end / due / milestone 等来源类别 */
+  source?: string;
+}
+
 /** 进待确认的具体原因（收集流程写入；旧数据为 null） */
 export type WorkItemConfirmReason = "owner_unknown" | "intent_unclear" | "kind_unclear";
 
@@ -114,6 +140,27 @@ export interface WorkItem {
    * 只作上下文与展示，不代表本地完成；未核对或没有版本字段为 null。
    */
   upstreamVersion?: string | null;
+  /** 飞书项目结构化类型（需求/缺陷/任务）；历史数据或非项目来源为 null */
+  projectKind?: ProjectWorkItemKind | null;
+  /** 飞书原始类型名（如「产品需求」「缺陷管理」）；未知为 null */
+  projectTypeName?: string | null;
+  /** 计划版本（独立展示）；未知为 null */
+  planVersion?: string | null;
+  /** 完整负责人列表（不截断）；旧数据或未核对为 null */
+  owners?: WorkItemOwner[] | null;
+  /** 本轮是否由「负责人包含我」收集入库；旧数据/未知为 null */
+  ownerSelf?: boolean | null;
+  /** 飞书工单的更新时间；未知为 null（不能用本地同步时间冒充） */
+  upstreamUpdatedAt?: number | null;
+  /** 工期/计划开始与结束（本地自然日时间戳）；没有明确排期为 null */
+  planStartAt?: number | null;
+  planEndAt?: number | null;
+  /** 工单上的全部明确日期（排期、里程碑、截止等） */
+  planDates?: WorkItemPlanDate[] | null;
+  /** 工期日期来源：schedule=飞书排期/日期字段，due=仅有截止日，null=无日期 */
+  dateSource?: "schedule" | "due" | null;
+  /** 已关联仓库数量（自动仓库记忆，展示用） */
+  repositoryCount?: number;
   firstSeenAt: number;
   lastSeenAt: number;
   sources: WorkItemSource[];
@@ -765,13 +812,44 @@ export function isWorkItemStatusGroup(value: unknown): value is WorkItemStatusGr
 /** 分类筛选：unclassified = 历史数据（kind 为 null） */
 export type WorkItemKindFilter = WorkItemKind | "unclassified";
 
+/** 项目工单分类筛选：unclassified = 历史无法识别类型的数据 */
+export type ProjectWorkItemKindFilter = ProjectWorkItemKind | "unclassified";
+
+/** 时间筛选口径：工期/计划日期（默认）、飞书更新时间、首次收集时间 */
+export type WorkItemDateField = "schedule" | "upstreamUpdated" | "collected";
+
+export const WORK_ITEM_DATE_FIELDS: WorkItemDateField[] = [
+  "schedule",
+  "upstreamUpdated",
+  "collected",
+];
+
+export function isWorkItemDateField(value: unknown): value is WorkItemDateField {
+  return typeof value === "string" && (WORK_ITEM_DATE_FIELDS as string[]).includes(value);
+}
+
+/**
+ * 独立时间口径筛选：本地自然日区间 [from, toExclusive)。
+ * schedule 看工期/计划日期区间是否与筛选区间相交（单日里程碑按单日处理）；缺失日期在选定范围时不匹配。
+ */
+export interface WorkItemDateRange {
+  field: WorkItemDateField;
+  from?: number;
+  toExclusive?: number;
+}
+
 export interface WorkItemFilter {
   /** 兼容旧调用：具体状态；也接受状态分组（Tab） */
   status?: WorkItemStatus | WorkItemStatusGroup;
+  /** 旧分类字段筛选（保留兼容） */
   kind?: WorkItemKindFilter;
-  /** 按「截止时间优先、无截止时间用首次采集时间」筛选 */
+  /** 飞书项目结构化类型（需求/缺陷/任务/待确认） */
+  projectKind?: ProjectWorkItemKindFilter;
+  /** 旧时间筛选：按「截止时间优先、无截止时间用首次采集时间」 */
   from?: number;
   to?: number;
+  /** 新时间筛选：明确口径，不与旧 from/to 混用 */
+  dateRange?: WorkItemDateRange;
   limit?: number;
   /** 是否排除未确认负责人的任务（默认仅统计和展示与我相关的已确认任务） */
   excludeOwnerUnknown?: boolean;
@@ -861,7 +939,92 @@ export interface RemoteWorkMemorySaveInput {
   dirToken: string;
 }
 
+/** 桌面完整列表分页请求/结果（服务端过滤后再分页） */
+export interface WorkItemPageQuery {
+  cursor?: string;
+  limit?: number;
+  status?: WorkItemStatusGroup;
+  projectKind?: ProjectWorkItemKindFilter;
+  dateRange?: WorkItemDateRange;
+}
+
+export type WorkItemPageResult =
+  | { ok: true; items: WorkItem[]; nextCursor: string | null }
+  | { ok: false; reason: "invalid_cursor" };
+
+/** 推进时已有会话的处理方式：resume=沿用已有会话（默认），new=新开会话 */
+export type WorkAdvanceSessionStrategy = "resume" | "new";
+
 /** 保存结果：dir_not_allowed = token 未知 / 已失效 / 落在授权根目录之外 */
 export type RemoteWorkMemorySaveResult =
   | { ok: true; entry: RemoteWorkMemoryEntry }
   | { ok: false; error: "invalid_input" | "invalid_path" | "limit" | "dir_not_allowed" };
+
+/* ---------------- 自动仓库记忆（仓库事实 + 仓库—工单关联） ----------------
+ * 自动发现已授权工作根内的 Git 仓库，记录分支 / HEAD / 标签与最近提交时间，
+ * 并把明确关联的工单挂到仓库上。只在本机保存、按账号隔离；不自动切分支、不改 git。
+ */
+
+/** 仓库扫描状态：limited / cancelled / failed 时不能把未出现的仓库当作已移除 */
+export type WorkRepositoryScanState = "complete" | "limited" | "cancelled" | "failed";
+
+/** 一个已发现的仓库事实（轻量只读 Git 查询，不做文件哈希快照） */
+export interface WorkRepositorySummary {
+  id: string;
+  /** 规范化真实路径（只通过桌面 IPC 下发，remote 投影不下发） */
+  path: string;
+  /** 相对授权根目录的展示名（根目录为 "."） */
+  relativePath: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  /** 精确 tag（git describe --tags --exact-match），没有为 null */
+  tag: string | null;
+  /** 最近一次提交时间 */
+  lastCommitAt: number | null;
+  firstScannedAt: number;
+  lastScannedAt: number;
+  available: boolean;
+  /** 用户忽略（不再自动关联） */
+  ignored: boolean;
+  /** 最近一次扫描是否完整覆盖；false 时界面提示结果可能过期 */
+  scanComplete: boolean;
+  scanNote: string | null;
+}
+
+/** 仓库关联的工单（版本与排期实时取自工单最新值，不重复存一份事实） */
+export interface WorkRepositoryItemLink {
+  repositoryId: string;
+  itemId: string;
+  title: string;
+  status: WorkItemStatus;
+  projectKind: ProjectWorkItemKind | null;
+  planVersion: string | null;
+  planStartAt: number | null;
+  planEndAt: number | null;
+  /** 关联依据：workspace=用户为工单选择的目录；memory=手工项目/别名唯一命中；history=历史执行目录 */
+  basis: "workspace" | "memory" | "history" | "manual";
+  enabled: boolean;
+  linkedAt: number;
+  confirmedAt: number;
+}
+
+/** 自动仓库记忆整体视图 */
+export interface WorkRepositoryMemory {
+  repositories: WorkRepositorySummary[];
+  links: WorkRepositoryItemLink[];
+  scan: {
+    state: WorkRepositoryScanState;
+    scannedAt: number | null;
+    note: string | null;
+  };
+}
+
+/** 仓库关联纠正/忽略参数（只操作当前账号自己的数据） */
+export interface WorkRepositoryUpdateInput {
+  repositoryId: string;
+  ignored?: boolean;
+  /** 手动把工单关联到仓库 / 取消关联 */
+  itemId?: string;
+  linked?: boolean;
+}

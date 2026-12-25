@@ -2,6 +2,8 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
 import type {
+  ProjectWorkItemKind,
+  WorkAdvanceSessionStrategy,
   WorkCollectEvent,
   WorkCollectRun,
   WorkExtractModelCheckResult,
@@ -11,62 +13,52 @@ import type {
   WorkIntegrationSettings,
   WorkIntegrationStatus,
   WorkItem,
+  WorkItemDateField,
+  WorkItemDateRange,
   WorkItemKind,
+  WorkItemPageQuery,
   WorkItemStatus,
   WorkItemStatusGroup,
   WorkLinkSource,
   WorkMemorySaveResult,
   WorkProjectSummary,
+  WorkRepositoryMemory,
+  WorkRepositoryUpdateInput,
   WorkSchedule,
 } from "@vela/shared";
 
-export type WorkRange = "today" | "week" | "all";
+/** 时间快捷范围：全部 / 今天 / 本周 / 本月 / 自定义 */
+export type WorkRange = "all" | "today" | "week" | "month" | "custom";
 
-/** 折叠分区：代码任务在上、日常任务在下，历史未分类单独一段（不混进日常） */
-export type WorkItemSection = WorkItemKind | "unclassified";
-
-export const WORK_ITEM_SECTION_ORDER: WorkItemSection[] = ["code", "daily", "unclassified"];
+/** 项目工单类型页签：全部 + 需求 / 缺陷 / 任务 */
+export type WorkProjectKindTab = "all" | ProjectWorkItemKind;
 
 /**
- * 任务区只保留三个 Tab：未处理（默认，= 待确认 ∪ 待推进）→ 推进中 → 已完成。
+ * 任务区三个状态 Tab：未处理（默认，= 待确认 ∪ 待推进）→ 推进中 → 已完成。
  * 旧的全部分组（all / todo / pending_confirm）仍保留在后端与手机端，界面不再渲染。
  */
 export const WORK_ITEM_TABS: WorkItemStatusGroup[] = ["unhandled", "advancing", "done"];
 
-/**
- * 折叠状态只存本机：按「账号 + Tab + 分区」记展开过的组合，默认全部折叠。
- * key 里带飞书 open_id，换号后互不影响。
- */
-const EXPANDED_SECTIONS_KEY = "zen.workIntegration.expandedSections";
+export const WORK_PROJECT_KIND_TABS: WorkProjectKindTab[] = ["all", "requirement", "defect", "task"];
 
-type ExpandedSections = Record<string, Record<string, boolean>>;
+export const WORK_DATE_FIELDS: WorkItemDateField[] = ["schedule", "upstreamUpdated", "collected"];
 
-function readExpandedSections(): ExpandedSections {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(EXPANDED_SECTIONS_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
-    }
-    return parsed as ExpandedSections;
-  } catch {
-    // 存储损坏或不可用（隐私模式）：退回默认折叠，不阻塞页面
-    return {};
-  }
+/** 本地自然日字符串 → 当日零点（非法返回 null） */
+export function localDayStart(text: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date.getTime();
 }
 
-function rangeBounds(range: WorkRange): { from?: number; to?: number } {
-  const now = new Date();
-  if (range === "all") {
-    return {};
-  }
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  if (range === "week") {
-    // 周一为一周起点；跨周未完成项靠「全部时间」也能看到
-    const weekday = (start.getDay() + 6) % 7;
-    start.setDate(start.getDate() - weekday);
-  }
-  return { from: start.getTime() };
+/** 日历意义的次日零点（不固定加 24 小时，避开夏令时偏差） */
+export function nextLocalDayStart(dayStart: number): number {
+  const date = new Date(dayStart);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
 }
 
 export const useWorkIntegrationStore = defineStore("work-integration", () => {
@@ -81,7 +73,23 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   const itemFilter = ref<WorkItemStatusGroup>("unhandled");
   const lastEvent = ref<WorkCollectEvent | null>(null);
   const error = ref("");
-  const expandedSections = ref<ExpandedSections>(readExpandedSections());
+  /** 项目工单类型页签（需求 / 缺陷 / 任务 / 全部） */
+  const projectKind = ref<WorkProjectKindTab>("all");
+  /** 时间筛选口径：默认按工期/计划日期 */
+  const dateField = ref<WorkItemDateField>("schedule");
+  const customFrom = ref("");
+  const customTo = ref("");
+  const dateRangeError = ref("");
+  /** 完整列表分页游标与并发保护 */
+  const nextCursor = ref<string | null>(null);
+  const itemsLoading = ref(false);
+  let itemsRequestSeq = 0;
+  /** 自动仓库记忆 */
+  const repositories = ref<WorkRepositoryMemory>({
+    repositories: [],
+    links: [],
+    scan: { state: "complete", scannedAt: null, note: null },
+  });
 
   const settings = computed<WorkIntegrationSettings | null>(() => status.value?.settings ?? null);
   /**
@@ -119,26 +127,25 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
   const accountScope = computed(() => status.value?.auth.userOpenId ?? null);
   const accountKey = computed(() => accountScope.value ?? "no_account");
 
-  /** 折叠分区默认折叠：只有显式展开过（且没被再收起）的组合才算展开 */
-  function isSectionExpanded(tab: WorkItemStatusGroup, section: WorkItemSection): boolean {
-    return expandedSections.value[accountKey.value]?.[`${tab}:${section}`] === true;
-  }
-
-  function setSectionExpanded(tab: WorkItemStatusGroup, section: WorkItemSection, open: boolean): void {
-    const account = accountKey.value;
-    const table = { ...(expandedSections.value[account] ?? {}) };
-    if (open) {
-      table[`${tab}:${section}`] = true;
-    } else {
-      delete table[`${tab}:${section}`];
+  /** 当前时间筛选条件（未选范围时为 undefined，列表不做时间过滤） */
+  const dateRange = computed<WorkItemDateRange | undefined>(() => {
+    if (range.value === "all") return undefined;
+    if (range.value === "custom") {
+      const from = localDayStart(customFrom.value);
+      const to = localDayStart(customTo.value);
+      if (from === null || to === null || from > to) return undefined;
+      return { field: dateField.value, from, toExclusive: nextLocalDayStart(to) };
     }
-    expandedSections.value = { ...expandedSections.value, [account]: table };
-    try {
-      localStorage.setItem(EXPANDED_SECTIONS_KEY, JSON.stringify(expandedSections.value));
-    } catch {
-      // 存储不可用（隐私模式 / 配额满）：只保留内存态，不阻断交互
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (range.value === "week") {
+      const weekday = (start.getDay() + 6) % 7;
+      start.setDate(start.getDate() - weekday);
+    } else if (range.value === "month") {
+      start.setDate(1);
     }
-  }
+    return { field: dateField.value, from: start.getTime() };
+  });
 
   async function refresh(): Promise<void> {
     if (!window.vela?.workIntegration) {
@@ -147,20 +154,56 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     loading.value = true;
     try {
       status.value = await window.vela.workIntegration.status();
-      await Promise.all([loadItems(), loadRuns(), loadMemory()]);
+      await Promise.all([loadItems(), loadRuns(), loadMemory(), loadRepositories()]);
     } finally {
       loading.value = false;
     }
   }
 
-  async function loadItems(): Promise<void> {
-    if (!window.vela?.workIntegration) {
+  async function loadItems(append = false): Promise<void> {
+    const api = window.vela?.workIntegration;
+    if (!api) {
       return;
     }
-    items.value = await window.vela.workIntegration.listItems({
-      ...rangeBounds(range.value),
-      status: itemFilter.value,
-    });
+    const seq = ++itemsRequestSeq;
+    itemsLoading.value = true;
+    try {
+      const rangeQuery = dateRange.value;
+      if (api.listItemsPage) {
+        const query: WorkItemPageQuery = {
+          status: itemFilter.value,
+          ...(projectKind.value !== "all" ? { projectKind: projectKind.value } : {}),
+          ...(rangeQuery ? { dateRange: rangeQuery } : {}),
+          ...(append && nextCursor.value ? { cursor: nextCursor.value } : {}),
+        };
+        const result = await api.listItemsPage(query);
+        // 旧请求晚到不能覆盖新筛选结果
+        if (seq !== itemsRequestSeq) return;
+        if (!result.ok) {
+          nextCursor.value = null;
+          return;
+        }
+        items.value = append ? [...items.value, ...result.items] : result.items;
+        nextCursor.value = result.nextCursor ?? null;
+      } else {
+        // 兼容未暴露分页接口的旧 preload/测试替身
+        const list = await api.listItems({
+          status: itemFilter.value,
+          ...(projectKind.value !== "all" ? { projectKind: projectKind.value } : {}),
+          ...(rangeQuery ? { dateRange: rangeQuery } : {}),
+        });
+        if (seq !== itemsRequestSeq) return;
+        items.value = list;
+        nextCursor.value = null;
+      }
+    } finally {
+      if (seq === itemsRequestSeq) itemsLoading.value = false;
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    if (!nextCursor.value || itemsLoading.value) return;
+    await loadItems(true);
   }
 
   async function loadRuns(): Promise<void> {
@@ -177,8 +220,71 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     memory.value = await window.vela.workIntegration.listMemory();
   }
 
+  async function loadRepositories(): Promise<void> {
+    const api = window.vela?.workIntegration;
+    if (!api?.listRepositories) return;
+    repositories.value = await api.listRepositories();
+  }
+
+  async function refreshRepositories(): Promise<void> {
+    const api = window.vela?.workIntegration;
+    if (!api?.refreshRepositories) return;
+    repositories.value = await api.refreshRepositories();
+    await loadItems();
+  }
+
+  async function updateRepository(input: WorkRepositoryUpdateInput): Promise<boolean> {
+    const api = window.vela?.workIntegration;
+    const result = await api?.updateRepository?.(input);
+    await Promise.all([loadRepositories(), loadItems()]);
+    return result?.ok ?? false;
+  }
+
   async function setRange(next: WorkRange): Promise<void> {
+    if (next === "custom") {
+      range.value = "custom";
+      return;
+    }
     range.value = next;
+    dateRangeError.value = "";
+    customFrom.value = "";
+    customTo.value = "";
+    await loadItems();
+  }
+
+  /** 自定义起止日期（本地自然日，含首尾）；非法范围不提交查询并给错误 */
+  async function setCustomRange(fromDay: string, toDay: string): Promise<boolean> {
+    customFrom.value = fromDay;
+    customTo.value = toDay;
+    range.value = "custom";
+    const from = localDayStart(fromDay);
+    const to = localDayStart(toDay);
+    if (from === null || to === null || from > to) {
+      dateRangeError.value = "invalid_range";
+      return false;
+    }
+    dateRangeError.value = "";
+    await loadItems();
+    return true;
+  }
+
+  async function clearDateRange(): Promise<void> {
+    range.value = "all";
+    customFrom.value = "";
+    customTo.value = "";
+    dateRangeError.value = "";
+    await loadItems();
+  }
+
+  async function setDateField(next: WorkItemDateField): Promise<void> {
+    dateField.value = next;
+    if (range.value !== "all") {
+      await loadItems();
+    }
+  }
+
+  async function setProjectKind(next: WorkProjectKindTab): Promise<void> {
+    projectKind.value = next;
     await loadItems();
   }
 
@@ -195,6 +301,7 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     if (status.value) {
       status.value = { ...status.value, settings: next };
     }
+    await loadRepositories();
   }
 
   type DocSourcesError = "invalid_input" | "invalid_url" | "interval_too_small" | "limit";
@@ -332,15 +439,19 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
 
   async function assignWorkspace(itemId: string, workspacePath: string): Promise<void> {
     await window.vela?.workIntegration.assignWorkspace(itemId, workspacePath);
-    await loadItems();
+    await Promise.all([loadItems(), loadRepositories()]);
   }
 
   /**
    * 推进一条任务。成功时 materials 说明带入了哪些材料、缺了哪些（缺文档/无权限），
    * 页面据此给非阻断提示；失败原因码由页面翻译。
    */
-  async function advance(itemId: string): Promise<WorkAdvanceOutcome> {
-    const result = (await window.vela?.workIntegration.advance(itemId)) ?? { ok: false };
+  async function advance(
+    itemId: string,
+    sessionStrategy: WorkAdvanceSessionStrategy = "resume",
+  ): Promise<WorkAdvanceOutcome> {
+    const result =
+      (await window.vela?.workIntegration.advance(itemId, sessionStrategy)) ?? { ok: false };
     await loadItems();
     return result;
   }
@@ -456,16 +567,31 @@ export const useWorkIntegrationStore = defineStore("work-integration", () => {
     collecting,
     range,
     itemFilter,
+    projectKind,
+    dateField,
+    customFrom,
+    customTo,
+    dateRange,
+    dateRangeError,
+    nextCursor,
+    itemsLoading,
+    repositories,
     accountScope,
     lastEvent,
     error,
-    isSectionExpanded,
-    setSectionExpanded,
     refresh,
     loadItems,
+    loadMore,
     loadRuns,
     loadMemory,
+    loadRepositories,
+    refreshRepositories,
+    updateRepository,
     setRange,
+    setCustomRange,
+    clearDateRange,
+    setDateField,
+    setProjectKind,
     setItemFilter,
     setSettings,
     setSources,

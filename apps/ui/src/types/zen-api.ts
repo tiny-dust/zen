@@ -175,7 +175,12 @@ import type {
   WorkIntegrationMemoryInput,
   WorkIntegrationSettings,
   WorkIntegrationStatus,
+  WorkAdvanceSessionStrategy,
   WorkItem,
+  WorkItemPageQuery,
+  WorkItemPageResult,
+  WorkRepositoryMemory,
+  WorkRepositoryUpdateInput,
   WorkItemDeleteResult,
   WorkItemFilter,
   WorkItemKind,
@@ -1013,12 +1018,16 @@ export interface VelaApi {
     runNow(): Promise<{ ok: boolean; error?: string }>;
     listRuns(limit?: number): Promise<WorkCollectRun[]>;
     listItems(filter?: WorkItemFilter): Promise<WorkItem[]>;
+    listItemsPage(input?: WorkItemPageQuery): Promise<WorkItemPageResult>;
     setItemStatus(itemId: string, status: WorkItemStatus): Promise<WorkItem | null>;
     /** 人工纠正分类（只改本地收集项） */
     setItemKind(itemId: string, kind: WorkItemKind): Promise<WorkItem | null>;
     deleteItem(itemId: string): Promise<WorkItemDeleteResult>;
     assignWorkspace(itemId: string, workspacePath: string): Promise<WorkItem | null>;
-    advance(itemId: string): Promise<{ ok: boolean; sessionId?: string; reason?: string }>;
+    advance(
+      itemId: string,
+      sessionStrategy?: WorkAdvanceSessionStrategy,
+    ): Promise<{ ok: boolean; sessionId?: string; reason?: string }>;
     /**
      * 「整理用模型」连通性自检（用户点「测试」才调用，一次极小补全）。
      * 不传参数测已保存的整理模型（未设置则测全局默认）；只回结论与目标标识，不含正文。
@@ -1030,6 +1039,9 @@ export interface VelaApi {
     listMemory(): Promise<WorkIntegrationMemoryEntry[]>;
     saveMemory(input: WorkIntegrationMemoryInput): Promise<WorkMemorySaveResult>;
     removeMemory(id: string): Promise<{ ok: boolean }>;
+    listRepositories(): Promise<WorkRepositoryMemory>;
+    refreshRepositories(): Promise<WorkRepositoryMemory>;
+    updateRepository(input: WorkRepositoryUpdateInput): Promise<{ ok: boolean }>;
     onChanged(handler: (status: WorkIntegrationStatus) => void): () => void;
     onItemsChanged(handler: () => void): () => void;
     onRunEvent(handler: (event: WorkCollectEvent) => void): () => void;

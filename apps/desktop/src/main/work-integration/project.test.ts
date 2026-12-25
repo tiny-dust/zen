@@ -523,7 +523,7 @@ describe("飞书项目：合并去重", () => {
 });
 
 describe("飞书项目：需求状态口径（活跃状态）", () => {
-  it("活跃状态纳入；未开始 / 已结束 / 已终止 / 挂起 / 已完成排除", async () => {
+  it("负责人包含我就收集全部状态；未开始 / 已结束 / 已终止 / 挂起 / 已完成仅不自动推进", async () => {
     const project = fakeProject({
       types: [{ name: "需求", typeKey: "story", nodes: REQUIREMENT_NODES }],
       statuses: {
@@ -547,20 +547,27 @@ describe("飞书项目：需求状态口径（活跃状态）", () => {
     const { exec, calls } = fakeExec([project]);
     const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
-    expect(items.map((item) => item.id)).toEqual(["1", "2"]);
-    // 白名单写进 MQL（不是本地丢弃），且不再带流程节点条件
+    expect(items.map((item) => item.id).sort()).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+    const activeIds = items.filter((item) => item.active).map((item) => item.id).sort();
+    expect(activeIds).toEqual(["1", "2"]);
+    // 收集查询不再写状态白名单，只按负责人过滤；流程节点条件也不存在
     const requirementMqls = calls
       .filter((args) => args[1] === "query" && args.includes("--mql"))
       .map((args) => args[args.indexOf("--mql") + 1]!)
       .filter((mql) => mql.includes("FROM `proj_a`.`story`"));
-    expect(requirementMqls.length).toBeGreaterThan(0);
+    expect(requirementMqls.length).toBe(1);
     for (const mql of requirementMqls) {
-      expect(new Set(stateLabelsIn(mql, "IN"))).toEqual(new Set(["开始", "进行中"]));
+      expect(stateLabelsIn(mql, "IN")).toEqual([]);
+      expect(mql).toContain("current_status_operator");
+      expect(mql).toContain("current_login_user()");
+      expect(mql).not.toContain("all_participate_persons");
       expect(mql).not.toContain("get_node_attribute");
     }
+    const queries = calls.filter((args) => args[1] === "query" && args.includes("--mql"));
+    expect(queries[0]).toEqual(expect.arrayContaining(["--features", JSON.stringify({ FindAborted: "true" })]));
   });
 
-  it("状态选项里没有任何活跃状态 → state_filter_unverified（不是成功 0 条）", async () => {
+  it("状态选项里没有活跃状态时仍收集，但全部标记为不可自动推进", async () => {
     const project = fakeProject({
       types: [{ name: "需求", typeKey: "story", nodes: REQUIREMENT_NODES }],
       statuses: {
@@ -572,11 +579,10 @@ describe("飞书项目：需求状态口径（活跃状态）", () => {
       items: [requirement({ id: 1, statusLabel: "待办", statusKey: "todo" })],
     });
     const { exec, calls } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
-      STATE_FILTER_UNVERIFIED,
-    );
-    // 口径没核实就不发业务查询
-    expect(calls.filter((args) => args[1] === "query" && args.includes("--mql"))).toEqual([]);
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
+    expect(items.map((item) => item.id)).toEqual(["1"]);
+    expect(items[0]!.active).toBe(false);
+    expect(calls.filter((args) => args[1] === "query" && args.includes("--mql")).length).toBeGreaterThan(0);
   });
 
   it("活跃状态从本类型真实选项动态求交：去掉终止/暂停/未开始，不写不存在的状态名", () => {
@@ -611,7 +617,7 @@ describe("飞书项目：默认读取需求 + 缺陷 + 任务", () => {
     expect(mqls.some((mql) => mql.includes("FROM `proj_a`.`issue`"))).toBe(true);
   });
 
-  it("任务类型：未完成纳入，已完成排除", async () => {
+  it("任务类型：未完成与已完成都收集，仅未完成标记活跃", async () => {
     const project = fakeProject({
       types: [{ name: "任务", typeKey: "sub_task", nodes: ["开始", "结束"] }],
       statuses: {
@@ -627,7 +633,8 @@ describe("飞书项目：默认读取需求 + 缺陷 + 任务", () => {
     });
     const { exec } = fakeExec([project]);
     const items = await readProjectWorkItems({ projectKey: "proj_a", deps: { exec } });
-    expect(items.map((item) => `${item.kind}:${item.id}`)).toEqual(["task:1"]);
+    expect(items.map((item) => `${item.kind}:${item.id}`).sort()).toEqual(["task:1", "task:2"]);
+    expect(items.filter((item) => item.active).map((item) => item.id)).toEqual(["1"]);
   });
 });
 
@@ -678,7 +685,7 @@ describe("飞书项目：版本字段读取", () => {
 });
 
 describe("飞书项目：缺陷口径（已确认且未完成）", () => {
-  it("已确认/处理中/待验证纳入；待确认/挂起/已关闭/已完成排除", async () => {
+  it("全部缺陷按负责人收集；已确认/处理中/待验证标记活跃，待确认/挂起/已关闭/已完成不自动推进", async () => {
     const project = fakeProject({
       types: [{ name: "缺陷管理", typeKey: "issue", nodes: DEFECT_NODES }],
       items: [
@@ -694,22 +701,23 @@ describe("飞书项目：缺陷口径（已确认且未完成）", () => {
     const { exec, calls } = fakeExec([project]);
     const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
-    expect(items.map((item) => item.id)).toEqual(["1", "2", "3"]);
+    expect(items.map((item) => item.id).sort()).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+    const activeIds = items.filter((item) => item.active).map((item) => item.id).sort();
+    expect(activeIds).toEqual(["1", "2", "3"]);
     const mqls = calls
       .filter((args) => args[1] === "query" && args.includes("--mql"))
       .map((args) => args[args.indexOf("--mql") + 1]!)
       .filter((mql) => mql.includes("FROM `proj_a`.`issue`"));
     for (const mql of mqls) {
-      expect(stateLabelsIn(mql, "IN")).toEqual(["已确认", "处理中", "待验证"]);
+      expect(stateLabelsIn(mql, "IN")).toEqual([]);
       expect(mql).toContain("array_contains(");
     }
   });
 
-  it("缺陷流程里没有可识别的「已确认」状态 → state_filter_unverified（不按全部读）", async () => {
+  it("缺陷流程里没有可识别的「已确认」状态：仍收集但全部标记为不可自动推进", async () => {
     const project = fakeProject({
       types: [{ name: "缺陷管理", typeKey: "issue", nodes: DEFECT_NODES }],
       statuses: {
-        // 英文流程里只有这三种：认不出「已确认」就走失败分支
         issue: [
           { name: "未开始", key: "to_be_started" },
           { name: "待排查", key: "triage" },
@@ -719,27 +727,27 @@ describe("飞书项目：缺陷口径（已确认且未完成）", () => {
       items: [workItem({ id: 1, statusLabel: "待排查", statusKey: "triage" })],
     });
     const { exec, calls } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
-      STATE_FILTER_UNVERIFIED,
-    );
-    expect(calls.some((args) => args[1] === "query")).toBe(false);
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
+    expect(items.map((item) => item.id)).toEqual(["1"]);
+    expect(items[0]!.active).toBe(false);
+    expect(calls.some((args) => args[1] === "query")).toBe(true);
   });
 
-  it("状态字段缺失 → state_filter_unverified", async () => {
+  it("状态字段缺失：仍收集，但 active=false（未知状态不允许自动推进）", async () => {
     const project = fakeProject({
       types: [{ name: "缺陷管理", typeKey: "issue", nodes: DEFECT_NODES }],
       statuses: {},
       items: [workItem({ id: 1 })],
     });
     const { exec } = fakeExec([project]);
-    expect(await codeOf(readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } }))).toBe(
-      STATE_FILTER_UNVERIFIED,
-    );
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
+    expect(items).toHaveLength(1);
+    expect(items[0]!.active).toBe(false);
   });
 });
 
 describe("飞书项目：读取（假 runner）", () => {
-  it("负责 + 参与各查一次，合并去重后条数正确并标注两种关系", async () => {
+  it("只查负责人包含我的工单；仅参与的不收集，并保存完整负责人数组", async () => {
     const project = fakeProject({
       types: [{ name: "缺陷管理", typeKey: "issue", nodes: DEFECT_NODES }],
       items: [
@@ -752,23 +760,22 @@ describe("飞书项目：读取（假 runner）", () => {
     const { exec, calls } = fakeExec([project]);
     const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: BOTH_KINDS, deps: { exec } });
 
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(2);
     const byId = new Map(items.map((item) => [item.id, item]));
-    expect(byId.get("1")!.relations.sort()).toEqual(["owner", "participant"]);
-    expect(relationLabel(byId.get("1")!.relations)).toBe("负责+参与");
+    expect(byId.get("1")!.relations).toEqual(["owner"]);
+    expect(relationLabel(byId.get("1")!.relations)).toBe("负责");
     expect(byId.get("2")!.relations).toEqual(["owner"]);
-    expect(byId.get("3")!.relations).toEqual(["participant"]);
-    expect(byId.get("3")!.ownerSummary).toBeNull();
+    expect(byId.get("3")).toBeUndefined();
+    expect(byId.get("1")!.owners?.map((owner) => owner.name)).toEqual(["Reynold Zhou"]);
     // 项目工单链接可直接打开
     expect(byId.get("1")!.url).toBe("https://project.feishu.cn/proj_a/issue/detail/1");
 
-    // 一种类型 × 两种关系 = 2 次业务查询（不含 meta 调用与节点探针）
+    // 只按负责人查询一次（不再查参与）
     const queries = calls.filter(
-      (args) =>
-        args[1] === "query" &&
-        !(args[args.indexOf("--mql") + 1] ?? "").includes("all_nodes_name()"),
+      (args) => args[1] === "query" && args.includes("--mql") && args.includes("--features"),
     );
-    expect(queries).toHaveLength(2);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]![queries[0]!.indexOf("--mql") + 1]).toContain("current_status_operator");
   });
 
   it("同 ID 在两个类型里是两条（类型不同不合并）", async () => {
@@ -814,11 +821,74 @@ describe("飞书项目：读取（假 runner）", () => {
     expect(read).toHaveLength(123);
     expect(new Set(read.map((item) => item.id)).size).toBe(123);
     const pageCalls = calls.filter((args) => args.includes("--session-id"));
-    expect(pageCalls.length).toBe(4); // 两条查询各 3 页 → 各自首页之外再翻 2 页
+    expect(pageCalls.length).toBe(2); // 只查负责人一条查询 3 页 → 首页之外再翻 2 页
     for (const args of pageCalls) {
       // 翻页只带 project-key + session-id + 分页参数，不带 MQL（否则会重跑首页）
       expect(args).not.toContain("--mql");
     }
+  });
+});
+
+describe("飞书项目：多负责人与元数据分页", () => {
+  it("本人位于第六个负责人位置仍被收集，完整负责人数组不截断", async () => {
+    const project = fakeProject({
+      types: [{ name: "需求", typeKey: "story", nodes: REQUIREMENT_NODES }],
+      statuses: { story: REQUIREMENT_STATUSES },
+      items: [
+        requirement({
+          id: 61,
+          owners: ["甲", "乙", "丙", "丁", "戊", SELF],
+        }),
+      ],
+    });
+    const { exec } = fakeExec([project]);
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: ["requirement"], deps: { exec } });
+    expect(items.map((item) => item.id)).toEqual(["61"]);
+    expect(items[0]!.owners).toHaveLength(6);
+    expect(items[0]!.owners?.[5]?.name).toBe(SELF);
+  });
+
+  it("字段元数据超过一页时继续读取，排期字段选中开始/结束列", async () => {
+    const project = fakeProject({
+      types: [{ name: "需求", typeKey: "story", nodes: REQUIREMENT_NODES }],
+      statuses: { story: REQUIREMENT_STATUSES },
+      items: [requirement({ id: 31 })],
+    });
+    const base = fakeExec([project]);
+    const exec: MeegleExec = async (args) => {
+      if (args[0] === "workitem" && args[1] === "meta-fields") {
+        const page = args[args.indexOf("--page-num") + 1];
+        if (page === "1") {
+          return ok({
+            list: Array.from({ length: 50 }, (_, index) => ({
+              field_key: `dummy_${index}`,
+              field_name: `无关字段${index}`,
+              field_type: "text",
+            })),
+          });
+        }
+        const result = await base.exec(args);
+        const body = JSON.parse(result.stdout) as { list: unknown[] };
+        body.list = [
+          ...body.list,
+          { field_key: "plan_start", field_name: "计划开始时间", field_type: "date" },
+          { field_key: "plan_sched", field_name: "计划排期", field_type: "schedule" },
+        ];
+        return { ...result, stdout: JSON.stringify(body) };
+      }
+      return base.exec(args);
+    };
+    const items = await readProjectWorkItems({ projectKey: "proj_a", kinds: ["requirement"], deps: { exec } });
+    expect(items.map((item) => item.id)).toEqual(["31"]);
+    const metaCalls = base.calls.filter((args) => args[1] === "meta-fields");
+    expect(metaCalls.some((args) => args[args.indexOf("--page-num") + 1] === "2")).toBe(true);
+    const mql = base.calls
+      .filter((args) => args[1] === "query" && args.includes("--mql"))
+      .map((args) => args[args.indexOf("--mql") + 1]!)
+      .find((text) => text.includes("`story`"))!;
+    expect(mql).toContain("`plan_start`");
+    expect(mql).toContain("`__plan_sched_开始时间`");
+    expect(mql).toContain("`__plan_sched_结束时间`");
   });
 });
 
@@ -1012,7 +1082,7 @@ describe("飞书项目：按工单 ID 复查上游状态", () => {
       targets: [{ typeKey: "story", id: "11" }],
       deps: { exec: stripped },
     });
-    expect(states[0]).toMatchObject({ status: null, active: true });
+    expect(states[0]).toMatchObject({ status: null, active: false });
   });
 });
 

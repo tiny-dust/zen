@@ -104,11 +104,15 @@ export interface RawProjectItem {
   version: string | null;
   /** 计划版本（优先展示） */
   planVersion?: string | null;
-  /** 计划版本中约定的日期 */
-  planDates?: Array<{ label: string; at: number }>;
+  /** 计划版本中约定的日期 / 排期 / 里程碑 */
+  planDates?: Array<{ label: string; at: number; source?: string }>;
   /** 「负责」/「参与」/「负责+参与」 */
   relation: string;
   ownerSummary: string | null;
+  /** 完整负责人列表（结构化保存，不截断） */
+  owners?: Array<{ key: string | null; name: string }>;
+  /** 是否处于可自动推进的活跃状态（未知/暂停/待办为 false） */
+  active?: boolean;
   updatedAt: number | null;
   url: string;
 }

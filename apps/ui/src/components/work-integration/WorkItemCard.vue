@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { Tag } from "@/components/ui/tag";
-import { BugIcon, CalendarClockIcon, CodeIcon, FileTextIcon, TagIcon } from "@lucide/vue";
+import { BugIcon, CalendarClockIcon, FileTextIcon, ListTodoIcon, TagIcon } from "@lucide/vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { FieldSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { isUpstreamInactive, upstreamInactiveStatusOf, upstreamStatusOf } from "@/components/work-integration/upstream";
 import { useWorkIntegrationStore } from "@/stores/work-integration";
@@ -26,25 +25,6 @@ const emit = defineEmits<{ advance: []; chooseDir: []; delete: [] }>();
 const { t } = useI18n();
 const store = useWorkIntegrationStore();
 
-function kindLabel(item: WorkItem): string {
-  return item.kind ? t(`workIntegration.kind.${item.kind}`) : t("workIntegration.kind.unclassified");
-}
-
-/** 分类不只靠颜色：每种分类有独立图标 + 文字 + 描边色 */
-function kindIcon(item: WorkItem) {
-  return item.kind === "code" ? CodeIcon : item.kind === "daily" ? CalendarClockIcon : TagIcon;
-}
-
-function kindChipClass(item: WorkItem): string {
-  if (item.kind === "code") {
-    return "border-[var(--color-line)] text-[var(--color-accent)]";
-  }
-  if (item.kind === "daily") {
-    return "border-[var(--color-line)] text-[var(--color-ok)]";
-  }
-  return "border-[var(--color-line)] text-[var(--color-accent-2)]";
-}
-
 function statusLabel(value: WorkItem["status"]): string {
   return t(`workIntegration.status.${value}`);
 }
@@ -56,6 +36,7 @@ interface ProjectBadge {
   label: string;
   status: string | null;
   version: string | null;
+  typeName: string | null;
 }
 
 /**
@@ -64,8 +45,31 @@ interface ProjectBadge {
  */
 function projectBadgesOf(item: WorkItem): ProjectBadge[] {
   const badges = new Map<string, ProjectBadge>();
+  const labelOf = (kind: ProjectBadge["kind"], fallback: string): string =>
+    kind === "requirement"
+      ? t("workIntegration.projectKind.requirement")
+      : kind === "defect"
+        ? t("workIntegration.projectKind.defect")
+        : kind === "task"
+          ? t("workIntegration.projectKind.task")
+          : fallback;
+  // 新数据直接读结构化字段；历史数据仍可从来源摘录读取，但分类不靠猜
+  if (item.projectKind) {
+    const kind: ProjectBadge["kind"] = item.projectKind;
+    const status = item.upstreamStatus ?? null;
+    const version = item.upstreamVersion ?? null;
+    const typeName = item.projectTypeName ?? null;
+    badges.set(`${kind}:${status ?? ""}:${version ?? ""}:${typeName ?? ""}`, {
+      key: `${kind}:${status ?? ""}:${version ?? ""}:${typeName ?? ""}`,
+      kind,
+      label: labelOf(kind, t("workIntegration.projectKind.item")),
+      status,
+      version,
+      typeName,
+    });
+  }
   for (const source of item.sources) {
-    if (source.kind !== "project") {
+    if (source.kind !== "project" || item.projectKind) {
       continue;
     }
     const segments = source.sourceName.split("·");
@@ -78,21 +82,12 @@ function projectBadgesOf(item: WorkItem): ProjectBadge[] {
           : rawKind === "任务"
             ? "task"
             : "other";
+    if (kind === "other") continue;
     const status = /状态：([^；;]+)/.exec(source.excerpt)?.[1]?.trim() || null;
     const version = /版本：([^；;]+)/.exec(source.excerpt)?.[1]?.trim() || null;
     const key = `${kind}:${status ?? ""}:${version ?? ""}`;
-    if (badges.has(key)) {
-      continue;
-    }
-    const label =
-      kind === "requirement"
-        ? t("workIntegration.projectKind.requirement")
-        : kind === "defect"
-          ? t("workIntegration.projectKind.defect")
-          : kind === "task"
-            ? t("workIntegration.projectKind.task")
-            : rawKind || t("workIntegration.projectKind.item");
-    badges.set(key, { key, kind, label, status, version });
+    if (badges.has(key)) continue;
+    badges.set(key, { key, kind, label: labelOf(kind, rawKind), status, version, typeName: null });
   }
   return [...badges.values()];
 }
@@ -125,24 +120,32 @@ function dayText(at: number): string {
 
 /** 从来源摘录解析计划版本与约定日期，并按当前日期给出到期状态。 */
 function planMetaOf(item: WorkItem): PlanMeta {
-  let version: string | null = null;
+  let version: string | null = item.planVersion ?? null;
+  const rawDates: Array<{ label: string; at: number }> = [];
+  if (item.planDates?.length) {
+    rawDates.push(...item.planDates.map((entry) => ({ label: entry.label, at: entry.at })));
+  } else {
+    for (const source of item.sources) {
+      if (source.kind !== "project") continue;
+      const planVersion = /计划版本：([^；;]+)/.exec(source.excerpt)?.[1]?.trim();
+      if (planVersion && !version) version = planVersion;
+      const datesText = /约定日期：([^；;]+)/.exec(source.excerpt)?.[1]?.trim();
+      if (!datesText) continue;
+      for (const part of datesText.split("、")) {
+        const [rawLabel, rawDay] = part.includes("=") ? part.split("=", 2) : ["约定日期", part];
+        const at = parseDay(rawDay ?? "");
+        if (at != null) rawDates.push({ label: (rawLabel ?? "").trim(), at });
+      }
+    }
+  }
   const dates: PlanDateInfo[] = [];
   const today = new Date();
   const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  for (const source of item.sources) {
-    if (source.kind !== "project") continue;
-    const planVersion = /计划版本：([^；;]+)/.exec(source.excerpt)?.[1]?.trim();
-    if (planVersion && !version) version = planVersion;
-    const datesText = /约定日期：([^；;]+)/.exec(source.excerpt)?.[1]?.trim();
-    if (!datesText) continue;
-    for (const part of datesText.split("、")) {
-      const [rawLabel, rawDay] = part.includes("=") ? part.split("=", 2) : ["约定日期", part];
-      const at = parseDay(rawDay ?? "");
-      if (at == null || dates.some((entry) => entry.at === at && entry.label === (rawLabel ?? "").trim())) continue;
-      const diffDays = Math.floor((at - todayStart) / 86_400_000);
-      const state: PlanDateInfo["state"] = at < todayStart ? "overdue" : at === todayStart ? "today" : diffDays <= 7 ? "soon" : "upcoming";
-      dates.push({ label: (rawLabel ?? "").trim() || t("workIntegration.item.planDate"), day: dayText(at), at, state });
-    }
+  for (const entry of rawDates) {
+    if (dates.some((date) => date.at === entry.at && date.label === entry.label)) continue;
+    const diffDays = Math.floor((entry.at - todayStart) / 86_400_000);
+    const state: PlanDateInfo["state"] = entry.at < todayStart ? "overdue" : entry.at === todayStart ? "today" : diffDays <= 7 ? "soon" : "upcoming";
+    dates.push({ label: entry.label || t("workIntegration.item.planDate"), day: dayText(entry.at), at: entry.at, state });
   }
   dates.sort((a, b) => a.at - b.at);
   return { version, dates };
@@ -195,7 +198,7 @@ function projectChipClass(badge: ProjectBadge): string {
  * 能推进的分类：代码任务与未分类任务（本机手动推进不因「分类/负责人不明」被拦住，
  * 未分类条目只走计划模式，先出澄清计划）。日常任务只标记完成，不建会话。
  */
-const canAdvance = computed(() => props.item.kind === "code" || props.item.kind === null);
+const canAdvance = computed(() => props.item.kind !== "daily");
 
 /**
  * 上游（飞书项目工单）状态徽标：读到工单状态才显示。
@@ -223,18 +226,6 @@ const blockedText = computed(() => {
     : t(`workIntegration.blocked.${reason}`, reason);
 });
 
-/** 人工纠正分类：只接受两个明确值，空值表示不改 */
-const kindOptions = computed(() => [
-  { value: "", label: t("workIntegration.kind.unclassified"), disabled: true },
-  { value: "code", label: t("workIntegration.kind.code") },
-  { value: "daily", label: t("workIntegration.kind.daily") },
-]);
-
-function onKindChange(value: unknown) {
-  if (value === "code" || value === "daily") {
-    void store.setItemKind(props.item.id, value);
-  }
-}
 </script>
 
 <template>
@@ -245,6 +236,7 @@ function onKindChange(value: unknown) {
       'border-[color-mix(in_srgb,var(--agent-approval)_42%,var(--color-line))]': planUrgency === 'today' || planUrgency === 'soon',
     }"
     :data-item-id="item.id"
+    :data-project-kind="item.projectKind ?? 'unclassified'"
     :data-kind="item.kind ?? 'unclassified'"
     :data-plan-urgency="planUrgency ?? undefined"
   >
@@ -252,16 +244,14 @@ function onKindChange(value: unknown) {
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 items-center gap-1.5">
           <Tag
+            v-if="!item.projectKind"
             size="compact"
             variant="secondary"
-            :data-kind-badge="item.kind ?? 'unclassified'"
-            class="border"
-            :class="kindChipClass(item)"
+            data-project-kind-pending
+            class="shrink-0 border-[var(--color-line)] text-[var(--color-mut)]"
           >
-            <template #icon>
-              <component :is="kindIcon(item)" />
-            </template>
-            {{ kindLabel(item) }}
+            <template #icon><TagIcon /></template>
+            {{ t("workIntegration.projectKind.unclassified") }}
           </Tag>
           <!-- 项目工单：需求 / 缺陷 + 工单状态，样式与分类徽标同一套 -->
           <Tag
@@ -277,6 +267,9 @@ function onKindChange(value: unknown) {
               <component :is="projectIcon(badge)" />
             </template>
             {{ badge.label }}
+            <span v-if="badge.typeName" data-project-type-name class="text-[var(--color-mut)]">
+              · {{ badge.typeName }}
+            </span>
             <span v-if="badge.status" :data-project-item-status="badge.status" class="text-[var(--color-mut)]">
               · {{ badge.status }}
             </span>
@@ -327,7 +320,10 @@ function onKindChange(value: unknown) {
           </Tag>
         </div>
         <p class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--color-mut)]">
-          <span>{{ item.ownerName || t("workIntegration.blocked.owner_unknown") }}</span>
+          <span data-item-owners :title="item.owners?.map((owner) => owner.name).join('、')">
+            {{ item.owners?.length ? item.owners.map((owner) => owner.name).join('、') : (item.ownerName || t("workIntegration.blocked.owner_unknown")) }}
+          </span>
+          <span v-if="item.ownerSelf === true" data-owner-self>{{ t("workIntegration.item.ownerSelf") }}</span>
           <span data-item-due>
             {{ item.dueAt ? new Date(item.dueAt).toLocaleDateString() : t("workIntegration.item.dueNone") }}
           </span>
@@ -342,6 +338,9 @@ function onKindChange(value: unknown) {
         >
           {{ t(`workIntegration.confirmReason.${item.confirmReason}`) }}
         </p>
+        <p v-if="item.upstreamUpdatedAt" data-upstream-updated class="mt-1 text-[11px] text-[var(--color-dim)]">
+          {{ t("workIntegration.item.upstreamUpdated", { at: new Date(item.upstreamUpdatedAt).toLocaleString() }) }}
+        </p>
         <p
           v-if="item.blockedReason"
           :data-blocked-reason="item.blockedReason"
@@ -351,13 +350,13 @@ function onKindChange(value: unknown) {
         </p>
         <!-- 代码任务才展示目录与版本；日常任务不需要目录 -->
         <p
-          v-if="item.kind === 'code' && item.workspacePath"
+          v-if="item.workspacePath"
           data-item-workspace
           class="mt-1 truncate font-[family-name:var(--font-mono)] text-[11px] text-[var(--color-dim)]"
         >
           {{ item.workspacePath }}
         </p>
-        <p v-if="item.kind === 'code' && devVersion" data-item-version class="mt-1 text-[11px] text-[var(--color-dim)]">
+        <p v-if="devVersion" data-item-version class="mt-1 text-[11px] text-[var(--color-dim)]">
           {{ t("workIntegration.item.version", { version: devVersion }) }}
         </p>
       </div>
@@ -377,14 +376,14 @@ function onKindChange(value: unknown) {
       <!-- 代码 / 未分类任务：推进 / 打开执行会话；缺目录的代码任务可补选目录 -->
       <template v-if="canAdvance && item.status !== 'done'">
         <Button size="sm" variant="outline" data-action="advance" @click="emit('advance')">
-          {{ item.sessionId ? t("workIntegration.actions.advanceAgain") : t("workIntegration.actions.advance") }}
+          {{ t("workIntegration.actions.advance") }}
         </Button>
         <!-- 未分类条目信息不全：推进只会先出澄清计划，不直接执行 -->
         <span v-if="item.kind === null" data-advance-hint class="text-[11px] text-[var(--color-dim)]">
           {{ t("workIntegration.actions.advancePlanHint") }}
         </span>
         <Button
-          v-if="item.kind === 'code' && !item.workspacePath"
+          v-if="item.kind !== 'daily' && !item.workspacePath"
           size="sm"
           variant="ghost"
           data-action="choose-dir"
@@ -412,14 +411,6 @@ function onKindChange(value: unknown) {
       >
         {{ t("workIntegration.actions.reopen") }}
       </Button>
-      <FieldSelect
-        data-action="kind"
-        class="h-7 w-fit"
-        :aria-label="t('workIntegration.item.kindLabel')"
-        :model-value="item.kind ?? ''"
-        :options="kindOptions"
-        @update:model-value="onKindChange"
-      />
       <span class="flex-1" />
       <Button size="sm" variant="ghost" data-action="delete" @click="emit('delete')">
         {{ t("workIntegration.actions.delete") }}

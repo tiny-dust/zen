@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { Tag } from "@/components/ui/tag";
-import { ChevronDownIcon } from "@lucide/vue";
 import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -8,7 +7,6 @@ import { useI18n } from "vue-i18n";
 import TimePicker from "@/components/scheduler/TimePicker.vue";
 import FeishuLogo from "@/components/brand/FeishuLogo.vue";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -33,20 +31,28 @@ import type {
   WorkExtractModelSelection,
   WorkIntegrationMemoryEntry,
   WorkItem,
+  WorkItemDateField,
   WorkItemStatusGroup,
   WorkLinkSource,
   WorkProjectSummary,
+  WorkRepositorySummary,
   WorkSchedule,
   WorkScheduleFrequency,
   WorkSourceStatus,
 } from "@vela/shared";
-import { WORK_ITEM_SECTION_ORDER, WORK_ITEM_TABS } from "@/stores/work-integration";
-import type { WorkItemSection, WorkRange } from "@/stores/work-integration";
+import {
+  WORK_DATE_FIELDS,
+  WORK_ITEM_TABS,
+  WORK_PROJECT_KIND_TABS,
+} from "@/stores/work-integration";
+import type { WorkRange } from "@/stores/work-integration";
 
 const { t } = useI18n();
 const store = useWorkIntegrationStore();
-const { status, settings, docSources, memory, items, runs, collecting, range, itemFilter, error } =
-  storeToRefs(store);
+const {
+  status, settings, docSources, memory, items, runs, collecting, range, itemFilter, error,
+  projectKind, dateField, dateRangeError, nextCursor, itemsLoading, repositories,
+} = storeToRefs(store);
 
 const tab = ref<"items" | "memory" | "runs" | "settings">("items");
 const advanceError = ref("");
@@ -57,9 +63,19 @@ const memoryError = ref("");
 const deleteTarget = ref<WorkItem | null>(null);
 /** 上游离开允许状态时，手动推进仍可用，但先要一次轻确认 */
 const advanceConfirmTarget = ref<WorkItem | null>(null);
+/** 已有执行会话时先选：延续已有会话 / 新开会话 */
+const sessionChoiceTarget = ref<WorkItem | null>(null);
+const pendingAdvanceStrategy = ref<"resume" | "new">("resume");
 const deleteError = ref("");
 const deleting = ref(false);
 let unsubscribe: (() => void) | null = null;
+
+// 切到记忆 Tab 时刷新一次自动仓库记忆（收集/设置变更通知后也能及时看到）
+watch(tab, (value) => {
+  if (value === "memory") {
+    void store.loadRepositories();
+  }
+});
 
 const auth = computed(() => status.value?.auth ?? null);
 const identityText = computed(() => {
@@ -80,7 +96,7 @@ const identityText = computed(() => {
 const canCollect = computed(() => !!auth.value?.available && !collecting.value);
 const canAddLink = computed(() => docSources.value.length < MAX_WORK_LINK_SOURCES);
 
-const RANGES: WorkRange[] = ["today", "week", "all"];
+const RANGES: WorkRange[] = ["all", "today", "week", "month"];
 const INTERVALS = [WORK_MIN_INTERVAL_MINUTES, 30, 60, 180, 360];
 /** 查询间隔沿用同一组候选（都 ≥ 15 分钟下限） */
 const intervalOptions = INTERVALS.filter(minutes => minutes >= WORK_MIN_INTERVAL_MINUTES)
@@ -276,22 +292,71 @@ async function onSaveSchedule() {
   }
 }
 
-/* ---------------- 任务分区 ---------------- */
+/* ---------------- 类型 / 时间筛选 ---------------- */
 
-/** 三个 Tab 都用折叠分区：代码在上、日常在下、待分类单独一段 */
-const sections = computed(() =>
-  WORK_ITEM_SECTION_ORDER.map((key) => ({
-    key,
-    items: items.value.filter((item) => (item.kind ?? "unclassified") === key),
-  })).filter((section) => section.items.length > 0),
+const customStart = ref("");
+const customEnd = ref("");
+const dateFieldOptions = computed(() =>
+  WORK_DATE_FIELDS.map((value) => ({ value, label: t(`workIntegration.dateField.${value}`) })),
 );
 
-function isExpanded(section: WorkItemSection): boolean {
-  return store.isSectionExpanded(itemFilter.value, section);
+async function applyCustomRange() {
+  await store.setCustomRange(customStart.value, customEnd.value);
 }
 
-function onToggleSection(section: WorkItemSection, open: boolean) {
-  store.setSectionExpanded(itemFilter.value, section, open);
+async function clearTimeFilter() {
+  customStart.value = "";
+  customEnd.value = "";
+  await store.clearDateRange();
+}
+
+async function onSelectDateField(value: unknown) {
+  if (typeof value === "string" && (WORK_DATE_FIELDS as string[]).includes(value)) {
+    await store.setDateField(value as WorkItemDateField);
+  }
+}
+
+function formatPlanDay(at: number | null | undefined): string {
+  if (at == null) return "—";
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function linksOfRepo(repoId: string) {
+  return repositories.value.links.filter((link) => link.repositoryId === repoId && link.enabled);
+}
+
+const repoLinkChoice = reactive<Record<string, string>>({});
+const repoBusy = ref(false);
+
+async function onRefreshRepositories() {
+  if (repoBusy.value) return;
+  repoBusy.value = true;
+  try {
+    await store.refreshRepositories();
+  } finally {
+    repoBusy.value = false;
+  }
+}
+
+async function onToggleRepoIgnored(repo: WorkRepositorySummary) {
+  await store.updateRepository({ repositoryId: repo.id, ignored: !repo.ignored });
+}
+
+async function onUnlinkRepository(repositoryId: string, itemId: string) {
+  await store.updateRepository({ repositoryId, itemId, linked: false });
+}
+
+async function onLinkRepository(repositoryId: string) {
+  const itemId = repoLinkChoice[repositoryId];
+  if (!itemId) return;
+  const ok = await store.updateRepository({ repositoryId, itemId, linked: true });
+  if (ok) repoLinkChoice[repositoryId] = "";
+}
+
+function unlinkedItemsOf(repoId: string) {
+  const linked = new Set(linksOfRepo(repoId).map((link) => link.itemId));
+  return items.value.filter((item) => !linked.has(item.id));
 }
 
 function onFilter(next: WorkItemStatusGroup) {
@@ -374,15 +439,32 @@ async function onAdvance(item: WorkItem) {
   advanceError.value = "";
   advanceNotice.value = "";
   if (item.sessionId) {
-    await openSessionById(item.sessionId);
+    // 已有会话：让用户选延续已有会话还是新开会话（新会话不会删掉旧会话）
+    sessionChoiceTarget.value = item;
     return;
   }
-  // 上游已离开允许状态：后端仍允许手动推进，先给一句轻确认（不取消会话、不自动完成）
+  await proceedAdvance(item, "new");
+}
+
+async function onChooseSession(strategy: "resume" | "new") {
+  const target = sessionChoiceTarget.value;
+  sessionChoiceTarget.value = null;
+  if (!target) return;
+  if (strategy === "resume") {
+    await runAdvance(target, "resume");
+    return;
+  }
+  await proceedAdvance(target, "new");
+}
+
+/** 上游已离开允许状态：后端仍允许手动推进，先给一句轻确认（不取消会话、不自动完成） */
+async function proceedAdvance(item: WorkItem, strategy: "resume" | "new") {
   if (isUpstreamInactive(item)) {
+    pendingAdvanceStrategy.value = strategy;
     advanceConfirmTarget.value = item;
     return;
   }
-  await runAdvance(item);
+  await runAdvance(item, strategy);
 }
 
 /** 轻确认标题：拿不到状态名时用通用说明，不编造状态 */
@@ -397,12 +479,13 @@ async function onConfirmAdvance() {
   const target = advanceConfirmTarget.value;
   advanceConfirmTarget.value = null;
   if (target) {
-    await runAdvance(target);
+    await runAdvance(target, pendingAdvanceStrategy.value);
   }
 }
 
-async function runAdvance(item: WorkItem) {
-  const result = await store.advance(item.id);
+async function runAdvance(item: WorkItem, strategy: "resume" | "new" = "resume") {
+  const hadSession = Boolean(item.sessionId);
+  const result = await store.advance(item.id, strategy);
   if (!result.ok && result.reason) {
     advanceError.value = t(`workIntegration.blocked.${result.reason}`, t("workIntegration.blocked.not_authorized"));
   }
@@ -413,6 +496,10 @@ async function runAdvance(item: WorkItem) {
       n: gaps.length,
       items: gaps.map((gap) => `${gap.label}：${gap.reason}`).join("；"),
     });
+  }
+  // 已有会话的推进（延续或新开）完成后切到目标会话；首次推进保持原行为不自动跳转
+  if (result.ok && result.sessionId && hadSession) {
+    await openSessionById(result.sessionId);
   }
 }
 
@@ -1144,12 +1231,29 @@ onBeforeUnmount(() => {
       </Button>
     </nav>
 
-    <!-- 任务列表的二级页签：未处理（默认）/ 推进中 / 已完成 + 时间范围 -->
+    <!-- 飞书结构化类型页签：全部 / 需求 / 缺陷 / 任务 -->
     <nav
       v-if="tab === 'items'"
       :aria-label="t('workIntegration.tabs.items')"
       class="flex flex-none flex-wrap items-center gap-1 border-b border-[var(--color-line-soft)] resource-inset py-1.5"
     >
+      <Button
+        v-for="value in WORK_PROJECT_KIND_TABS"
+        :key="value"
+        variant="ghost"
+        size="xs"
+        :data-project-kind-filter="value"
+        :aria-pressed="projectKind === value"
+        :class="
+          projectKind === value
+            ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]'
+            : 'text-[var(--color-mut)]'
+        "
+        @click="store.setProjectKind(value)"
+      >
+        {{ t(`workIntegration.projectKindTab.${value}`) }}
+      </Button>
+      <span class="flex-1" />
       <Button
         v-for="value in WORK_ITEM_TABS"
         :key="value"
@@ -1166,7 +1270,22 @@ onBeforeUnmount(() => {
       >
         {{ t(`workIntegration.itemFilter.${value}`) }}
       </Button>
-      <span class="flex-1" />
+    </nav>
+
+    <!-- 时间范围：三种口径 + 快捷范围 + 自定义起止日期 + 清除 -->
+    <nav
+      v-if="tab === 'items'"
+      :aria-label="t('workIntegration.dateFilter.label')"
+      class="flex flex-none flex-wrap items-center gap-1.5 border-b border-[var(--color-line-soft)] resource-inset py-1.5"
+    >
+      <FieldSelect
+        data-date-field
+        class="h-7 w-[170px]"
+        :aria-label="t('workIntegration.dateFilter.fieldLabel')"
+        :model-value="dateField"
+        :options="dateFieldOptions"
+        @update:model-value="onSelectDateField"
+      />
       <Button
         v-for="value in RANGES"
         :key="value"
@@ -1174,12 +1293,47 @@ onBeforeUnmount(() => {
         size="xs"
         :data-range="value"
         :aria-pressed="range === value"
-        :class="range === value ? 'text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
+        :class="range === value ? 'bg-[var(--color-menu-active)] text-[var(--color-txt-strong)]' : 'text-[var(--color-mut)]'"
         @click="store.setRange(value)"
       >
         {{ t(`workIntegration.range.${value}`) }}
       </Button>
+      <Input
+        v-model="customStart"
+        data-date-from
+        type="date"
+        class="h-7 w-[132px]"
+        :aria-label="t('workIntegration.dateFilter.from')"
+      />
+      <span class="text-[11px] text-[var(--color-dim)]">–</span>
+      <Input
+        v-model="customEnd"
+        data-date-to
+        type="date"
+        class="h-7 w-[132px]"
+        :aria-label="t('workIntegration.dateFilter.to')"
+      />
+      <Button
+        variant="outline"
+        size="xs"
+        data-date-apply
+        :disabled="!customStart || !customEnd"
+        @click="applyCustomRange"
+      >
+        {{ t("workIntegration.dateFilter.apply") }}
+      </Button>
+      <Button variant="ghost" size="xs" data-date-clear @click="clearTimeFilter">
+        {{ t("workIntegration.dateFilter.clear") }}
+      </Button>
     </nav>
+    <p
+      v-if="tab === 'items' && dateRangeError"
+      role="alert"
+      data-date-error
+      class="flex-none resource-inset pt-1 text-[12px] text-[var(--color-del)]"
+    >
+      {{ t(`workIntegration.dateFilter.${dateRangeError}`, dateRangeError) }}
+    </p>
 
     <p role="alert" v-if="error" class="max-h-20 flex-none overflow-y-auto resource-inset pt-2 text-[12px] text-[var(--color-del)]">
       {{ t(`workIntegration.runs.errors.${error}`, error) }}
@@ -1210,47 +1364,116 @@ onBeforeUnmount(() => {
           </template>
         </div>
 
-        <!-- 三个 Tab 一致：按分类折叠分区，代码在上、日常在下、待分类单独一段；默认折叠 -->
-        <Collapsible
-          v-for="section in sections"
-          :key="section.key"
-          :data-section="section.key"
-          :open="isExpanded(section.key)"
-          class="rounded-[var(--radius-md)] border border-[var(--color-line-soft)]"
-          @update:open="(open) => onToggleSection(section.key, open)"
-        >
-          <CollapsibleTrigger
-            :data-section-trigger="section.key"
-            class="flex w-full items-center gap-1.5 px-3 py-2 text-left"
-          >
-            <ChevronDownIcon
-              class="size-3.5 shrink-0 text-[var(--color-dim)] transition-transform duration-[var(--motion-fast)]"
-              :class="isExpanded(section.key) ? '' : '-rotate-90'"
-              aria-hidden="true"
-            />
-            <span class="text-[13px] font-medium text-[var(--color-txt-strong)]">
-              {{ t(`workIntegration.section.${section.key}`) }}
-            </span>
-            <span data-section-count class="text-[11px] tabular-nums text-[var(--color-mut)]">
-              {{ section.items.length }}
-            </span>
-          </CollapsibleTrigger>
-          <CollapsibleContent class="flex flex-col gap-2 px-3 pb-3">
-            <WorkItemCard
-              v-for="item in section.items"
-              :key="item.id"
-              :item="item"
-              :dev-version="versionOf(item)"
-              @advance="onAdvance(item)"
-              @choose-dir="onPickItemWorkspace(item)"
-              @delete="onAskDelete(item)"
-            />
-          </CollapsibleContent>
-        </Collapsible>
+        <!-- 按飞书结构化类型页签展示；不再按日常/代码分组 -->
+        <WorkItemCard
+          v-for="item in items"
+          :key="item.id"
+          :item="item"
+          :dev-version="versionOf(item)"
+          @advance="onAdvance(item)"
+          @choose-dir="onPickItemWorkspace(item)"
+          @delete="onAskDelete(item)"
+        />
+        <div v-if="nextCursor" class="flex justify-center py-2">
+          <Button variant="outline" size="sm" data-load-more :disabled="itemsLoading" @click="store.loadMore()">
+            {{ t("workIntegration.item.loadMore") }}
+          </Button>
+        </div>
       </div>
 
       <!-- 记忆 -->
       <div v-else-if="tab === 'memory'" data-panel="memory" class="flex max-w-[720px] flex-col gap-4">
+        <!-- 自动仓库记忆：仓库事实 + 工单关联（只读扫描） -->
+        <section data-repo-memory class="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--color-line-soft)] p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="text-[13px] font-medium text-[var(--color-txt-strong)]">{{ t("workIntegration.memory.repoTitle") }}</p>
+            <Tag size="compact" variant="secondary" class="border border-[var(--color-line)] text-[var(--color-mut)]">
+              {{ t(`workIntegration.memory.repoScanState.${repositories.scan.state}`) }}
+            </Tag>
+            <span class="flex-1" />
+            <Button
+              variant="outline"
+              size="sm"
+              data-repo-refresh
+              :disabled="repoBusy"
+              @click="onRefreshRepositories"
+            >
+              {{ repoBusy ? t("workIntegration.memory.repoScanning") : t("workIntegration.memory.repoRefresh") }}
+            </Button>
+          </div>
+          <p class="text-[12px] text-[var(--color-dim)]">{{ t("workIntegration.memory.repoHint") }}</p>
+          <p v-if="!repositories.repositories.length" class="py-3 text-center text-[12px] text-[var(--color-mut)]">
+            {{ t("workIntegration.memory.repoEmpty") }}
+          </p>
+          <article
+            v-for="repo in repositories.repositories"
+            :key="repo.id"
+            :data-repo-id="repo.id"
+            :data-repo-ignored="repo.ignored ? 'true' : 'false'"
+            class="flex flex-col gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-line-soft)] p-2.5"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-[family-name:var(--font-mono)] text-[12px] text-[var(--color-txt-strong)]">{{ repo.relativePath }}</span>
+              <Tag v-if="repo.ignored" size="compact" variant="secondary" class="border border-[var(--color-line)] text-[var(--color-mut)]">
+                {{ t("workIntegration.memory.repoIgnored") }}
+              </Tag>
+              <Tag v-if="!repo.available" size="compact" variant="secondary" class="border border-[var(--color-line)] text-[var(--color-mut)]">
+                {{ t("workIntegration.memory.repoUnavailable") }}
+              </Tag>
+              <span class="flex-1" />
+              <Button variant="ghost" size="xs" data-repo-ignore @click="onToggleRepoIgnored(repo)">
+                {{ repo.ignored ? t("workIntegration.memory.repoUnignore") : t("workIntegration.memory.repoIgnore") }}
+              </Button>
+            </div>
+            <p class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--color-mut)]">
+              <span>{{ t("workIntegration.memory.repoBranch") }}: {{ repo.branch ?? "—" }}</span>
+              <span>{{ t("workIntegration.memory.repoHead") }}: {{ repo.head ?? "—" }}</span>
+              <span>{{ t("workIntegration.memory.repoTag") }}: {{ repo.tag ?? "—" }}</span>
+              <span>{{ t("workIntegration.memory.repoLastCommit") }}: {{ formatPlanDay(repo.lastCommitAt) }}</span>
+            </p>
+            <div class="flex flex-col gap-1">
+              <p class="text-[11px] text-[var(--color-dim)]">{{ t("workIntegration.memory.repoLinkedItems") }}</p>
+              <p v-if="!linksOfRepo(repo.id).length" class="text-[11px] text-[var(--color-mut)]">
+                {{ t("workIntegration.memory.repoNoItems") }}
+              </p>
+              <div
+                v-for="link in linksOfRepo(repo.id)"
+                :key="link.itemId"
+                :data-repo-link="link.itemId"
+                class="flex flex-wrap items-center gap-2 text-[11px] text-[var(--color-mut)]"
+              >
+                <span class="truncate text-[var(--color-txt-strong)]">{{ link.title }}</span>
+                <span>{{ t("workIntegration.memory.repoBasis." + link.basis) }}</span>
+                <span>计划版本: {{ link.planVersion ?? "—" }}</span>
+                <span>排期: {{ formatPlanDay(link.planStartAt) }} ~ {{ formatPlanDay(link.planEndAt) }}</span>
+                <span class="flex-1" />
+                <Button variant="ghost" size="xs" data-repo-unlink @click="onUnlinkRepository(repo.id, link.itemId)">
+                  {{ t("workIntegration.memory.repoUnlink") }}
+                </Button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <FieldSelect
+                  class="h-6 w-[220px]"
+                  :model-value="repoLinkChoice[repo.id] ?? ''"
+                  :options="[
+                    { value: '', label: t('workIntegration.memory.repoManual') },
+                    ...unlinkedItemsOf(repo.id).map((item) => ({ value: item.id, label: item.title })),
+                  ]"
+                  @update:model-value="(value) => (repoLinkChoice[repo.id] = String(value ?? ''))"
+                />
+                <Button
+                  variant="outline"
+                  size="xs"
+                  data-repo-link-action
+                  :disabled="!repoLinkChoice[repo.id]"
+                  @click="onLinkRepository(repo.id)"
+                >
+                  {{ t("workIntegration.memory.repoManual") }}
+                </Button>
+              </div>
+            </div>
+          </article>
+        </section>
         <div class="flex flex-col gap-1">
           <p class="text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.memory.hint") }}</p>
           <p class="text-[12px] text-[var(--color-dim)]">{{ t("workIntegration.memory.matchHint") }}</p>
@@ -1861,6 +2084,34 @@ onBeforeUnmount(() => {
         <p class="text-[12px] text-[var(--color-dim)]">{{ t("workIntegration.settings.privacy") }}</p>
       </div>
     </div>
+
+    <!-- 已有执行会话：选择延续已有会话还是新开会话 -->
+    <Dialog :open="!!sessionChoiceTarget" @update:open="(next) => !next && (sessionChoiceTarget = null)">
+      <DialogContent
+        data-session-choice
+        class="w-[min(420px,calc(100vw-48px))] gap-1.5 border border-[var(--color-line)] bg-[var(--color-popover)] p-4 shadow-[var(--shadow-pop)]"
+        :show-close-button="false"
+      >
+        <DialogTitle class="m-0 text-[14px] font-semibold text-[var(--color-txt-strong)]">
+          {{ t("workIntegration.sessionChoice.title") }}
+        </DialogTitle>
+        <DialogDescription class="m-0 truncate text-[12px] text-[var(--color-mut)]">
+          {{ sessionChoiceTarget?.title }}
+        </DialogDescription>
+        <p class="m-0 text-[12px] text-[var(--color-mut)]">{{ t("workIntegration.sessionChoice.hint") }}</p>
+        <div class="mt-2 flex flex-wrap justify-end gap-1.5">
+          <Button variant="ghost" size="sm" data-action="session-choice-cancel" @click="sessionChoiceTarget = null">
+            {{ t("workIntegration.actions.cancel") }}
+          </Button>
+          <Button variant="outline" size="sm" data-action="advance-new-session" @click="onChooseSession('new')">
+            {{ t("workIntegration.sessionChoice.new") }}
+          </Button>
+          <Button size="sm" data-action="advance-resume-session" @click="onChooseSession('resume')">
+            {{ t("workIntegration.sessionChoice.resume") }}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <!-- 上游已离开允许状态时的轻确认：手动推进仍可用，只是先说清上游状态 -->
     <Dialog :open="!!advanceConfirmTarget" @update:open="(next) => !next && (advanceConfirmTarget = null)">

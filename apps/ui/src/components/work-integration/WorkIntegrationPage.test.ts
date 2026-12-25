@@ -20,6 +20,12 @@ import { useModelsStore } from "@/stores/models";
 import TimePicker from "@/components/scheduler/TimePicker.vue";
 import WorkIntegrationPage from "./WorkIntegrationPage.vue";
 
+vi.mock("@/lib/open-session", () => ({
+  openSessionById: vi.fn(async () => true),
+}));
+
+import { openSessionById } from "@/lib/open-session";
+
 type WorkApi = NonNullable<Window["vela"]>["workIntegration"];
 type ApiMock = { [K in keyof WorkApi]: Mock };
 
@@ -141,6 +147,17 @@ function installApi(available: boolean, overrides: Partial<WorkApi> = {}) {
     assignWorkspace: vi.fn(async () => null),
     advance: vi.fn(async () => ({ ok: true })),
     listMemory: vi.fn(async () => []),
+    listRepositories: vi.fn(async () => ({
+      repositories: [],
+      links: [],
+      scan: { state: "complete", scannedAt: null, note: null },
+    })),
+    refreshRepositories: vi.fn(async () => ({
+      repositories: [],
+      links: [],
+      scan: { state: "complete", scannedAt: null, note: null },
+    })),
+    updateRepository: vi.fn(async () => ({ ok: true })),
     saveMemory: vi.fn(async () => ({ ok: true as const, entry: {} })),
     removeMemory: vi.fn(async () => ({ ok: true })),
     onChanged: vi.fn(() => () => {}),
@@ -186,11 +203,8 @@ async function flush(): Promise<void> {
  * 三个 Tab 都默认折叠：断言卡片内容前先展开所有分区。
  * 折叠/记忆相关的用例单独处理，不走这个助手。
  */
-async function expandSections(wrapper: Wrapper): Promise<void> {
-  const triggers = wrapper.findAll("[data-section-trigger]");
-  for (const trigger of triggers) {
-    await trigger.trigger("click");
-  }
+async function expandSections(_wrapper: Wrapper): Promise<void> {
+  // 列表已改为平铺展示，不再有折叠分区；保留助手让既有用例聚焦卡片断言
   await flushPromises();
 }
 
@@ -366,125 +380,42 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
-  it("三个 Tab 都用折叠分区：代码 → 日常 → 待分类，默认折叠，点击才展开并写入 localStorage", async () => {
-    installApi(true, { listItems: vi.fn(async () => sectionedItems()) });
+  it("类型页签为全部 / 需求 / 缺陷 / 任务，切换后带 projectKind 重新拉取", async () => {
+    const api = installApi(true);
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
 
-    for (const tab of ["unhandled", "advancing", "done"] as const) {
-      await wrapper.find(`[data-item-filter="${tab}"]`).trigger("click");
-      await flushPromises();
+    const tabs = wrapper.findAll("[data-project-kind-filter]");
+    expect(tabs.map((entry) => entry.attributes("data-project-kind-filter"))).toEqual([
+      "all",
+      "requirement",
+      "defect",
+      "task",
+    ]);
+    expect(tabs.map((entry) => entry.text())).toEqual(["全部", "需求", "缺陷", "任务"]);
+    expect(wrapper.find('[data-project-kind-filter="all"]').attributes("aria-pressed")).toBe("true");
 
-      const triggers = wrapper.findAll("[data-section-trigger]");
-      expect(triggers.map((entry) => entry.attributes("data-section-trigger"))).toEqual([
-        "code",
-        "daily",
-        "unclassified",
-      ]);
-      expect(
-        triggers.map((entry) => ({
-          title: entry.findAll("span")[0]?.text(),
-          count: entry.find("[data-section-count]").text(),
-        })),
-      ).toEqual([
-        { title: "代码任务", count: "1" },
-        { title: "日常任务", count: "1" },
-        { title: "待分类", count: "1" },
-      ]);
-      // 默认折叠：分区标题在，卡片不渲染
-      expect(wrapper.findAll("[data-item-id]")).toHaveLength(0);
-      expect(wrapper.find('[data-section="code"]').attributes("data-state")).toBe("closed");
-    }
-
-    // 回到未处理 Tab 展开代码分区：只有这一段打开，其它两段仍折叠
-    await wrapper.find('[data-item-filter="unhandled"]').trigger("click");
+    await wrapper.find('[data-project-kind-filter="defect"]').trigger("click");
     await flushPromises();
-    await wrapper.find('[data-section-trigger="code"]').trigger("click");
-    await flushPromises();
-
-    const codeIds = wrapper
-      .findAll('[data-section="code"] [data-item-id]')
-      .map((entry) => entry.attributes("data-item-id"));
-    expect(codeIds).toEqual(["code-1"]);
-    expect(wrapper.find('[data-section="daily"] [data-item-id="daily-1"]').exists()).toBe(false);
-    expect(wrapper.find('[data-section="unclassified"] [data-item-id="unknown-1"]').exists()).toBe(false);
-    // key = 账号 →「Tab:分区」
-    expect(storedExpanded()).toEqual({ ou_me: { "unhandled:code": true } });
+    expect(api.listItems).toHaveBeenLastCalledWith({ status: "unhandled", projectKind: "defect" });
 
     wrapper.unmount();
   });
 
-  it("重新挂载（重启）后恢复上次展开的分区，其它分区仍折叠", async () => {
+  it("不再渲染代码/日常折叠分区与分类编辑器", async () => {
     installApi(true, { listItems: vi.fn(async () => sectionedItems()) });
-    const first = mount(WorkIntegrationPage);
-    await flushPromises();
-    await first.find('[data-item-filter="advancing"]').trigger("click");
-    await flushPromises();
-    await first.find('[data-section-trigger="daily"]').trigger("click");
-    await flushPromises();
-    expect(first.find('[data-section="daily"] [data-item-id="daily-1"]').exists()).toBe(true);
-    first.unmount();
-
-    // 模拟重启：换一份 pinia，能带过来的只有 localStorage
-    setActivePinia(createPinia());
-    const second = mount(WorkIntegrationPage);
-    await flushPromises();
-    await second.find('[data-item-filter="advancing"]').trigger("click");
-    await flushPromises();
-
-    expect(second.find('[data-section="daily"] [data-item-id="daily-1"]').exists()).toBe(true);
-    expect(second.find('[data-section="code"] [data-item-id="code-1"]').exists()).toBe(false);
-    second.unmount();
-  });
-
-  it("换账号不沿用别人的展开状态，也不改写别人的记录", async () => {
-    installApi(true, { listItems: vi.fn(async () => sectionedItems()) });
-    const first = mount(WorkIntegrationPage);
-    await flushPromises();
-    await first.find('[data-item-filter="advancing"]').trigger("click");
-    await flushPromises();
-    await first.find('[data-section-trigger="code"]').trigger("click");
-    await flushPromises();
-    expect(storedExpanded()).toEqual({ ou_me: { "advancing:code": true } });
-    first.unmount();
-
-    // 同一台机器换号
-    const otherAuth = { ...statusOf(true).auth, userOpenId: "ou_other", userName: "李四" };
-    installApi(true, {
-      status: vi.fn(async () => statusOf(true, { auth: otherAuth })),
-      listItems: vi.fn(async () => sectionedItems()),
-    });
-    setActivePinia(createPinia());
-    const second = mount(WorkIntegrationPage);
-    await flushPromises();
-    await second.find('[data-item-filter="advancing"]').trigger("click");
-    await flushPromises();
-
-    expect(second.find('[data-section="code"] [data-item-id="code-1"]').exists()).toBe(false);
-    const stored = storedExpanded();
-    expect(stored.ou_me).toEqual({ "advancing:code": true });
-    expect(stored.ou_other).toBeUndefined();
-    second.unmount();
-  });
-
-  it("旧的展开记录（不同 Tab / 旧 key）不会让页面报错，也不影响默认折叠", async () => {
-    // 旧版本可能留下 all / todo 这类已不存在的 Tab 记录
-    localStorage.setItem(
-      EXPANDED_SECTIONS_KEY,
-      JSON.stringify({ ou_me: { "all:code": true, "todo:daily": true } }),
-    );
-    installApi(true, { listItems: vi.fn(async () => sectionedItems()) });
-    setActivePinia(createPinia());
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
 
-    // 当前 Tab 是 unhandled：旧 key 不命中，仍按默认折叠
-    expect(wrapper.find('[data-section="code"] [data-item-id="code-1"]').exists()).toBe(false);
-    expect(wrapper.find('[data-section="daily"] [data-item-id="daily-1"]').exists()).toBe(false);
+    expect(wrapper.find("[data-section-trigger]").exists()).toBe(false);
+    expect(wrapper.findAll("[data-item-id]")).toHaveLength(3);
+    expect(wrapper.find("[data-kind-badge]").exists()).toBe(false);
+    expect(wrapper.find('[data-action="kind"]').exists()).toBe(false);
+
     wrapper.unmount();
   });
 
-  it("时间范围默认「全部时间」，切到「今天」后带 from 重新拉取", async () => {
+  it("时间范围默认全部时间，按工期口径；自定义起止日期与清除生效", async () => {
     const api = installApi(true);
     const wrapper = mount(WorkIntegrationPage);
     await flushPromises();
@@ -494,9 +425,51 @@ describe("WorkIntegrationPage", () => {
 
     await wrapper.find('[data-range="today"]').trigger("click");
     await flushPromises();
+    const filter = api.listItems.mock.calls.at(-1)?.[0] as {
+      dateRange?: { field: string; from?: number };
+    };
+    expect(filter.dateRange?.field).toBe("schedule");
+    expect(typeof filter.dateRange?.from).toBe("number");
 
-    const filter = api.listItems.mock.calls.at(-1)?.[0] as { from?: number };
-    expect(typeof filter.from).toBe("number");
+    await wrapper.find('[data-date-from]').setValue("2026-12-01");
+    await wrapper.find('[data-date-to]').setValue("2026-12-31");
+    await wrapper.find('[data-date-apply]').trigger("click");
+    await flushPromises();
+    const custom = api.listItems.mock.calls.at(-1)?.[0] as {
+      dateRange?: { field: string; from?: number; toExclusive?: number };
+    };
+    expect(custom.dateRange).toEqual({
+      field: "schedule",
+      from: new Date(2026, 11, 1).getTime(),
+      toExclusive: new Date(2027, 0, 1).getTime(),
+    });
+
+    const calls = api.listItems.mock.calls.length;
+    await wrapper.find('[data-date-from]').setValue("2026-12-31");
+    await wrapper.find('[data-date-to]').setValue("2026-12-01");
+    await wrapper.find('[data-date-apply]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-date-error]").text()).toContain("开始日期不能晚于结束日期");
+    expect(api.listItems.mock.calls.length).toBe(calls);
+
+    await wrapper.find('[data-date-clear]').trigger("click");
+    await flushPromises();
+    expect(api.listItems).toHaveBeenLastCalledWith({ status: "unhandled" });
+    expect(wrapper.find('[data-range="all"]').attributes("aria-pressed")).toBe("true");
+
+    wrapper.unmount();
+  });
+
+  it("支持切换时间口径为飞书更新时间 / 首次收集时间", async () => {
+    const api = installApi(true);
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await wrapper.find('[data-range="today"]').trigger("click");
+    await flushPromises();
+
+    await chooseOption(wrapper, "[data-date-field]", "飞书更新时间");
+    const filter = api.listItems.mock.calls.at(-1)?.[0] as { dateRange?: { field: string } };
+    expect(filter.dateRange?.field).toBe("upstreamUpdated");
 
     wrapper.unmount();
   });
@@ -546,13 +519,29 @@ describe("WorkIntegrationPage", () => {
     wrapper.unmount();
   });
 
-  it("代码任务展示目录/版本与推进入口，日常任务只给标记完成", async () => {
+  it("卡片展示工单类型、完整负责人、版本排期与推进入口，不再有分类徽标编辑器", async () => {
     installApi(true, {
       listItems: vi.fn(async () => [
         itemOf({
-          id: "code-1",
+          id: "req-1",
           status: "todo",
           kind: "code",
+          title: "优化 BI 电量显示",
+          projectKind: "requirement",
+          projectTypeName: "产品需求",
+          owners: [
+            { key: "u1", name: "A" },
+            { key: "u2", name: "B" },
+            { key: "u3", name: "C" },
+            { key: "u4", name: "D" },
+            { key: "u5", name: "E" },
+            { key: "u6", name: "Reynold Zhou" },
+          ],
+          ownerSelf: true,
+          upstreamStatus: "进行中",
+          upstreamVersion: "S-XRobot-2.16.1",
+          planVersion: "S-XRobot-2.16.1",
+          planDates: [{ label: "计划开始", at: new Date(2026, 11, 1).getTime(), source: "schedule_start" }],
           projectHint: "ats-bi-server",
           workspacePath: "/Users/me/ats-bi-server",
         }),
@@ -574,36 +563,29 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
     await expandSections(wrapper);
 
-    const code = wrapper.find('[data-item-id="code-1"]');
-    expect(code.attributes("data-kind")).toBe("code");
-    expect(code.find("[data-kind-badge]").text()).toContain("代码");
-    expect(code.find("[data-item-workspace]").text()).toContain("/Users/me/ats-bi-server");
-    expect(code.find("[data-item-version]").text()).toContain("feature/2.16.0");
-    expect(code.find('[data-action="advance"]').exists()).toBe(true);
-    expect(code.find('[data-action="done"]').exists()).toBe(true);
+    const req = wrapper.find('[data-item-id="req-1"]');
+    expect(req.find('[data-project-kind="requirement"]').text()).toContain("需求");
+    expect(req.find("[data-project-type-name]").text()).toContain("产品需求");
+    expect(req.find("[data-item-owners]").text()).toContain("Reynold Zhou");
+    expect(req.find("[data-item-owners]").text()).toContain("A");
+    expect(req.find("[data-owner-self]").exists()).toBe(true);
+    expect(req.find("[data-plan-version]").text()).toContain("S-XRobot-2.16.1");
+    expect(req.find("[data-plan-date]").exists()).toBe(true);
+    expect(req.find("[data-item-workspace]").text()).toContain("/Users/me/ats-bi-server");
+    expect(req.find("[data-item-version]").text()).toContain("feature/2.16.0");
+    expect(req.find('[data-action="advance"]').exists()).toBe(true);
+    expect(req.find("[data-kind-badge]").exists()).toBe(false);
+    expect(req.find('[data-action="kind"]').exists()).toBe(false);
 
     const daily = wrapper.find('[data-item-id="daily-1"]');
-    expect(daily.attributes("data-kind")).toBe("daily");
-    expect(daily.find("[data-kind-badge]").text()).toContain("日常");
+    expect(daily.find("[data-kind-badge]").exists()).toBe(false);
     expect(daily.find('[data-action="advance"]').exists()).toBe(false);
-    expect(daily.find('[data-action="choose-dir"]').exists()).toBe(false);
-    expect(daily.find("[data-item-workspace]").exists()).toBe(false);
     expect(daily.find('[data-action="done"]').exists()).toBe(true);
 
-    // 未分类条目也有推进入口（本机手动推进，只先出澄清计划）
     const unknown = wrapper.find('[data-item-id="unknown-1"]');
-    expect(unknown.attributes("data-kind")).toBe("unclassified");
-    expect(unknown.find("[data-kind-badge]").text()).toContain("待分类");
-    expect(unknown.find('[data-action="advance"]').exists()).toBe(true);
+    expect(unknown.find("[data-project-kind-pending]").text()).toContain("类型待确认");
+    expect(unknown.find("[data-kind-badge]").exists()).toBe(false);
     expect(unknown.find("[data-advance-hint]").text()).toContain("将先生成澄清计划");
-    // 代码任务不显示澄清提示
-    expect(code.find("[data-advance-hint]").exists()).toBe(false);
-
-    // 分类不只靠颜色：三种分类的徽标配色互不相同
-    const toneOf = (id: string) => wrapper.find(`[data-item-id="${id}"] [data-kind-badge]`).classes().join(" ");
-    expect(toneOf("code-1")).not.toBe(toneOf("daily-1"));
-    expect(toneOf("daily-1")).not.toBe(toneOf("unknown-1"));
-    expect(toneOf("code-1")).not.toBe(toneOf("unknown-1"));
 
     wrapper.unmount();
   });
@@ -622,7 +604,7 @@ describe("WorkIntegrationPage", () => {
     await card.find('[data-action="advance"]').trigger("click");
     await flushPromises();
 
-    expect(api.advance).toHaveBeenCalledWith("unknown-1");
+    expect(api.advance).toHaveBeenCalledWith("unknown-1", "new");
 
     wrapper.unmount();
   });
@@ -662,22 +644,6 @@ describe("WorkIntegrationPage", () => {
 
     expect(wrapper.text()).toContain("任务状态没写回");
     expect(wrapper.text()).not.toContain("还没有授权工作目录");
-
-    wrapper.unmount();
-  });
-
-  it("改分类下拉会把新分类写回 main", async () => {
-    const api = installApi(true, {
-      listItems: vi.fn(async () => [itemOf({ id: "i1", status: "todo", kind: null })]),
-    });
-    const wrapper = mount(WorkIntegrationPage);
-    await flushPromises();
-    await expandSections(wrapper);
-
-    await chooseOption(wrapper, '[data-action="kind"]', "日常");
-    await flushPromises();
-
-    expect(api.setItemKind).toHaveBeenCalledWith("i1", "daily");
 
     wrapper.unmount();
   });
@@ -735,6 +701,100 @@ describe("WorkIntegrationPage", () => {
 
     expect(document.querySelector("[data-delete-error]")?.textContent).toContain("删除失败");
     expect(document.querySelector("[data-delete-dialog]")).not.toBeNull();
+
+    wrapper.unmount();
+  });
+
+  it("记忆面板展示自动发现的仓库、关联工单与刷新/忽略/取消关联", async () => {
+    const repoMemory = {
+      repositories: [
+        {
+          id: "repo-1",
+          path: "/tmp/ws/ats-bi",
+          relativePath: "ats-bi",
+          name: "ats-bi",
+          branch: "feature/2.16",
+          head: "abc1234",
+          tag: "v2.16.0",
+          lastCommitAt: Date.parse("2026-12-01T00:00:00"),
+          firstScannedAt: 1,
+          lastScannedAt: 2,
+          available: true,
+          ignored: false,
+          scanComplete: true,
+          scanNote: null,
+        },
+      ],
+      links: [
+        {
+          repositoryId: "repo-1",
+          itemId: "item-1",
+          title: "优化 BI 电量显示",
+          status: "todo" as const,
+          projectKind: "requirement" as const,
+          planVersion: "S-2.16.1",
+          planStartAt: Date.parse("2026-12-01T00:00:00"),
+          planEndAt: Date.parse("2026-12-10T00:00:00"),
+          basis: "workspace" as const,
+          enabled: true,
+          linkedAt: 1,
+          confirmedAt: 2,
+        },
+      ],
+      scan: { state: "complete" as const, scannedAt: 2, note: null },
+    };
+    const api = installApi(true, {
+      listItems: vi.fn(async () => [itemOf({ id: "item-1", title: "优化 BI 电量显示", status: "todo" })]),
+      listRepositories: vi.fn(async () => repoMemory),
+      refreshRepositories: vi.fn(async () => repoMemory),
+    });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await openTab(wrapper, "memory");
+
+    const section = wrapper.find("[data-repo-memory]");
+    expect(section.exists()).toBe(true);
+    expect(section.text()).toContain("ats-bi");
+    expect(section.text()).toContain("feature/2.16");
+    expect(section.text()).toContain("v2.16.0");
+    expect(section.text()).toContain("S-2.16.1");
+    expect(section.find('[data-repo-link="item-1"]').text()).toContain("工单选择的目录");
+
+    await wrapper.find("[data-repo-refresh]").trigger("click");
+    await flushPromises();
+    expect(api.refreshRepositories).toHaveBeenCalled();
+
+    await wrapper.find("[data-repo-unlink]").trigger("click");
+    await flushPromises();
+    expect(api.updateRepository).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      itemId: "item-1",
+      linked: false,
+    });
+
+    await wrapper.find("[data-repo-ignore]").trigger("click");
+    await flushPromises();
+    expect(api.updateRepository).toHaveBeenCalledWith({ repositoryId: "repo-1", ignored: true });
+
+    wrapper.unmount();
+  });
+
+  it("列表走服务端分页：显示加载更多并在点击后带游标追加", async () => {
+    const listItemsPage = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, items: [itemOf({ id: "p1", status: "todo" })], nextCursor: "next-1" })
+      .mockResolvedValueOnce({ ok: true, items: [itemOf({ id: "p2", status: "todo" })], nextCursor: null });
+    installApi(true, { listItemsPage: listItemsPage as never });
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+
+    expect(listItemsPage.mock.calls[0]?.[0]).toMatchObject({ status: "unhandled" });
+    expect(wrapper.findAll("[data-item-id]").map((entry) => entry.attributes("data-item-id"))).toEqual(["p1"]);
+    await wrapper.find("[data-load-more]").trigger("click");
+    await flushPromises();
+    expect(listItemsPage.mock.calls[1]?.[0]).toMatchObject({ status: "unhandled", cursor: "next-1" });
+    expect(wrapper.findAll("[data-item-id]").map((entry) => entry.attributes("data-item-id"))).toEqual(["p1", "p2"]);
+    expect(wrapper.find("[data-load-more]").exists()).toBe(false);
 
     wrapper.unmount();
   });
@@ -1252,7 +1312,7 @@ describe("WorkIntegrationPage", () => {
     document.querySelector<HTMLElement>('[data-action="advance-confirm"]')?.click();
     await flushPromises();
 
-    expect(api.advance).toHaveBeenCalledWith("up-confirm");
+    expect(api.advance).toHaveBeenCalledWith("up-confirm", "new");
     expect(document.querySelector("[data-advance-confirm]")).toBeNull();
 
     wrapper.unmount();
@@ -1274,7 +1334,7 @@ describe("WorkIntegrationPage", () => {
     await flushPromises();
 
     expect(document.querySelector("[data-advance-confirm]")).toBeNull();
-    expect(api.advance).toHaveBeenCalledWith("plain-1");
+    expect(api.advance).toHaveBeenCalledWith("plain-1", "new");
 
     wrapper.unmount();
   });
@@ -1299,6 +1359,54 @@ describe("WorkIntegrationPage", () => {
     expect(wrapper.find('[data-action="add-link"]').attributes("disabled")).toBeDefined();
     expect(wrapper.find("[data-link-draft]").exists()).toBe(false);
     expect(api.setDocSources).not.toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("已有会话的工单点推进先选延续已有会话还是新开会话", async () => {
+    const advance = vi.fn(async (_id: string, strategy: string) => ({
+      ok: true,
+      sessionId: strategy === "new" ? "s-new" : "s-old",
+    }));
+    const api = installApi(true, {
+      listItems: vi.fn(async () => [
+        itemOf({ id: "with-session", status: "todo", sessionId: "s-old" }),
+      ]),
+      advance: advance as never,
+    });
+    (openSessionById as Mock).mockClear();
+    const wrapper = mount(WorkIntegrationPage);
+    await flushPromises();
+    await expandSections(wrapper);
+
+    // 有会话：先弹选择框，不直接调用推进/跳转
+    await wrapper.find('[data-item-id="with-session"] [data-action="advance"]').trigger("click");
+    await flushPromises();
+    expect(document.querySelector("[data-session-choice]")).not.toBeNull();
+    expect(api.advance).not.toHaveBeenCalled();
+    expect(openSessionById).not.toHaveBeenCalled();
+
+    // 取消：什么都不做
+    document.querySelector<HTMLElement>('[data-action="session-choice-cancel"]')?.click();
+    await flushPromises();
+    expect(document.querySelector("[data-session-choice]")).toBeNull();
+    expect(api.advance).not.toHaveBeenCalled();
+
+    // 新开会话：带 new 策略推进，并跳到新会话
+    await wrapper.find('[data-item-id="with-session"] [data-action="advance"]').trigger("click");
+    await flushPromises();
+    document.querySelector<HTMLElement>('[data-action="advance-new-session"]')?.click();
+    await flushPromises();
+    expect(advance).toHaveBeenLastCalledWith("with-session", "new");
+    expect(openSessionById).toHaveBeenCalledWith("s-new");
+
+    // 延续已有会话：带 resume 策略推进，并跳到已有会话
+    await wrapper.find('[data-item-id="with-session"] [data-action="advance"]').trigger("click");
+    await flushPromises();
+    document.querySelector<HTMLElement>('[data-action="advance-resume-session"]')?.click();
+    await flushPromises();
+    expect(advance).toHaveBeenLastCalledWith("with-session", "resume");
+    expect(openSessionById).toHaveBeenLastCalledWith("s-old");
 
     wrapper.unmount();
   });

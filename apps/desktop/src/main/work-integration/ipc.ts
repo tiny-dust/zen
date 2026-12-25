@@ -36,12 +36,21 @@ import { checkExtractModel } from "./extract-model";
 import { dayPolicyNoteOf } from "./legal-days";
 import { listMemory, removeMemory, saveMemory } from "./memory";
 import { listProjects } from "./project";
+import {
+  linkItemWorkspace,
+  listRepositoryMemory,
+  maybeRefreshRepositoryMemory,
+  refreshRepositoryMemory,
+  syncRepositoryLinks,
+  updateRepositoryMemory,
+} from "./repository-memory";
 import { scheduleWindowOf } from "./schedule";
 import { readWorkIntegrationSettings, writeWorkIntegrationSettings } from "./settings";
 import {
   countItems,
   deleteItem,
   listItems,
+  listItemsPage,
   listRuns,
   readScanProgress,
   setItemKind,
@@ -133,6 +142,9 @@ function startTicker(): void {
           if (!result.ok) {
             console.warn(`[work-integration] 自动同步失败（下次继续）：${result.error}`);
           }
+          // 收集成功：按已有仓库事实同步新工单的关联（不每张工单触发扫描）
+          syncRepositoryLinks(ownerOpenId);
+          void maybeRefreshRepositoryMemory(ownerOpenId)?.catch(() => undefined);
           emitChanged();
           return result;
         },
@@ -195,12 +207,27 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
   broadcastFn = broadcast;
   startTicker();
 
-  ipcMain.handle("wi:status", async (): Promise<WorkIntegrationStatus> => buildStatus());
+  ipcMain.handle("wi:status", async (): Promise<WorkIntegrationStatus> => {
+    const owner = await currentOwner();
+    if (owner) {
+      // 已有授权工作根时，按缓存间隔自动刷新一次仓库记忆（不阻断状态返回）
+      void maybeRefreshRepositoryMemory(owner)?.catch(() => undefined);
+    }
+    return buildStatus();
+  });
 
   ipcMain.handle(
     "wi:settings:set",
     async (_event, patch: Partial<WorkIntegrationSettings>): Promise<WorkIntegrationSettings> => {
+      const before = readWorkIntegrationSettings().workspacePath;
       const next = writeWorkIntegrationSettings(patch ?? {});
+      if (next.workspacePath !== before && next.workspacePath) {
+        const owner = await currentOwner();
+        if (owner) {
+          // 保存授权工作根后自动发现仓库（旧扫描按序号丢弃，不写新根状态）
+          void refreshRepositoryMemory(owner).catch(() => undefined);
+        }
+      }
       emitChanged();
       return next;
     },
@@ -371,6 +398,14 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
       trigger: "manual",
       onEvent: (event: WorkCollectEvent) => broadcastFn?.("wi:run-event", event),
     });
+    if (result.ok) {
+      const owner = await currentOwner();
+      if (owner) {
+        // 收集成功：同步新工单的仓库关联，并按缓存间隔刷新仓库事实
+        syncRepositoryLinks(owner);
+        void maybeRefreshRepositoryMemory(owner)?.catch(() => undefined);
+      }
+    }
     emitChanged();
     return { ok: result.ok, error: result.error };
   });
@@ -385,6 +420,25 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
     return owner ? listItems({ ownerOpenId: owner, ...(filter ?? {}) }) : [];
   };
   handleWithAliases("wi:items:list", listItemsHandler as never, ["wi:list"]);
+
+  /** 完整列表分页：分类 / 状态 / 时间口径在主进程 SQL 中过滤，总数与页面一致 */
+  ipcMain.handle(
+    "wi:items:page",
+    async (
+      _event: unknown,
+      input?: {
+        cursor?: string;
+        limit?: number;
+        status?: WorkItemFilter["status"];
+        projectKind?: WorkItemFilter["projectKind"];
+        dateRange?: WorkItemFilter["dateRange"];
+      },
+    ) => {
+      const owner = await currentOwner();
+      if (!owner) return { ok: true as const, items: [], nextCursor: null };
+      return listItemsPage(owner, (input ?? {}) as Parameters<typeof listItemsPage>[1]);
+    },
+  );
 
   ipcMain.handle(
     "wi:items:set-status",
@@ -441,6 +495,13 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
         workspacePath: input.workspacePath,
         blockedReason: null,
       });
+      if (item) {
+        // 用户为工单明确选择目录后，自动记住该工单与授权仓库的关联
+        linkItemWorkspace(owner, item.id, input.workspacePath);
+        void refreshRepositoryMemory(owner)
+          .then(() => linkItemWorkspace(owner, item.id, input.workspacePath))
+          .catch(() => undefined);
+      }
       emitChanged();
       return item;
     },
@@ -450,7 +511,7 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
     "wi:items:advance",
     async (
       _event,
-      input: { itemId: string },
+      input: { itemId: string; sessionStrategy?: unknown },
     ): Promise<{
       ok: boolean;
       sessionId?: string;
@@ -462,11 +523,13 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
       if (!owner) {
         return { ok: false, reason: "lark_not_logged_in" };
       }
+      const sessionStrategy = input?.sessionStrategy === "new" ? "new" : "resume";
       const result = await advanceItem({
         ownerOpenId: owner,
         itemId: input.itemId,
         // 本机界面上的「推进」按钮：用户对该条任务的明确操作，不受「负责人/意图不明」限制
         trigger: "manual",
+        sessionStrategy,
         send: (event) => broadcastFn?.("agent:event", event),
       });
       emitChanged();
@@ -490,6 +553,7 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
       }
       const result = saveMemory(owner, input ?? ({} as WorkIntegrationMemoryInput));
       if (result.ok) {
+        void refreshRepositoryMemory(owner).catch(() => undefined);
         emitChanged();
       }
       return result;
@@ -505,8 +569,44 @@ export function registerWorkIntegrationIpc(broadcast: Broadcast): void {
       }
       const ok = removeMemory(owner, input?.id ?? "");
       if (ok) {
+        // 手工记忆变更后刷新受影响关联（停用的不再用于自动匹配）
+        void refreshRepositoryMemory(owner).catch(() => undefined);
         emitChanged();
       }
+      return { ok };
+    },
+  );
+
+  /* ---------------- 自动仓库记忆（按账号隔离，只读扫描授权工作根） ---------------- */
+
+  ipcMain.handle("wi:repositories:list", async () => {
+    const owner = await currentOwner();
+    return owner
+      ? listRepositoryMemory(owner)
+      : { repositories: [], links: [], scan: { state: "complete", scannedAt: null, note: null } };
+  });
+
+  ipcMain.handle("wi:repositories:refresh", async () => {
+    const owner = await currentOwner();
+    if (!owner) {
+      return { repositories: [], links: [], scan: { state: "complete", scannedAt: null, note: null } };
+    }
+    return refreshRepositoryMemory(owner, { force: true });
+  });
+
+  ipcMain.handle(
+    "wi:repositories:update",
+    async (_event, input: unknown) => {
+      const owner = await currentOwner();
+      if (!owner || !input || typeof input !== "object") return { ok: false };
+      const rec = input as { repositoryId?: unknown; ignored?: unknown; itemId?: unknown; linked?: unknown };
+      const ok = updateRepositoryMemory(owner, {
+        repositoryId: typeof rec.repositoryId === "string" ? rec.repositoryId : "",
+        ...(typeof rec.ignored === "boolean" ? { ignored: rec.ignored } : {}),
+        ...(typeof rec.itemId === "string" ? { itemId: rec.itemId } : {}),
+        ...(typeof rec.linked === "boolean" ? { linked: rec.linked } : {}),
+      });
+      if (ok) emitChanged();
       return { ok };
     },
   );
